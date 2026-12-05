@@ -5,6 +5,8 @@
 // returns a parsed ACCEPT; a missing reply or one the verdict parser refuses counts as not accepted (the
 // opposite of llm-council, which drops a failed model and carries on). Each judge's raw text is kept next to
 // the verdict read from it, so a human can see what the parser did.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseAmsSignal } from './ams.mjs';
 
 export const PANEL_MIN_JUDGES = 2;
@@ -129,6 +131,28 @@ export function panelVerdict({ panel, events = [] }) {
   const state = accepted ? 'accepted' : n('reject') && n('accept') ? 'split' : n('reject') ? 'rejected' : 'incomplete';
   const objections = judges.filter(j => j.state === 'reject').map(j => ({ handle: j.handle, reason: j.parsed.reason, counterfactual: j.parsed.counterfactual }));
   return { thread, state, accepted, judges, objections };
+}
+
+/** Panel records written by `ams judge --panel` (runtime/ams-panels.jsonl), oldest first. */
+export function readPanels(runtimeDir) {
+  const file = join(runtimeDir, 'ams-panels.jsonl');
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(p => p && p.thread && Array.isArray(p.judges));
+}
+
+/** The latest panel per thread of one swarm, aggregated from its events, for the Inspector. */
+export function panelViews(runtimeDir, swarmId, events, { max = 8 } = {}) {
+  const latest = new Map();
+  for (const p of readPanels(runtimeDir)) {
+    if ((p.swarm || 'starling') !== (swarmId || 'starling')) continue;
+    latest.set(p.thread, p);
+  }
+  return [...latest.values()].slice(-max).reverse().map(p => {
+    const r = panelVerdict({ panel: p, events });
+    return { thread: r.thread, ts: p.ts, state: r.state, accepted: r.accepted, forced: p.forced === true, crossHarness: p.crossHarness || [],
+      judges: r.judges.map(j => ({ handle: j.handle, harness: j.harness, state: j.state, parsed: j.parsed, raw: j.raw.slice(0, 4000) })) };
+  });
 }
 
 /** Plain-text report: each judge's raw text beside the verdict parsed from it. */

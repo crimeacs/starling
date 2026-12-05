@@ -229,11 +229,30 @@ const AMS_PHASE_LABELS = { explore:'Explore',prove:'Prove',judge:'Judge',backtra
 export function normalizeAms(ams) {
   if(!isRecord(ams)||!AMS_PHASES.includes(ams.phase))return null;
   const ratio=typeof ams.couplingRatio==='number'&&ams.couplingRatio>=0&&ams.couplingRatio<=1?ams.couplingRatio:null;
+  const panels=normalizePanels(ams.panels);
   const redelegations=(Array.isArray(ams.redelegations)?ams.redelegations:[]).filter(r=>isRecord(r)&&text(r.thread)&&text(r.stalledExecutor)&&Number.isInteger(r.rejectStreak)&&r.rejectStreak>=2).slice(0,20).map(r=>({
     thread:text(r.thread).replace(/^#/,'').slice(0,64),stalledExecutor:text(r.stalledExecutor).replace(/^@/,'').slice(0,40),stalledTool:text(r.stalledTool).slice(0,24)||null,
     rejectStreak:r.rejectStreak,suggestedAssignee:text(r.suggestedAssignee).replace(/^@/,'').slice(0,40)||null,suggestedTool:text(r.suggestedTool).slice(0,24)||null}));
   return {phase:ams.phase,topology:text(ams.topology).slice(0,24)||null,couplingRatio:ratio,groupthinkRisk:ams.groupthinkRisk===true,
-    candidateCount:count(ams.candidateCount),objectionCount:count(ams.objectionCount),counterfactualCount:count(ams.counterfactualCount),independentJudges:count(ams.independentJudges),ideaBasinCards:strList(ams.ideaBasinCards,50),...(redelegations.length?{redelegations}:{})};
+    candidateCount:count(ams.candidateCount),objectionCount:count(ams.objectionCount),counterfactualCount:count(ams.counterfactualCount),independentJudges:count(ams.independentJudges),ideaBasinCards:strList(ams.ideaBasinCards,50),...(redelegations.length?{redelegations}:{}),...(panels.length?{panels}:{})};
+}
+/* Judge panels (`./starling ams judge --panel`, adapter/judge-panel.mjs): unanimous ACCEPT only; a missing or
+ * unparsed verdict is shown as not accepted, with the judge's raw text beside what the parser read. */
+const PANEL_STATES = ['accepted','rejected','split','incomplete'];
+const JUDGE_STATES = ['accept','reject','unparsed','missing'];
+function normalizePanels(list) {
+  return records(list,8).filter(p=>threadName(p.thread)&&PANEL_STATES.includes(p.state)).map(p=>({
+    thread:threadName(p.thread),state:p.state,accepted:p.accepted===true&&p.state==='accepted',forced:p.forced===true,
+    judges:records(p.judges,6).map(j=>({handle:text(j.handle).replace(/^@/,'').slice(0,40)||'unknown',harness:text(j.harness).slice(0,24)||null,
+      state:JUDGE_STATES.includes(j.state)?j.state:'missing',
+      parsed:isRecord(j.parsed)&&['ACCEPT','REJECT'].includes(j.parsed.verdict)?{verdict:j.parsed.verdict,reason:text(j.parsed.reason).slice(0,600)||null}:null,
+      raw:text(j.raw).slice(0,4000)})),
+  }));
+}
+const PANEL_LABELS = { accepted:'Accepted (unanimous)',rejected:'Rejected',split:'Split: judges disagree',incomplete:'Not accepted yet' };
+const JUDGE_LABELS = { accept:'ACCEPT',reject:'REJECT',unparsed:'Unparsed: not counted as accept',missing:'No verdict yet' };
+function renderPanels(panels) {
+  return (panels||[]).map(p=>`<section class="sb-panelv" data-state="${p.state}" aria-label="Judge panel on #${esc(p.thread)}"><strong>Judge panel · #${esc(p.thread)}</strong> <span class="sb-caption">${PANEL_LABELS[p.state]}${p.forced?' · forced (composition rule not met)':''}</span><ul class="sb-panelv-list">${p.judges.map(j=>`<li data-state="${j.state}"><span class="sb-panelv-who">@${esc(j.handle)}${j.harness?` (${esc(j.harness)})`:''}</span> <span class="sb-panelv-parsed" data-bad="${j.state==='unparsed'||j.state==='missing'}">Parsed as: ${j.parsed?`${j.parsed.verdict}${j.parsed.reason?` — ${esc(j.parsed.reason)}`:''}`:esc(JUDGE_LABELS[j.state])}</span>${j.raw?`<details><summary>Raw text</summary><pre class="sb-panelv-raw">${esc(j.raw)}</pre></details>`:''}</li>`).join('')}</ul></section>`).join('');
 }
 const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 function renderAms(ams) {
@@ -244,7 +263,7 @@ function renderAms(ams) {
   const facts=[ams.topology&&esc(ams.topology[0].toUpperCase()+ams.topology.slice(1)),ams.candidateCount!==null&&plural(ams.candidateCount,'candidate'),ams.independentJudges!==null&&`${ams.independentJudges} outside-judged`,ams.counterfactualCount!==null&&plural(ams.counterfactualCount,'counterfactual'),ams.couplingRatio!==null&&`coupling ${Math.round(ams.couplingRatio*100)}%`].filter(Boolean);
   const loopWarns=loops.slice(0,2).map(r=>`Executor loop on #${esc(r.thread)} (${r.rejectStreak} rejects on @${esc(r.stalledExecutor)}): delegate to ${r.suggestedAssignee?`@${esc(r.suggestedAssignee)}${r.suggestedTool?` (${esc(r.suggestedTool)})`:''}`:r.suggestedTool?`a fresh ${esc(r.suggestedTool)} peer`:'another agent'}.`);
   const warns=[groupthink&&'Groupthink risk: agents are reading each other while exploring. Keep candidates independent before judging.',basins&&`Idea basin on ${plural(basins,'card')}: archive the objections, backtrack and propose a new candidate.`,...loopWarns].filter(Boolean);
-  return `<div class="sb-ams" data-phase="${ams.phase}" data-risk="${risk}"><strong>AMS · ${AMS_PHASE_LABELS[ams.phase]}</strong>${facts.length?` <span class="sb-caption">${facts.join(' · ')}</span>`:''}${warns.map(w=>`<p class="sb-ams-warn">${w}</p>`).join('')}</div>`;
+  return `<div class="sb-ams" data-phase="${ams.phase}" data-risk="${risk}"><strong>AMS · ${AMS_PHASE_LABELS[ams.phase]}</strong>${facts.length?` <span class="sb-caption">${facts.join(' · ')}</span>`:''}${warns.map(w=>`<p class="sb-ams-warn">${w}</p>`).join('')}${renderPanels(ams.panels)}</div>`;
 }
 
 /** This presentation model is ours, not the hcom JSON schema. No inferred completion. */

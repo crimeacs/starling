@@ -1,6 +1,10 @@
 // Tests for adapter/judge-panel.mjs (`./starling ams judge --panel`).
 import assert from 'node:assert/strict';
-import { blindSubmission, checkPanel, formatPanel, harnessKind, panelJudgePrompt, panelVerdict } from './judge-panel.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { blindSubmission, checkPanel, formatPanel, harnessKind, panelJudgePrompt, panelVerdict, panelViews } from './judge-panel.mjs';
+import { normalizeModel, renderSwarmMarkup } from '../ui/swarm-ui.mjs';
 
 // --- harness kinds
 assert.equal(harnessKind('Claude Code'), 'claude');
@@ -93,5 +97,33 @@ const REJ = 'VERDICT: REJECT — the guard is gone: a missing journal crashes ve
   // One judge is never a panel, even if it accepts.
   const r = panelVerdict({ panel: { ...panel, judges: [panel.judges[0]] }, events: [msg(1, 'nida', ACC)] });
   assert.equal(r.accepted, false);
+}
+
+// --- Inspector: the latest panel per thread of this swarm, raw text beside the parsed verdict
+{
+  const dir = mkdtempSync(join(tmpdir(), 'jpanel-'));
+  try {
+    const rec = p => JSON.stringify(p) + '\n';
+    writeFileSync(join(dir, 'ams-panels.jsonl'), rec({ ...panel, ts: '2026-12-05T08:00:00.000Z' }) + rec(panel) + rec({ ...panel, thread: 'elsewhere', swarm: 'other' }) + 'not json\n');
+    const views = panelViews(dir, 'starling', [msg(1, 'nida', ACC), msg(2, 'bobo', 'VERDICT: ACCEPT if the CI is green <script>')]);
+    assert.equal(views.length, 1);
+    assert.equal(views[0].ts, T0);
+    assert.equal(views[0].state, 'incomplete');
+    const model = normalizeModel({ title: 'S', agents: [], ams: { phase: 'judge', panels: views } });
+    assert.equal(model.ams.panels[0].judges[1].state, 'unparsed');
+    const html = renderSwarmMarkup(model, { view: 'room' });
+    assert.match(html, /Judge panel · #t1/);
+    assert.match(html, /Not accepted yet/);
+    assert.match(html, /Parsed as: ACCEPT — node x\.test\.mjs passes/);
+    assert.match(html, /Parsed as: Unparsed: not counted as accept/);
+    assert.match(html, /<pre class="sb-panelv-raw">VERDICT: ACCEPT if the CI is green &lt;script&gt;<\/pre>/);
+    assert.equal(/<script>/.test(html), false);
+    // A model that claims acceptance without the accepted state is not shown as accepted.
+    const forged = normalizeModel({ title: 'S', agents: [], ams: { phase: 'judge', panels: [{ ...views[0], accepted: true }] } });
+    assert.equal(forged.ams.panels[0].accepted, false);
+    assert.equal(normalizeModel({ title: 'S', agents: [], ams: { phase: 'judge' } }).ams.panels, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 console.log('JUDGE_PANEL_OK');
