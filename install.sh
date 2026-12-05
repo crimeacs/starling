@@ -67,7 +67,7 @@ CODEX="$(command -v codex || true)"
   && CODEX=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
 [[ -n "$CLAUDE" ]] && ok "Claude Code: $CLAUDE" || warn "Claude Code not found (npm i -g @anthropic-ai/claude-code)"
 [[ -n "$CODEX" ]] && ok "Codex: $CODEX" || warn "Codex not found (npm i -g @openai/codex)"
-[[ -n "$CLAUDE" || -n "$CODEX" ]] || die "Install at least one harness (Claude Code or Codex) and log in to it first."
+[[ -n "$CLAUDE" || -n "$CODEX" ]] || die "Install at least one harness (Claude Code or Codex) and log in to it first. Just want to see it? ./starling demo needs only Node."
 AGENTAPI="${ANTIGRAVITY_AGENTAPI_EXE:-$HOME/.gemini/antigravity/bin/agentapi}"
 [[ -x "$AGENTAPI" ]] && ok "Antigravity agentapi: $AGENTAPI (runs inside the official app only)" \
   || say "Antigravity not found (optional)"
@@ -185,4 +185,5 @@ Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
   ./starling board                                           # open the stage (http://127.0.0.1:4399)
+  ./starling demo                                            # just looking? a recorded swarm on the same stage, no harness needed
 EOF
