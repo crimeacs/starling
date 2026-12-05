@@ -19,9 +19,9 @@ Show, for every agent and subagent, how many tokens it used and what for at a hi
 |---|---|---|---|
 | Token data: per-turn usage from Claude/Codex/Antigravity records, per bird + subagent, categorised; snapshot field | @guru | done #11154: 846519a (live, lead checked) | bridge/token-usage.mjs |
 | Display: per-bird token mix on hover/Inspector + swarm total (Mobbin refs first) | @lana | done #11107: 188380d (live hover, lead checked) | work/tokens/lead-hover-live.png |
-| Rule v2 from lana's disagreements (a-d) | @guru | to do | |
-| Hand-labelled sample + agreement check for the category rule | @lana | round 1 #11107: 25/40, kappa 0.45; round 2 on a FRESH blind sample after rule v2 | work/tokens/labels/ |
-| Outside judge | @filmjudge | to do | |
+| Rule v2 from lana's disagreements (a-d) | @guru | done #11275: 846519a + 3eb4144 | bridge/token-usage.mjs |
+| Hand-labelled sample + agreement check for the category rule | @lana | round 1 #11107: 25/40, kappa 0.45; done #11207: fresh blind 40, rule vs independent annotator kappa 0.76 (0.80 after v2.1), annotators 0.82 | work/tokens/labels/ |
+| Outside judge | @filmjudge | in progress | |
 
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
