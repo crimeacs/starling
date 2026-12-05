@@ -156,7 +156,7 @@ untested and Windows is not supported.
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and an
-approved merge.
+approved merge. Security problems go by email, per [SECURITY.md](SECURITY.md); the [code of conduct](CODE_OF_CONDUCT.md) applies.
 
 ## License
 
