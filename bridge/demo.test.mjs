@@ -99,7 +99,8 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
 }
 
 // 3. The recording tells the whole loop through the real adapter: explore apart, a claimed help
-//    request, a handoff with facts, a judge REJECT then ACCEPT with a counterfactual, a merge to main.
+//    request, a handoff with facts, a judge REJECT then ACCEPT with a counterfactual, a rider alert,
+//    an automatic help card for a silent bird, a merge to main.
 {
   const compiled = compileFixture(loadFixture(), Date.parse('2026-01-01T00:00:00Z'));
   const atStart = buildDemoSnapshot(compiled, 0);
@@ -110,6 +111,23 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   const asked = buildDemoSnapshot(compiled, 12);
   assert.equal(asked.stage.room.openRequests[0]?.status, 'open');
   assert.ok(asked.stage.agents.some(a => a.state === 'blocked'), 'the asker waits, visibly');
+  // The help board (H1) through the bridge's own stalls.mjs / swarm-work.mjs: a bird escalates to
+  // the rider; a bird that shows Working but goes silent gets a help card the queue gives a peer.
+  const lineAt = pick => loadFixture().script.find(pick).at;
+  const rider = buildDemoSnapshot(compiled, lineAt(l => l.rider));
+  const riderCard = rider.stage.board.find(c => c.workType === 'human');
+  assert.equal(riderCard?.label, 'Rider · @jori');
+  assert.equal(rider.stage.work.requests.find(r => r.type === 'human').state, 'open');
+  const stalled = buildDemoSnapshot(compiled, lineAt(l => l.quiet) + 0.5);
+  assert.match(stalled.stage.stalls[0]?.text || '', /@remo shows Working but has sent no sign of life for 12m/);
+  const stallHelp = stalled.stage.work.requests.find(r => r.stall);
+  assert.deepEqual([stallHelp.requestedBy, stallHelp.state, stallHelp.assignedTo], ['remo', 'claimed', 'kavi'], 'the queue gives the stall help to an idle peer');
+  assert.deepEqual(stalled.stage.board.filter(c => c.workType).map(c => [c.label, c.lane]), [['Rider · @jori', 'todo'], ['Help · @remo', 'doing']]);
+  assert.equal(buildDemoSnapshot(compileFixture(loadFixture(), Date.parse('2026-02-01T00:00:00Z')), lineAt(l => l.quiet) + 1).stage.work.requests.find(r => r.stall).id, stallHelp.id, 'work ids are the same in every replay, never random');
+  const resumed = buildDemoSnapshot(compiled, lineAt(l => l.riderDone));
+  assert.deepEqual(resumed.stage.stalls, [], 'the stall clears when the bird reports again');
+  assert.deepEqual(resumed.stage.work.requests.map(r => r.state), ['done', 'done']);
+  assert.equal(resumed.stage.board.filter(c => c.workType).length, 0, 'answered help and the acknowledged rider alert leave the board');
   const end = buildDemoSnapshot(compiled, compiled.end);
   const { board, room, timeline, agents } = end.stage;
   assert.equal(agents.length, 5);
@@ -227,6 +245,17 @@ function listing(dir) {
       req.end();
     });
     assert.match(frame, /^event: snapshot\ndata: \{/);
+    // The server itself plays the whole recording (stall help, rider alert, merge) without dying.
+    let last = null;
+    for (const t1 = Date.now(); Date.now() - t1 < 30000;) {
+      if (child.exitCode !== null) assert.fail(`demo exited ${child.exitCode} mid-recording: ${out}`);
+      const res = await get(port, '/api/snapshot').catch(() => null);
+      if (res?.status === 200) last = JSON.parse(res.body);
+      if (last?.stage?.lifecycle?.complete && last.stage.work?.requests?.length === 2) break;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    assert.ok(last?.stage?.lifecycle?.complete, `the served recording never completed: ${out}`);
+    assert.deepEqual(last.stage.work.requests.map(r => [r.type, r.state]), [['human', 'done'], ['help', 'done']]);
     assert.deepEqual(readdirSync(home), [], 'the demo wrote into HOME');
   } finally {
     child.kill('SIGTERM');
