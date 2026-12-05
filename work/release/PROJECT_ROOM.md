@@ -34,16 +34,24 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 |---|---|---|---|
 | A1 Spawn for a new user: trust-prompt detection + clear message + opt-in --trust; --name honoured; --worktree from a room dir; `up` without --dir keeps the swarm's directory; no hard-coded home paths in code; `starling doctor` | @guru -> @remi (guru killed by disk-full) | done #11820: merged 12e69c3 (lead: doctor, tests, live --name check, verify 26/26) | bridge/spawn-launch.mjs, bridge/doctor.mjs |
 | A2 LICENSE Apache-2.0 + NOTICE; neutral test fixtures; README/skill/CONTRIBUTING for strangers; classify every root file + dir keep/move (list) | @lana | done #11442: merged d62c2eb (lead reviewed) | work/release/classify.md |
-| B1 `starling swarm move <id> --to <dir>`: moves a room, repoints swarms.json/roster/goal state, refuses with live birds; tests | @tern | doing: briefed #thread release-move | |
-| B2 Create private ~/Documents/starling-lab repo; move non-room internal files per classify.md (root handover docs, background/, film/ production, stale validation/) with history preserved there | @tern | doing: briefed #thread release-move | |
+| B1 `starling swarm move <id> --to <dir>`: moves a room, repoints swarms.json/roster/goal state, refuses with live birds; tests | @tern | review: rework f0390fa judged by @lark | bridge/swarm-move.mjs |
+| B2 Create private ~/Documents/starling-lab repo; move non-room internal files per classify.md (root handover docs, background/, film/ production, stale validation/) with history preserved there | @tern | review: rework f0390fa judged by @lark | bridge/swarm-move.mjs |
 | B3 Move every room out with B1 as swarms finish; default swarm room no longer the repo root | lead | to do | |
-| C Fresh-install test as new user + privacy/secret scan | @filmjudge | to do | |
+| C Fresh-install test as new user + privacy/secret scan | @wren | done: report on 96c4394 (README quickstart fails verbatim: logins, room, git identity, 11 min) -> F1, V2 items | work/release/fresh-install-report.md |
 | D History: bundle archive + clean root, rescan | lead | to do | |
-| H1 Help board: a stalled/stuck bird gets an automatic open help card (no cry into the dark); `./starling ask --human` escalates to the rider as a distinct, loud card; help cards show asker, age, claimer | @hula | doing: briefed #thread release-help | bridge/swarm-work.mjs, bridge/stalls.mjs, starling |
-| H2 Out-of-budget handoff: a bird whose capacity goes exhausted is asked for a structured HANDOFF (facts/artifact/next) and the work is re-queued to a live peer | @hula | doing: briefed #thread release-help | bridge/orchestration.mjs |
-| V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | doing: briefed #thread release-demo | bridge/demo*, starling |
-| V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica | doing: briefed #thread release-front | README.md, docs/launch/ |
+| H1 Help board: a stalled/stuck bird gets an automatic open help card (no cry into the dark); `./starling ask --human` escalates to the rider as a distinct, loud card; help cards show asker, age, claimer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/swarm-work.mjs, bridge/stalls.mjs, starling |
+| H2 Out-of-budget handoff: a bird whose capacity goes exhausted is asked for a structured HANDOFF (facts/artifact/next) and the work is re-queued to a live peer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/orchestration.mjs |
+| V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | done: merged (@lark ACCEPT #12994 at 7ba95ef); V1b polish + test fixes doing | bridge/demo*, starling |
+| V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica | review: 85564aa judged by @kite (agy relay inactive) | README.md, docs/launch/ |
+| I1 Install without Rust: prebuilt patched hcom from our GitHub releases, checksum, cargo fallback | @hula | review: 7be2945 judged by @wren | .github/workflows/hcom-binaries.yml, install.sh |
+| I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | doing: briefed #thread release-global | install.sh, starling |
+| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | doing: briefed #thread release-firstrun | starling, bridge/doctor.mjs |
 | J Outside judge for H*, V*: counterfactual checks, fresh-clone run | @releaseagy1 / judge | to do | |
 
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
+
+## Founder decisions (2026-12-05, asked by the lead)
+- Public commits: a neutral project identity (repo-local git user), not the founder's name/email.
+- Repo home: the founder's personal GitHub account -> github.com/crimeacs/starling (handle from `gh api user`; repo name to confirm at push).
+- SECURITY/CoC contact: GitHub private vulnerability reporting; no email published.

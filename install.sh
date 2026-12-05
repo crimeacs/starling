@@ -1,32 +1,34 @@
 #!/usr/bin/env bash
 # Starling installer: makes a fresh clone runnable. Idempotent and non-interactive (never prompts).
 #
-#   ./install.sh                  check tools, build patched hcom, link harnesses, write runtime/, verify
-#   ./install.sh --hcom-bin PATH  use an hcom binary you already built instead of building one
+#   ./install.sh                  check tools, install patched hcom, link harnesses, write runtime/, verify
+#   ./install.sh --hcom-bin PATH  use an existing hcom binary without downloading or building one
 #   ./install.sh --rebuild-hcom   rebuild hcom-swarm/ from the pinned commit + the current patch
 #                                 (after a Starling update changed install/hcom-starling.patch)
 #   ./install.sh --no-verify      skip ./starling verify at the end
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
 # Needs: macOS or Linux, Node >= 22.5, git >= 2.38, and at least one harness (Claude Code `claude` or
-# Codex `codex`). Building hcom needs Rust (`cargo`); skip that with --hcom-bin.
+# Codex `codex`). Matching release binaries need curl; the source fallback needs Rust (`cargo`).
+# STARLING_RELEASE_URL may override the base URL of the release's assets (including SHA256SUMS).
 # Antigravity is optional and only ever runs inside Google's official app (never wrapped by hcom).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-HCOM_REPO="https://github.com/aannoo/hcom.git"
-HCOM_COMMIT="47e6d9f94618e695f2e6125c2fe1553149dd62eb"   # hcom 0.7.31, MIT; patched by install/hcom-starling.patch
 HCOM_SRC="$ROOT/hcom-swarm"
-PATCH="$ROOT/install/hcom-starling.patch"
+# shellcheck source=install/hcom-release.sh
+source "$ROOT/install/hcom-release.sh"
 
 DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --no-verify) VERIFY=0 ;;
-    --hcom-bin) HCOM_BIN="${2:-}"; shift ;;
+    --hcom-bin)
+      [[ -n "${2:-}" ]] || { echo "--hcom-bin needs a path" >&2; exit 2; }
+      HCOM_BIN="$2"; shift ;;
     --rebuild-hcom) REBUILD=1 ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -73,6 +75,61 @@ AGENTAPI="${ANTIGRAVITY_AGENTAPI_EXE:-$HOME/.gemini/antigravity/bin/agentapi}"
   || say "Antigravity not found (optional)"
 
 # 2. hcom (the message bus between birds) --------------------------------------------------------
+fetch_prebuilt_hcom() (
+  local base="$1" asset="$2" dest="$3" tmp expected actual
+  local -a curl_flags=(--disable --fail --silent --show-error --location --connect-timeout 5 --max-time 45
+    --max-filesize 67108864 --proto '=https,http,file' --proto-redir '=https,http')
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp="$(mktemp -d "$(dirname "$dest")/.download.XXXXXX")" || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  if ! curl "${curl_flags[@]}" --output "$tmp/SHA256SUMS" -- "$base/SHA256SUMS"; then
+    warn "prebuilt hcom checksums unavailable"
+    return 1
+  fi
+  expected="$(awk -v asset="$asset" '{ sub(/\r$/, ""); if ($2 == asset || $2 == "*" asset) print tolower($1) }' "$tmp/SHA256SUMS")"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    warn "no unique checksum for matching prebuilt hcom ($asset)"
+    return 1
+  fi
+  if ! curl "${curl_flags[@]}" --output "$tmp/archive.tar.gz" -- "$base/$asset"; then
+    warn "matching prebuilt hcom download failed"
+    return 1
+  fi
+  actual="$(hcom_sha256 "$tmp/archive.tar.gz")" || return 1
+  if [[ "$actual" != "$expected" ]]; then
+    warn "prebuilt hcom checksum mismatch; refusing the archive"
+    return 1
+  fi
+  # Stream one fixed member to a new file. Archive paths, link targets and modes stay unused.
+  if ! tar -xOzf "$tmp/archive.tar.gz" hcom > "$tmp/hcom" || ! chmod 755 "$tmp/hcom" \
+    || ! "$tmp/hcom" --version >/dev/null; then
+    warn "prebuilt hcom cannot run on this machine"
+    return 1
+  fi
+  mv -f "$tmp/hcom" "$dest"
+)
+
+select_prebuilt_hcom() {
+  local asset base dest
+  asset="$(hcom_asset_name)" || { warn "no prebuilt hcom for this platform"; return 1; }
+  dest="$ROOT/runtime/hcom-prebuilt/${asset%.tar.gz}/hcom"
+  if [[ -x "$dest" ]] && "$dest" --version >/dev/null 2>&1; then
+    HCOM_BIN="$dest"
+    ok "using cached prebuilt hcom: $asset"
+    return
+  fi
+  base="$(hcom_release_base)" || { warn "no GitHub release source for origin; set STARLING_RELEASE_URL to use a mirror"; return 1; }
+  command -v curl >/dev/null || { warn "curl is unavailable for the prebuilt download"; return 1; }
+  if [[ $DRY == 1 ]]; then
+    say "would download and verify $asset, or build hcom with Cargo if unavailable"
+  else
+    say "looking for prebuilt hcom: $asset"
+    fetch_prebuilt_hcom "$base" "$asset" "$dest" || return 1
+    ok "downloaded and verified prebuilt hcom: $asset"
+  fi
+  HCOM_BIN="$dest"
+}
+
 if [[ -n "$HCOM_BIN" ]]; then
   [[ -x "$HCOM_BIN" ]] || die "--hcom-bin $HCOM_BIN is not an executable"
   HCOM_BIN="$(cd "$(dirname "$HCOM_BIN")" && pwd)/$(basename "$HCOM_BIN")"
@@ -83,7 +140,14 @@ elif [[ $REBUILD == 0 && -x "$HCOM_SRC/target/release/hcom" ]]; then
   # The patch adds `--instance-name` (spawn --name); an hcom without it was built from an older patch.
   "$HCOM_BIN" claude --help 2>/dev/null | grep -q -- '--instance-name' \
     || warn "this hcom was built from an older install/hcom-starling.patch; rerun ./install.sh --rebuild-hcom"
+elif [[ $REBUILD == 0 ]] && select_prebuilt_hcom; then
+  :
 else
+  if [[ $REBUILD == 1 ]]; then
+    say "--rebuild-hcom selected; building from source"
+  else
+    say "falling back to the hcom source build"
+  fi
   command -v cargo >/dev/null || die "Building hcom needs Rust: https://rustup.rs (or pass --hcom-bin PATH)."
   if [[ ! -d "$HCOM_SRC/.git" ]]; then
     run git clone --quiet "$HCOM_REPO" "$HCOM_SRC"
