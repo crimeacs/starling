@@ -43,6 +43,31 @@ export function goalWorkedLabel(goal, now = Date.now()) {
   return `${goal.activeFrom ? '≥' : ''}${formatGoalDuration(goal.activeMs + since)} worked`;
 }
 
+export function weeklyCapacity(capacity) {
+  const value = capacity?.weeklyRemainingPct;
+  const pct = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+  return {
+    pct,
+    exhausted: pct === 0 || capacity?.state === 'exhausted',
+    resetsAt: text(capacity?.resetsAt),
+    source: text(capacity?.source),
+    observedAt: text(capacity?.observedAt),
+  };
+}
+
+export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
+  const { pct, exhausted, resetsAt, source, observedAt } = weeklyCapacity(capacity);
+  const harness = text(provider) || ({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' })[variant] || 'the harness';
+  const remaining = pct === null
+    ? exhausted ? 'Quota reached · weekly limit unreported' : `Weekly limit unreported by ${harness}`
+    : `${pct.toLocaleString()}% of weekly limit left`;
+  const reset = Date.parse(resetsAt);
+  const resetLabel = Number.isFinite(reset) && reset > now
+    ? `Resets ${new Date(reset).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}` : '';
+  const age = formatAge(now - Date.parse(observedAt));
+  return [remaining, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
+}
+
 // What a working bird's badge says, by the tool inferToolGlyph reads from its activity.
 /** Honest age of an unresolved item: shown, toned stale after 30m, never auto-closed or hidden. */
 export function ageBadge(ts, now) {
@@ -134,6 +159,7 @@ export function normalizeModel(input) {
       sessionId:text(a.sessionId)||null,name:text(a.name)||a.id,provider:text(a.provider)||'Unknown harness',
       variant:a.variant || variantForProvider(text(a.provider)||text(a.name),a.id),state,rawState:text(a.rawState)||text(a.state),stateDetail:text(a.stateDetail),observedAt:text(a.observedAt),
       task:text(a.task),artifact:text(a.artifact),resolution:text(a.resolution),
+      capacity:isRecord(a.capacity) ? a.capacity : null,
       children:Array.isArray(a.children)&&a.children.every(isRecord)?a.children.map(normalizeChild):null,
       thread:Array.isArray(a.thread)?a.thread.filter(isRecord).slice(-50).map(normalizeThreadItem):[],
     };
@@ -371,7 +397,8 @@ function renderDetail(selected, ui, capabilities, demo) {
   const statusKey='status:'+key,statusLong=isLong(selected.stateDetail,200),statusOpen=open.has(statusKey);
   const hero=`<header class="sb-hero"><span class="sb-hero-face">${face(selected,36,ui)}</span><div class="sb-hero-id"><h3>${esc(selected.name)} <span class="sb-state" data-state="${selected.state}">${STATE_LABELS[selected.state]}</span></h3><p class="sb-caption">${esc(selected.provider)} · ${observed}</p></div><button type="button" class="sb-hero-open" data-action="open" data-focus="open" ${!capabilities.open||!hasBinding?'disabled':''}>Open native session</button></header><p class="sb-hero-status${clampClass(statusLong,statusOpen)}">${esc(selected.stateDetail)||'No further status evidence.'}</p>${statusLong?moreToggle(statusKey,statusOpen):''}`;
   const taskKey='task:'+key,taskLong=isLong(selected.task),taskOpen=open.has(taskKey);
-  const task=`<div class="sb-task"><h4>Current task</h4><p class="sb-task-text${clampClass(taskLong,taskOpen)}">${selected.task?richText(selected.task):'No task reported.'}</p>${taskLong?moreToggle(taskKey,taskOpen):''}${selected.artifact?`<p class="sb-task-out"><span class="sb-caption">Deliverable</span> <code>${esc(selected.artifact)}</code></p>`:''}${selected.resolution?`<p class="sb-task-out"><span class="sb-caption">Resolution</span> ${esc(selected.resolution)}</p>`:''}</div>`;
+  const capacity=selected.capacity?`<p class="sb-caption">${esc(weeklyCapacityLabel(selected,now))}</p>`:'';
+  const task=`<div class="sb-task"><h4>Current task</h4><p class="sb-task-text${clampClass(taskLong,taskOpen)}">${selected.task?richText(selected.task):'No task reported.'}</p>${taskLong?moreToggle(taskKey,taskOpen):''}${selected.artifact?`<p class="sb-task-out"><span class="sb-caption">Deliverable</span> <code>${esc(selected.artifact)}</code></p>`:''}${selected.resolution?`<p class="sb-task-out"><span class="sb-caption">Resolution</span> ${esc(selected.resolution)}</p>`:''}${capacity}</div>`;
   // Fledglings: the agent's reported native children, one scannable card each.
   const kid=c=>{
     const role=c.role||c.kind||'';

@@ -373,6 +373,25 @@ const board = (...cards) => ({ agents: [], board: cards });
 
 // 6. Perch-swap overlap: Pass 1 checks ALL visible badges before ANY bird body so B's body never steals A's 💬 badge.
 {
+  const birds = [
+    { id: 'low', name: 'Low', state: 'active', variant: 'jade',
+      capacity: { state: 'available', weeklyRemainingPct: 7, source: 'Session rate limits' } },
+    { id: 'empty', name: 'Empty', state: 'active', variant: 'cobalt',
+      capacity: { state: 'exhausted', weeklyRemainingPct: null, source: 'Harness quota error' } },
+  ];
+  const s = mount({ agents: birds, board: [] });
+  const [low, empty] = s.drawn.birds.slice(-2);
+  const lowTip = s.hoverAt(low.x, low.y).join(' ');
+  assert.match(lowTip, /7% of weekly limit left · From Session rate limits/);
+  const emptyTip = s.hoverAt(empty.x, empty.y).join(' ');
+  assert.match(emptyTip, /Grounded/);
+  assert.match(emptyTip, /Quota reached · weekly limit unreported/);
+  assert.doesNotMatch(emptyTip, /0% of weekly limit left/);
+  s.stage.destroy();
+}
+
+// A ring keeps pointer priority when another bird overlaps it.
+{
   let motion = true;
   const origMatch = globalThis.matchMedia;
   globalThis.matchMedia = query => ({ matches: query.includes('reduce') ? !motion : true, addEventListener() {}, removeEventListener() {} });

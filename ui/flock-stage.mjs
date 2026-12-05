@@ -11,7 +11,7 @@
  * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
-import { goalWorkedLabel } from './swarm-ui.mjs';
+import { goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
 
 const TAU = Math.PI * 2;
 const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
@@ -1854,7 +1854,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   }
 
   function isGrounded(agent) {
-    return agent.state === 'error' || stalls.has(agent.id);
+    return agent.state === 'error' || stalls.has(agent.id) || (historyCursor === null && weeklyCapacity(agent.capacity).exhausted);
   }
 
   function birdState(id, agent, card) {
@@ -1896,6 +1896,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       return { kind: state, x: x + size * 0.44, y: y - size * 0.42, r: 9, emoji: state === 'rework' ? CUE.attention : '' };
     }
     if (state === 'working') return { kind: state, x, y, r, ...toolCue(agent) };
+    if (state === 'grounded') return { kind: state, x, y, r, silent: true };
     return null;
   }
 
@@ -1913,14 +1914,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
       if (!mark) continue;
       const distance = Math.hypot(mx - mark.x, my - mark.y);
       const hit = mark.ring ? Math.abs(distance - mark.r) <= 5
-        : (mark.kind === 'rework' || mark.kind === 'done' || mark.kind === 'grounded') && distance <= mark.r + 4;
+        : !mark.silent && (mark.kind === 'rework' || mark.kind === 'done' || mark.kind === 'grounded') && distance <= mark.r + 4;
       if (hit) return { agentId: id, cardId: null, childKey: null, badge: mark.kind, x: mark.x, y: mark.y };
     }
     // Pass 2: check adult bird bodies in reverse paint order.
     for (let i = nodeList.length - 1; i >= 0; i--) {
       const [id, n] = nodeList[i];
       const x = n.drawX ?? n.x, y = n.drawY ?? n.y;
-      if (Math.hypot(mx - x, my - y) <= birdSize(n.agent) * 0.62) {
+      const radius = birdSize(n.agent) * 0.62;
+      const seedHit = !replayHold && Math.abs(mx - x) <= 23 && Math.abs(my - foodY(n, y)) <= 6;
+      if (Math.hypot(mx - x, my - y) <= radius || seedHit) {
         const mark = computeBirdMark(id, n, now);
         return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y };
       }
@@ -3589,19 +3592,21 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const metaLines = !tip.meta ? [] : tip.metaLines > 1
       ? wrapMetaLines(tip.meta, metaFont, maxInnerW, tip.metaLines)
       : [ellipsizeSingleLine(tip.meta, metaFont, maxInnerW)].filter(Boolean);
+    const extraLines = tip.extra ? wrapTextLines(tip.extra, metaFont, maxInnerW, 3) : [];
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
 
     let innerW = headRowW;
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of metaLines) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [...metaLines, ...extraLines]) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
     let innerH = 18; // header row
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
+    if (extraLines.length) innerH += 5 + 14 * extraLines.length;
     if (hintLine) innerH += 4 + 13.5;
 
     const w = innerW + padX * 2;
@@ -3680,6 +3685,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
         cy += 7;
       }
     }
+    if (extraLines.length) {
+      cy += 5;
+      ctx.font = metaFont;
+      ctx.fillStyle = t.ink2;
+      for (const line of extraLines) {
+        cy += 7;
+        ctx.fillText(line, x + padX, cy);
+        cy += 7;
+      }
+    }
     if (hintLine) {
       cy += 4 + 6.5;
       ctx.font = hintFont;
@@ -3694,7 +3709,42 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return animate ? 0.35 + Math.sin(now / 420 * TAU + phase) * 0.45 : 0.52;
   }
 
+  function foodY(node, y) {
+    return isGrounded(node.agent) ? Math.max(y + birdSize(node.agent) * 0.63, gangline.start.y + 20)
+      : y + birdSize(node.agent) * 0.63;
+  }
+
+  function drawFood(node, x, y, size, t) {
+    const { pct } = weeklyCapacity(node.agent.capacity);
+    const step = size < 36 ? 5.8 : 8;
+    const radius = size < 36 ? 1.75 : 2.55;
+    ctx.save();
+    ctx.strokeStyle = t.ink3;
+    ctx.fillStyle = pct > 0 && pct <= 20 ? t.amber : t.ink;
+    ctx.lineWidth = 0.8;
+    for (let index = 0; index < 5; index++) {
+      const seedX = x + step * (index - 2);
+      const portion = pct === null ? 0 : clamp(pct / 20 - index, 0, 1);
+      ctx.beginPath();
+      ctx.ellipse(seedX, y, radius, radius * 0.74, -0.56, 0, TAU);
+      if (portion === 1) {
+        ctx.fill();
+        continue;
+      }
+      ctx.setLineDash(pct === null ? [1.25, 1.1] : []);
+      ctx.stroke();
+      if (portion > 0) {
+        ctx.save();
+        ctx.clip();
+        ctx.fillRect(seedX - radius, y - radius, 2 * radius * portion, 2 * radius);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
   function drawBirdMark(mark, ticks, wallTime, flip, size, t, now, animate) {
+    if (mark.silent) return;
     if (mark.kind === 'working') {
       const recent = ticks.filter(tick => wallTime - tick.time < TICK_LIFETIME_MS).slice(0, 10);
       ctx.save();
@@ -4100,6 +4150,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       });
       ctx.restore();
 
+      if (!replayHold && grounded > 0.2) drawFood(n, px, foodY(n, py), size, t);
       if (mark && grounded > 0.2) {
         if (spark?.until > now && state !== 'asking' && state !== 'grounded') {
           drawFirstSpark(spark, n, size, t, now, allowMotion);
@@ -4179,7 +4230,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
             [card.ownerId, card.reviewerId, card.judgedBy].includes(id)).length;
           hoverTooltip = {
             x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10, title: cleanName, hue,
-            pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled' : 'Error',
+            pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
+              : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
             body: plainText(stall?.task || a.stateDetail || a.task),
             meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
@@ -4272,6 +4324,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
               : 'Click to focus this agent’s cards on the board',
           hintTone: isBlocked || (needsRework && !isRunning) ? 'amber' : 'muted',
         };
+      }
+      if (isHovered && !hoveredCardId && hoverTooltip && !replayHold) {
+        hoverTooltip.extra = weeklyCapacityLabel(a);
       }
     }
 

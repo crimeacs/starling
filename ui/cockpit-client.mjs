@@ -116,6 +116,7 @@ function initBrandBirdIcons() {
     <li><span>···</span>Reviewing</li><li><span>↺</span>Needs rework</li>
     <li><span>⌁</span>Listening</li><li><span>✓</span>Done</li><li><span>×</span>Grounded</li>
     <li><span>✦</span>First action</li>
+    <li><span>●○</span>Weekly capacity</li>
   </ul>`;
   flockBadges.append(key);
 }
