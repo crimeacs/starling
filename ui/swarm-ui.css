@@ -26,6 +26,18 @@
   #flock-badges .hb { min-height: 32px; }
 }
 
+.goal-pop-foot > .stop-goal { margin-inline-start: auto; }
+button.stop-goal { color: var(--bad); }
+.stop-dialog {
+  width: min(420px, calc(100vw - 28px));
+  padding: 18px;
+  color: var(--ink);
+}
+.stop-dialog::backdrop { background: rgb(18 16 25 / 0.44); }
+.stop-dialog h2 { margin: 0; font-size: 16px; }
+.stop-dialog p { margin: 10px 0; color: var(--ink2); }
+.stop-goal-actions { display: flex; justify-content: end; gap: 8px; margin-top: 16px; }
+
 /* Inspector. Same language as the stage: ink carries progress, amber asks for attention,
    hue belongs to the birds (copper = Claude, jade = Codex, cobalt = Antigravity).
    Three views (Agents, Activity, Room) share one panel; what is urgent stays pinned above them. */
