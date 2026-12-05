@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync,
-  rmdirSync, rmSync, statSync, writeFileSync,
+  readdirSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { JournalAccumulator } from '../adapter/project-hcom.mjs';
@@ -179,13 +179,26 @@ function planMove({ rootDir, runtimeDir, id, to, roster, forceStopped, agyAgents
   };
 }
 
-// Publish a complete destination before switching references. Keep the original available until
-// all references have been installed, and retain backups until SQLite commits.
-function applyMove(plan, db, checkpoint) {
+function treeStamp(path) {
+  const hash = createHash('sha256');
+  function visit(file) {
+    const st = lstatSync(file, { bigint: true });
+    hash.update(JSON.stringify([file, st.ino, st.size, st.mtimeNs, st.ctimeNs].map(String)));
+    if (st.isDirectory()) for (const name of readdirSync(file).sort()) visit(join(file, name));
+  }
+  visit(path);
+  return hash.digest('hex');
+}
+
+// A same-volume rename carries the actual room, including writes to open files. For a
+// cross-volume move, rename the source out of reach before copying it and check that open
+// writers did not change the held source while the move was in progress.
+function applyMove(plan, db, checkpoint, renameRoom) {
   const { sourceItem, checkoutRoom, states, updates, receipt } = plan;
   const clean = [];
   const undo = [];
   const warnings = [];
+  const concurrentCopies = [];
   const token = randomUUID();
   const parent = dirname(receipt.to);
   const missingParents = [];
@@ -194,15 +207,17 @@ function applyMove(plan, db, checkpoint) {
     clean.push(() => rmSync(path, { recursive: true, force: true }));
     return path;
   };
+  const restoreRoom = (from, original) => {
+    if (info(original)) {
+      const concurrent = join(dirname(original), `.starling-room-concurrent-${token}`);
+      renameSync(original, concurrent);
+      concurrentCopies.push(concurrent);
+    }
+    renameSync(from, original);
+  };
   let committed = false;
   try {
     mkdirSync(parent, { recursive: true });
-    const staging = temporary(mkdtempSync(join(parent, '.starling-room-')));
-    const stagedRoom = join(staging, 'room');
-    if (checkoutRoom) mkdirSync(stagedRoom);
-    cpSync(sourceItem, checkoutRoom ? join(stagedRoom, basename(receipt.roomFile)) : stagedRoom,
-      { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
-
     for (const state of states) {
       state.pending = temporary(`${state.file}.${token}.new`);
       state.backup = temporary(`${state.file}.${token}.old`);
@@ -214,9 +229,60 @@ function applyMove(plan, db, checkpoint) {
       const update = db.prepare('UPDATE instances SET directory = ?, transcript_path = ? WHERE name = ?');
       for (const row of updates) update.run(row.directory, row.transcript_path, row.base_name);
     }
-    if (info(receipt.to)) throw new Error(`Destination already exists: ${receipt.to}`);
-    renameSync(stagedRoom, receipt.to);
-    undo.push(() => renameSync(receipt.to, stagedRoom));
+
+    // Claim the destination with exclusive mkdir. A pre-existing empty directory must survive
+    // too: bare rename would replace one created by another process after a stat check.
+    checkpoint('before-destination-reservation');
+    try { mkdirSync(receipt.to, { mode: 0o700 }); } catch (err) {
+      if (err.code === 'EEXIST') throw new Error(`Destination already exists: ${receipt.to}`);
+      throw err;
+    }
+    const reservation = info(receipt.to);
+    const stillReserved = () => {
+      const current = info(receipt.to);
+      return current?.dev === reservation.dev && current?.ino === reservation.ino;
+    };
+    undo.push(() => {
+      if (stillReserved()) rmdirSync(receipt.to);
+    });
+    const target = checkoutRoom ? receipt.roomFile : receipt.to;
+    const checkReservation = () => {
+      if (!stillReserved() || readdirSync(receipt.to).length) throw new Error(`Destination changed during room move: ${receipt.to}`);
+    };
+    let held = null;
+    let copiedStamp = null;
+    checkReservation();
+    try {
+      renameRoom(sourceItem, target);
+      undo.push(() => restoreRoom(target, sourceItem));
+    } catch (err) {
+      if (err.code !== 'EXDEV') throw err;
+      held = join(dirname(sourceItem), `.starling-room-held-${token}`);
+      renameSync(sourceItem, held);
+      temporary(held);
+      undo.push(() => restoreRoom(held, sourceItem));
+      copiedStamp = treeStamp(held);
+      const staging = temporary(mkdtempSync(join(parent, '.starling-room-')));
+      const stagedRoom = join(staging, 'room');
+      cpSync(held, stagedRoom, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+      checkReservation();
+      renameSync(stagedRoom, target);
+      let publishedStamp;
+      undo.push(() => {
+        if (!info(target)) return;
+        let unchanged = false;
+        try { unchanged = treeStamp(target) === publishedStamp; } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+        }
+        if (unchanged) renameSync(target, stagedRoom);
+        else {
+          const concurrent = join(parent, `.starling-room-concurrent-${token}-destination`);
+          renameSync(target, concurrent);
+          concurrentCopies.push(concurrent);
+        }
+      });
+      publishedStamp = treeStamp(target);
+    }
     checkpoint('destination-published');
 
     for (const state of states) {
@@ -226,10 +292,9 @@ function applyMove(plan, db, checkpoint) {
       undo.push(() => state.before === null ? rmSync(state.file) : renameSync(state.backup, state.file));
     }
 
-    const held = temporary(join(dirname(sourceItem), `.starling-room-${token}`));
-    renameSync(sourceItem, held);
-    undo.push(() => renameSync(held, sourceItem));
     checkpoint('before-commit');
+    if (info(sourceItem)) throw new Error(`The old room path was recreated during the move: ${sourceItem}`);
+    if (held && treeStamp(held) !== copiedStamp) throw new Error(`The source room changed during the cross-volume move: ${sourceItem}`);
     db?.exec('COMMIT');
     committed = true;
   } catch (err) {
@@ -241,6 +306,7 @@ function applyMove(plan, db, checkpoint) {
       clean.length = 0; // Keep all recovery copies if the filesystem itself prevents rollback.
       throw new AggregateError([err, ...rollbackErrors], `Move failed and rollback needs manual recovery: ${err.message}; ${rollbackErrors.map(e => e.message).join('; ')}`);
     }
+    if (concurrentCopies.length) throw new Error(`${err.message}. Concurrent writes preserved at ${concurrentCopies.join(', ')}`, { cause: err });
     throw err;
   } finally {
     for (const remove of clean.reverse()) {
@@ -253,7 +319,8 @@ function applyMove(plan, db, checkpoint) {
   return warnings.length ? { ...receipt, warnings } : receipt;
 }
 
-export function moveSwarmRoom({ rootDir, runtimeDir, id, to, dryRun = false, forceStopped = false, agyAgents = [], checkpoint = () => {} }) {
+export function moveSwarmRoom({ rootDir, runtimeDir, id, to, dryRun = false, forceStopped = false,
+  agyAgents = [], checkpoint = () => {}, renameRoom = renameSync }) {
   const lock = join(runtimeDir, 'swarm-move.lock');
   if (!dryRun) {
     try { mkdirSync(lock); } catch (err) {
@@ -271,7 +338,7 @@ export function moveSwarmRoom({ rootDir, runtimeDir, id, to, dryRun = false, for
     }
     const plan = planMove({ rootDir, runtimeDir, id, to, roster: rosterFrom(db), forceStopped, agyAgents });
     if (dryRun || !plan.receipt.changed) return { ...plan.receipt, dryRun };
-    return applyMove(plan, db, checkpoint);
+    return applyMove(plan, db, checkpoint, renameRoom);
   } finally {
     try { db?.close(); } finally { if (!dryRun) rmdirSync(lock); }
   }
