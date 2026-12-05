@@ -11,6 +11,17 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { execHcomFastAsync, execHcomFastSync } from './hcom-fast.mjs';
 
+// A bird spawned with --worktree runs in "<checkout>/.worktrees/<handle>": it belongs to the
+// swarm of <checkout>, never to a new swarm named after its worktree (lana #9886). Same rule as
+// git/flight.mjs ownerCheckout(), kept here so the bridge stays self-contained (test fixtures
+// copy only adapter/, bridge/, ui/); bridge/worktree-partition.test.mjs pins the two together.
+export function ownerCheckout(dir) {
+  const s = String(dir || '');
+  const m = s.match(/^(.*?)[\\/]\.worktrees[\\/][^\\/]+(?:[\\/].*)?$/);
+  return m && m[1] ? m[1] : s;
+}
+const rosterDir = r => (r?.directory ? resolve(ownerCheckout(String(r.directory))) : null);
+
 function canonPath(p) {
   if (!p) return null;
   const abs = resolve(p);
@@ -552,7 +563,7 @@ export function partitionSwarmSessions({
 
   // Pass 1: Bind tagged roster rows (`tag: "mmof"`) and external `directory` rows
   for (const r of outerRoster) {
-    const rDir = r.directory ? resolve(r.directory) : normRoot;
+    const rDir = rosterDir(r) || normRoot;
     const canonRDir = canon(rDir);
     const rTag = r.tag ? slugifySwarmId(r.tag, '') : '';
     if (rTag && rTag !== defaultId) {
@@ -587,7 +598,7 @@ export function partitionSwarmSessions({
       assigned = slugifySwarmId(r.tag, defaultId);
     }
     if (!assigned && r.directory) {
-      const canonRDir = canon(r.directory);
+      const canonRDir = canon(rosterDir(r));
       // Only eagerly assign non-root external directories in Pass 2 so untagged adhoc rows
       // executed from `rootDir` (like `titan` running `./starling dispatch`) can still match
       // their `antigravity-sessions.json` external artifact or Pass 3 `request` graph!
