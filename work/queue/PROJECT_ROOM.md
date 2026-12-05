@@ -44,8 +44,8 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 10: decide whether claude-note belongs in Starling install | @lana | done #10274: 08a92c3 (vault never ships; tool opt-in, off by default) | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
 | Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | done #10723: 896d8df (./starling git, worktrees, review-gated merge) | |
-| Starling git repo initialised (local, baseline f09323a) | lead | in review: @filmjudge | .gitignore |
-| spawn --writable <dir> and --yolo so Codex birds can edit and commit Starling | lead | in review: @filmjudge | starling |
+| Starling git repo initialised (local, baseline f09323a) | lead | done #10824: judge ACCEPT (no secrets, ignores checked) | .gitignore |
+| spawn --writable <dir> and --yolo so Codex birds can edit and commit Starling | lead | done #10824: judge ACCEPT (opt-in; default keeps sandbox) | starling |
 | Outside judge: workstreams A, B, D | @filmjudge | done #10723: ACCEPT all items + 3 counterfactuals | work/queue/judge-ABD.md |
 | Outside judge: workstream C | @filmjudge | done #10765: ACCEPT all items | work/queue/judge-C.md |
 | Revert the stage sled back to birds on the wire (founder: 'i hate sledge implementation') | @lana | done #10803: d0b4034 (lead checked live, verify 21/21) | work/queue/evidence/lead-unsled-check.png |
@@ -64,3 +64,6 @@ gangline (the board); the human is the rider on the sled who steers. Harness = l
 
 ## Handover 2026-12-04
 loki -> @movu (visual build), bali -> @kazu (orchestration): restarted without sandbox (founder: codex --yolo). Their sessions could not be resumed (hcom kept the sandbox flags), so fresh birds took over from the threads and the uncommitted files in the tree.
+
+## Review and result
+2026-12-04: every queue item 4-23 done, each accepted by the lead and by the outside judge (work/queue/judge-ABD.md #10723, judge-C.md #10765, lead rows #10824). Founder decisions still open: license (rec. Apache-2.0) and publishing a fresh allowlisted tree; Codex weekly limit at ~6%.
