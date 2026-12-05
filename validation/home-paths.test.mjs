@@ -24,7 +24,10 @@ export function homePathHits(files, read) {
 }
 
 // The scanner catches a planted path and leaves the rest alone.
-const planted = { 'bridge/x.mjs': `const exe = '/Users/' + 'x';\nconst api = '${'/Users/'}someone/.gemini/bin/agentapi';\n`, 'docs/a.md': '/Users/someone/x', 'install.sh': 'X=/home/dev/bin\n', 'ok.mjs': "join(homedir(), '.gemini')\n/opt/x/Users/y/" };
+// The planted paths are assembled at run time, so this file never names a home folder itself.
+const U = ['', 'Users', ''].join('/');
+const H = ['', 'home', ''].join('/');
+const planted = { 'bridge/x.mjs': `const exe = '${U}' + 'x';\nconst api = '${U}someone/.gemini/bin/agentapi';\n`, 'docs/a.md': `${U}someone/x`, 'install.sh': `X=${H}dev/bin\n`, 'ok.mjs': `join(homedir(), '.gemini')\n/opt/x${U}y/` };
 assert.deepEqual(homePathHits(Object.keys(planted), f => planted[f]).map(h => h.split(':').slice(0, 2).join(':')), ['bridge/x.mjs:2', 'install.sh:1']);
 
 const files = execFileSync('git', ['-C', ROOT, 'ls-files'], { encoding: 'utf-8' }).split('\n').filter(Boolean);
