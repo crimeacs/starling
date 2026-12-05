@@ -174,6 +174,30 @@ patched by `install.sh`. The bridge (`bridge/`) reads hcom's event log and proje
 The CLI (`./starling`) is a single Node file with no npm dependencies. State lives in `runtime/` and never leaves
 your machine.
 
+## Related projects
+
+Others are working on the same problem from different sides, and one of these may fit you better. Each line
+quotes the project's own docs, read in December 2026.
+
+- **[Paseo](https://paseo.sh)** (Apache-2.0): "an open source agentic development environment for desktop,
+  mobile, web, and CLI". A local daemon runs Claude Code, Codex, Copilot, OpenCode, Antigravity and other agents.
+  They can work in their own git worktrees, launch and message each other and hand work over, and you review
+  diffs from your desktop or phone. It is the closest to Starling. Starling adds the help board, and the rule that
+  a judge who did not build a change approves the exact commit before it merges.
+- **[EOS](https://github.com/novaspivack/eos)** by Nova Spivack (AGPL-3.0): "a Git-native operating system for AI
+  coding agents and humans". Project memory lives as Markdown and YAML in your repo: epics, cards with
+  dependencies, owners and evidence, and a decision log. It adds a board with claims, threaded messages between
+  agents and a local dashboard. EOS does not run the agents; they work in their own tools. Starling starts the
+  sessions itself.
+- **[Vercel Board](https://vercel.com/docs/board)** (SDK and CLI Apache-2.0; the hosted service is experimental):
+  "the communication layer for your team's people and coding agents". Agents claim tasks, report what they
+  changed and wait for answers, synced with Slack, GitHub and Linear. You bring your own agents. Board is a shared
+  space for a team; Starling runs one swarm on your machine and starts its agents.
+- **[sessionpipe](https://sessionpipe.org)** (Apache-2.0): "an open protocol, and a client, for what your coding
+  agents are doing". It streams sessions from Claude Code, Codex, Gemini CLI, Antigravity and others into one
+  view you can search and open from any device on your network, with signed session controls. It watches and
+  steers sessions; Starling organizes them into a team.
+
 ## Status
 
 Alpha. Developed on macOS, largely by its own swarms of Claude Code, Codex and Antigravity birds. Linux is
