@@ -200,7 +200,7 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     row('lead', swarm, 'claude', 'lead-session', 'listening'),
     row('kazu', swarm, 'codex', 'worker-session', 'listening', worker),
     row('tern', swarm, 'claude', 'reviewer-session', 'listening', reviewer),
-    row('other', 'mmof-fixture', 'codex', 'other-session', 'listening', unrelated),
+    row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
   writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify(rows));
   const kickoff = { id: 1, ts: new Date().toISOString(), type: 'message', instance: 'lead', data: {

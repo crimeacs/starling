@@ -135,9 +135,9 @@ function sameReplay(events, cards) {
 
 // 6. Root cause 6: a status report's zero counts are neither a finding nor verification.
 {
-  const report = text => distillVisualBeats([message(4303, 'lead', text, 'kiri', { thread: 'mmof-wave6' })], { idByHandle: ids }).at(-1)?.beatKind;
-  assert.equal(report('Wave 6 is LIVE on kalshi-trading (18 active / 0 failed).'), 'sync');
-  assert.equal(report('Post-release telemetry: 0 losses, 0 HALTs, both snipers failed closed cleanly.'), 'sync');
+  const report = text => distillVisualBeats([message(4303, 'lead', text, 'kiri', { thread: 'orbit-wave6' })], { idByHandle: ids }).at(-1)?.beatKind;
+  assert.equal(report('Wave 6 is LIVE on orbit-staging (18 active / 0 failed).'), 'sync');
+  assert.equal(report('Post-release telemetry: 0 errors, 0 HALTs, both canaries failed closed cleanly.'), 'sync');
   assert.equal(report('Full suite: 363 passed, 2 failed.'), 'finding', 'a real failure count is still a finding');
 }
 
@@ -185,13 +185,13 @@ function sameReplay(events, cards) {
 // 10. Class 5: an independent ACCEPT closes its AMS round. Round cards on that round
 // (prove dispatches, candidates, superseded review requests) merge into the accepted card.
 {
-  const prove = message(4720, 'titan', '[phase: prove] [task: Close BRTI cancel checks] Two tweaks. [artifact: brti.py]', 'kiri',
+  const prove = message(4720, 'titan', '[phase: prove] [task: Close cache cancel checks] Two tweaks. [artifact: cache.py]', 'kiri',
     { intent: 'request', thread: 'wave7b-prove' });
-  const report = message(4757, 'kiri', 'RE-FROZEN for review. Found a regression in the old hash; fixed. [artifact: brti.py]', 'titan', { thread: 'wave7b-prove', reply_to: '4720' });
+  const report = message(4757, 'kiri', 'RE-FROZEN for review. Found a regression in the old hash; fixed. [artifact: cache.py]', 'titan', { thread: 'wave7b-prove', reply_to: '4720' });
   const judge = message(4760, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: review/wave7b.md] Review wave 7B.', 'sora',
     { intent: 'request', thread: 'wave7b-judge' });
   const accept = message(4773, 'sora', 'VERDICT: ACCEPT — Wave 7B passes independent review.', 'titan', { thread: 'wave7b-judge', reply_to: '4760' });
-  const note = message(4740, 'titan', '[task: Market note] Market opens at 13:30Z.', 'kiri', { intent: 'request', thread: 'wave7b-prove' });
+  const note = message(4740, 'titan', '[task: Release note] The release window opens at 13:30Z.', 'kiri', { intent: 'request', thread: 'wave7b-prove' });
   const events = [prove, note, report, judge, accept];
   const cards = board(events);
   const proveCard = cards.find(c => c.id.startsWith('post-4720'));
@@ -202,7 +202,7 @@ function sameReplay(events, cards) {
   assert.notEqual(cards.find(c => c.id.startsWith('post-4740')).lane, 'cancelled', 'an ordinary request is not part of the round');
   // Before the ACCEPT the prove card is open; work after the ACCEPT keeps it open.
   assert.equal(board([prove, report, judge]).find(c => c.id.startsWith('post-4720')).lane !== 'cancelled', true);
-  const later = message(4780, 'kiri', 'Found a regression after the review: cancel retries still refund. [artifact: brti.py]', 'titan', { thread: 'wave7b-prove' });
+  const later = message(4780, 'kiri', 'Found a regression after the review: cancel retries still refund. [artifact: cache.py]', 'titan', { thread: 'wave7b-prove' });
   assert.notEqual(board([...events, later]).find(c => c.id.startsWith('post-4720')).lane, 'cancelled', 'activity after the ACCEPT keeps the card open');
   // A REJECT closes nothing, and another round's ACCEPT does not reach this one.
   const reject = message(4773, 'sora', 'VERDICT: REJECT — refunds without a terminal GET.', 'titan', { thread: 'wave7b-judge', reply_to: '4760' });
@@ -212,7 +212,7 @@ function sameReplay(events, cards) {
   const judgeB = message(4765, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: review/weather.md] Review the weather slice.', 'sora',
     { intent: 'request', thread: 'wave7b-judge' });
   const sliceB = message(4722, 'titan', '[phase: prove] [task: EU weather tail] Build it. [artifact: weather.py]', 'kiri', { intent: 'request', thread: 'wave7b-prove' });
-  const judgeA = message(4760, 'titan', '[phase: judge] [task: Close BRTI cancel checks] INDEPENDENT JUDGE REVIEW [artifact: review/wave7b.md] Review.', 'sora',
+  const judgeA = message(4760, 'titan', '[phase: judge] [task: Close cache cancel checks] INDEPENDENT JUDGE REVIEW [artifact: review/wave7b.md] Review.', 'sora',
     { intent: 'request', thread: 'wave7b-judge' });
   const slices = board([prove, sliceB, report, judgeA, judgeB, accept]);
   assert.equal(slices.find(c => c.id.startsWith('post-4720')).lane, 'cancelled', 'the accepted slice closes');
@@ -306,24 +306,24 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
   const ex = (id, to, thread, sec, from = 'titan') => timed(message(id, from, '[phase: explore] DECOUPLED EXPLORATION. CANDIDATE: <your strongest thesis>', to,
     { intent: 'request', thread }), sec);
   const cand = (id, from, thread, rt, sec) => timed(message(id, from, 'CANDIDATE: the edge is pre-event modelling.', 'titan', { thread, reply_to: String(rt) }), sec);
-  const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/SNIPERS7_PLAYBOOK.md] Audit it.', 'judge',
-    { intent: 'request', thread: 'top100-w2-kalshi' }), 700);
-  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'top100-w2-kalshi', reply_to: '5903' }), 900);
-  const wave = (polyThread, polySec, from) => [
-    ex(5766, 'kiri', 'top100-w2-kalshi', 0), ex(5769, 'sora', polyThread, polySec, from),
-    cand(5800, 'kiri', 'top100-w2-kalshi', 5766, 300), cand(5872, 'sora', polyThread, 5769, 400), judge, accept];
-  const cards = board(wave('top100-w2-poly', 0));
+  const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/RELEASE7_PLAYBOOK.md] Audit it.', 'judge',
+    { intent: 'request', thread: 'top100-w2-orbit' }), 700);
+  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'top100-w2-orbit', reply_to: '5903' }), 900);
+  const wave = (simThread, simSec, from) => [
+    ex(5766, 'kiri', 'top100-w2-orbit', 0), ex(5769, 'sora', simThread, simSec, from),
+    cand(5800, 'kiri', 'top100-w2-orbit', 5766, 300), cand(5872, 'sora', simThread, 5769, 400), judge, accept];
+  const cards = board(wave('top100-w2-sim', 0));
   assert.deepEqual(open(cards), [], 'both slices of the fan-out close with the round');
-  const poly = cards.find(c => c.id.startsWith('post-5769'));
-  assert.equal(poly.lane, 'cancelled');
-  assert.equal(poly.mergedInto, cards.find(c => c.lane === 'done').id, 'merged into the accepted card');
-  assert.ok(poly.candidates.some(item => item.seq === 5872), 'the candidate stays on the merged card');
+  const sim = cards.find(c => c.id.startsWith('post-5769'));
+  assert.equal(sim.lane, 'cancelled');
+  assert.equal(sim.mergedInto, cards.find(c => c.lane === 'done').id, 'merged into the accepted card');
+  assert.ok(sim.candidates.some(item => item.seq === 5872), 'the candidate stays on the merged card');
   assert.equal(summarizeBoardProgress(cards).done, 1, 'only the judged card is Done');
-  sameReplay(wave('top100-w2-poly', 0), cards);
+  sameReplay(wave('top100-w2-sim', 0), cards);
   // Controls: sent 5 minutes apart, by another author, or on a non-sibling thread: not one round.
-  assert.equal(open(board(wave('top100-w2-poly', 300))).length, 1, 'not a fan-out: 5 minutes apart');
-  assert.equal(open(board(wave('top100-w2-poly', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
-  assert.equal(open(board(wave('top100-w9-poly', 0))).length, 1, 'not a fan-out: threads differ in two segments');
+  assert.equal(open(board(wave('top100-w2-sim', 300))).length, 1, 'not a fan-out: 5 minutes apart');
+  assert.equal(open(board(wave('top100-w2-sim', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
+  assert.equal(open(board(wave('top100-w9-sim', 0))).length, 1, 'not a fan-out: threads differ in two segments');
 }
 
 // 17. Completion of a swarm led without a Work table (item 9): every card settled, none open,

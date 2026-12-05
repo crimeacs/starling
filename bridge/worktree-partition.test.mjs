@@ -37,8 +37,8 @@ try {
   assert.notEqual(member(descs, 'zed'), 'zed', 'a worktree of the Starling root stays with the root');
   assert.equal(descs.find(d => d.id === 'proj').directory, proj, 'the swarm\'s directory is the checkout');
   // Control: a tagged row keeps its tag even from a worktree.
-  const tagged = part([{ name: 'mmof-sora', base_name: 'sora', tag: 'mmof', directory: join(proj, '.worktrees', 'sora') }]);
-  assert.equal(member(tagged, 'sora'), 'mmof');
+  const tagged = part([{ name: 'orbit-sora', base_name: 'sora', tag: 'orbit', directory: join(proj, '.worktrees', 'sora') }]);
+  assert.equal(member(tagged, 'sora'), 'orbit');
 } finally {
   if (prev !== undefined) process.env.STARLING_SWARM_ENDS_FILE = prev;
   rmSync(root, { recursive: true, force: true });

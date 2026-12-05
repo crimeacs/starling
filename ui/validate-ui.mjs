@@ -478,7 +478,7 @@ test('v2: demo models (3/24/50) normalize with a room, stay simulated, and rende
   }
 });
 
-// ---------------- Foresyn lessons: honest age, single Next, card focus ----------------
+// ---------------- Earlier lessons: honest age, single Next, card focus ----------------
 test('kanban: optional ts is kept, ages render honestly and stale never closes or hides an item', () => {
   const NOW = Date.parse('2026-12-04T12:00:00Z');
   assert.deepEqual(normalizeModel(richModel(1)).room.openRequests.map(r => r.ts), [null, null, null], 'fixtures without ts stay compatible');
@@ -689,11 +689,11 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
 const swarmSnapshot = () => ({
   defaultSwarmId: 'starling',
   swarms: [
-    { id: 'starling', label: 'Study <Foresyn>', goal: { headline: 'Study Foresyn kanban' }, lead: null, subagentCount: 2, activeCount: 1, hasAttention: false,
+    { id: 'starling', label: 'Study <Acme>', goal: { headline: 'Study Acme kanban' }, lead: null, subagentCount: 2, activeCount: 1, hasAttention: false,
       model: { agents: [{ id: 'a', name: 'A' }] },
       stage: { agents: [{ id: 'a' }], board: [{ id: 'c1', title: 'Router', lane: 'doing', thread: 'v2-x' }], summary: { total: 4, done: 1 },
         timeline: [{ seq: 5, fromId: 'a', beatKind: 'claim', boardAt: [{ id: 'c1', title: 'Router', lane: 'doing' }] }] } },
-    { id: 'mmof', label: 'Double Equity · MMOF', goal: { headline: 'Double account equity' }, lead: null, subagentCount: 0, activeCount: 0, hasAttention: true,
+    { id: 'orbit', label: 'Ship Orbit · ORBIT', goal: { headline: 'Ship the orbit planner' }, lead: null, subagentCount: 0, activeCount: 0, hasAttention: true,
       model: { agents: [{ id: 'm1' }, { id: 'm2' }] },
       stage: { agents: [{ id: 'm1' }, { id: 'm2' }], board: [], timeline: [{ seq: 3, fromId: 'm1', beatKind: 'sync' }] } },
   ],
@@ -702,8 +702,8 @@ const tabIds = html => [...html.matchAll(/data-swarm-id="([^"]*)"/g)].map(m => m
 
 test('swarm tabs: active swarm comes from ?swarm=, then sessionStorage, then the default; unknown ids fall back', async () => {
   for (const [opts, want] of [
-    [{}, 'starling'], [{ search: '?swarm=mmof' }, 'mmof'], [{ stored: 'mmof' }, 'mmof'],
-    [{ search: '?swarm=starling', stored: 'mmof' }, 'starling'], [{ search: '?swarm=gone', stored: 'mmof' }, 'starling'], [{ stored: 'gone' }, 'starling'],
+    [{}, 'starling'], [{ search: '?swarm=orbit' }, 'orbit'], [{ stored: 'orbit' }, 'orbit'],
+    [{ search: '?swarm=starling', stored: 'orbit' }, 'starling'], [{ search: '?swarm=gone', stored: 'orbit' }, 'starling'], [{ stored: 'gone' }, 'starling'],
   ]) {
     const page = await loadCockpit({ snapshot: swarmSnapshot(), ...opts });
     assert.equal(page.api.active, want, JSON.stringify(opts));
@@ -717,12 +717,12 @@ test('swarm tabs: active swarm comes from ?swarm=, then sessionStorage, then the
 
 test('swarm tabs: older single-swarm snapshots pass through unchanged and show no tabs', async () => {
   const legacy = { stage: { agents: [{ id: 'a' }], board: [], timeline: [] }, model: { agents: [{ id: 'a' }] }, goal: { headline: 'Old' } };
-  const page = await loadCockpit({ snapshot: legacy, search: '?swarm=mmof' });
+  const page = await loadCockpit({ snapshot: legacy, search: '?swarm=orbit' });
   assert.equal(page.api.latest, legacy);
   assert.equal(page.api.active, null);
   assert.equal(page.tabs.hidden, true);
   assert.equal(page.tabs.innerHTML, '');
-  page.send('beat', { seq: 9, fromId: 'a', beatKind: 'sync', swarmId: 'mmof' });
+  page.send('beat', { seq: 9, fromId: 'a', beatKind: 'sync', swarmId: 'orbit' });
   assert.equal(page.stageUpdates.at(-1).opts.timelineEvent?.seq, 9, 'without swarms a beat still pulses the only stage');
 });
 
@@ -730,12 +730,12 @@ test('swarm tabs: one escaped tab per swarm with state dots and done/total or ag
   const page = await loadCockpit({ snapshot: swarmSnapshot() });
   const html = page.tabs.innerHTML;
   assert.equal(page.tabs.hidden, false);
-  assert.deepEqual(tabIds(html), ['starling', 'mmof']);
+  assert.deepEqual(tabIds(html), ['starling', 'orbit']);
   assert.equal((html.match(/role="tab"/g) || []).length, 2);
-  assert.match(html, /class="swarm-tab is-active" aria-selected="true" tabindex="0" data-swarm-id="starling" title="Study Foresyn kanban"><span class="swarm-tab-dot is-working"/);
-  assert.match(html, /class="swarm-tab" aria-selected="false" tabindex="-1" data-swarm-id="mmof"[^>]*><span class="swarm-tab-dot is-attention"/);
-  assert.match(html, /<span class="swarm-tab-label">Study &lt;Foresyn&gt;<\/span><span class="swarm-tab-meta">1\/4<\/span>/);
-  assert.match(html, /<span class="swarm-tab-label">Double Equity · MMOF<\/span><span class="swarm-tab-meta">2 agents<\/span>/);
+  assert.match(html, /class="swarm-tab is-active" aria-selected="true" tabindex="0" data-swarm-id="starling" title="Study Acme kanban"><span class="swarm-tab-dot is-working"/);
+  assert.match(html, /class="swarm-tab" aria-selected="false" tabindex="-1" data-swarm-id="orbit"[^>]*><span class="swarm-tab-dot is-attention"/);
+  assert.match(html, /<span class="swarm-tab-label">Study &lt;Acme&gt;<\/span><span class="swarm-tab-meta">1\/4<\/span>/);
+  assert.match(html, /<span class="swarm-tab-label">Ship Orbit · ORBIT<\/span><span class="swarm-tab-meta">2 agents<\/span>/);
   const one = swarmSnapshot(); one.swarms.length = 1;
   assert.equal((await loadCockpit({ snapshot: one })).tabs.hidden, false, 'a single swarm still shows its tab');
 });
@@ -752,7 +752,7 @@ test('ended stage and tab stay selected, and replay displays the earlier board w
   const pill = { dataset: {}, addEventListener() {}, setAttribute() {} };
   const root = new MockRoot();
   let inspector;
-  const page = await loadCockpit({ snapshot: snap, search: '?swarm=mmof', elements: { 'time-pill': pill },
+  const page = await loadCockpit({ snapshot: snap, search: '?swarm=orbit', elements: { 'time-pill': pill },
     mount: model => (inspector = mountSwarm(root, model)) });
   assert.equal(pill.dataset.stalled, 'true');
 
@@ -765,7 +765,7 @@ test('ended stage and tab stay selected, and replay displays the earlier board w
     objections: [{ by: 'reviewer', reason: 'Check retry handling' }] }];
   ended.stage.summary = { total: 1, done: 0, closed: 1, unverified: 1, notStarted: 0, settled: true, pct: 0 };
   page.send('snapshot', next);
-  assert.equal(page.api.active, 'mmof');
+  assert.equal(page.api.active, 'orbit');
   assert.equal(pill.dataset.stalled, 'false');
   assert.match(pill.innerHTML, /Ended/);
   assert.match(pill.title, /0 of 1 verified.*1 closed unverified/);
@@ -811,10 +811,10 @@ test('swarm tabs: switching persists, rewrites the URL, leaves replay/focus/sele
   page.api.enterReplay(0);
   assert.equal(page.api.replay, true);
   page.stageUpdates.length = 0; page.viewCalls.length = 0;
-  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'mmof' } }) } });
-  assert.equal(page.api.active, 'mmof');
-  assert.equal(page.store.get('starling:swarm'), 'mmof');
-  assert.deepEqual(page.urls, ['http://127.0.0.1:4399/?swarm=mmof']);
+  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'orbit' } }) } });
+  assert.equal(page.api.active, 'orbit');
+  assert.equal(page.store.get('starling:swarm'), 'orbit');
+  assert.deepEqual(page.urls, ['http://127.0.0.1:4399/?swarm=orbit']);
   assert.equal(page.api.replay, false, 'frozen replay of the old swarm is left');
   assert.equal(page.api.focused, null);
   assert.equal(page.api.selected, null);
@@ -826,9 +826,9 @@ test('swarm tabs: switching persists, rewrites the URL, leaves replay/focus/sele
   assert.equal(last.opts.resetEdges, true, 'old swarm edges are cleared');
   assert.ok(!page.stageUpdates.some(u => u.opts.timelineEvent), 'switching does not fire a pulse');
   assert.equal(page.viewCalls.filter(([k]) => k === 'update').at(-1)[1].agents.length, 2);
-  assert.match(page.tabs.innerHTML, /class="swarm-tab is-active" aria-selected="true" tabindex="0" data-swarm-id="mmof"/);
+  assert.match(page.tabs.innerHTML, /class="swarm-tab is-active" aria-selected="true" tabindex="0" data-swarm-id="orbit"/);
   const before = page.stageUpdates.length;
-  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'mmof' } }) } });
+  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'orbit' } }) } });
   page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'nope' } }) } });
   assert.equal(page.stageUpdates.length, before, 'same or unknown tab does nothing');
   page.tabs.listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
@@ -837,22 +837,22 @@ test('swarm tabs: switching persists, rewrites the URL, leaves replay/focus/sele
 
 test('swarm tabs: the goal bar and elapsed time belong to the active swarm only', async () => {
   const snap = swarmSnapshot();
-  snap.swarms[0].goal = { headline: 'Study Foresyn kanban', startedAt: new Date(Date.now() - 3 * 3600000).toISOString() };
+  snap.swarms[0].goal = { headline: 'Study Acme kanban', startedAt: new Date(Date.now() - 3 * 3600000).toISOString() };
   const page = await loadCockpit({ snapshot: snap });
-  assert.equal(page.els['goal-headline']?.textContent, 'Study Foresyn kanban');
+  assert.equal(page.els['goal-headline']?.textContent, 'Study Acme kanban');
   assert.match(page.els['goal-horizon'].textContent, /3h/);
-  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'mmof' } }) } });
-  assert.equal(page.els['goal-headline'].textContent, 'Double account equity');
+  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'orbit' } }) } });
+  assert.equal(page.els['goal-headline'].textContent, 'Ship the orbit planner');
   assert.equal(page.els['goal-horizon'].textContent, '', 'no elapsed time is borrowed from the other swarm');
 });
 
 test('swarm tabs: a background swarm beat pulses its tab dot, never the visible stage', async () => {
   const page = await loadCockpit({ snapshot: swarmSnapshot() });
   page.stageUpdates.length = 0;
-  page.send('beat', { seq: 20, fromId: 'm1', beatKind: 'claim', swarmId: 'mmof' });
-  assert.equal(page.stageUpdates.length, 0, 'the Foresyn stage is not pulsed by an MMOF beat');
+  page.send('beat', { seq: 20, fromId: 'm1', beatKind: 'claim', swarmId: 'orbit' });
+  assert.equal(page.stageUpdates.length, 0, 'the starling stage is not pulsed by an ORBIT beat');
   assert.equal(page.api.lastSeen, 5, 'a background beat does not advance the visible live cursor');
-  assert.match(page.tabs.innerHTML, /data-swarm-id="mmof"[^>]*><span class="swarm-tab-dot is-attention is-pulse"/);
+  assert.match(page.tabs.innerHTML, /data-swarm-id="orbit"[^>]*><span class="swarm-tab-dot is-attention is-pulse"/);
   assert.doesNotMatch(page.tabs.innerHTML, /data-swarm-id="starling"[^>]*><span class="[^"]*is-pulse/);
   page.fireTimers();
   assert.doesNotMatch(page.tabs.innerHTML, /is-pulse/, 'the pulse expires');
@@ -863,12 +863,12 @@ test('swarm tabs: a background swarm beat pulses its tab dot, never the visible 
 });
 
 test('swarm tabs: live snapshots stay scoped, and a swarm that ends falls back cleanly', async () => {
-  const page = await loadCockpit({ snapshot: swarmSnapshot(), search: '?swarm=mmof' });
+  const page = await loadCockpit({ snapshot: swarmSnapshot(), search: '?swarm=orbit' });
   const next = swarmSnapshot();
   next.swarms[1].model = { agents: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] };
   next.swarms[0].stage.board[0].lane = 'review';
   page.send('snapshot', next);
-  assert.equal(page.api.active, 'mmof');
+  assert.equal(page.api.active, 'orbit');
   assert.equal(page.viewCalls.filter(([k]) => k === 'update').at(-1)[1].agents.length, 3);
   page.select('m1', { cardId: 'x9' });
   const ended = swarmSnapshot(); ended.swarms.splice(1, 1);
@@ -879,9 +879,9 @@ test('swarm tabs: live snapshots stay scoped, and a swarm that ends falls back c
   assert.equal(page.stageUpdates.at(-1).model.agents[0].id, 'a');
   assert.deepEqual(tabIds(page.tabs.innerHTML), ['starling']);
   const bare = swarmSnapshot(); delete bare.swarms[1].model; delete bare.swarms[1].stage;
-  const empty = await loadCockpit({ snapshot: bare, search: '?swarm=mmof' });
+  const empty = await loadCockpit({ snapshot: bare, search: '?swarm=orbit' });
   assert.deepEqual(empty.api.latest.model.agents, [], 'a swarm without a model shows empty, never another swarm');
-  assert.match(empty.tabs.innerHTML, /data-swarm-id="mmof"[^]*?swarm-tab-meta">0 agents</);
+  assert.match(empty.tabs.innerHTML, /data-swarm-id="orbit"[^]*?swarm-tab-meta">0 agents</);
 });
 
 // ---------------- AMS (#2446): inspector health strip, card judge/archive, swarm scoping ----------------
@@ -971,8 +971,8 @@ test('ams: each swarm tab shows only its own AMS health, live and in replay', as
   assert.equal(page.api.latest.ams.phase, 'explore');
   assert.equal(page.viewCalls[0][1].ams.phase, 'explore', 'the inspector model carries this swarm\'s AMS');
   assert.equal(page.stageUpdates[0].model.ams.phase, 'explore');
-  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'mmof' } }) } });
-  assert.equal(page.api.latest.ams, null, 'MMOF reports no AMS: nothing borrowed from Foresyn or the top level');
+  page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'orbit' } }) } });
+  assert.equal(page.api.latest.ams, null, 'ORBIT reports no AMS: nothing borrowed from another swarm or the top level');
   assert.equal(page.viewCalls.filter(([k]) => k === 'update').at(-1)[1].ams, null);
   assert.equal(page.stageUpdates.at(-1).model.ams, null);
   const next = swarmSnapshot();
@@ -2099,10 +2099,10 @@ test('cockpit + inspector: a card from the stage gives back the agent and view i
   assert.deepEqual(asked.splice(0), ['select b', 'expandChildren b']);
   r.select('a', {});
   assert.deepEqual(asked.splice(0), ['select a']);
-  switchTo(r, 'mmof');
+  switchTo(r, 'orbit');
   assert.deepEqual(asked.splice(0), ['resetRoom'], 'a swarm switch resets the room state in one step: clearing the card first would hand the panel back to the old room\'s tab');
   const old = await loadCockpit({ snapshot: rooms(), mount: () => { const { resetRoom, ...rest } = recorder(); return rest; } });
-  switchTo(old, 'mmof');
+  switchTo(old, 'orbit');
   assert.deepEqual(asked.splice(0), ['focusCard none'], 'an inspector without resetRoom still has its card cleared');
 
   // The same paths with the real inspector mounted.
@@ -2131,8 +2131,8 @@ test('cockpit + inspector: a card from the stage gives back the agent and view i
   root.emit('click', root.byFocus('tab:room'));
   c.select('b', { cardId: 'c1', thread: 'v2-x' });
   assert.deepEqual([shownView(root), feedCount(root)], ['activity', 2]);
-  switchTo(c, 'mmof');
-  assert.deepEqual([c.api.active, shownView(root), feedCount(root), root.innerHTML.includes('class="sb-card-focus"'), selected()], ['mmof', 'activity', 2, false, null],
+  switchTo(c, 'orbit');
+  assert.deepEqual([c.api.active, shownView(root), feedCount(root), root.innerHTML.includes('class="sb-card-focus"'), selected()], ['orbit', 'activity', 2, false, null],
     'the next room opens on the tab that was on screen, not on the one the card had replaced');
   // Nobody is selected in the new room: a card opened and cleared there leaves nobody selected.
   c.select('m1', { cardId: 'k1', thread: 'elsewhere' });
@@ -2143,8 +2143,8 @@ test('cockpit + inspector: a card from the stage gives back the agent and view i
 
   root.emit('click', root.byFocus('tab:activity')); root.emit('click', root.byFocus('chip:only-here'));
   assert.equal(feedCount(root), 1);
-  switchTo(c, 'mmof');
-  assert.deepEqual([c.api.active, shownView(root), feedCount(root), root.byFocus('chip-all').attrs['aria-checked']], ['mmof', 'activity', 2, 'true'],
+  switchTo(c, 'orbit');
+  assert.deepEqual([c.api.active, shownView(root), feedCount(root), root.byFocus('chip-all').attrs['aria-checked']], ['orbit', 'activity', 2, 'true'],
     'the next room opens on the same view with every message, not on the last room\'s #thread');
   assert.doesNotMatch(root.innerHTML, /only-here/);
   switchTo(c, 'starling');

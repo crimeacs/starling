@@ -1,9 +1,8 @@
 /**
  * Multi-Swarm Session Discovery, Registry & Isolation Engine (`bridge/multi-swarm.mjs`).
  *
- * Allows multiple independent swarms (e.g., "Study Foresyn" in `/Documents/starling` and
- * "Double the money / MMOF" in `/Documents/making_money_on_future`, or multiple `--swarm <id>`
- * sessions in the same workspace) to run concurrently on one Starling bus without mixing
+ * Allows multiple independent swarms (e.g. one in `~/code/app` and another in `~/code/site`,
+ * or multiple `--swarm <id>` sessions in the same workspace) to run concurrently on one Starling bus without mixing
  * leads, goals, Kanban boards, flocks, or broadcasts.
  */
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -417,10 +416,6 @@ function inferProjectRootFromPath(rawPath, rootDir) {
 export function distillSwarmTabLabel(goalText = '', swarmId = '', directory = '') {
   const clean = String(goalText || '').replace(/\s+/g, ' ').trim();
   if (clean) {
-    const foresynMatch = /\bstudy\s+foresyn\b/i.exec(clean);
-    if (foresynMatch) return 'Study Foresyn';
-    const doubleMatch = /\b(?:compound\/)?double\s+(?:the\s+money|account\s+equity)/i.exec(clean);
-    if (doubleMatch) return 'Double the Money';
     // Strip generic filler verbs cleanly if long, keeping crisp leading noun/verb phrase (max ~26 chars)
     const firstClause = clean.split(/[—–:;.\n(]/)[0].trim();
     const words = firstClause.split(/\s+/).filter(Boolean);
@@ -429,7 +424,6 @@ export function distillSwarmTabLabel(goalText = '', swarmId = '', directory = ''
   }
   if (directory) {
     const base = basename(directory);
-    if (base === 'making_money_on_future') return 'Double the Money';
     return base.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).slice(0, 26);
   }
   return String(swarmId || 'Swarm').replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -492,8 +486,8 @@ export function partitionSwarmSessions({
   const outerRoster = (roster || []).filter(r => !r.parent_name || r.parent_name === (r.base_name || r.name));
   const childRoster = (roster || []).filter(r => r.parent_name && r.parent_name !== (r.base_name || r.name));
 
-  // Map external project directory -> canonical swarmId so `directory: /.../making_money_on_future`
-  // and `tag: "mmof"` unify into one single swarm (`"mmof"`).
+  // Map external project directory -> canonical swarmId so `directory: /.../orbit_planner`
+  // and `tag: "orbit"` unify into one single swarm (`"orbit"`).
   const dirToSwarmId = new Map([[canonRoot, defaultId]]);
   const swarmMeta = new Map();
 
@@ -561,7 +555,7 @@ export function partitionSwarmSessions({
     if (entry.lead?.handle) sw.handles.add(String(entry.lead.handle).toLowerCase());
   }
 
-  // Pass 1: Bind tagged roster rows (`tag: "mmof"`) and external `directory` rows
+  // Pass 1: Bind tagged roster rows (`tag: "orbit"`) and external `directory` rows
   for (const r of outerRoster) {
     const rDir = rosterDir(r) || normRoot;
     const canonRDir = canon(rDir);

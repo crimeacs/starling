@@ -1294,7 +1294,7 @@ function settleAnsweredRequests(slots, records, linked) {
 const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
 
 // Parallel explorations are one round. A lead fans an explore out to several birds at once,
-// one thread per slice ("top100-w2-kalshi", "top100-w2-poly"), and the round's judge then runs
+// one thread per slice ("top100-w2-orbit", "top100-w2-sim"), and the round's judge then runs
 // on just one of those threads. Explore requests from one author, sent within two minutes of
 // each other, on threads that differ in exactly one hyphen segment, share a round.
 const FANOUT_MS = 120000;
@@ -1519,7 +1519,7 @@ function faceLabel(text, maxWords = 5, maxChars = 34) {
   const out = words.join(' ');
   return out.length > maxChars ? out.slice(0, maxChars - 1).trimEnd() + '…' : out;
 }
-// "[task: [mmof] Wave 7A Catalog Scan]" nests a swarm tag; the subject parser stops at "]".
+// "[task: [orbit] Wave 7A Catalog Scan]" nests a swarm tag; the subject parser stops at "]".
 function taskTag(text) {
   const raw = /\[task:\s*((?:\[[^\]\n]*\]|[^\]\n])+)\]/i.exec(String(text || ''))?.[1] || '';
   return raw.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*\(#[\w-]+\)\s*$/, '').trim();
@@ -1631,7 +1631,7 @@ function describeCards(slots, records, rowRefs) {
 
 // Prefer a thread's distinguishing word when several cards share a generic title.
 function assignTags(cards) {
-  const generic = new Set(['flock', 'stage', 'work', 'item', 'task', 'shared', 'live', 'swarm', 'foresyn', 'goal', 'card', 'cards', 'mmof']);
+  const generic = new Set(['flock', 'stage', 'work', 'item', 'task', 'shared', 'live', 'swarm', 'goal', 'card', 'cards']);
   const options = cards.map(card => {
     // Longer words name the work better than "Top" or "And"; ties keep the title's order.
     const title = words(card.label || card.title).map(fold)

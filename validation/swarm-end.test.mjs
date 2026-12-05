@@ -94,7 +94,7 @@ async function stopBridge(child) {
   await exited;
 }
 
-test('a listening member keeps an mmof-shaped board live; explicit closure survives restart and roster loss', { timeout: 20000 }, async t => {
+test('a listening member keeps an orbit-shaped board live; explicit closure survives restart and roster loss', { timeout: 20000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-swarm-end-'));
   let bridge;
   t.after(async () => { await stopBridge(bridge); rmSync(root, { recursive: true, force: true }); });
@@ -230,14 +230,14 @@ test('owned threads stay on the originating swarm when an outside judge enters',
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtimeDir = join(root, 'runtime');
   mkdirSync(runtimeDir);
-  const projects = { swarmend: 'work/session-end', swarmfilm: 'film/swarm-riding', mmof: 'making_money_on_future' };
+  const projects = { swarmend: 'work/session-end', swarmfilm: 'film/swarm-riding', orbit: 'orbit_planner' };
   const dirs = Object.fromEntries(Object.entries(projects).map(([id, folder]) => [id, join(root, folder)]));
   for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true });
   writeFileSync(join(runtimeDir, 'swarms.json'), JSON.stringify({ swarms: Object.fromEntries(
     Object.entries(dirs).map(([id, directory]) => [id, { directory }]),
   ) }));
   const bird = (name, tag) => ({ name, base_name: name, directory: dirs[tag] || root, tag, tool: 'claude' });
-  const roster = [bird('lead', 'starling'), bird('worker', 'swarmend'), bird('judge', 'swarmfilm'), bird('kiri', 'mmof')];
+  const roster = [bird('lead', 'starling'), bird('worker', 'swarmend'), bird('judge', 'swarmfilm'), bird('kiri', 'orbit')];
   const message = (id, from, recipients, thread) => ({
     id, instance: from, type: 'message', data: { from, delivered_to: recipients, thread, intent: 'request', text: 'Review requested' },
   });
@@ -248,21 +248,21 @@ test('owned threads stay on the originating swarm when an outside judge enters',
   outsideVerdict.data.intent = 'inform';
   const filmOpener = message(1, 'lead', ['judge'], 'film-cut-v2');
   const filmFollowup = message(5, 'lead', ['worker'], 'film-cut-v2');
-  const mmof = message(4, 'kiri', [], 'mmof-wave7b');
+  const orbit = message(4, 'kiri', [], 'orbit-wave7b');
   const ambiguous = message(2, 'lead', ['worker', 'judge'], 'shared-room');
   const sharedFollowup = message(3, 'lead', ['judge'], 'shared-room');
   const result = partitionSwarmSessions({
     rootDir: root, runtimeDir, roster,
-    events: [outsideVerdict, outsideJudge, filmFollowup, filmOpener, mmof, ambiguous, sharedFollowup],
+    events: [outsideVerdict, outsideJudge, filmFollowup, filmOpener, orbit, ambiguous, sharedFollowup],
   });
   const scopedIds = Object.fromEntries(result.descriptors.map(d => [d.id, d.events.map(event => event.id).sort((a, b) => a - b)]));
-  assert.deepEqual(scopedIds, { starling: [], swarmend: [2, 6, 7], swarmfilm: [1, 2, 3, 5], mmof: [4] });
+  assert.deepEqual(scopedIds, { starling: [], swarmend: [2, 6, 7], swarmfilm: [1, 2, 3, 5], orbit: [4] });
 
   // Fast SSE uses the same map and can learn a new thread before the next snapshot.
   const route = event => swarmsForMessageEvent(event, result.handleToSwarm, result.knownSwarmIds, 'starling', result.threadRouting);
   assert.deepEqual(route(outsideJudge), ['swarmend']);
   assert.deepEqual(route(filmFollowup), ['swarmfilm']);
-  assert.deepEqual(route(message(8, 'lead', ['judge'], 'mmof-wave')), ['mmof']);
+  assert.deepEqual(route(message(8, 'lead', ['judge'], 'orbit-wave')), ['orbit']);
   assert.deepEqual(route(message(9, 'worker', ['judge'], null)), ['swarmfilm']);
   const liveOpener = message(10, 'lead', ['worker'], 'new-review-thread');
   rememberThreadOrigin(liveOpener, result.threadRouting, result.handleToSwarm);
