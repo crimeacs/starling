@@ -17,9 +17,10 @@ Show, for every agent and subagent, how many tokens it used and what for at a hi
 ## Work
 | Task | Owner | State | Artifact |
 |---|---|---|---|
-| Token data: per-turn usage from Claude/Codex/Antigravity records, per bird + subagent, categorised; snapshot field | @guru | to do | |
-| Display: per-bird token mix on hover/Inspector + swarm total (Mobbin refs first) | @lana | to do | |
-| Hand-labelled sample + agreement check for the category rule | @lana | to do | |
+| Token data: per-turn usage from Claude/Codex/Antigravity records, per bird + subagent, categorised; snapshot field | @guru | done #11154: 846519a (live, lead checked) | bridge/token-usage.mjs |
+| Display: per-bird token mix on hover/Inspector + swarm total (Mobbin refs first) | @lana | done #11107: 188380d (live hover, lead checked) | work/tokens/lead-hover-live.png |
+| Rule v2 from lana's disagreements (a-d) | @guru | to do | |
+| Hand-labelled sample + agreement check for the category rule | @lana | round 1 #11107: 25/40, kappa 0.45; round 2 on a FRESH blind sample after rule v2 | work/tokens/labels/ |
 | Outside judge | @filmjudge | to do | |
 
 ## Git rules
