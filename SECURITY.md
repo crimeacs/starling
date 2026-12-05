@@ -4,7 +4,9 @@
 
 Please do not open a public issue for a security problem. Report it privately through GitHub: open the
 repository's **Security** tab and choose **Report a vulnerability**
-([direct link](https://github.com/crimeacs/starling/security/advisories/new)). Only the maintainers see the report. Please include:
+([direct link](https://github.com/crimeacs/starling/security/advisories/new)). As
+[GitHub documents](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability), the report goes privately to the repository's maintainers (its admins
+and security managers), not to the public. Please include:
 
 - what you found and where (file, command, route)
 - how to reproduce it, from a fresh clone if you can
@@ -40,8 +42,9 @@ your account's limits. Starling adds no sandbox beyond what each harness provide
   `git` and `hcom` commands, so a headless bird does not stop at a prompt nobody will answer. In practice that
   means a bird can run arbitrary code as your user without asking. Your own Claude Code settings and hooks still
   apply.
-- **Codex birds** run in Codex's `workspace-write` sandbox with approvals off. `./starling spawn codex --yolo`
-  removes the sandbox; use it only when you mean to.
+- **Codex birds** run in Codex's `workspace-write` sandbox with approvals off. They can write their working
+  folder and the swarm's room folder, plus any folder you add with `./starling spawn codex --writable <dir>`.
+  `./starling spawn codex --yolo` removes the sandbox; use it only when you mean to.
 - **Antigravity** runs only inside Google's official app, under that app's own permissions. Starling never wraps
   it.
 - **`--trust`** records Claude Code's folder trust for one directory. A trusted folder's settings and hooks can

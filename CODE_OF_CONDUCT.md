@@ -37,7 +37,8 @@ This Code of Conduct applies within all community spaces, and also applies when 
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement privately through GitHub: the repository's **Security** tab, **Report a vulnerability**
-([direct link](https://github.com/crimeacs/starling/security/advisories/new)), which only the maintainers can see. Say in the title that it is a
+([direct link](https://github.com/crimeacs/starling/security/advisories/new)), which
+[GitHub shows](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability) only to you and the repository's admins and security managers. Say in the title that it is a
 conduct report. You can also contact a maintainer directly through GitHub. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.

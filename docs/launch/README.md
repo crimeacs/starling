@@ -16,5 +16,9 @@ Before anything goes out, check each draft against the README as it is on that d
 - Numbers are labelled as AMS's or METR's results, never Starling's. Starling has no benchmark result yet.
 - The help-board story matches [METR's report](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/):
   the agents were meant to be isolated, the board was unsanctioned, Lex Fridman tells the folder story on #506.
-- The repo at https://github.com/crimeacs/starling is public, and every link in these drafts opens.
+- The repo at https://github.com/crimeacs/starling is public, private vulnerability reporting is enabled in its
+  settings (Security > Private vulnerability reporting), and every link in these drafts opens. The
+  `security/advisories/new` links in SECURITY.md, the code of conduct and the bug template 404 until both are true.
+- Every mention of the demo says it replays a synthetic, scripted swarm.
+- The AMS numbers each carry their own setting, and nothing says AMS's phases "measured best".
 - A tagged release with the hcom binaries exists, so the Show HN install line (no Rust on macOS or Linux) is true.
