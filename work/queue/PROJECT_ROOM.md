@@ -48,7 +48,7 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
 | Outside judge: workstreams A, B, D | @filmjudge | done #10723: ACCEPT all items + 3 counterfactuals | work/queue/judge-ABD.md |
 | Outside judge: workstream C | @filmjudge | done #10765: ACCEPT all items | work/queue/judge-C.md |
-| Revert the stage sled back to birds on the wire (founder: 'i hate sledge implementation') | @lana | in progress | |
+| Revert the stage sled back to birds on the wire (founder: 'i hate sledge implementation') | @lana | done: d0b4034 (lead checked live, verify 21/21) | work/queue/evidence/lead-unsled-check.png |
 
 ## Git rules (every bird, from now)
 Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
