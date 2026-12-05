@@ -88,6 +88,7 @@ import { findStalls } from './stalls.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
+import { claudeAllowedTools, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
 
@@ -3773,16 +3774,23 @@ const server = createServer(async (req, res) => {
           ...(chosenModel ? ['--model', chosenModel] : []),
           ...(chosenEffort ? ['--effort', chosenEffort] : []),
         ];
+        // Release A1: never launch a headless Claude bird into a folder Claude Code would ask to trust.
+        const claudeConfig = readClaudeConfig();
+        if (claudeConfig && !claudeTrustedKey(claudeConfig, scaleDir, { repoTop: gitMainTop(scaleDir) })) {
+          throw new Error(explainLaunch({
+            state: 'blocked', details: ['Do you trust the files in this folder?'], harness: 'claude', dir: scaleDir, prelaunch: true,
+            spawnArgs: `claude${targetSwarm !== 'starling' ? ` --swarm ${targetSwarm}` : ''}`,
+          }));
+        }
         await execFileAsync(
           HCOM_ENV,
           [
             'hcom', '1', 'claude', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json',
             ...extra,
-            '--allowedTools',
-            'Read Edit Write Glob Grep Agent Task Bash(node *) Bash(/opt/homebrew/bin/node *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)',
+            '--allowedTools', claudeAllowedTools(process.execPath),
           ],
           { timeout: 25000 },
-        );
+        ).catch(err => { throw new Error(`hcom could not launch the Claude Code bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'codex') {
         const codexAllowed = new Set((catalog.codex?.models || []).map(m => m.id));
         const rawTok = safeToken(reqModel);
@@ -3799,7 +3807,7 @@ const server = createServer(async (req, res) => {
           HCOM_ENV,
           ['hcom', '1', 'codex', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json', '-s', 'workspace-write', '-a', 'never', ...extra],
           { timeout: 25000 },
-        );
+        ).catch(err => { throw new Error(`hcom could not launch the Codex bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'antigravity') {
         const agyTok = safeToken(reqModel);
         const chosenModel = (!agyTok || agyTok === 'auto' ? rec.antigravity.model : agyTok) || 'flash';

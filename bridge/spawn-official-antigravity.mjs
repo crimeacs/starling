@@ -10,6 +10,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,7 +32,7 @@ function resolveLsCredentials() {
       lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
       csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
       projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
-      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || '/Users/anovosel/.gemini/antigravity/bin/agentapi',
+      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
       updatedAt: new Date().toISOString(),
     };
     writeFileSync(LS_ENV_FILE, JSON.stringify(creds, null, 2) + '\n', { mode: 0o600 });

@@ -636,8 +636,9 @@ async function cmdUp(args) {
   let swarmId = '';
   let swarmGoal = '';
   let swarmLabel = '';
-  let targetDir = ROOT;
+  let explicitDir = '';
   let explicitLead = 'auto';
+  let trust = false;
   let useGhostty = false;
   let restartBridge = false;
 
@@ -654,7 +655,8 @@ async function cmdUp(args) {
     else if (flag === '--swarm') swarmId = (args[++i] || '').trim();
     else if (flag === '--goal') swarmGoal = (args[++i] || '').trim();
     else if (flag === '--label') swarmLabel = (args[++i] || '').trim();
-    else if (flag === '--dir') targetDir = resolve(args[++i] || ROOT);
+    else if (flag === '--dir') explicitDir = args[++i] || ROOT;
+    else if (flag === '--trust') trust = true;
     else if (flag === '--lead') explicitLead = args[++i] || 'auto';
     else if (flag === '--origin-thread') originThread = args[++i] || '';
     else if (flag === '--origin-reply-to') originReplyTo = args[++i] || '';
@@ -666,6 +668,9 @@ async function cmdUp(args) {
   const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');
   const { slugifySwarmId } = await import('./bridge/multi-swarm.mjs');
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
+  // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
+  const { upDirectory } = await import('./bridge/spawn-launch.mjs');
+  const targetDir = upDirectory({ explicitDir, swarmId, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms, root: ROOT, slugify: slugifySwarmId });
   const effectiveSwarmId = swarmId
     ? slugifySwarmId(swarmId)
     : targetDir !== ROOT
@@ -745,17 +750,22 @@ async function cmdUp(args) {
       ...(chosenClaude ? ['--model', chosenClaude] : []),
       ...(chosenEffort ? ['--effort', chosenEffort] : []),
     ];
-    console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
-    execFileSync(
-      HCOM_ENV,
-      [
-        'hcom', String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go',
-        ...modelFlags,
-        '--allowedTools',
-        'Read Edit Write Glob Grep Agent Task Bash(node *) Bash(/opt/homebrew/bin/node *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)',
-      ],
-      { stdio: 'ignore' },
-    );
+    const upArgs = args.filter(a => a !== '--trust').map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
+    const untrusted = await claudeTrustGate(targetDir, { trust, spawnArgs: upArgs, command: 'up' });
+    if (untrusted) {
+      console.error(`Skipping ${addClaude} Claude Code worker(s).\n${untrusted}`);
+    } else {
+      console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
+      const { claudeAllowedTools } = await import('./bridge/spawn-launch.mjs');
+      try {
+        await launchHcomBirds({
+          harness: 'claude', directory: targetDir, command: 'up',
+          argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath)],
+        });
+      } catch (err) {
+        console.error(err.message);
+      }
+    }
   }
 
   const addCodex = wantCodex - haveCodex;
@@ -767,11 +777,14 @@ async function cmdUp(args) {
       ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
     ];
     console.log(`Launching ${addCodex} Codex worker(s) [swarm=${effectiveSwarmId}${chosenCodex ? `, model=${chosenCodex}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
-    execFileSync(
-      HCOM_ENV,
-      ['hcom', String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', ...modelFlags],
-      { stdio: 'ignore' },
-    );
+    try {
+      await launchHcomBirds({
+        harness: 'codex', directory: targetDir, command: 'up',
+        argv: [String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', ...modelFlags],
+      });
+    } catch (err) {
+      console.error(err.message);
+    }
   }
 
   // Re-read roster after launching workers so Lead resolution sees freshly spawned handles
@@ -1539,6 +1552,12 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'bridge', 'token-usage.test.mjs'))
       ? [['bridge/token-usage.test.mjs', join(ROOT, 'bridge', 'token-usage.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'bridge', 'spawn-launch.test.mjs'))
+      ? [['bridge/spawn-launch.test.mjs', join(ROOT, 'bridge', 'spawn-launch.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'home-paths.test.mjs'))
+      ? [['validation/home-paths.test.mjs', join(ROOT, 'validation', 'home-paths.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
@@ -1689,7 +1708,7 @@ async function cmdModels(args) {
 async function cmdSpawn(args) {
   const providerRaw = (args[0] || '').toLowerCase();
   if (!['claude', 'codex', 'antigravity', 'agy'].includes(providerRaw)) {
-    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--ghostty]');
+    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]');
   }
   let model = '';
   let effort = '';
@@ -1698,6 +1717,8 @@ async function cmdSpawn(args) {
   let swarmId = '';
   let useGhostty = false;
   let useWorktree = false;
+  let trust = false;
+  let wait = true;
   const writable = [];
   let yolo = false;
   for (let i = 1; i < args.length; i++) {
@@ -1719,11 +1740,15 @@ async function cmdSpawn(args) {
     }
     else if (f === '--ghostty') useGhostty = true;
     else if (f === '--worktree') useWorktree = true;
+    else if (f === '--trust') trust = true; // Release A1: record Claude Code trust for the bird's folder (opt-in only)
+    else if (f === '--no-wait') wait = false;
     else throw new Error(`Unknown flag for spawn: ${f}`);
   }
+  if (trust && providerRaw !== 'claude') throw new Error('--trust records Claude Code\'s folder trust; it applies to `spawn claude` only.');
 
+  const launch = await import('./bridge/spawn-launch.mjs');
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
-  const normalizedName = name.toLowerCase();
+  const normalizedName = name.trim().replace(/^@/, '').toLowerCase();
   swarmId ||= Object.keys(swarms).sort((a, b) => b.length - a.length)
     .find(id => normalizedName === id || normalizedName.startsWith(`${id}-`)) || '';
   let swarm = Object.hasOwn(swarms, swarmId) ? swarms[swarmId] : null;
@@ -1733,54 +1758,67 @@ async function cmdSpawn(args) {
     if (!swarm) throw new Error(`Unknown swarm id: ${swarmId}`);
   }
   const swarmDir = swarm?.directory || ROOT;
-  // --worktree: the bird works on its own branch bird/<handle> in <swarmDir>/.worktrees/<handle> and reaches
-  // main only through `./starling git merge` with an approver (git/flight.mjs). Swarm membership maps the
-  // worktree back to swarmDir (ownerCheckout in git/flight.mjs).
+  // Release A1 (2): hcom names the bird what --name says (hcom --instance-name), or the spawn fails; it is
+  // never silently renamed. Antigravity names its own peer below.
+  const isHcomBird = providerRaw === 'claude' || providerRaw === 'codex';
+  const baseName = name && isHcomBird ? launch.birdBaseName(name, swarmId) : '';
+  if (baseName && !hcomSupportsInstanceName()) {
+    throw new Error('This hcom cannot name a new bird (no --instance-name): it was built before this Starling. Rebuild it with ./install.sh --rebuild-hcom, or spawn without --name.');
+  }
+  // --worktree: the bird works on its own branch bird/<handle> in <repo>/.worktrees/<handle> and reaches main only
+  // through `./starling git merge` with an approver (git/flight.mjs). Release A1 (3): the tree belongs to the code
+  // checkout, never inside a room directory; the room is given to the bird as an extra directory.
   let worktree = null;
+  let roomDir = null;
   if (useWorktree) {
     const { ensureBirdWorktree } = await import('./git/flight.mjs');
-    const wtHandle = name || `${swarmId || 'bird'}-${randomUUID().slice(0, 4)}`;
-    worktree = ensureBirdWorktree({ root: swarmDir, handle: wtHandle });
+    const plan = launch.planWorktree({ swarmDir, codeRoot: ROOT });
+    roomDir = plan.room;
+    const wtHandle = baseName || name || `${swarmId || 'bird'}-${randomUUID().slice(0, 4)}`;
+    worktree = ensureBirdWorktree({ root: plan.repo, handle: wtHandle });
   }
   const directory = worktree?.path || swarmDir;
-  const tag = swarmId || name;
-  const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : [])];
+  const tag = swarmId || (isHcomBird ? '' : name);
+  const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : []), ...(baseName ? ['--instance-name', baseName] : [])];
 
   const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');
   const catalog = discoverAllHarnessModels();
   const rec = recommendModelsForTask(task, catalog).recommendations;
   const modeArgs = useGhostty ? ['--terminal', 'ghostty'] : ['--headless'];
+  const spawnArgs = args.filter(a => a !== '--trust').map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
 
-  if (providerRaw === 'claude') {
-    const chosenModel = !model || model === 'auto' ? rec.claude.model : model;
-    const chosenEffort = effort || (!model || model === 'auto' || task ? rec.claude.effort : '');
-    const out = execFileSync(
-      HCOM_ENV,
-      [
-        'hcom', '1', 'claude', ...modeArgs, ...scopeArgs, '--json', '--go',
+  if (isHcomBird) {
+    const harness = providerRaw;
+    if (harness === 'claude') {
+      // Release A1 (1): a folder Claude Code does not trust stops a headless bird at a question nobody can answer.
+      const untrusted = await claudeTrustGate(directory, { trust, spawnArgs, command: 'spawn' });
+      if (untrusted) throw new Error(untrusted);
+    }
+    const chosenModel = !model || model === 'auto' ? rec[harness].model : model;
+    const chosenEffort = effort || (!model || model === 'auto' || task ? rec[harness].effort : '');
+    const harnessArgs = harness === 'claude'
+      ? [
         '--model', chosenModel,
         ...(chosenEffort ? ['--effort', chosenEffort] : []),
-        '--allowedTools',
-        'Read Edit Write Glob Grep Agent Task Bash(node *) Bash(/opt/homebrew/bin/node *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)',
-      ],
-      { encoding: 'utf-8', timeout: 25000 },
-    );
-    console.log(JSON.stringify({ ok: true, harness: 'Claude Code', model: chosenModel, effort: chosenEffort || null, worktree, result: JSON.parse(out) }, null, 2));
-  } else if (providerRaw === 'codex') {
-    const chosenModel = !model || model === 'auto' ? rec.codex.model : model;
-    const chosenEffort = effort || (!model || model === 'auto' || task ? rec.codex.effort : '');
-    const out = execFileSync(
-      HCOM_ENV,
-      [
-        'hcom', '1', 'codex', ...modeArgs, ...scopeArgs, '--json', '--go',
+        ...(roomDir ? ['--add-dir', roomDir] : []),
+        '--allowedTools', launch.claudeAllowedTools(process.execPath),
+      ]
+      : [
         ...(yolo ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', 'workspace-write', '-a', 'never']),
-        ...writable.flatMap(dir => ['--add-dir', dir]),
+        ...[...(roomDir ? [roomDir] : []), ...writable].flatMap(dir => ['--add-dir', dir]),
         '-m', chosenModel,
         ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
-      ],
-      { encoding: 'utf-8', timeout: 25000 },
-    );
-    console.log(JSON.stringify({ ok: true, harness: 'Codex', model: chosenModel, effort: chosenEffort || null, worktree, result: JSON.parse(out) }, null, 2));
+      ];
+    const { names, state, result } = await launchHcomBirds({
+      harness, argv: ['1', harness, ...modeArgs, ...scopeArgs, '--json', '--go', ...harnessArgs], directory, wait, spawnArgs,
+    });
+    if (baseName && names.length && !names.includes(baseName)) {
+      throw new Error(`hcom named the bird @${names.join(', @')}, not @${baseName}. Check ./starling doctor (hcom version).`);
+    }
+    console.log(JSON.stringify({
+      ok: true, harness: harness === 'claude' ? 'Claude Code' : 'Codex', model: chosenModel, effort: chosenEffort || null,
+      name: names[0] || null, ready: state.state === 'ready', worktree, room: roomDir, result,
+    }, null, 2));
   } else {
     refreshLsEnvIfPresent();
     const chosenModel = !model || model === 'auto' ? rec.antigravity.model : model;
@@ -1794,6 +1832,94 @@ async function cmdSpawn(args) {
     if (worktree) console.log(JSON.stringify({ worktree }));
     console.log(out.trim());
   }
+}
+
+/**
+ * Release A1 (1): Claude Code asks once per folder whether to trust it; a headless bird cannot answer and hangs.
+ * With --trust (the user's explicit choice) record trust for this directory only; without it, return the
+ * message that says what to do (null when the folder is already trusted).
+ */
+async function claudeTrustGate(directory, { trust = false, spawnArgs = '', command = 'spawn' } = {}) {
+  const launch = await import('./bridge/spawn-launch.mjs');
+  if (trust) {
+    const { key, changed } = launch.recordClaudeTrust(directory);
+    console.error(changed ? `Recorded Claude Code trust for ${key} (you passed --trust).` : `Claude Code already trusts ${key}.`);
+    return null;
+  }
+  const config = launch.readClaudeConfig();
+  if (!config || launch.claudeTrustedKey(config, directory, { repoTop: launch.gitMainTop(directory) })) return null;
+  return launch.explainLaunch({
+    state: 'blocked', details: ['Do you trust the files in this folder?'], harness: 'claude', dir: directory,
+    spawnArgs, prelaunch: true, command,
+  });
+}
+
+/**
+ * Launch hcom birds and report how the launch ended: ready, still starting (pending), or an Error that carries
+ * hcom's own words (blocker screen, failure), never a bare "Command failed". A bird stuck at the trust question
+ * is stopped, since it can never get past it.
+ */
+async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArgs = '', command = 'spawn' }) {
+  const launch = await import('./bridge/spawn-launch.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+  const lifeCursor = launch.lastEventId(dbPath, { DatabaseSync });
+  const label = harness === 'claude' ? 'Claude Code' : 'Codex';
+  let result = null;
+  try {
+    result = launch.parseLaunchJson(execFileSync(HCOM_ENV, ['hcom', ...argv], {
+      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+  } catch (err) {
+    const described = launch.describeHcomError(err);
+    result = described.result;
+    if (!result || !(result.names || []).length) throw new Error(`hcom could not launch the ${label} bird: ${described.text}`);
+  }
+  const names = result?.names || [];
+  let state = launch.launchState({ result });
+  if (state.state === 'pending' && wait) {
+    state = launch.waitForLaunch({
+      result,
+      readEvents: () => launch.readLifeEvents(dbPath, lifeCursor, { DatabaseSync }),
+      sleep: launch.sleepSync,
+    });
+  }
+  if (state.state === 'blocked' || state.state === 'failed') {
+    const stopped = [];
+    if (state.state === 'blocked' && launch.TRUST_PROMPT_RE.test(state.details.join('\n'))) {
+      for (const n of names) {
+        try { execFileSync(HCOM_ENV, ['hcom', 'kill', n], { stdio: 'ignore', timeout: 15000 }); stopped.push(n); } catch {}
+      }
+    }
+    throw new Error(launch.explainLaunch({ ...state, harness, dir: directory, names, spawnArgs, stopped, command }));
+  }
+  if (state.state === 'pending' && wait) console.error(launch.explainLaunch({ state: 'pending', harness, dir: directory, names }));
+  return { names, state, result };
+}
+
+let instanceNameSupport = null;
+function hcomSupportsInstanceName() {
+  if (instanceNameSupport === null) {
+    try {
+      const help = execFileSync(HCOM_ENV, ['hcom', 'claude', '--help'], { encoding: 'utf-8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+      instanceNameSupport = help.includes('--instance-name');
+    } catch {
+      instanceNameSupport = false;
+    }
+  }
+  return instanceNameSupport;
+}
+
+// Release A1 (6): what a first spawn needs, each problem with its fix. Reads only.
+async function cmdDoctor(args) {
+  const json = args.includes('--json');
+  const unknown = args.filter(a => a !== '--json');
+  if (unknown.length) throw new Error('Usage: ./starling doctor [--json]');
+  const { runDoctor, formatDoctor } = await import('./bridge/doctor.mjs');
+  const checks = runDoctor({ root: ROOT, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms });
+  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks }, null, 2));
+  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(checks)}`);
+  if (checks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 
 async function cmdGoal(args) {
@@ -2341,6 +2467,7 @@ try {
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
   else if (sub === 'spawn') await cmdSpawn(rest);
+  else if (sub === 'doctor') await cmdDoctor(rest);
   else if (sub === 'git') {
     const { runCli } = await import('./git/flight.mjs');
     process.exitCode = runCli(rest, { root: ROOT });
@@ -2374,8 +2501,9 @@ try {
     console.log([
       'Starling v2 CLI (whoever you request with leads):',
       '  ./starling models [--task "<task or profile>"] [--json]',
-      '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>]',
-      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--ghostty] [--restart-bridge]',
+      '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
+      '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
+      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
       '  ./starling lead [claude|codex|antigravity|cli|@handle]',
       '  ./starling status [--refresh] [--json]',
       '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
