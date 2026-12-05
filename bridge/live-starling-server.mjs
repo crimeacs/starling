@@ -1822,6 +1822,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const completion = visualBeatsMod.boardCompletion({
       room: { work: (withRoom.room || model.room)?.work, openRequests: model.room?.openRequests ?? withRoom.room?.openRequests },
       board: nextLookup?.boardCards || stage.board || [],
+      agents: Array.isArray(stage.agents) ? stage.agents : null,
     });
     stage.lifecycle = { ...stage.lifecycle, complete: completion.complete };
     if (completion.complete) stage.lifecycle.hint = `All work done · ./starling end --swarm ${desc.id}`;

@@ -296,4 +296,49 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
   assert.equal(open(board([prove, report, other])).length, 1);
 }
 
+// 16. Parallel explorations are one round (item 9, top100 2026-12-04). The lead fans an
+// explore out to two birds in the same second on sibling threads; the judge runs on one of
+// them. Its ACCEPT closes the other slice too, merged (never Done). Controls stay open.
+{
+  const at = sec => `2026-12-04T16:${String(16 + Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}.000000+00:00`;
+  // hcom stamps the event itself (event.ts), not its data.
+  const timed = (event, sec) => ({ ...event, ts: at(sec) });
+  const ex = (id, to, thread, sec, from = 'titan') => timed(message(id, from, '[phase: explore] DECOUPLED EXPLORATION. CANDIDATE: <your strongest thesis>', to,
+    { intent: 'request', thread }), sec);
+  const cand = (id, from, thread, rt, sec) => timed(message(id, from, 'CANDIDATE: the edge is pre-event modelling.', 'titan', { thread, reply_to: String(rt) }), sec);
+  const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/SNIPERS7_PLAYBOOK.md] Audit it.', 'judge',
+    { intent: 'request', thread: 'top100-w2-kalshi' }), 700);
+  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'top100-w2-kalshi', reply_to: '5903' }), 900);
+  const wave = (polyThread, polySec, from) => [
+    ex(5766, 'kiri', 'top100-w2-kalshi', 0), ex(5769, 'sora', polyThread, polySec, from),
+    cand(5800, 'kiri', 'top100-w2-kalshi', 5766, 300), cand(5872, 'sora', polyThread, 5769, 400), judge, accept];
+  const cards = board(wave('top100-w2-poly', 0));
+  assert.deepEqual(open(cards), [], 'both slices of the fan-out close with the round');
+  const poly = cards.find(c => c.id.startsWith('post-5769'));
+  assert.equal(poly.lane, 'cancelled');
+  assert.equal(poly.mergedInto, cards.find(c => c.lane === 'done').id, 'merged into the accepted card');
+  assert.ok(poly.candidates.some(item => item.seq === 5872), 'the candidate stays on the merged card');
+  assert.equal(summarizeBoardProgress(cards).done, 1, 'only the judged card is Done');
+  sameReplay(wave('top100-w2-poly', 0), cards);
+  // Controls: sent 5 minutes apart, by another author, or on a non-sibling thread: not one round.
+  assert.equal(open(board(wave('top100-w2-poly', 300))).length, 1, 'not a fan-out: 5 minutes apart');
+  assert.equal(open(board(wave('top100-w2-poly', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
+  assert.equal(open(board(wave('top100-w9-poly', 0))).length, 1, 'not a fan-out: threads differ in two segments');
+}
+
+// 17. Completion of a swarm led without a Work table (item 9): every card settled, none open,
+// no bird working. A working bird, an open card or unknown agents keep it incomplete.
+{
+  const settled = [{ id: 'post-1', lane: 'done' }, { id: 'post-2', lane: 'cancelled' }];
+  const idle = [{ id: 'a', state: 'listening' }, { id: 'b', state: 'inactive' }];
+  assert.equal(boardCompletion({ room: {}, board: settled, agents: idle }).complete, true);
+  assert.equal(boardCompletion({ room: {}, board: settled, agents: [...idle, { id: 'c', state: 'active' }] }).complete, false, 'a bird is working');
+  assert.equal(boardCompletion({ room: {}, board: [...settled, { id: 'post-3', lane: 'review' }], agents: idle }).complete, false, 'open card');
+  assert.equal(boardCompletion({ room: {}, board: settled }).complete, false, 'agents unknown');
+  assert.equal(boardCompletion({ room: {}, board: [{ id: 'post-2', lane: 'cancelled' }], agents: idle }).complete, false, 'nothing verified');
+  assert.equal(boardCompletion({ room: { openRequests: [{ body: 'Need the API key' }] }, board: settled, agents: idle }).complete, false, 'open request');
+  const capped = Object.defineProperty([...settled], 'openBeyondCap', { value: 1 });
+  assert.equal(boardCompletion({ room: {}, board: capped, agents: idle }).complete, false, 'open card past the cap');
+}
+
 console.log('PHANTOM_CARDS_OK');

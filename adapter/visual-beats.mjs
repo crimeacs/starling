@@ -612,12 +612,21 @@ const isOpenMessageCard = card => /^post-\d+/.test(card?.id || '') && ['todo', '
  * open, past the visible cap included. Completion is only an offer to end: it never
  * ends a swarm or touches its birds.
  */
-export function boardCompletion({ room = null, board = [] } = {}) {
+export function boardCompletion({ room = null, board = [], agents = null } = {}) {
   const work = rows(room?.work).filter(row => plain(row?.task) || plain(row?.artifact));
   const unfinished = work.filter(row => !/^(?:done|verified|cancelled|canceled|superseded)\b/i.test(plain(row.state))).map(row => plain(row.task));
   const openRequests = rows(room?.openRequests).filter(request => request && !optionOnlyHelp(request.body)).length;
   const openCards = rows(board).filter(isOpenMessageCard).length + (Number(board?.openBeyondCap) || 0);
-  return { complete: work.length > 0 && !unfinished.length && !openRequests && !openCards, workRows: work.length, unfinished, openRequests, openCards };
+  let complete = work.length > 0 && !unfinished.length && !openRequests && !openCards;
+  // A swarm led without a Work table is complete when its whole board is settled: at least one
+  // card verified, none open (even past the visible cap), no open request, and no bird working.
+  // Agents unknown (null) never complete a table-less swarm.
+  const working = Array.isArray(agents) ? agents.filter(agent => agent && ['active', 'launching'].includes(agent.state)).length : null;
+  const boardOnly = !work.length && working === 0 && !openRequests && !openCards
+    && rows(board).some(card => card?.lane === 'done')
+    && rows(board).every(card => ['done', 'cancelled'].includes(card?.lane));
+  if (boardOnly) complete = true;
+  return { complete, workRows: work.length, unfinished, openRequests, openCards, ...(working === null ? {} : { working }) };
 }
 
 export function summarizeBoardProgress(cards = []) {
@@ -1249,11 +1258,37 @@ function settleAnsweredRequests(slots, records, linked) {
 // Threads of one round: "wave7b-prove" and "wave7b-judge" share the round "wave7b".
 const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
 
+// Parallel explorations are one round. A lead fans an explore out to several birds at once,
+// one thread per slice ("top100-w2-kalshi", "top100-w2-poly"), and the round's judge then runs
+// on just one of those threads. Explore requests from one author, sent within two minutes of
+// each other, on threads that differ in exactly one hyphen segment, share a round.
+const FANOUT_MS = 120000;
+function fanoutRounds(records) {
+  const parent = new Map();
+  const find = round => { while (parent.has(round) && parent.get(round) !== round) round = parent.get(round); return round; };
+  const siblings = (a, b) => {
+    const x = a.split('-'), y = b.split('-');
+    return a !== b && x.length >= 2 && x.length === y.length && x.filter((part, i) => part !== y[i]).length === 1;
+  };
+  const explores = records.filter(record => record.message.ams?.phase === 'explore' && record.message.displayThread
+    && record.beat.beatKind !== 'candidate' && Number.isFinite(Date.parse(record.message.ts)));
+  for (let i = 0; i < explores.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const a = explores[j], b = explores[i];
+      if (a.beat.fromId !== b.beat.fromId || Math.abs(Date.parse(b.message.ts) - Date.parse(a.message.ts)) > FANOUT_MS) continue;
+      const ra = find(threadRound(a.message.displayThread)), rb = find(threadRound(b.message.displayThread));
+      if (ra !== rb && siblings(threadRound(a.message.displayThread), threadRound(b.message.displayThread))) parent.set(rb, ra);
+    }
+  }
+  return thread => find(threadRound(thread));
+}
+
 // An independent ACCEPT closes its AMS round. Every round card still open on that round
 // (an explore candidate, a superseded review request, a prove dispatch whose result was
 // judged), quiet since before the ACCEPT, merges into the accepted card. Never Done.
 // Ordinary requests on the same thread are not part of the round and stay as they are.
 function closeAcceptedRounds(slots, records, linked) {
+  const roundOf = fanoutRounds(records);
   const target = slot => slot && (slot.card.mergedInto ? slots.find(s => s.card.id === slot.card.mergedInto) : slot);
   const bySeq = new Map(records.map(record => [record.beat.seq, record]));
   const sliceTask = slot => {
@@ -1288,12 +1323,12 @@ function closeAcceptedRounds(slots, records, linked) {
     // Only an accepted round card, or the Work row it merged into, closes a round: an ACCEPT
     // of an ordinary request on the same thread says nothing about the round's other work.
     if (!/^(?:work|topic)-/.test(accepted.card.id) && !roundCard(accepted)) continue;
-    const round = threadRound(record.message.displayThread);
+    const round = roundOf(record.message.displayThread);
     const seq = record.beat.seq;
     for (const slot of slots) {
       const { card } = slot;
       if (slot === accepted || !slot.origin || slot.origin >= seq || !card.replay || !card.thread) continue;
-      if (!['todo', 'doing', 'review'].includes(card.lane) || card.updatedSeq > seq || threadRound(card.thread) !== round || !roundCard(slot)) continue;
+      if (!['todo', 'doing', 'review'].includes(card.lane) || card.updatedSeq > seq || roundOf(card.thread) !== round || !roundCard(slot)) continue;
       if (card.ownerId && card.ownerId === record.beat.fromId) continue;
       // Two slices of one round stay apart: a different [task:], or two review invitations
       // (or two work slices) on disjoint artifacts, are another slice this ACCEPT does not cover.
