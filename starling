@@ -21,6 +21,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,13 +33,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
   claimLeadInbox,
+  homeRoomFile,
   loadSwarmsRegistry,
   partitionSwarmSessions,
+  ownerCheckout,
   sendWithLeadInbox,
   upsertSwarmSession,
 } from './bridge/multi-swarm.mjs';
@@ -94,7 +98,10 @@ const SWARM_LEAD_FILE = join(RUNTIME_DIR, 'swarm-lead.json');
 const PID_FILE = join(RUNTIME_DIR, 'live-starling-bridge.pid');
 const IPC_TOKEN_FILE = join(RUNTIME_DIR, 'bridge-ipc.token');
 const BRIDGE_LOG = join(RUNTIME_DIR, 'live-starling-bridge.log');
-const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
+const readHomeRoom = () => {
+  const room = homeRoomFile(ROOT, RUNTIME_DIR);
+  return existsSync(room) ? readFileSync(room, 'utf-8') : '';
+};
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
@@ -116,8 +123,11 @@ function cmdBoard(args) {
   else throw new Error('Open the printed board URL in your browser');
 }
 
-// `./starling demo` is a look without installing: it creates nothing under runtime/.
-if (process.argv[2] !== 'demo') mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+// `./starling demo` is a look without installing, and `swarm move` (incl. --dry-run) only moves a room:
+// neither creates anything under runtime/.
+if (process.argv[2] !== 'demo' && !(process.argv[2] === 'swarm' && process.argv[3] === 'move')) {
+  mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+}
 
 function refreshLsEnvIfPresent() {
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
@@ -473,7 +483,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   if (swarmFilter && !desc) throw new Error(`Unknown swarm id: ${swarmFilter}`);
   const scopedRoster = desc ? desc.roster : roster;
   const scopedEvents = desc ? desc.events : acc.events;
-  const roomMd = desc?.roomMd ?? (existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+  const roomMd = desc?.roomMd ?? readHomeRoom();
 
   let projected = projectHcomState({
     room: desc?.id && desc.id !== 'starling' ? `starling-${desc.id}` : 'starling-room',
@@ -678,16 +688,30 @@ async function cmdUp(args) {
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
   const { upDirectory } = await import('./bridge/spawn-launch.mjs');
-  const targetDir = upDirectory({ explicitDir, swarmId, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms, root: ROOT, slugify: slugifySwarmId });
   const effectiveSwarmId = swarmId
     ? slugifySwarmId(swarmId)
-    : targetDir !== ROOT
-      ? slugifySwarmId(targetDir.split('/').pop() || 'swarm')
+    : explicitDir && resolve(explicitDir) !== ROOT
+      ? slugifySwarmId(basename(resolve(explicitDir)))
       : 'starling';
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
+  const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
+  // Previous releases left an unregistered home room in the checkout and wrote the lead file on up.
+  const newHome = !isSecondarySwarm && !explicitDir && !swarms.starling && !existsSync(SWARM_LEAD_FILE);
+  const targetDir = newHome
+    ? join(homedir(), '.starling', 'rooms', effectiveSwarmId)
+    : upDirectory({ explicitDir, swarmId: effectiveSwarmId, swarms, root: ROOT, slugify: slugifySwarmId });
   if ((originThread && !/^[\w.:-]{1,64}$/.test(originThread))
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
+  }
+  if (newHome) {
+    mkdirSync(targetDir, { recursive: true });
+    try {
+      copyFileSync(join(ROOT, 'templates', 'PROJECT_ROOM.md'), join(targetDir, 'PROJECT_ROOM.md'), fsConstants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST' || !statSync(join(targetDir, 'PROJECT_ROOM.md')).isFile()) throw err;
+    }
+    upsertSwarmSession(RUNTIME_DIR, { id: effectiveSwarmId, directory: targetDir });
   }
   const effectiveTaskHint = taskHint || swarmGoal;
   const catalog = discoverAllHarnessModels();
@@ -739,7 +763,7 @@ async function cmdUp(args) {
     if (isSecondarySwarm) {
       return r.tag === effectiveSwarmId || (r.directory && resolve(r.directory) === targetDir);
     }
-    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(r.directory) === ROOT);
+    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(ownerCheckout(r.directory)) === targetDir);
   };
   const haveClaude = roster.filter(r => r.tool === 'claude' && matchesSwarmRow(r)).length;
   const haveCodex = roster.filter(r => r.tool === 'codex' && matchesSwarmRow(r)).length;
@@ -836,12 +860,14 @@ async function cmdUp(args) {
     }
   }
 
-  if (isSecondarySwarm || swarmGoal || swarmLabel || originThread) {
+  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread) {
     upsertSwarmSession(RUNTIME_DIR, {
       id: effectiveSwarmId,
       label: swarmLabel || undefined,
       goal: swarmGoal || undefined,
       directory: targetDir,
+      ...(!isSecondarySwarm && swarms.starling?.roomFile && resolve(swarms.starling.directory || ROOT) !== targetDir
+        ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
       lead: {
         ...detectedLead,
         ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
@@ -1084,9 +1110,36 @@ async function workRequest(swarm, body) {
 }
 
 async function cmdSwarm(args) {
-  const usage = 'Usage: ./starling swarm list | ./starling swarm <hide|show> <id>';
+  const moveUsage = './starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]';
+  const usage = `Usage: ./starling swarm list | ./starling swarm <hide|show> <id>\n       ${moveUsage}`;
   if (args[0] === '--help' || args[0] === '-h') return console.log(usage);
   const [action, id] = args;
+  if (action === 'move') {
+    if (id === '--help' || id === '-h') return console.log(moveUsage);
+    let to = '';
+    let dryRun = false;
+    let forceStopped = false;
+    for (let i = 2; i < args.length; i++) {
+      if (args[i] === '--to' && !to && args[i + 1] && !args[i + 1].startsWith('--')) to = args[++i];
+      else if (args[i] === '--dry-run') dryRun = true;
+      else if (args[i] === '--force-stopped') forceStopped = true;
+      else throw new Error(`Usage: ${moveUsage}`);
+    }
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || !to) throw new Error(`Usage: ${moveUsage}`);
+    let agyAgents = [];
+    if (existsSync(AGY_SESSIONS_FILE) && existsSync(PID_FILE)) {
+      const url = new URL('/api/snapshot', BASE_URL);
+      url.searchParams.set('swarm', id);
+      url.searchParams.set('refresh', '1');
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        if (response.ok) agyAgents = (await response.json()).model?.agents || [];
+      } catch {} // The move checks that unobservable Antigravity birds were confirmed stopped.
+    }
+    const { moveSwarmRoom } = await import('./bridge/swarm-move.mjs');
+    console.log(JSON.stringify(moveSwarmRoom({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, id, to, dryRun, forceStopped, agyAgents }), null, 2));
+    return;
+  }
   const list = action === 'list' && args.length === 1;
   if (!list && (!['hide', 'show'].includes(action) || args.length !== 2 || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id))) {
     throw new Error(usage);
@@ -1552,6 +1605,7 @@ async function cmdVerify(args) {
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
+    ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
     ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
@@ -1773,7 +1827,8 @@ async function cmdSpawn(args) {
   const normalizedName = name.trim().replace(/^@/, '').toLowerCase();
   swarmId ||= Object.keys(swarms).sort((a, b) => b.length - a.length)
     .find(id => normalizedName === id || normalizedName.startsWith(`${id}-`)) || '';
-  let swarm = Object.hasOwn(swarms, swarmId) ? swarms[swarmId] : null;
+  const directorySwarmId = swarmId || 'starling';
+  let swarm = Object.hasOwn(swarms, directorySwarmId) ? swarms[directorySwarmId] : null;
   if (swarmId && swarmId !== 'starling' && !swarm) {
     const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe() });
     swarm = descriptors.find(desc => desc.id === swarmId);
@@ -1948,9 +2003,10 @@ async function cmdGoal(args) {
   const wantJson = args.includes('--json');
   const filtered = args.filter(a => a !== '--json');
   const newGoal = filtered.join(' ').trim();
+  const roomFile = homeRoomFile(ROOT, RUNTIME_DIR);
 
   if (newGoal) {
-    const existing = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '# Project room\n\n## Goal\n\n';
+    const existing = readHomeRoom() || '# Project room\n\n## Goal\n\n';
     const lines = existing.split(/\r?\n/);
     const startIdx = lines.findIndex(l => /^##\s+goal\s*$/i.test(l.trim()));
     const nextMd = startIdx >= 0
@@ -1962,10 +2018,10 @@ async function cmdGoal(args) {
           return [...lines.slice(0, startIdx + 1), '', newGoal, '', ...lines.slice(endIdx)].join('\n');
         })()
       : `# Project room\n\n## Goal\n\n${newGoal}\n\n${existing}`;
-    writeFileSync(ROOM_FILE, nextMd);
+    writeFileSync(roomFile, nextMd);
   }
 
-  const md = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '';
+  const md = readHomeRoom();
   const rb = await import('./adapter/room-brief.mjs');
   const brief = rb.parseProjectRoom(md);
   const headline = (brief.goal.split(/\r?\n/)[0] || '').trim().slice(0, 74);
@@ -2060,7 +2116,7 @@ async function loadScopedSwarmAmsContext(swarmId = '') {
   }
   const scopedRoster = [...outerByHandle.values()];
   const scopedEvents = desc ? desc.events : [];
-  const roomMd = desc?.roomMd ?? (effectiveSwarmId === 'starling' && existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+  const roomMd = desc?.roomMd ?? (effectiveSwarmId === 'starling' ? readHomeRoom() : '');
   return { snap, effectiveSwarmId, defaultSwarmId, scopedRoster, outerByHandle, currentOuterByHandle, rosterKnown: rosterReadOk, scopedEvents, roomMd };
 }
 
@@ -2546,6 +2602,7 @@ try {
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
       '  ./starling swarm list | ./starling swarm <hide|show> <id>',
+      '  ./starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]',
       '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
       '  ./starling retro --swarm <id>',
