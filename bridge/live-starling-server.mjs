@@ -86,7 +86,7 @@ import {
   resolveGoalEpoch,
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
-import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
+import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
@@ -2005,13 +2005,16 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     });
   }
   // Item 14: stalled birds and fledglings are listed on the stage itself, not only in the
-  // Inspector. A bird's quiet time is its last hcom status event (database history, or the
-  // journal window while the history is not readable).
+  // Inspector. For a working bird, quiet time starts at its latest activity or when it
+  // entered Working, whichever came later.
   try {
     const lastInWindow = new Map();
     const lastActiveInWindow = new Map();
+    const workingSinceInWindow = new Map();
     for (const ev of desc.events) {
-      if (ev?.type !== 'status' || !ev.instance || /^deliver:/.test(ev.data?.context || '')) continue;
+      if (ev?.type !== 'status' || !ev.instance) continue;
+      noteWorkingStatus(workingSinceInWindow, ev);
+      if (/^deliver:/.test(ev.data?.context || '')) continue;
       lastInWindow.set(ev.instance, ev.ts || ev.timestamp);
       if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, ev.ts || ev.timestamp);
     }
@@ -2019,6 +2022,13 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
     stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
       agents: stage.agents, board: stage.board,
+      workingSince: id => {
+        const raw = rawNameById.get(id);
+        const fromWindow = workingSinceInWindow.get(raw);
+        if (!historyOk || fromWindow > statusHistory.lastAt(raw)) return fromWindow;
+        const fromDb = statusHistory.workingSince(raw);
+        return Number.isFinite(fromDb) ? fromDb : fromWindow;
+      },
       lastStatusAt: id => {
         const raw = rawNameById.get(id);
         if (!raw) return null;
