@@ -1,0 +1,40 @@
+{"i":0,"label":"reading","why":"sed/diff inspection of files"}
+{"i":1,"label":"communication","why":"hcom send ack message"}
+{"i":2,"label":"reading","why":"board listing and grep of function"}
+{"i":3,"label":"reading","why":"reading hcom events and messages"}
+{"i":4,"label":"reading","why":"grep to confirm wording locations"}
+{"i":5,"label":"testing","why":"runs room-brief test plus inspect grep"}
+{"i":6,"label":"reading","why":"curl fetch of METAR data"}
+{"i":7,"label":"reading","why":"building table from dump to inspect data"}
+{"i":8,"label":"reading","why":"reading source, journal, tests via sed/rg"}
+{"i":9,"label":"reading","why":"python analysis of data to inspect it"}
+{"i":10,"label":"reading","why":"grep to find board build location"}
+{"i":11,"label":"communication","why":"followup_task to agent, announcing rerun"}
+{"i":12,"label":"reading","why":"reading updated function with sed"}
+{"i":13,"label":"communication","why":"send_message to root"}
+{"i":14,"label":"communication","why":"spawn_agent dispatching a task"}
+{"i":15,"label":"reading","why":"ssh logs sampling"}
+{"i":16,"label":"testing","why":"inspecting test case results and verify log"}
+{"i":17,"label":"coding","why":"python scripted edit of project-hcom.mjs"}
+{"i":18,"label":"testing","why":"writing and running a repro test script"}
+{"i":19,"label":"communication","why":"send_message to root"}
+{"i":20,"label":"reading","why":"sed read of assemble.py"}
+{"i":21,"label":"reading","why":"sed/nl read of source"}
+{"i":22,"label":"testing","why":"running full regression harness"}
+{"i":23,"label":"reading","why":"read UI code and hcom events"}
+{"i":24,"label":"review","why":"re-check verdict on fixes written up"}
+{"i":25,"label":"reading","why":"shasum and rg to compare baseline"}
+{"i":26,"label":"reading","why":"grep to check side effects"}
+{"i":27,"label":"reading","why":"read code and query db status"}
+{"i":28,"label":"testing","why":"writing probe script to run against data"}
+{"i":29,"label":"reading","why":"ls of directory"}
+{"i":30,"label":"review","why":"verdict on orion's fixes"}
+{"i":31,"label":"coding","why":"scripted edit wiring token ledger into bridge"}
+{"i":32,"label":"reading","why":"inspect journal format with grep/tail"}
+{"i":33,"label":"coding","why":"python scripted patch to ams.mjs"}
+{"i":34,"label":"testing","why":"patching test harness script for scenario"}
+{"i":35,"label":"reading","why":"reading events and source files"}
+{"i":36,"label":"communication","why":"message to Zeno and Vega about finding"}
+{"i":37,"label":"reading","why":"python inspecting json market rules"}
+{"i":38,"label":"reading","why":"sed/rg read of sniper source and tests"}
+{"i":39,"label":"communication","why":"writing report text to send"}
