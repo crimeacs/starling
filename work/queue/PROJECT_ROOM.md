@@ -28,12 +28,12 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
 | 16: goal timer says 11h; track real session time per goal | @guru | to do | |
-| 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | to do | |
+| 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | in progress: spec accepted, building | |
 | 17: tiny idle animations | @movu | to do | |
 | 18: legend (provider pills) to the bottom, expand on hover | @movu | done: commit 54a2a4c (by loki) | |
 | 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | to do | |
 | 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | to do | |
-| 4: board opens in the harness sidecar | @kazu | to do | |
+| 4: board opens in the harness sidecar | @kazu | done #10027: 2913caf (live Antigravity sidecar not yet exercised) | |
 | 6: birds "listening" instead of working; fast but long-running | @kazu | to do | |
 | 19: maximize utilization, no idle birds | @kazu | to do | |
 | 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | to do | |
