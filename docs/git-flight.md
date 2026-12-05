@@ -80,9 +80,10 @@ spawned with `--yolo` (founder-authorised, no sandbox) can commit directly like 
 
 hcom files a bird under the directory it was started in. A bird started in `<repo>/.worktrees/nova` must still
 count as a member of the swarm whose directory is `<repo>`. `ownerCheckout(dir)` in `git/flight.mjs` maps
-`<X>/.worktrees/<h>[/...]` back to `<X>`. The swarm partition (`bridge/multi-swarm.mjs`, owned by
-Workstream A) applies it to roster directories; until it does, give worktree birds an explicit `--swarm <id>`
-tag, which the partition already honours first.
+`<X>/.worktrees/<h>[/...]` back to `<X>`. The swarm partition (`bridge/multi-swarm.mjs`) applies the
+same rule to roster directories in both passes (6b07bd5). It keeps its own copy so the bridge does not import
+`git/`, and `bridge/worktree-partition.test.mjs` fails verify if the two copies ever disagree. Tagged birds keep
+their tag.
 
 ## Bird names and worktree names
 
