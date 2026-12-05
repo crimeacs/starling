@@ -41,7 +41,7 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 21: Kokotajlo transcript research -> best practices (help board) | @kazu | done #10244: 8255965, docs/swarm-work.md (citation checked) | |
 | 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | done #10246: 8255965 (quota replay test) | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
-| 10: decide whether claude-note belongs in Starling install | @lana | to do | |
+| 10: decide whether claude-note belongs in Starling install | @lana | done #10274: 08a92c3 (vault never ships; tool opt-in, off by default) | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
 | Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | to do | |
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
