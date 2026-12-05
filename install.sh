@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Starling installer: makes a fresh clone runnable. Idempotent and non-interactive (never prompts).
+#
+#   ./install.sh                  check tools, build patched hcom, link harnesses, write runtime/, verify
+#   ./install.sh --hcom-bin PATH  use an hcom binary you already built instead of building one
+#   ./install.sh --no-verify      skip ./starling verify at the end
+#   ./install.sh --dry-run        print what would happen, change nothing
+#
+# Needs: macOS or Linux, Node >= 22.5, git >= 2.38, and at least one harness (Claude Code `claude` or
+# Codex `codex`). Building hcom needs Rust (`cargo`); skip that with --hcom-bin.
+# Antigravity is optional and only ever runs inside Google's official app (never wrapped by hcom).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+HCOM_REPO="https://github.com/aannoo/hcom.git"
+HCOM_COMMIT="47e6d9f94618e695f2e6125c2fe1553149dd62eb"   # hcom 0.7.31, MIT; patched by install/hcom-starling.patch
+HCOM_SRC="$ROOT/hcom-swarm"
+PATCH="$ROOT/install/hcom-starling.patch"
+
+DRY=0; VERIFY=1; HCOM_BIN=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --no-verify) VERIFY=0 ;;
+    --hcom-bin) HCOM_BIN="${2:-}"; shift ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown flag: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
+say()  { printf '  %s\n' "$*"; }
+ok()   { printf '  \033[32mok\033[0m   %s\n' "$*"; }
+warn() { printf '  \033[33mwarn\033[0m %s\n' "$*"; }
+die()  { printf '  \033[31mfail\033[0m %s\n' "$*" >&2; exit 1; }
+run()  { if [[ $DRY == 1 ]]; then say "would run: $*"; else "$@"; fi; }
+
+ver_ge() { # ver_ge 2.39.5 2.38  -> true if $1 >= $2
+  [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
+}
+
+echo "Starling install in $ROOT"
+
+# Look tools up on the user's PATH without any Starling runtime/bin (a shell started by a swarm has one),
+# so links point at the stable launcher (e.g. ~/.local/bin/claude), not into another checkout.
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/runtime/bin/\{0,1\}$' | paste -sd: -)"
+
+# 1. Tools ---------------------------------------------------------------------------------------
+NODE="$(command -v node || true)"
+[[ -n "$NODE" ]] || die "Node.js not found. Install Node >= 22.5 (https://nodejs.org or 'brew install node')."
+NODE_V="$("$NODE" -p 'process.versions.node')"
+ver_ge "$NODE_V" 22.5 || die "Node $NODE_V is too old; Starling needs >= 22.5 (built-in node:sqlite)."
+ok "node $NODE_V ($NODE)"
+
+command -v git >/dev/null || die "git not found."
+GIT_V="$(git --version | awk '{print $3}')"
+ver_ge "$GIT_V" 2.38 || die "git $GIT_V is too old; bird worktree merges need >= 2.38 (merge-tree --write-tree)."
+ok "git $GIT_V"
+
+CLAUDE="$(command -v claude || true)"
+CODEX="$(command -v codex || true)"
+[[ -z "$CODEX" && -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex ]] \
+  && CODEX=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+[[ -n "$CLAUDE" ]] && ok "Claude Code: $CLAUDE" || warn "Claude Code not found (npm i -g @anthropic-ai/claude-code)"
+[[ -n "$CODEX" ]] && ok "Codex: $CODEX" || warn "Codex not found (npm i -g @openai/codex)"
+[[ -n "$CLAUDE" || -n "$CODEX" ]] || die "Install at least one harness (Claude Code or Codex) and log in to it first."
+AGENTAPI="${ANTIGRAVITY_AGENTAPI_EXE:-$HOME/.gemini/antigravity/bin/agentapi}"
+[[ -x "$AGENTAPI" ]] && ok "Antigravity agentapi: $AGENTAPI (runs inside the official app only)" \
+  || say "Antigravity not found (optional)"
+
+# 2. hcom (the message bus between birds) --------------------------------------------------------
+if [[ -n "$HCOM_BIN" ]]; then
+  [[ -x "$HCOM_BIN" ]] || die "--hcom-bin $HCOM_BIN is not an executable"
+  HCOM_BIN="$(cd "$(dirname "$HCOM_BIN")" && pwd)/$(basename "$HCOM_BIN")"
+  warn "using your hcom at $HCOM_BIN; Starling is tested with hcom $HCOM_COMMIT + install/hcom-starling.patch"
+elif [[ -x "$HCOM_SRC/target/release/hcom" ]]; then
+  HCOM_BIN="$HCOM_SRC/target/release/hcom"
+  ok "hcom already built: $HCOM_BIN ($("$HCOM_BIN" --version 2>/dev/null || echo '?'))"
+else
+  command -v cargo >/dev/null || die "Building hcom needs Rust: https://rustup.rs (or pass --hcom-bin PATH)."
+  if [[ ! -d "$HCOM_SRC/.git" ]]; then
+    run git clone --quiet "$HCOM_REPO" "$HCOM_SRC"
+  fi
+  run git -C "$HCOM_SRC" -c advice.detachedHead=false checkout --quiet "$HCOM_COMMIT"
+  if [[ $DRY == 1 ]] || git -C "$HCOM_SRC" apply --check "$PATCH" 2>/dev/null; then
+    run git -C "$HCOM_SRC" apply "$PATCH"
+  elif git -C "$HCOM_SRC" apply --reverse --check "$PATCH" 2>/dev/null; then
+    ok "Starling patch already applied to hcom"
+  else
+    die "install/hcom-starling.patch does not apply to $HCOM_SRC; move that folder aside and rerun."
+  fi
+  say "building hcom (cargo build --release, a few minutes the first time)"
+  run cargo build --release --locked --quiet --manifest-path "$HCOM_SRC/Cargo.toml"
+  HCOM_BIN="$HCOM_SRC/target/release/hcom"
+  ok "built $HCOM_BIN"
+fi
+
+# 3. runtime/: tool links + the clean hcom wrapper (git-ignored, machine-specific) ----------------
+run mkdir -p "$ROOT/runtime/bin" "$ROOT/runtime/hcom-state"
+link() { [[ -n "$2" ]] && run ln -sfn "$2" "$ROOT/runtime/bin/$1"; return 0; }
+link node "$NODE"; link hcom "$HCOM_BIN"; link claude "$CLAUDE"; link codex "$CODEX"
+
+ENV_SH="$ROOT/runtime/hcom-env.sh"
+if [[ $DRY == 1 ]]; then
+  say "would write $ENV_SH"
+else
+  cat > "$ENV_SH" <<EOF
+#!/usr/bin/env bash
+# Generated by install.sh: clean environment wrapper for hcom launches and controller commands.
+# HARD ANTIGRAVITY TOS GUARD: never wrap Antigravity (agy / antigravity) in hcom's PTY runner or hooks.
+set -euo pipefail
+if [[ "\${1:-}" == "hcom" || "\${1:-}" == */hcom ]]; then
+  prev=""
+  for arg in "\${@:2}"; do
+    [[ "\$arg" == "--" ]] && break
+    case "\$arg" in
+      [aA][gG][yY]|[aA][nN][tT][iI][gG][rR][aA][vV][iI][tT][yY])
+        if [[ "\$prev" != "--name" && "\$prev" != "--as" && "\$prev" != "--tag" && "\$prev" != "--thread" ]]; then
+          echo "ERROR [ToS Guard]: Refusing to wrap or hook Antigravity ('\$arg') via third-party hcom launcher/hooks." >&2
+          echo "Run Antigravity sessions exclusively inside the official Google Antigravity harness." >&2
+          exit 2
+        fi ;;
+    esac
+    prev="\$arg"
+  done
+fi
+exec env \\
+  -u ANTIGRAVITY_AGENT -u ANTIGRAVITY_AGENTAPI_EXE -u ANTIGRAVITY_APP_DATA_DIR -u ANTIGRAVITY_CONVERSATION_ID \\
+  -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS -u ANTIGRAVITY_LS_VERSION -u ANTIGRAVITY_PROJECT_ID \\
+  -u ANTIGRAVITY_SOURCE_METADATA -u ANTIGRAVITY_TRAJECTORY_ID \\
+  -u HCOM_PROCESS_ID -u HCOM_INSTANCE_NAME -u HCOM_LAUNCHED -u HCOM_PTY_MODE \\
+  PATH="$ROOT/runtime/bin:\$PATH" \\
+  TERM="xterm-256color" \\
+  HCOM_DIR="$ROOT/runtime/hcom-state" \\
+  HCOM_UPDATE_VERIFY="0" \\
+  "\$@"
+EOF
+  chmod +x "$ENV_SH"
+  ok "wrote $ENV_SH"
+fi
+run chmod +x "$ROOT/starling" "$ROOT/start-swarm.sh"
+
+# 4. Prove it ------------------------------------------------------------------------------------
+if [[ $DRY == 0 ]]; then
+  "$ROOT/runtime/hcom-env.sh" hcom --version >/dev/null || die "hcom does not run through runtime/hcom-env.sh"
+  ok "hcom runs: $("$ROOT/runtime/hcom-env.sh" hcom --version)"
+  if [[ $VERIFY == 1 ]]; then
+    say "running ./starling verify"
+    # Two suites check a live swarm on this machine (a roster, a running bridge's token). On a fresh install
+    # there is none yet, so those two are reported as skipped; any other failure fails the install.
+    (cd "$ROOT" && "$NODE" ./starling verify --json > "$ROOT/runtime/install-verify.json" 2>&1) || true
+    "$NODE" -e '
+      const fs = require("fs");
+      const raw = fs.readFileSync(process.argv[1], "utf8");
+      let r; try { r = JSON.parse(raw.slice(raw.indexOf("{"))); } catch { console.error(raw.slice(-2000)); process.exit(1); }
+      const live = new Set(["adapter/live-room-check.mjs", "validation/v2-acceptance.test.mjs"]);
+      const fresh = !fs.existsSync(process.argv[2]);
+      let bad = 0;
+      for (const s of r.suites || []) {
+        if (s.ok) console.log(`  pass ${s.name}`);
+        else if (fresh && live.has(s.name)) console.log(`  skip ${s.name} (needs a live swarm; rerun ./starling verify after ./starling up)`);
+        else { bad++; console.log(`  FAIL ${s.name}\n${String(s.error || "").split("\n").slice(0, 6).map(l => "       " + l).join("\n")}`); }
+      }
+      process.exit(bad || !(r.suites || []).length ? 1 : 0);
+    ' "$ROOT/runtime/install-verify.json" "$ROOT/runtime/bridge-ipc.token" || die "./starling verify failed (details: runtime/install-verify.json)."
+    ok "verify passed"
+  fi
+fi
+
+cat <<EOF
+
+Ready. Next:
+  cd "$ROOT"
+  ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
+  ./starling board                                           # open the stage (http://127.0.0.1:4399)
+EOF
