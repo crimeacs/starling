@@ -6,9 +6,10 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { runSwarmRetro } from '../bridge/swarm-retro.mjs';
+import { runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
 
 const swarmId = 'retro-fixture';
 const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
@@ -115,7 +116,11 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   const { writeFileSync, existsSync } = require('node:fs');
   if (existsSync(process.env.STARLING_RETRO_FIXTURE_FAIL)) process.exit(7);
   if (process.argv[2] !== 'exec' || process.argv[process.argv.indexOf('--sandbox') + 1] !== 'read-only') process.exit(8);
-  writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '## Fixture retrospective\\nReview event #1.\\n');
+  process.stdin.on('data', () => process.exit(9));
+  process.stdin.on('end', () => {
+    writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '## Fixture retrospective\\nReview event #1.\\n');
+  });
+  process.stdin.resume();
   `, { mode: 0o755 });
   const stage = { lifecycle: { state: 'live', complete: true }, board: [{ id: 'verified', lane: 'done' }], work: { requests: [] } };
   const bridge = createServer((_req, res) => res.end(JSON.stringify({
@@ -146,4 +151,42 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Fixture retrospective/);
   assert.equal(git('branch', '--show-current'), 'main');
   assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
+});
+
+test('the reviewer launcher enforces its deadline against a stubborn subprocess group', {
+  skip: process.platform === 'win32', timeout: 6000,
+}, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-deadline-'));
+  const previousPath = process.env.PATH;
+  process.env.PATH = root + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const term = join(root, 'term-received');
+  const childStarted = join(root, 'child-started');
+  const survived = join(root, 'child-survived');
+  writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
+  const { spawn } = require('node:child_process');
+  const { writeFileSync } = require('node:fs');
+  process.on('SIGTERM', () => writeFileSync(${JSON.stringify(term)}, 'term'));
+  spawn(process.execPath, ['-e', ${JSON.stringify(`
+    const { writeFileSync } = require('node:fs');
+    process.on('SIGTERM', () => {});
+    writeFileSync(${JSON.stringify(childStarted)}, 'started');
+    setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), 1400);
+  `)}], { stdio: 'ignore' });
+  setInterval(() => {}, 1000);
+  `, { mode: 0o755 });
+
+  const startedAt = performance.now();
+  await assert.rejects(runCodex({
+    worktree: root, prompt: 'Fixture review', output: join(root, 'proposal.md'), model: 'fixture-model',
+    timeoutMs: 700, killGraceMs: 200,
+  }), /700 ms wall-clock deadline/);
+  assert.ok(performance.now() - startedAt < 2500, 'launcher must return after the hard cutoff');
+  assert.ok(existsSync(term), 'the reviewer should receive SIGTERM before escalation');
+  assert.ok(existsSync(childStarted), 'the reviewer started its child process');
+  await delay(850);
+  assert.equal(existsSync(survived), false, 'SIGKILL must reach the child as well as the reviewer');
 });
