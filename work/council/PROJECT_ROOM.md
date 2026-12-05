@@ -22,9 +22,12 @@ Study karpathy/llm-council, adopt the practices that make Starling's swarms reac
 ## Work
 | Task | Owner | State | Artifact |
 |---|---|---|---|
-| Explore A: read llm-council, CANDIDATE practices -> Starling changes | @luto | in progress | work/council/candidate-luto.md |
-| Explore B: same, written apart | @nase | in progress | work/council/candidate-nase.md |
-| Pick + plan builds | lead | to do | |
+| Explore A: read llm-council, CANDIDATE practices -> Starling changes | @luto | done #11318: blind ams review | work/council/candidate-luto.md |
+| Explore B: same, written apart | @nase | done #11322: blind judge panel | work/council/candidate-nase.md |
+| Pick + plan builds | lead | done: adopt BOTH (different gates: review chooses among candidates, panel judges the result); one shared benchmark, answer key committed before any run | |
+| Benchmark: planted-mistake set from Starling git history + answer key (committed first) | @nase | to do | bench/council/ |
+| Build `ams judge --panel` (blind, cross-harness, unanimous, fail-closed) + measure vs single judge | @nase | to do | |
+| Build `ams review` (blind shuffled cross-review + strict ranking, CHOSEN/OVERRIDE before reveal, stage tabs) + measure vs today | @luto | to do | |
 | Outside judge | @filmjudge | to do | |
 
 ## Git rules
