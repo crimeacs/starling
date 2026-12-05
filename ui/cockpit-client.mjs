@@ -184,7 +184,7 @@ function summarizeCards(cards = []) {
 const withoutAmsEvidence = card => {
   if (!card || typeof card !== 'object') return card;
   // Approval is AMS evidence too: verifiedBy names the same judge, and ✓ is its badge.
-  const { judgedBy, verifiedBy, candidates, objections, counterfactuals, ideaBasinRisk, ...rest } = card;
+  const { judgedBy, verifiedBy, candidates, objections, counterfactuals, ideaBasinRisk, provenance, freshness, ...rest } = card;
   return rest.badge === '✓' ? { ...rest, badge: null } : rest;
 };
 function buildPointInTimeFrame(snap, clampedIdx) {
@@ -199,7 +199,8 @@ function buildPointInTimeFrame(snap, clampedIdx) {
   }
   // With no adapter frame yet, the open board can supply lanes without its later AMS evidence.
   // An ended board's closure belongs to the present, so it cannot supply a historical frame.
-  const boardAt = frameBeat?.boardAt ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
+  const boardAt = frameBeat?.boardAt?.map(card => card?.freshness ? { ...card, freshness: { ...card.freshness, live: false } } : card)
+    ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
   const summary = (frameBeat && frameBeat.summary) || summarizeCards(boardAt);
   // AMS health as of this frame: the latest beat at or before it that carried one. Today's health
   // is never painted onto the past (same rule as native children); no beat with AMS shows none.

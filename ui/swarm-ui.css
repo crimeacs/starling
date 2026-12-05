@@ -27,6 +27,7 @@
 }
 
 .goal-pop-foot > .stop-goal { margin-inline-start: auto; }
+.sb-card-source { color: var(--sb-text); text-underline-offset: 2px; }
 .stage-state-key {
   display: none;
   position: absolute;

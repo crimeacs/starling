@@ -11,7 +11,7 @@
  * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
-import { goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
+import { cardEvidence, goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
 
 const TAU = Math.PI * 2;
 const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
@@ -3471,6 +3471,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (cs.counterfactuals > 0) metaParts.push(`${cs.counterfactuals} counterfactual${cs.counterfactuals === 1 ? '' : 's'}`);
     if (cs.thread) metaParts.push(`#${cs.thread.replace(/^#/, '')}`);
     if (cs.hasDeliverable) metaParts.push('Deliverable');
+    const evidence = cardEvidence(cs.source);
+    metaParts.push(evidence.label, evidence.update);
+    if (evidence.live && !replayHold) metaParts.push('Live');
 
     const waitKind = cardWait(cs);
     const awaitedLabel = awaited
@@ -3521,7 +3524,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       body,
       bodyLines: cs.label ? 4 : 2,
       meta: metaParts.join(' · '),
-      metaLines: 2, // the proof record may need a second row; it breaks between facts, never inside one
+      metaLines: 4,
       hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
       hintTone,
       extra: next,

@@ -2296,6 +2296,23 @@ test('starling legibility: three detail levels by size, each simpler than the ne
   assert.equal(setStarlingPlumage(was), was, 'the plumage is left as it was found');
 });
 
+test('focused cards link local evidence and state the timestamp backing live freshness', () => {
+  const root = new MockRoot();
+  const updatedAt = new Date(Date.now() - 125_000).toISOString();
+  const view = mountSwarm(root, { agents: [] });
+  view.focusCard({ card: {
+    id: 'source-card', label: 'Collect weekly capacity', lane: 'doing',
+    provenance: { label: 'Work row 20', href: '/api/source?swarm=queue&row=20' },
+    freshness: { lastEventAt: updatedAt, live: true },
+  } });
+  assert.match(root.innerHTML, /<a class="sb-card-source"[^>]*href="\/api\/source\?swarm=queue&amp;row=20"[^>]*>Work row 20<\/a>/);
+  assert.match(root.innerHTML, /Updated 2m ago<\/time> · Live/);
+  view.focusCard({ card: { id: 'source-card', provenance: { label: '<external>', href: '//other.invalid/api/source' } } });
+  assert.doesNotMatch(root.innerHTML, /class="sb-card-source"/);
+  assert.match(root.innerHTML, /&lt;external&gt; · Update time unavailable/);
+  view.destroy();
+});
+
 test('tasteful status cues: focused-card badges explain themselves, and clicking a bird badge opens the inspector', async () => {
   const root = new MockRoot();
   const view = mountSwarm(root, richModel(3));
