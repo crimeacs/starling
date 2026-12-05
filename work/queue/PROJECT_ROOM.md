@@ -15,9 +15,9 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 
 ## Workstreams and ownership (disjoint files)
 - A. Stage truth & liveness — @guru — bridge/, adapter/ (projection, lifecycle, timers, card text). Items 9, 11, 14, 15, 16.
-- B. Visual language — design @hone (Claude, Mobbin refs required), build @loki (Codex) — ui/ only. Items 7, 17, 18, 20, 22.
+- B. Visual language — design @hone (Claude, Mobbin refs required), build @movu (Codex) — ui/ only. Items 7, 17, 18, 20, 22.
   Needs from A/C: snapshot fields (activity, quota/food, model size) — agree names on #queue-contract.
-- C. Orchestration — @bali (Codex) — starling CLI, new runtime modules, skill text. Items 4, 6, 8, 13, 19, 21, 23.
+- C. Orchestration — @kazu (Codex) — starling CLI, new runtime modules, skill text. Items 4, 6, 8, 13, 19, 21, 23.
 - D. Content & decisions — @lana (Claude) — docs/, work/queue/. Items 5, 10, 12 (repo prepared locally, no push).
 
 ## Work
@@ -28,18 +28,18 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
 | 16: goal timer says 11h; track real session time per goal | @guru | to do | |
-| 7: visual language (ticks) for what each bird is doing | @hone design, @loki build | to do | |
-| 17: tiny idle animations | @loki | to do | |
-| 18: legend (provider pills) to the bottom, expand on hover | @loki | to do | |
-| 20: remaining weekly limit per bird ("food") | @loki UI, @bali data | to do | |
-| 22: bigger model = bigger/stronger bird (Astra > Sol) | @loki | to do | |
-| 4: board opens in the harness sidecar | @bali | to do | |
-| 6: birds "listening" instead of working; fast but long-running | @bali | to do | |
-| 19: maximize utilization, no idle birds | @bali | to do | |
-| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @bali | to do | |
-| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @bali | to do | |
-| 21: Kokotajlo transcript research -> best practices (help board) | @bali | to do | |
-| 23: quota errors (Antigravity "Individual quota reached") handled | @bali | to do | |
+| 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | to do | |
+| 17: tiny idle animations | @movu | to do | |
+| 18: legend (provider pills) to the bottom, expand on hover | @movu | done: commit 54a2a4c (by loki) | |
+| 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | to do | |
+| 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | to do | |
+| 4: board opens in the harness sidecar | @kazu | to do | |
+| 6: birds "listening" instead of working; fast but long-running | @kazu | to do | |
+| 19: maximize utilization, no idle birds | @kazu | to do | |
+| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | to do | |
+| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | to do | |
+| 21: Kokotajlo transcript research -> best practices (help board) | @kazu | to do | |
+| 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | to do | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
 | 10: decide whether claude-note belongs in Starling install | @lana | to do | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | to do | |
@@ -58,3 +58,6 @@ never rewrite history, never push (no remote exists; publishing needs the founde
 "a sledge of starlings": the starlings are harnessed to the founder's sled and carry it through the sky ("we are flying
 because they are in our sledge"). Keep the Starling name and birds. Lead bird at the front of the team; every bird on one
 gangline (the board); the human is the rider on the sled who steers. Harness = literal (Claude Code / Codex / Antigravity).
+
+## Handover 2026-12-04
+loki -> @movu (visual build), bali -> @kazu (orchestration): restarted without sandbox (founder: codex --yolo). Their sessions could not be resumed (hcom kept the sandbox flags), so fresh birds took over from the threads and the uncommitted files in the tree.
