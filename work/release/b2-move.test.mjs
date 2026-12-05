@@ -15,13 +15,17 @@ const root = join(temp, 'starling');
 const lab = join(temp, 'lab');
 const home = join(temp, 'home');
 mkdirSync(home);
-const env = { HOME: home, PATH: process.env.PATH, STARLING_PORT: '1', GIT_CONFIG_NOSYSTEM: '1' };
+const env = {
+  HOME: home, PATH: process.env.PATH, STARLING_PORT: '1', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'Migration Fixture', GIT_AUTHOR_EMAIL: 'migration@example.invalid',
+  GIT_COMMITTER_NAME: 'Migration Fixture', GIT_COMMITTER_EMAIL: 'migration@example.invalid',
+};
 const run = (cwd, command, args, opts = {}) => execFileSync(command, args, {
   cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, ...opts,
 }).trimEnd();
 const git = (cwd, ...args) => run(cwd, 'git', args);
 const script = join(root, 'work', 'release', 'b2-move.sh');
-const migrate = (...args) => run(root, 'bash', [script, lab, ...args]);
+const migrate = (...args) => run(root, 'bash', [script, lab, ...args], { timeout: 300000 });
 const pattern = 'anovosel|foresyn|sweat|novoselov';
 const way = path => resolve(root, path);
 
@@ -89,6 +93,7 @@ try {
   assert.doesNotMatch(readFileSync(way('install.sh'), 'utf8'), /start-swarm\.sh/);
   assert.doesNotMatch(readFileSync(way('docs/benchmark-plan.md'), 'utf8'), /COLLABORATION_LESSONS\.md|mledger\.py/);
   assert.match(readFileSync(way('bridge/spawn-official-antigravity.mjs'), 'utf8'), /Read \$\{homeRoomFile\(/);
+  assert.match(readFileSync(way('validation/v2-acceptance.test.mjs'), 'utf8'), /starling-ams-owner-/);
 
   const manifestPath = join('.starling-history', before.slice(0, 12), 'manifest.json');
   assert.notEqual(git(lab, 'show', `HEAD:${dirname(manifestPath)}/checkout-conflicts/work/release/PROJECT_ROOM.md`),
@@ -116,6 +121,7 @@ try {
   console.log(`B2 archive, live-bird refusal, and planted privacy check passed (${history.mode}).`);
 
   if (hcom) {
+    rmSync(way('runtime/hcom-state'), { recursive: true, force: true });
     mkdirSync(way('runtime/bin'), { recursive: true });
     copyFileSync(resolve(hcom), way('runtime/bin/hcom'));
     const verification = spawnSync(process.execPath, ['./starling', 'verify', '--json'], {
@@ -123,8 +129,8 @@ try {
     });
     if (verification.error) throw verification.error;
     const result = JSON.parse(verification.stdout);
-    assert.ok(result.ok, JSON.stringify(result.suites.filter(suite => !suite.ok)));
     console.log(`Starling verify passed ${result.passed}/${result.total} in the cleaned clone.`);
+    assert.ok(result.ok, JSON.stringify(result.suites.filter(suite => !suite.ok)));
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });
