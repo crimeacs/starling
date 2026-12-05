@@ -85,6 +85,9 @@ import {
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
+// Per bird: the last computed steps and the inputs they were computed from.
+const agentStepsMemo = new Map();
 
 // Item 16: every status event since the goal began, read from hcom's database (the journal
 // window evicts old ones). Refreshed at most once a second across all swarm builds.
@@ -1961,6 +1964,50 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     });
   } catch (err) {
     console.error('[stalls] warning:', err?.message || err);
+  }
+  // Each bird's step ticks, its firsts this goal, and its last step (contract on #queue-contract).
+  try {
+    const historyOk = goalStatusEvents([]) !== null;
+    // One pass over the window: each bird's own messages and window statuses.
+    const own = new Map();
+    for (const ev of desc.events) {
+      const who = ev?.type === 'message' ? ev.data?.from : ev?.type === 'status' ? ev.instance : null;
+      if (!who) continue;
+      const slot = own.get(who) || { messages: [], statuses: [] };
+      (ev.type === 'message' ? slot.messages : slot.statuses).push(ev);
+      own.set(who, slot);
+    }
+    stage.agents = stage.agents.map(agent => {
+      const raw = rawNameById.get(agent.id);
+      if (!raw) return agent;
+      const mine = own.get(raw) || { messages: [], statuses: [] };
+      // Only this bird's own new rows change its steps.
+      const key = [historyOk ? statusHistory.lastAt(raw) : mine.statuses.at(-1)?.id, mine.messages.at(-1)?.id, goalInfo.startedAt].join('|');
+      let memo = agentStepsMemo.get(agent.id);
+      if (memo?.key !== key) {
+        const statuses = historyOk ? statusHistory.eventsFor([raw]).events : mine.statuses;
+        const messages = mine.messages
+          .map(ev => ({ id: ev.id, ts: ev.ts || ev.timestamp, label: `posted #${ev.id}${ev.data?.thread ? ` on #${ev.data.thread}` : ''}` }));
+        memo = { key, steps: agentSteps(statuses, { messages, startedAt: goalInfo.startedAt }) };
+        agentStepsMemo.set(agent.id, memo);
+      }
+      return memo.steps ? { ...agent, ...memo.steps } : agent;
+    });
+    // Firsts are swarm-scoped: each kind once, on the bird that did it first this goal.
+    const messageById = new Map();
+    for (const ev of desc.events) if (ev?.type === 'message' && Number.isSafeInteger(ev.id)) messageById.set(ev.id, ev);
+    const idByRaw = new Map([...rawNameById].filter(([, raw]) => raw).map(([id, raw]) => [raw, id]));
+    const firsts = swarmFirsts([
+      ...stage.agents.flatMap(agent => (agent.firsts || []).map(f => ({ ...f, agentId: agent.id }))),
+      ...beatFirsts(stage.timeline, {
+        atOf: seq => { const ev = messageById.get(Number(seq)); return ev ? ev.ts || ev.timestamp : null; },
+        textOf: seq => messageById.get(Number(seq))?.data?.text || '',
+      }),
+      ...spawnFirsts(acc.events.filter(ev => ev?.type === 'life'), idByRaw),
+    ], { startedAt: goalInfo.startedAt });
+    stage.agents = stage.agents.map(agent => agent.ticks || firsts.has(agent.id) ? { ...agent, firsts: firsts.get(agent.id) || [] } : agent);
+  } catch (err) {
+    console.error('[agent-steps] warning:', err?.message || err);
   }
   // Item 16: the goal's working time (birds actually active), next to the wall clock.
   try {

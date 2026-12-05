@@ -114,6 +114,12 @@ const msg = (id, min, thread) => ({ id, type: 'message', instance: 'lead', ts: a
     history.refresh();
     got = history.eventsFor(['a']);
     assert.deepEqual(got.events.map(e => e.id), [2, 3, 5, 6], 'only the new rows were added');
+    // A delivered message is not work; a tool call is, and keeps its context and detail.
+    db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(7, at(5), 'status', 'z', JSON.stringify({ status: 'active', context: 'tool:Bash', detail: 'git commit -m x' }));
+    db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(8, at(7), 'status', 'z', JSON.stringify({ status: 'active', context: 'deliver:lead' }));
+    history.refresh();
+    assert.equal(history.lastActiveAt('z'), Date.parse(at(5)), 'deliver:<peer> is not work');
+    assert.deepEqual(history.eventsFor(['z']).events.at(-2).data, { status: 'active', context: 'tool:Bash', detail: 'git commit -m x' });
     db.exec('DELETE FROM events'); add(1, 20, 'a', 'active'); add(2, 22, 'a', 'listening');
     history.refresh();
     assert.deepEqual(history.eventsFor(['a']).events.map(e => e.ts), [at(20), at(22)], 'a reset database is read again');

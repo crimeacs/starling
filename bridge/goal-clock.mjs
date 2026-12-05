@@ -33,11 +33,16 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
         db = new ctor(dbPath, { readOnly: true });
         const max = Number(db.prepare('SELECT max(id) AS m FROM events').get()?.m) || 0;
         if (max < lastId) { byInstance = new Map(); lastId = 0; coverFrom = null; }
-        const fresh = db.prepare("SELECT id, timestamp, instance, json_extract(data, '$.status') AS status FROM events WHERE type = 'status' AND id > ? ORDER BY id")
+        // context/detail feed the stage's step ticks (agent-steps.mjs); detail is clipped.
+        const fresh = db.prepare("SELECT id, timestamp, instance, json_extract(data, '$.status') AS status, json_extract(data, '$.context') AS context, "
+          + "substr(json_extract(data, '$.detail'), 1, 160) AS detail FROM events WHERE type = 'status' AND id > ? ORDER BY id")
           .all(lastId);
         for (const r of fresh) {
           const list = byInstance.get(r.instance) || [];
-          list.push({ id: Number(r.id), type: 'status', ts: r.timestamp, ms: parseMs(r.timestamp), instance: r.instance, data: { status: r.status } });
+          const data = { status: r.status };
+          if (r.context) data.context = r.context;
+          if (r.detail) data.detail = r.detail;
+          list.push({ id: Number(r.id), type: 'status', ts: r.timestamp, ms: parseMs(r.timestamp), instance: r.instance, data });
           byInstance.set(r.instance, list);
         }
         if (fresh.length) lastId = Number(fresh.at(-1).id);
@@ -53,10 +58,13 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
     get lastId() { return lastId; },
     /** Time (ms) of this hcom instance's last status event, or NaN. */
     lastAt(instance) { return byInstance.get(String(instance))?.at(-1)?.ms ?? NaN; },
-    /** Time (ms) this instance last reported working (status active), or NaN. */
+    /** Time (ms) this instance last reported working (status active), or NaN. "deliver:<peer>"
+     * only says a message arrived for it: that is not work. */
     lastActiveAt(instance) {
       const list = byInstance.get(String(instance)) || [];
-      for (let i = list.length - 1; i >= 0; i--) if (list[i].data.status === 'active') return list[i].ms;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].data.status === 'active' && !/^deliver:/.test(list[i].data.context || '')) return list[i].ms;
+      }
       return NaN;
     },
     /** Status events of these hcom instances, plus the oldest time the database covers. */
