@@ -688,7 +688,7 @@ function drawBird(ctx, cx, cy, size, opts = {}) {
   ctx.save();
   ctx.translate(cx, cy + pivot);
   if (opts.tilt) ctx.rotate(opts.tilt * flip);
-  if (breath) ctx.scale(1 + breath * 0.008, 1 + breath * 0.006);
+  if (breath) ctx.scale(1 + breath * 0.015, 1 + breath * 0.012);
   ctx.translate(0, -pivot);
   ctx.scale((size / STARLING_GRID) * flip, size / STARLING_GRID);
   ctx.translate(-STARLING_GRID / 2, -STARLING_GRID / 2);
@@ -944,301 +944,33 @@ function chordCrosses(a, b, r) {
   return true;
 }
 
-const BLINK_MS = 155;
-const SACCADE_MS = 115;
-const GAZE_SETTLE_MS = 320;
-
-function makeRng(seed) {
-  let s = (seed >>> 0) || 0x6d2b79f5;
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Refractory minimum + exponential tail so inter-event intervals have no periodic rhythm. */
-function expGap(rng, minMs, meanExtraMs, maxMs) {
-  const u = Math.max(1e-6, 1 - rng());
-  return Math.min(maxMs, minMs - Math.log(u) * meanExtraMs);
-}
-
-/** C1-continuous raised-cosine pulse (0 -> 1 -> 0) over [delay, delay + dur]. */
-function lagEnv(elapsed, delay, dur) {
-  if (dur <= 0 || elapsed <= delay || elapsed >= delay + dur) return 0;
-  return 0.5 - 0.5 * Math.cos(((elapsed - delay) / dur) * TAU);
-}
-
-/** Smooth slow-in, steady plateau hold, slow-out envelope over [delay, delay + dur]. */
-function lagHold(elapsed, delay, dur, rise = 0.3, fall = 0.34) {
-  if (dur <= 0 || elapsed <= delay || elapsed >= delay + dur) return 0;
-  const u = (elapsed - delay) / dur;
-  if (u < rise) return 0.5 - 0.5 * Math.cos((u / rise) * Math.PI);
-  if (u > 1 - fall) return 0.5 - 0.5 * Math.cos(((1 - u) / fall) * Math.PI);
-  return 1;
-}
-
-const IDLE_BOUT_WEIGHTS = [
-  ['breath', 0.36],
-  ['head-tilt', 0.26],
-  ['weight-shift', 0.26],
-  ['feather-settle', 0.12],
+const IDLE_GESTURES = [
+  { kind: 'blink', min: 3000, max: 7000, duration: 160 },
+  { kind: 'glance', min: 8000, max: 14000, duration: 600 },
+  { kind: 'ruffle', min: 20000, max: 40000, duration: 300 },
 ];
+const IDLE_FRAME_MS = 80;
 
-const WORK_BOUT_WEIGHTS = [
-  ['study-lean', 0.38],
-  ['head-tilt', 0.26],
-  ['breath', 0.20],
-  ['weight-shift', 0.11],
-  ['feather-settle', 0.05],
-];
-
-function pickNextBout(life, isWorking) {
-  const table = isWorking ? WORK_BOUT_WEIGHTS : IDLE_BOUT_WEIGHTS;
-  let total = 0;
-  for (const [k, w] of table) {
-    if (k === life.boutKind && k !== 'breath') continue;
-    total += w;
-  }
-  let r = life.rng() * total;
-  let chosen = table[0][0];
-  for (const [k, w] of table) {
-    if (k === life.boutKind && k !== 'breath') continue;
-    r -= w;
-    if (r <= 0) { chosen = k; break; }
-  }
-  const rng = life.rng;
-  const dur = chosen === 'breath' ? 1050 + rng() * 450
-    : chosen === 'head-tilt' ? 620 + rng() * 360
-      : chosen === 'weight-shift' ? 820 + rng() * 400
-        : chosen === 'feather-settle' ? 420 + rng() * 160
-          : 860 + rng() * 480; // study-lean
-  life.boutKind = chosen;
-  life.boutDur = dur;
-  life.boutSign = rng() < 0.5 ? -1 : 1;
-  life.boutAmp = 0.65 + rng() * 0.35;
-}
-
-function pickNextGaze(life, ctx) {
-  const rng = life.rng;
-  const flip = ctx?.flip === -1 ? -1 : 1;
-  const bx = ctx?.x ?? 0;
-  const by = ctx?.y ?? 0;
-  const isWorking = Boolean(ctx?.isWorking);
-  let tx = null;
-  let ty = null;
-
-  if (isWorking && ctx?.focusPt && rng() < 0.72) {
-    const dx = (ctx.focusPt.x + (rng() - 0.5) * 44 - bx) * flip;
-    const dy = ctx.focusPt.y + (rng() - 0.5) * 18 - by;
-    tx = clamp(dx / 190, 0.14, 0.72);
-    ty = clamp(dy / 220, -0.38, 0.4);
-  } else if (ctx?.socialPt && rng() < 0.46) {
-    const dx = (ctx.socialPt.x - bx) * flip;
-    const dy = ctx.socialPt.y - by;
-    tx = clamp(dx / 240, -0.38, 0.68);
-    ty = clamp(dy / 240, -0.34, 0.34);
-  } else if (ctx?.pointerPt && Math.hypot(ctx.pointerPt.x - bx, ctx.pointerPt.y - by) < 210 && rng() < 0.36) {
-    const dx = (ctx.pointerPt.x - bx) * flip;
-    const dy = ctx.pointerPt.y - by;
-    tx = clamp(dx / 210, -0.36, 0.62);
-    ty = clamp(dy / 210, -0.32, 0.34);
-  }
-
-  if (tx === null) {
-    // Rejection-sample ambient fixation so saccades make clean discrete shifts rather than micro-jitter.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const candX = -0.3 + rng() * 0.82;
-      const candY = -0.26 + rng() * 0.5;
-      tx = candX;
-      ty = candY;
-      if (Math.hypot(candX - life.toLook, candY - life.toLookY) >= 0.1) break;
-    }
-  }
-
-  life.fromLook = life.look;
-  life.fromLookY = life.lookY;
-  life.toLook = tx;
-  life.toLookY = ty;
-  life.gazeHead = clamp((ty - life.fromLookY) * 0.42 + (tx - life.fromLook) * 0.12, -0.14, 0.14);
-}
-
-function createMicroLife(now, stagger = 0) {
-  const seed = (Math.imul(stagger + 1, 0x9e3779b1) ^ Math.floor((Math.random() * 0xffffffff))) >>> 0;
-  const rng = makeRng(seed);
-  const initLook = 0.08 + (rng() - 0.5) * 0.24;
-  const initLookY = (rng() - 0.5) * 0.14;
+function createMicroLife(now, seed) {
+  const rng = makeRng(Math.imul(seed + 1, 0x9e3779b1));
   return {
     rng,
-    wasWorking: false,
-    blinkAt: -1e9,
-    wasDouble: false,
-    nextBlinkAt: now + 1500 + ((stagger * 1789) % 4200) + rng() * 3400,
-    look: initLook,
-    lookY: initLookY,
-    fromLook: initLook,
-    fromLookY: initLookY,
-    toLook: initLook,
-    toLookY: initLookY,
-    gazeHead: 0,
-    saccadeAt: -1e9,
-    nextGazeAt: now + 900 + ((stagger * 2671) % 3400) + rng() * 2600,
-    boutAt: -1e9,
-    boutDur: 0,
-    boutKind: 'breath',
-    boutSign: 1,
-    boutAmp: 0.8,
-    nextBoutAt: now + 2800 + ((stagger * 3571) % 5800) + rng() * 4400,
+    phase: rng() * TAU,
+    gestures: IDLE_GESTURES.map(gesture => ({
+      ...gesture,
+      next: now + gesture.min + rng() * (gesture.max - gesture.min),
+    })),
+    current: null,
+    canBreathe: false,
   };
 }
 
-function isMicroLifeActive(life, now) {
-  if (!life) return false;
-  if (now >= life.blinkAt && now < life.blinkAt + BLINK_MS) return true;
-  if (now >= life.saccadeAt && now < life.saccadeAt + GAZE_SETTLE_MS) return true;
-  if (life.boutDur > 0 && now >= life.boutAt && now < life.boutAt + life.boutDur) return true;
-  if (now >= life.nextBlinkAt || now >= life.nextGazeAt || now >= life.nextBoutAt) return true;
-  return false;
-}
-
-function sampleMicroLife(life, now, allowMotion, ctx = null) {
-  if (!life || !allowMotion) {
-    return {
-      blink: 0,
-      look: ctx?.isWorking ? 0.42 : 0.12,
-      lookY: 0,
-      flap: 0,
-      tilt: 0,
-      headPitch: 0,
-      tailPitch: 0,
-      breath: 0,
-      hop: 0,
-      active: false,
-    };
-  }
-
-  const rng = life.rng;
-  const isWorking = Boolean(ctx?.isWorking);
-
-  // 1. Asymmetric blink channel (+ 18% natural double-blink).
-  if (now >= life.nextBlinkAt) {
-    if (now - life.nextBlinkAt > 25000) {
-      life.blinkAt = -1e9;
-      life.wasDouble = false;
-      life.nextBlinkAt = now + expGap(rng, 2200, 4600, 14500);
-    } else {
-      while (now >= life.nextBlinkAt) {
-        life.blinkAt = life.nextBlinkAt;
-        if (!life.wasDouble && rng() < 0.18) {
-          life.wasDouble = true;
-          life.nextBlinkAt += BLINK_MS + 165 + rng() * 85;
-        } else {
-          life.wasDouble = false;
-          life.nextBlinkAt += BLINK_MS + expGap(rng, 3200, 4800, 15500);
-        }
-      }
-    }
-  }
-
-  // 2. 2D saccade-and-fixate gaze channel.
-  if (now >= life.nextGazeAt) {
-    if (now - life.nextGazeAt > 25000) {
-      pickNextGaze(life, ctx);
-      life.look = life.toLook;
-      life.lookY = life.toLookY;
-      life.saccadeAt = -1e9;
-      life.nextGazeAt = now + expGap(rng, 2200, 3400, 9500);
-    } else {
-      while (now >= life.nextGazeAt) {
-        life.saccadeAt = life.nextGazeAt;
-        pickNextGaze(life, ctx);
-        const fixGap = isWorking ? expGap(rng, 1900, 2900, 7800) : expGap(rng, 2600, 3800, 11500);
-        life.nextGazeAt += SACCADE_MS + fixGap;
-      }
-    }
-  }
-
-  // 3. Hierarchical Markov micro-gesture channel (calm stillness between subtle multi-joint bouts).
-  if (now >= life.nextBoutAt) {
-    if (now - life.nextBoutAt > 25000) {
-      life.boutAt = -1e9;
-      life.boutDur = 0;
-      life.nextBoutAt = now + (isWorking ? expGap(rng, 2400, 3800, 10500) : expGap(rng, 5800, 7800, 22000));
-    } else {
-      while (now >= life.nextBoutAt) {
-        life.boutAt = life.nextBoutAt;
-        pickNextBout(life, isWorking);
-        const restGap = isWorking ? expGap(rng, 2800, 4200, 11500) : expGap(rng, 6800, 8200, 24000);
-        life.nextBoutAt = life.boutAt + life.boutDur + restGap;
-      }
-    }
-  }
-
-  let blink = 0;
-  let flap = 0;
-  let tilt = 0;
-  let headPitch = 0;
-  let tailPitch = 0;
-  let breath = 0;
-  let hop = 0;
-  let active = false;
-
-  if (now >= life.blinkAt && now < life.blinkAt + BLINK_MS) {
-    const u = now - life.blinkAt;
-    blink = u < 45 ? smooth(u / 45) : u < 63 ? 1 : Math.pow(clamp(1 - (u - 63) / (BLINK_MS - 63), 0, 1), 1.8);
-    active = true;
-  }
-
-  if (now >= life.saccadeAt && now < life.saccadeAt + GAZE_SETTLE_MS) {
-    const u = now - life.saccadeAt;
-    const ks = smooth(u / SACCADE_MS);
-    life.look = life.fromLook + (life.toLook - life.fromLook) * ks;
-    life.lookY = life.fromLookY + (life.toLookY - life.fromLookY) * ks;
-    headPitch += life.gazeHead * lagEnv(u, 55, GAZE_SETTLE_MS - 55);
-    active = true;
-  } else {
-    life.look = life.toLook;
-    life.lookY = life.toLookY;
-  }
-
-  if (life.boutDur > 0 && now >= life.boutAt && now < life.boutAt + life.boutDur) {
-    const el = now - life.boutAt;
-    const dur = life.boutDur;
-    const u = el / dur;
-    const amp = life.boutAmp;
-    const sgn = life.boutSign;
-    active = true;
-
-    if (life.boutKind === 'breath') {
-      breath = lagEnv(el, 0, dur) * (0.65 + 0.3 * amp);
-      headPitch += -0.07 * amp * lagEnv(el, 85, Math.max(120, dur - 85));
-      tailPitch += 0.1 * amp * lagEnv(el, 155, Math.max(120, dur - 155));
-    } else if (life.boutKind === 'head-tilt') {
-      headPitch += sgn * (0.22 + 0.16 * amp) * lagHold(el, 0, dur, 0.3, 0.34);
-      tailPitch += -sgn * 0.08 * amp * lagEnv(el, 110, Math.max(120, dur - 110));
-    } else if (life.boutKind === 'weight-shift') {
-      tilt += sgn * (0.01 + 0.008 * amp) * lagEnv(el, 0, dur);
-      // Vestibulo-collic head stabilization + delayed caudal balance.
-      headPitch += -sgn * (0.14 + 0.08 * amp) * lagEnv(el, 65, Math.max(120, dur - 65));
-      tailPitch += -sgn * (0.2 + 0.12 * amp) * lagEnv(el, 145, Math.max(120, dur - 145));
-    } else if (life.boutKind === 'feather-settle') {
-      flap = (0.08 + 0.06 * amp) * Math.sin(u * Math.PI) * (0.55 + 0.45 * Math.abs(Math.sin(u * Math.PI * 2.5)));
-      headPitch += -0.07 * amp * lagEnv(el, 65, Math.max(100, dur - 65));
-      tailPitch += 0.16 * amp * lagEnv(el, 115, Math.max(100, dur - 115));
-    } else if (life.boutKind === 'study-lean') {
-      const lean = lagHold(el, 0, dur, 0.28, 0.32);
-      tilt += (0.016 + 0.01 * amp) * lean;
-      headPitch += (0.2 + 0.14 * amp) * lagHold(el, 60, Math.max(140, dur - 60), 0.28, 0.32);
-      tailPitch += -(0.16 + 0.1 * amp) * lagHold(el, 130, Math.max(140, dur - 130), 0.3, 0.34);
-      if (ctx?.chick) {
-        hop = 0.55 * lean;
-        flap = 0.05 * lagEnv(el, 0, dur);
-      }
-    }
-  }
-
-  return { blink, look: life.look, lookY: life.lookY, flap, tilt, headPitch, tailPitch, breath, hop, active };
+function makeRng(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
 }
 
 export function mountFlockStage(canvas, callbacks = {}) {
@@ -1249,6 +981,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   const pulses = [];
   const ripples = [];
   const bubbles = new Map();
+  let nextFlockGestureAt = 0;
   const murmuration = buildMurmuration();
   const cells = []; // master-bar cells: animated tone (0..1 ink) and amber (0..1)
 
@@ -1650,6 +1383,46 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return cells.some(c => Math.abs(c.toTone - c.tone) > 0.004 || Math.abs(c.toAmber - c.amber) > 0.004);
   }
 
+  function sampleMicroLife(life, now, allowMotion, { x, y, flip, isWorking, gliding, focusPt, socialPt }) {
+    const pose = { blink: 0, look: isWorking ? 0.42 : 0.12, lookY: 0, flap: 0, tilt: 0, headPitch: 0, tailPitch: 0, breath: 0, hop: 0 };
+    life.canBreathe = allowMotion && !isWorking && !stageEnded && !replayHold;
+    if (!life.canBreathe) {
+      life.current = null;
+      return pose;
+    }
+    pose.breath = Math.sin(now / 4000 * TAU + life.phase);
+    if (!life.current || now >= life.current.end) {
+      life.current = null;
+      const next = life.gestures.filter(gesture => gesture.next <= now && (gliding || gesture.kind !== 'ruffle'))
+        .sort((a, b) => a.next - b.next)[0];
+      if (next && now >= nextFlockGestureAt) {
+        const target = socialPt || focusPt;
+        life.current = {
+          kind: next.kind, start: now, end: now + next.duration,
+          look: target ? clamp((target.x - x) * flip / 130, -0.52, 0.62) : -0.23,
+          lookY: target ? clamp((target.y - y) / 170, -0.34, 0.34) : 0,
+        };
+        next.next = now + next.min + life.rng() * (next.max - next.min);
+        nextFlockGestureAt = now + 1000;
+      }
+    }
+    const gesture = life.current;
+    if (!gesture) return pose;
+    const progress = (now - gesture.start) / (gesture.end - gesture.start);
+    const envelope = Math.sin(progress * Math.PI) ** 2;
+    if (gesture.kind === 'blink') pose.blink = envelope;
+    if (gesture.kind === 'glance') {
+      pose.look += gesture.look * envelope;
+      pose.lookY = gesture.lookY * envelope;
+      pose.headPitch = gesture.lookY * envelope * 0.5;
+    }
+    if (gesture.kind === 'ruffle') {
+      pose.flap = envelope * 0.14;
+      pose.tailPitch = Math.sin(progress * TAU * 2) * envelope * 0.2;
+    }
+    return pose;
+  }
+
   function needsContinuousAnimation(now) {
     if (murm) return true;
     if (reducedMotion?.matches) return false;
@@ -1666,12 +1439,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     for (const b of bubbles.values()) if (b.until > now) return true;
     for (const n of nodes.values()) {
       if (n.slideAt) return true;
-      if (isMicroLifeActive(n.life, now)) return true;
+      if (n.life.current && n.life.current.end > now) return true;
     }
     for (const cn of childNodes.values()) {
       if (cn.slideAt) return true;
       if (cn.animateSpawn && now - cn.born < 520) return true;
-      if (isMicroLifeActive(cn.life, now)) return true;
+      if (cn.life.current && cn.life.current.end > now) return true;
     }
     return false;
   }
@@ -1687,11 +1460,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
       if (b.until > now) earliest = Math.min(earliest, b.until + 8);
     }
     if (!reducedMotion?.matches) {
-      for (const n of nodes.values()) {
-        if (n.life) earliest = Math.min(earliest, n.life.nextBlinkAt, n.life.nextGazeAt, n.life.nextBoutAt);
-      }
-      for (const cn of childNodes.values()) {
-        if (cn.life) earliest = Math.min(earliest, cn.life.nextBlinkAt, cn.life.nextGazeAt, cn.life.nextBoutAt);
+      for (const node of [...nodes.values(), ...childNodes.values()]) {
+        if (!node.life.canBreathe) continue;
+        earliest = Math.min(earliest, now + IDLE_FRAME_MS,
+          ...node.life.gestures.map(gesture => Math.max(gesture.next, nextFlockGestureAt)));
       }
     }
     if (!Number.isFinite(earliest)) return;
@@ -1756,12 +1528,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
         n.toX = anchor.x;
         n.toY = anchor.y;
         n.row = anchor.row ?? 0;
-        const nowActive = a.state === 'active' || a.state === 'launching';
-        if (isNew && nowActive && n.life && !n.life.wasWorking) {
-          n.life.nextGazeAt = Math.min(n.life.nextGazeAt, now + 110 + n.life.rng() * 240);
-          n.life.nextBoutAt = Math.min(n.life.nextBoutAt, now + 420 + n.life.rng() * 680);
-        }
-        if (n.life) n.life.wasWorking = nowActive;
         n.agent = a;
       }
     }
@@ -1862,15 +1628,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const spNode = nodes.get(speaker.id);
       if (spNode && !reducedMotion?.matches) {
         lastSocial = { x: spNode.drawX ?? spNode.x, y: spNode.drawY ?? spNode.y, id: speaker.id, until: now + 2600 };
-        // 1–2 attentive neighbours turn their gaze after a natural 150–460ms reaction latency.
-        let glanced = 0;
-        for (const [pid, pn] of nodes.entries()) {
-          if (pid === speaker.id || !pn.life) continue;
-          if (pn.life.rng() < 0.35) {
-            pn.life.nextGazeAt = Math.min(pn.life.nextGazeAt, now + 150 + pn.life.rng() * 310);
-            if (++glanced >= 2) break;
-          }
-        }
+
       }
     }
 
@@ -2278,8 +2036,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
   };
 
   const onMouseMove = e => {
-    const rect = canvas.getBoundingClientRect();
-    pointerPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
     const hit = hitTest(e.clientX, e.clientY);
     const zone = hit.zone || null;
     const badgeHit = hit.badge ? hit.agentId : null;
@@ -2301,7 +2057,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
   };
 
   const onMouseLeave = () => {
-    pointerPt = null;
     if (hoveredId || hoveredCardId || hoveredChildKey || hoveredBadgeId || hoveredZone) {
       hoveredId = null;
       hoveredCardId = null;
@@ -4027,10 +3782,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
         y: pt.y,
         flip: cFlip,
         isWorking: working,
-        chick: true,
+        gliding: cn.child?.state === 'listening',
         focusPt: { x: parent.x, y: parent.y - 12 },
         socialPt,
-        pointerPt,
       });
       ctx.save();
       if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
@@ -4318,11 +4072,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
         x: px,
         y: py,
         flip,
-        isWorking,
-        chick: false,
+        isWorking: isRunning,
+        gliding: a.state === 'listening' && !activeCard && !isBlocked,
         focusPt: cardFocusPt || { x: br.x + br.w / 2, y: br.y + br.h * 0.45 },
         socialPt,
-        pointerPt,
       });
 
       drawBird(ctx, px, py, size, {

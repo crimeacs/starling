@@ -1089,7 +1089,8 @@ test('idle motion science: 2D gaze + head/tail articulation + non-periodic quiet
   }
   const stageSrc = readFileSync(new URL('./flock-stage.mjs', import.meta.url), 'utf8');
   assert.equal(/Math\.sin\(now\s*\*\s*0\.005[28]/.test(stageSrc), false, 'mechanical peck/hop sine loops removed');
-  assert.ok(stageSrc.includes('function expGap(') && stageSrc.includes('function lagEnv(') && stageSrc.includes('isMicroLifeActive('), 'heavy-tailed stochastic + kinematic overlap active');
+  assert.match(stageSrc, /nextFlockGestureAt = now \+ 1000/, 'the flock shares a one-second gesture budget');
+  assert.match(stageSrc, /allowMotion && !isWorking && !stageEnded && !replayHold/, 'idle life pauses during work, reduced motion, completion, and replay');
 });
 
 // ---------------- Side panel (#3337): three views, bird switcher, cross-agent Activity ----------------
