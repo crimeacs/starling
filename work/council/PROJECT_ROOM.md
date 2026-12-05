@@ -22,8 +22,8 @@ Study karpathy/llm-council, adopt the practices that make Starling's swarms reac
 ## Work
 | Task | Owner | State | Artifact |
 |---|---|---|---|
-| Explore A: read llm-council, CANDIDATE practices -> Starling changes | @cona | to do | work/council/candidate-cona.md |
-| Explore B: same, written apart | @cobi | to do | work/council/candidate-cobi.md |
+| Explore A: read llm-council, CANDIDATE practices -> Starling changes | @luto | in progress | work/council/candidate-luto.md |
+| Explore B: same, written apart | @nase | in progress | work/council/candidate-nase.md |
 | Pick + plan builds | lead | to do | |
 | Outside judge | @filmjudge | to do | |
 
