@@ -26,7 +26,7 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.deepEqual(stalls.map(s => [s.name, s.reason]), [['lead', 'idle-work'], ['kazu', 'idle-work']], 'oldest first; lana fresh; zeno and movu hold nothing open');
   assert.equal(stalls[1].text, '@kazu holds "Workstream C" (+1 more) and has not worked on anything for 42m');
   assert.equal(stalls[0].text, '@lead holds "Faces" and has not worked on anything for 1h 35m', 'a verdict owed is held work');
-  // hcom's hourly "inactive" heartbeat (mmof @titan) is not movement: the last active status counts.
+  // hcom's hourly "inactive" heartbeat (orbit @titan) is not movement: the last active status counts.
   const titan = run([bird('titan', 'listening')], [{ id: 'm', lane: 'review', ownerId: 'q/kiri', awaitingId: 'q/titan', label: 'Wave 7A Catalog' }],
     { titan: ago(15) }, { titan: ago(17 * 60) });
   assert.equal(titan[0]?.since, ago(17 * 60));

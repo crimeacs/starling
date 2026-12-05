@@ -47,9 +47,9 @@ This inspects each harness's live local model catalog on disk (`priority`, `cont
    - **Antigravity (`invoke_subagent` tool):** Pass `Model: "pro"` for complex audits/architecture, `"flash"` for fast coding & `browser` verification, `"flash_lite"` for high-volume trivial lookups, or `"inherit"`.
 
 ## 3. Claim Leadership & Ensure Peer Harnesses Are Up (Single or Parallel Swarms!)
-Run from `/Users/anovosel/Documents/starling`:
+Run from your Starling checkout (the folder that holds `./starling`; clone it and run `./install.sh` first if it is missing):
 ```bash
-# Primary swarm in /Documents/starling:
+# The home swarm, working in the Starling checkout itself:
 ./starling up --task "<goal>"
 
 # Additional parallel swarm session (creates its own isolated Flock, Kanban Board, Lead & Goal Subtab!):

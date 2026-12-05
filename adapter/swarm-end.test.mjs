@@ -22,14 +22,14 @@ const card = (id, lane, extra = {}) => ({
   progress: undefined, objections: [], candidates: [], ...extra,
 });
 
-// The mmof board as the founder saw it (2026-12-04): 2 done, 6 review (4 flagged, 2 handoffs), 2 todo.
-const mmof = [
+// An orbit board as an operator saw it (2026-12-04): 2 done, 6 review (4 flagged, 2 handoffs), 2 todo.
+const orbit = [
   card('api-bls', 'done', { badge: '✓', progress: 100, verifiedBy: 'm/sora' }),
   card('wave7a-judge', 'review', { badge: '!', progress: 75, waitingOn: 'review' }),
   card('wave7b-judge', 'done', { badge: '✓', progress: 100 }),
-  card('brti', 'review', { badge: '!', progress: 75 }),
+  card('cache', 'review', { badge: '!', progress: 75 }),
   card('wave7b-fix', 'todo', { progress: 10 }),
-  card('polymarket-intl', 'review', { badge: '!', progress: 75, ideaBasinRisk: true }),
+  card('planner-intl', 'review', { badge: '!', progress: 75, ideaBasinRisk: true }),
   card('wave7a-build', 'todo', { progress: 10 }),
   card('catalog', 'review', { badge: '⇄', progress: 85 }),
   card('exec', 'review', { badge: '⇄', progress: 85 }),
@@ -38,24 +38,24 @@ const mmof = [
 
 // 1. Live: the stuck-at-69% arithmetic is reproduced, unchanged.
 {
-  const s = summarizeBoardProgress(mmof);
+  const s = summarizeBoardProgress(orbit);
   assert.deepEqual(s, { total: 10, todo: 2, doing: 0, review: 6, done: 2, blocked: 4, pct: 69 });
-  assert.equal(summarizeAmsHealth({ board: mmof }).phase, 'backtrack');
+  assert.equal(summarizeAmsHealth({ board: orbit }).phase, 'backtrack');
 }
 
 // 2. Settle: done stays done, nothing becomes done, every open card closes visibly.
 {
-  const before = structuredClone(mmof);
-  const settled = settleBoard(mmof);
-  assert.deepEqual(mmof, before, 'settleBoard does not mutate its input');
+  const before = structuredClone(orbit);
+  const settled = settleBoard(orbit);
+  assert.deepEqual(orbit, before, 'settleBoard does not mutate its input');
   assert.equal(settled.filter(c => c.lane === 'done').length, 2);
   for (const [i, c] of settled.entries()) {
     assert.equal(c.settled, true);
-    if (mmof[i].lane === 'done') assert.equal(c.lane, 'done');
+    if (orbit[i].lane === 'done') assert.equal(c.lane, 'done');
     else {
       assert.equal(c.lane, 'closed');
-      assert.equal(c.closedFrom, mmof[i].lane);
-      assert.equal(c.closedAs, mmof[i].lane === 'todo' ? 'not-started' : 'unverified');
+      assert.equal(c.closedFrom, orbit[i].lane);
+      assert.equal(c.closedAs, orbit[i].lane === 'todo' ? 'not-started' : 'unverified');
       assert.equal(c.waitingOn, null);
     }
   }
@@ -112,44 +112,44 @@ const mmof = [
 {
   const dir = mkdtempSync(join(tmpdir(), 'swarm-end-unit-'));
   try {
-    const base = { runtimeDir: dir, swarmId: 'mmof', goal: 'Double the money', settleBoard, persist: true };
-    const live = resolveSwarmLifecycle({ ...base, agents: [{ id: 's/kiri', state: 'listening' }], board: mmof });
+    const base = { runtimeDir: dir, swarmId: 'orbit', goal: 'Ship the orbit planner', settleBoard, persist: true };
+    const live = resolveSwarmLifecycle({ ...base, agents: [{ id: 's/kiri', state: 'listening' }], board: orbit });
     assert.equal(live.ended, false);
     assert.equal(live.lifecycle.state, 'live');
     assert.deepEqual(live.lifecycle.stillRunning, ['s/kiri']);
     assert.deepEqual(loadSwarmEnds(dir).swarms, {}, 'a live swarm with a listening member is never ended by detection');
 
-    saveSwarmEnd(dir, { swarm: 'mmof', goalKey: 'double the money', endedAt: '2026-12-04T14:00:00Z', endedBy: 'claudelead', reason: 'stood down', source: 'operator', eventId: null, eventFence: 10, board: null });
-    const ended = resolveSwarmLifecycle({ ...base, agents: [{ id: 's/kiri', state: 'listening' }], board: mmof });
+    saveSwarmEnd(dir, { swarm: 'orbit', goalKey: 'ship the orbit planner', endedAt: '2026-12-04T14:00:00Z', endedBy: 'claudelead', reason: 'stood down', source: 'operator', eventId: null, eventFence: 10, board: null });
+    const ended = resolveSwarmLifecycle({ ...base, agents: [{ id: 's/kiri', state: 'listening' }], board: orbit });
     assert.equal(ended.ended, true);
     assert.equal(ended.lifecycle.source, 'operator');
     assert.deepEqual(ended.lifecycle.stillRunning, ['s/kiri'], 'the receipt still names running members');
     assert.equal(summarizeBoardProgress(ended.board).pct, 20);
-    assert.ok(Array.isArray(loadSwarmEnds(dir).swarms.mmof.board), 'the final board is captured once');
+    assert.ok(Array.isArray(loadSwarmEnds(dir).swarms.orbit.board), 'the final board is captured once');
     // Later activity cannot rewrite the frozen board.
     const later = resolveSwarmLifecycle({ ...base, agents: [], board: [card('new', 'done', { badge: '✓' })] });
-    assert.deepEqual(later.board.map(c => c.id), mmof.map(c => c.id));
+    assert.deepEqual(later.board.map(c => c.id), orbit.map(c => c.id));
     // An explicitly stored empty board stays empty.
-    saveSwarmEnd(dir, { ...loadSwarmEnds(dir).swarms.mmof, board: [] });
-    assert.deepEqual(resolveSwarmLifecycle({ ...base, board: mmof }).board, []);
+    saveSwarmEnd(dir, { ...loadSwarmEnds(dir).swarms.orbit, board: [] });
+    assert.deepEqual(resolveSwarmLifecycle({ ...base, board: orbit }).board, []);
 
     // A SWARM-REOPEN after the end reopens it; the record moves to history, never deleted.
     const reopenEv = [{ id: 20, type: 'message', data: { from: 'lead', text: 'SWARM-REOPEN: more work' } }];
-    const reopened = resolveSwarmLifecycle({ ...base, events: reopenEv, board: mmof });
+    const reopened = resolveSwarmLifecycle({ ...base, events: reopenEv, board: orbit });
     assert.equal(reopened.ended, false);
     const file = loadSwarmEnds(dir);
-    assert.equal(file.swarms.mmof, undefined);
-    assert.ok(file.history.some(h => h.swarm === 'mmof' && h.reopenedAt && h.reopenReason === 'more work'));
+    assert.equal(file.swarms.orbit, undefined);
+    assert.ok(file.history.some(h => h.swarm === 'orbit' && h.reopenedAt && h.reopenReason === 'more work'));
 
     // A new goal makes an old end history.
-    saveSwarmEnd(dir, { swarm: 'mmof', goalKey: 'double the money', endedAt: '2026-12-04T14:00:00Z', source: 'operator', board: [] });
-    const newGoal = resolveSwarmLifecycle({ ...base, goal: 'Triple the money', board: mmof });
+    saveSwarmEnd(dir, { swarm: 'orbit', goalKey: 'ship the orbit planner', endedAt: '2026-12-04T14:00:00Z', source: 'operator', board: [] });
+    const newGoal = resolveSwarmLifecycle({ ...base, goal: 'Ship the orbit simulator', board: orbit });
     assert.equal(newGoal.ended, false);
-    assert.equal(loadSwarmEnds(dir).swarms.mmof, undefined);
+    assert.equal(loadSwarmEnds(dir).swarms.orbit, undefined);
 
     // The journal alone rebuilds a lost record.
-    const endEv = [{ id: 30, type: 'message', ts: '2026-12-04T15:00:00Z', data: { from: 'lead', text: 'SWARM-END: wrapped up [swarm: mmof]' } }];
-    const rebuilt = resolveSwarmLifecycle({ ...base, events: endEv, agents: [{ id: 's/kiri', state: 'listening' }], board: mmof });
+    const endEv = [{ id: 30, type: 'message', ts: '2026-12-04T15:00:00Z', data: { from: 'lead', text: 'SWARM-END: wrapped up [swarm: orbit]' } }];
+    const rebuilt = resolveSwarmLifecycle({ ...base, events: endEv, agents: [{ id: 's/kiri', state: 'listening' }], board: orbit });
     assert.equal(rebuilt.ended, true);
     assert.equal(rebuilt.lifecycle.reason, 'wrapped up');
     assert.equal(rebuilt.lifecycle.eventId, 30);
@@ -157,14 +157,14 @@ const mmof = [
     // Auto end only when every member is proven stopped; never for the default swarm.
     const stopped = [{ id: 's/a', state: 'disconnected' }, { id: 's/b', state: 'disconnected' }];
     const autoBase = { ...base, swarmId: 'demo', goal: 'Demo goal' };
-    assert.equal(resolveSwarmLifecycle({ ...autoBase, swarmId: 'starling', isDefault: true, agents: stopped, board: mmof }).ended, false);
-    const auto = resolveSwarmLifecycle({ ...autoBase, agents: stopped, events: [{ id: 40, type: 'status', instance: 'a', data: {} }], board: mmof });
+    assert.equal(resolveSwarmLifecycle({ ...autoBase, swarmId: 'starling', isDefault: true, agents: stopped, board: orbit }).ended, false);
+    const auto = resolveSwarmLifecycle({ ...autoBase, agents: stopped, events: [{ id: 40, type: 'status', instance: 'a', data: {} }], board: orbit });
     assert.equal(auto.ended, true);
     assert.equal(auto.lifecycle.source, 'auto');
     // Still ended after the roster disappears (no agents, no events).
     assert.equal(resolveSwarmLifecycle({ ...autoBase, agents: [], events: [], board: [] }).ended, true);
     // A member running again with newer activity reopens an automatic end.
-    const back = resolveSwarmLifecycle({ ...autoBase, agents: [{ id: 's/a', state: 'active' }], events: [{ id: 41, type: 'status', instance: 'a', data: {} }], board: mmof });
+    const back = resolveSwarmLifecycle({ ...autoBase, agents: [{ id: 's/a', state: 'active' }], events: [{ id: 41, type: 'status', instance: 'a', data: {} }], board: orbit });
     assert.equal(back.ended, false);
     assert.ok(loadSwarmEnds(dir).history.some(h => h.swarm === 'demo' && h.reopenReason === 'a member is running again'));
   } finally {
@@ -212,7 +212,7 @@ const mmof = [
   assert.equal(journalStoppedMembers(['levi'], [...killed, { id: 9200, type: 'status', instance: 'levi', data: { status: 'listening' } }]).allStopped, false);
   assert.equal(journalStoppedMembers(['levi'], [...killed, { id: 9201, type: 'life', instance: 'levi', data: { action: 'created' } }]).allStopped, false);
   assert.equal(journalStoppedMembers([], killed).allStopped, false);
-  const rec = vanishedSwarmEndRecord({ swarmId: 'sedemo', seen: { handles: ['levi', 'hazu'], label: 'Demo', goal: 'Demo goal', board: mmof }, stops: [{ handle: 'levi', eventId: 9110 }], settleBoard });
+  const rec = vanishedSwarmEndRecord({ swarmId: 'sedemo', seen: { handles: ['levi', 'hazu'], label: 'Demo', goal: 'Demo goal', board: orbit }, stops: [{ handle: 'levi', eventId: 9110 }], settleBoard });
   assert.equal(rec.source, 'auto');
   assert.equal(rec.eventFence, 9110);
   assert.equal(rec.goalKey, 'demo goal');

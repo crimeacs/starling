@@ -65,17 +65,17 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   const events = [
     message(600, 'lead', '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n'
       + '[artifact: research/ETA_10USD_REPORT.md]\nDecisive & Counterfactual Check: python3 validate.py', 'judge', { intent: 'request', thread: 'eta10' }),
-    message(610, 'lead', '[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)\nTask: Kalshi Top 100 empirical forensics\n'
-      + 'Work independently without reading peers drafts.', 'kiri', { intent: 'request', thread: 'top100-kalshi' }),
-    message(620, 'titan', '[phase: explore] [task: [mmof] Wave 7A Decoupled Catalog & Tape Scan] Scan the tape.', 'kiri',
-      { intent: 'request', thread: 'mmof-wave7a' }),
+    message(610, 'lead', '[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)\nTask: Top 100 crash reports forensics\n'
+      + 'Work independently without reading peers drafts.', 'kiri', { intent: 'request', thread: 'top100-orbit' }),
+    message(620, 'titan', '[phase: explore] [task: [orbit] Wave 7A Decoupled Catalog & Tape Scan] Scan the tape.', 'kiri',
+      { intent: 'request', thread: 'orbit-wave7a' }),
     message(630, 'hone', 'OPEN HELP REQUEST: Which font does the title card use?', 'riko', { intent: 'request', thread: 'film-gfx' }),
     message(640, 'lead', 'URGENT CAPTION PASS\nRe-time the captions to the new cut. Keep line length under 32.', 'riko', { intent: 'request', thread: 'film-sub' }),
   ];
   const cards = board(events);
   const what = seq => cards.find(c => c.id.startsWith(`post-${seq}`)).what;
   assert.equal(what(600), 'Independent review of Eta 10USD Report');
-  assert.equal(what(610), 'Explore: Kalshi Top 100 empirical forensics');
+  assert.equal(what(610), 'Explore: Top 100 crash reports forensics');
   assert.equal(what(620), 'Explore: Wave 7A Decoupled Catalog & Tape Scan');
   assert.equal(what(630), 'Help needed: Which font does the title card use?');
   assert.equal(what(640), 'Re-time the captions to the new cut', 'an unknown shouted header is skipped, then the first sentence');
@@ -87,8 +87,8 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
 
 // 4. Closed cards say how: verified by whom, or folded into which card.
 {
-  const judge = message(700, 'lead', '[phase: judge] [task: Snipers playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2-kalshi' });
-  const accept = message(710, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2-kalshi', reply_to: '700' });
+  const judge = message(700, 'lead', '[phase: judge] [task: Release playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2-orbit' });
+  const accept = message(710, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2-orbit', reply_to: '700' });
   const cards = board([judge, accept]);
   assert.equal(cards.find(c => c.id.startsWith('post-700')).next, 'Done · verified by @judge');
 }
@@ -122,7 +122,7 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
 // 7. Item 15: every card says where it comes from and when it last moved.
 {
   const work = [{ task: 'Goal timer says 11h', owner: '@codex', state: 'done #905', artifact: '' }];
-  const judge = { ...message(900, 'lead', '[phase: judge] [task: Snipers playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2' }), ts: '2026-12-05T03:00:00.000000+00:00' };
+  const judge = { ...message(900, 'lead', '[phase: judge] [task: Release playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2' }), ts: '2026-12-05T03:00:00.000000+00:00' };
   const accept = { ...message(905, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2', reply_to: '900' }), ts: '2026-12-05 03:10:00' };
   const cards = board([judge, accept], work);
   const row = cards.find(c => c.id.startsWith('work-'));

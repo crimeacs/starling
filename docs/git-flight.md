@@ -1,7 +1,5 @@
 # Git-native flight: how birds work in git
 
-> Founder, 2026-12-04: "swarms should modify files using git, mastering git completely."
-
 Every bird in a Starling swarm works on its own branch, in its own folder, and commits there. Nothing reaches
 `main` unless someone other than that bird has reviewed the exact commit and approved it. The root checkout
 stays on `main`, and the bridge and stage run from it, so the board always shows merged code.
@@ -74,7 +72,7 @@ and requests that sit in a different bird's tree from the one they name. `.fligh
 shared `info/exclude`, so it never shows up as a change in any tree.
 
 Who runs `apply`: the lead, by hand or on its turn loop, until the bridge does it on a timer. A Codex bird
-spawned with `--yolo` (founder-authorised, no sandbox) can commit directly like a Claude Code bird.
+spawned with `--yolo` (no sandbox, only when the person running the swarm allows it) can commit directly like a Claude Code bird.
 
 ## Swarm membership
 
@@ -95,6 +93,6 @@ lists each tree with its last commit subject. Pass `--name` when you want the tr
 
 - **Merging is a human or judge decision.** Nothing merges on its own. The retro bird (item 13) proposes fixes
   on its own `bird/retro-*` branch, which go through the same review and merge.
-- **No remote.** Starling is local-only until the founder decides to publish; nothing here pushes.
+- **No remote.** Nothing here pushes. Publishing is a human decision.
 - **Stage display.** A per-bird git badge (branch, ahead count, conflict) on the board is a Workstream B item;
   the data is `node git/flight.mjs status --json`.

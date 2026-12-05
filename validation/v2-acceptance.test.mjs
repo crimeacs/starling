@@ -536,28 +536,28 @@ function readFileSyncSafe(p) {
     rootDir: ROOT,
     roster: [
       { name: 'nida', base_name: 'nida', parent_name: null, tag: null, directory: ROOT, tool: 'codex' },
-      { name: 'mmof-kiri', base_name: 'kiri', parent_name: null, tag: 'mmof', directory: '/tmp/making_money_on_future', tool: 'claude' },
-      { name: 'mmof-sora', base_name: 'sora', parent_name: null, tag: 'mmof', directory: '/tmp/making_money_on_future', tool: 'codex' },
+      { name: 'orbit-kiri', base_name: 'kiri', parent_name: null, tag: 'orbit', directory: '/tmp/orbit_planner', tool: 'claude' },
+      { name: 'orbit-sora', base_name: 'sora', parent_name: null, tag: 'orbit', directory: '/tmp/orbit_planner', tool: 'codex' },
     ],
     sessions: {
       orion: { conversationId: 'conv-orion', role: 'lead', artifact: 'PROJECT_ROOM.md' },
-      titan: { conversationId: 'conv-titan', role: 'peer', artifact: '/tmp/making_money_on_future/AGENT_COORDINATION.md', task: 'Double the money lead' },
+      titan: { conversationId: 'conv-titan', role: 'peer', artifact: '/tmp/orbit_planner/AGENT_COORDINATION.md', task: 'Orbit planner lead' },
     },
     events: [
-      { id: 1, type: 'message', instance: 'orion', data: { from: 'orion', delivered_to: ['nida'], intent: 'request', thread: 'v2-foresyn', text: 'Study Foresyn kanban' } },
-      { id: 2, type: 'message', instance: 'titan', data: { from: 'titan', delivered_to: ['kiri', 'sora'], intent: 'request', thread: 'mmof-alpha', text: 'Campaign to double account equity ($50.75 -> $100+).' } },
+      { id: 1, type: 'message', instance: 'orion', data: { from: 'orion', delivered_to: ['nida'], intent: 'request', thread: 'v2-acme', text: 'Study Acme kanban' } },
+      { id: 2, type: 'message', instance: 'titan', data: { from: 'titan', delivered_to: ['kiri', 'sora'], intent: 'request', thread: 'orbit-alpha', text: 'Campaign to ship the orbit planner.' } },
     ],
   });
   assert.equal(multi.descriptors.length, 2, 'partitionSwarmSessions must isolate parallel swarms');
   const swStarling = multi.descriptors.find(d => d.id === 'starling');
-  const swMmof = multi.descriptors.find(d => d.id === 'mmof');
-  assert.ok(swStarling && swMmof, 'Both starling and mmof swarm descriptors must exist');
+  const swOrbit = multi.descriptors.find(d => d.id === 'orbit');
+  assert.ok(swStarling && swOrbit, 'Both starling and orbit swarm descriptors must exist');
   assert.deepEqual(Object.keys(swStarling.sessions), ['orion']);
-  assert.deepEqual(Object.keys(swMmof.sessions), ['titan']);
+  assert.deepEqual(Object.keys(swOrbit.sessions), ['titan']);
   assert.equal(swStarling.events.length, 1);
-  assert.equal(swMmof.events.length, 1);
-  assert.equal(distillSwarmTabLabel("Study Foresyn's task & kanban system", 'starling'), 'Study Foresyn');
-  assert.equal(distillSwarmTabLabel(swMmof.inferredGoal.headline, 'mmof'), 'Double the Money');
+  assert.equal(swOrbit.events.length, 1);
+  assert.equal(distillSwarmTabLabel("Study Acme's task & kanban system", 'starling'), "Study Acme's task");
+  assert.equal(distillSwarmTabLabel(swOrbit.inferredGoal.headline, 'orbit'), 'Ship the orbit planner');
 
   const multiSnap = liveMissing ? { swarms: [] } : await fetch(`http://127.0.0.1:${port}/api/snapshot`).then(r => r.json());
   if (!liveMissing) {

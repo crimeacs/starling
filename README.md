@@ -22,16 +22,19 @@ You need macOS or Linux, Node ≥ 22.5, git ≥ 2.38, and at least one harness y
 Rust is needed once, to build the message bus.
 
 ```bash
-git clone <this repo> starling && cd starling
+git clone <repo-url> starling && cd starling
 ./install.sh                     # checks tools, builds hcom, runs the tests
 ./starling up --task "Add dark mode"   # you lead; a Claude Code and a Codex bird join
 ./starling board                 # the live board, http://127.0.0.1:4399
 ```
 
-From inside Claude Code or Codex, just ask: *"use /starling-swarm to add a dark mode toggle"*. Whichever harness
-you ask from becomes the lead.
+`<repo-url>` is the address you cloned Starling from. If you have only one harness, say so:
+`./starling up --codex 0 --task "..."` (Claude Code only) or `./starling up --claude 0 --task "..."` (Codex only).
 
-Point a swarm at another repo:
+You can also start from an agent. Open Claude Code or Codex in the `starling` folder and ask:
+*"use /starling-swarm to add a dark mode toggle"*. Whichever harness you ask from becomes the lead.
+
+Point a swarm at your own repo:
 
 ```bash
 ./starling up --swarm darkmode --dir ~/code/myapp \
@@ -106,6 +109,12 @@ your machine.
 Alpha. Developed on macOS, largely by its own swarms of Claude Code, Codex and Antigravity birds. Linux is
 untested and Windows is not supported.
 
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and
+an approved merge.
+
 ## License
 
-See [LICENSE](LICENSE). <!-- founder decision pending: work/queue/release/license-decision.md -->
+Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). hcom, which `install.sh` builds, is MIT
+([licence](validation/HCOM_LICENSE.txt)).
