@@ -46,7 +46,8 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | done: 896d8df (./starling git, worktrees, review-gated merge) | |
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
-| Outside judge per workstream | @filmjudge | in progress: A, B, D sent; C after item 13 | |
+| Outside judge: workstreams A, B, D | @filmjudge | done #10723: ACCEPT all items + 3 counterfactuals | work/queue/judge-ABD.md |
+| Outside judge: workstream C | @filmjudge | to do: after item 13 live fix | |
 
 ## Git rules (every bird, from now)
 Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
