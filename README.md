@@ -19,7 +19,7 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 - **Real sessions, mixed harnesses.** A Claude Code bird and a Codex bird work the same goal, each in its own
   terminal with its own login, tools and subagents. Antigravity joins through Google's official app.
-- **A help board, not a group chat.** A stuck bird posts `./starling ask`, one free peer claims it, and the answer
+- **A help board.** A stuck bird posts `./starling ask`, one free peer claims it, and the answer
   comes back on that thread, in view of everyone. [Why that matters](#why-there-is-a-help-board).
 - **Handoffs carry facts.** `./starling handoff` passes what is known, where the artifact is and what to do next,
   so the next bird does not start from a summary of a summary.

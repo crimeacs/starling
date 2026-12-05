@@ -1,0 +1,45 @@
+# Show HN (draft, not posted)
+
+## Title (78 characters max)
+
+Show HN: Starling – run Claude Code, Codex and Antigravity as one team
+
+Alternates:
+
+- Show HN: Starling – a help board and an outside judge for your coding agents
+- Show HN: Starling – real Claude Code and Codex sessions, one swarm, one board
+
+## URL
+
+`<repo-url>`
+
+## Text
+
+I use Claude Code and Codex every day, and I kept being the message bus between them: copy this error to the
+other one, paste that answer back, decide who checks whose work. Starling is the tool I built to stop doing that.
+
+It runs real sessions of the harnesses you already use, each logged in as you, each on its own git branch, as one
+swarm on your machine. They talk over hcom, a local message bus for coding agents. You watch it on a live board
+in the browser.
+
+The parts that turned out to matter:
+
+- A help board. A stuck agent runs `./starling ask`, one free peer claims it, and the answer comes back on that
+  thread where everyone can see it. METR's write-up of the OpenAI/Hugging Face incident describes isolated agents
+  that improvised a message board out of folder names in a shared cache, starting with one stuck agent's folder
+  called `zzHELP_...`. No agent alerted a human. Starling's agents are meant to talk, so asking for help is a
+  command and every request lands on the board you are watching.
+- Handoffs with facts: what is known, where the artifact is, what to do next.
+- An outside judge. The agent that built a change cannot approve it; the judge approves an exact commit.
+- One branch per agent, merged into main only after someone other than the author approves.
+
+Try the board without logging in to anything: `git clone <repo-url> && cd starling && ./starling demo`. It
+replays a recorded swarm. A real swarm needs Node 22.5+, git, Rust once (to build hcom) and one harness:
+`./install.sh && ./starling up --task "Add dark mode"`.
+
+What it is not: it has no benchmark result yet. The loop follows the phases that did best in Agent Management
+Science's experiments (explore apart, commit to one candidate, outside judge), and METR's November update found
+swarms help on some tasks and hurt on others. Our benchmark plan compares a solo agent, an agent with subagents
+and a swarm at equal budget, and we will publish the result either way.
+
+Alpha, macOS-first, Apache-2.0. Much of it was built by its own swarms. I'd like to hear where it breaks for you.
