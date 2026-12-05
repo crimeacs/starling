@@ -1966,7 +1966,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const lastInWindow = new Map();
     const lastActiveInWindow = new Map();
     for (const ev of desc.events) {
-      if (ev?.type !== 'status' || !ev.instance) continue;
+      if (ev?.type !== 'status' || !ev.instance || /^deliver:/.test(ev.data?.context || '')) continue;
       lastInWindow.set(ev.instance, ev.ts || ev.timestamp);
       if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, ev.ts || ev.timestamp);
     }
@@ -1977,7 +1977,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       lastStatusAt: id => {
         const raw = rawNameById.get(id);
         if (!raw) return null;
-        const fromDb = historyOk ? statusHistory.lastAt(raw) : NaN;
+        const fromDb = historyOk ? statusHistory.lastAt(raw, { skipDeliveries: true }) : NaN;
         return Number.isFinite(fromDb) ? fromDb : lastInWindow.get(raw) ?? null;
       },
       lastActiveAt: id => {
@@ -2804,7 +2804,8 @@ const orchestration = createOrchestration({
       if (binding?.conversationId !== worker.sessionId || binding.relayIncoming !== true) {
         return { rejected: true, error: 'Native worker binding changed before dispatch' };
       }
-    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && row.status === 'listening' && !row.unread_count)) {
+    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
+      ? ['active', 'listening', 'blocked', 'launching'].includes(row.status) : row.status === 'listening' && !row.unread_count))) {
       return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
     }
     if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };

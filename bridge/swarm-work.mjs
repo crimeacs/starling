@@ -78,7 +78,52 @@ export function createRequest({ swarm, startedAt, requestedBy, thread, body, typ
 
 const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
 const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatching';
+const dispatchable = item => item.type === 'help' || item.type === 'backlog';
 const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
+
+export function reconcileStallHelp(store, entry, requests) {
+  if (!Array.isArray(entry.stage.stalls)) return requests;
+  const sessions = new Map(entry.stage.agents.map(agent => [agent.id, agent.sessionId]));
+  const stalls = new Map(entry.stage.stalls.filter(stall => stall.kind === 'bird'
+    && ['stuck', 'silent'].includes(stall.reason) && sessions.has(stall.agentId))
+    .map(stall => [stall.agentId, stall]));
+  const episodes = requests.filter(item => current(item, entry) && item.stall && !item.stall.endedAt);
+  if (!stalls.size && !episodes.length) return requests;
+
+  return store.mutate(all => {
+    const scoped = all.filter(item => current(item, entry));
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const item of scoped) {
+      if (!item.stall || item.stall.endedAt) continue;
+      const { agentId, sessionId } = item.stall;
+      if (stalls.has(agentId) && sessionId === (sessions.get(agentId) ?? null)) {
+        stalls.delete(agentId);
+        continue;
+      }
+      item.stall.endedAt = now;
+      item.state = 'done';
+      item.completedAt ??= now;
+      delete item.error;
+      changed = true;
+    }
+    for (const stall of stalls.values()) {
+      const handle = handleOf(stall.agentId);
+      const claim = scoped.find(item => holdsWorker(item) && item.assignedTo === handle);
+      const card = stall.card || claim;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handle, thread: card?.thread,
+        body: [`${stall.text} (${stall.reason}).`, `Open card: ${card?.title || 'none recorded'}.`,
+          ...(stall.task && !card ? [`Reported task: ${stall.task}.`] : []),
+          'Check the blocker and report what would let the bird resume.'].join('\n'),
+      });
+      item.stall = { agentId: stall.agentId, sessionId: sessions.get(stall.agentId) ?? null, since: stall.since };
+      all.push(item);
+      changed = true;
+    }
+    return changed ? all : undefined;
+  }) || requests;
+}
 
 export function planAssignments(workers, requests) {
   const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
@@ -87,7 +132,7 @@ export function planAssignments(workers, requests) {
     .sort((a, b) => String(a.handle).localeCompare(String(b.handle)));
   const assignments = [];
   for (const item of requests) {
-    if (item.state !== 'open') continue;
+    if (item.state !== 'open' || !dispatchable(item)) continue;
     const index = idle.findIndex(worker => worker.handle !== item.requestedBy
       && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider);
     if (index < 0) continue;
@@ -107,7 +152,7 @@ function reconcileClaims(requests, workers, events) {
   const byHandle = new Map(workers.map(worker => [worker.handle, worker]));
   let changed = false;
   for (const item of requests) {
-    if (!holdsWorker(item)) continue;
+    if (!dispatchable(item) || !holdsWorker(item)) continue;
     const owner = byHandle.get(item.assignedTo);
     const stopped = !owner && events.some(ev => ev.type === 'life' && ev.data?.action === 'stopped'
       && ev.data?.snapshot?.session_id === item.assignedSessionId);
@@ -134,12 +179,25 @@ function reconcileClaims(requests, workers, events) {
 
 export function createSwarmScheduler({ store, send, refresh }) {
   const running = new Set();
-  return async function schedule({ entry, workers, events, canDispatch }) {
+  const handoffs = new Map();
+  async function schedule({ entry, workers, events, canDispatch }) {
     if (running.has(entry.id) || !canDispatch()) return;
     running.add(entry.id);
     try {
-      const claims = store.mutate(all => {
+      const previous = handoffs.get(entry.id);
+      const startedAt = entry.goal?.startedAt ?? null;
+      const prompted = new Set(previous?.startedAt === startedAt ? previous.sessions : []);
+      const exhausted = workers.filter(worker => worker.agent.capacity?.state === 'exhausted');
+      const sessions = new Set(exhausted.map(worker => worker.sessionId));
+      const handoffRequests = [];
+      const plan = store.mutate(all => {
         const requests = all.filter(item => current(item, entry));
+        for (const worker of exhausted) {
+          if (prompted.has(worker.sessionId)) continue;
+          const claims = requests.filter(item => dispatchable(item) && holdsWorker(item)
+            && item.assignedSessionId === worker.sessionId && item.assignedTo === worker.handle);
+          handoffRequests.push({ worker, claims: claims.map(({ thread, title }) => ({ thread, title })) });
+        }
         const changed = reconcileClaims(requests, workers, events);
         const planned = planAssignments(workers, requests);
         for (const { item, worker } of planned) {
@@ -148,9 +206,27 @@ export function createSwarmScheduler({ store, send, refresh }) {
             assignedSessionId: worker.sessionId, claimedAt: new Date().toISOString(),
           });
         }
-        return changed || planned.length ? planned : undefined;
-      }) || [];
-      const outcomes = await Promise.all(claims.map(async ({ item, worker }) => {
+        return changed || planned.length ? { changed, planned } : undefined;
+      });
+      if (sessions.size) handoffs.set(entry.id, { startedAt, sessions });
+      else handoffs.delete(entry.id);
+      const sendHandoffs = handoffRequests.map(async ({ worker, claims }) => {
+        if (!canDispatch()) { sessions.delete(worker.sessionId); return; }
+        const receipt = await send({
+          target: worker.target, sender: 'starling-work', intent: 'request', kind: 'handoff', worker, canDispatch,
+          thread: claims[0]?.thread || `${entry.id}-handoff`,
+          body: [
+            'HANDOFF REQUEST: Your capacity is exhausted. If you can still respond, reply on this thread with a HANDOFF.',
+            ...claims.map(claim => `Requeued work: ${claim.title} (#${claim.thread})`),
+            '[facts: current state, confirmed findings, and blockers]',
+            '[artifact: paths or links to work and evidence]',
+            '[next: first action the next worker should take]',
+          ].join('\n'),
+        }).catch(() => null);
+        // A definite rejection is safe to retry. An ambiguous send might already be in the inbox.
+        if (receipt?.rejected) sessions.delete(worker.sessionId);
+      });
+      const outcomes = await Promise.all((plan?.planned || []).map(async ({ item, worker }) => {
         if (!canDispatch()) {
           store.mutate(all => {
             const pending = all.find(record => record.id === item.id);
@@ -162,7 +238,8 @@ export function createSwarmScheduler({ store, send, refresh }) {
           return;
         }
         const receipt = await send({
-          target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker, canDispatch,
+          target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
+          canDispatch: () => canDispatch() && (!item.stall || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
           body: [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
@@ -189,21 +266,36 @@ export function createSwarmScheduler({ store, send, refresh }) {
         });
         return !receipt.rejected;
       }));
-      if (outcomes.some(Boolean)) refresh();
+      if (plan?.changed || outcomes.some(Boolean)) refresh();
+      await Promise.all(sendHandoffs);
     } finally {
       running.delete(entry.id);
     }
-  };
+  }
+  schedule.hasHandoffs = id => handoffs.has(id);
+  return schedule;
 }
 
 export function projectWork({ entry, workers, requests }) {
   const scoped = requests.filter(item => current(item, entry));
   return {
-    requests: scoped.map(({ id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type }) => ({
-      id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type,
+    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall }) => ({
+      id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,
+      ...(stall || type === 'human' ? { body } : {}),
     })),
     utilization: workMetrics(workers, scoped),
   };
+}
+
+export function workCards(entry) {
+  const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
+  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.type === 'human'))
+    .map(item => ({
+      id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
+      label: item.type === 'human' ? `Rider · @${item.requestedBy}` : `Help · @${item.requestedBy}`,
+      requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
+      badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
+    }));
 }
 
 export function changeRequest(store, entry, { action, id, sender, lead }) {
@@ -211,7 +303,11 @@ export function changeRequest(store, entry, { action, id, sender, lead }) {
     const item = items.find(row => row.id === id && current(row, entry));
     if (!item) throw new Error('Unknown work item for this goal');
     if (action === 'done') {
-      if (!holdsWorker(item) || item.assignedTo !== sender) throw new Error('Only the current claimant can mark this work done');
+      if (item.type === 'human') {
+        if (sender !== 'operator' && sender !== lead) throw new Error('Only the operator or lead can close a rider alert');
+      } else if (!holdsWorker(item) || item.assignedTo !== sender) {
+        throw new Error('Only the current claimant can mark this work done');
+      }
       item.state = 'done';
       item.completedAt = new Date().toISOString();
     } else {

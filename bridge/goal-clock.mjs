@@ -57,7 +57,11 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
     /** The newest status row read: unchanged means every clock is unchanged. */
     get lastId() { return lastId; },
     /** Time (ms) of this hcom instance's last status event, or NaN. */
-    lastAt(instance) { return byInstance.get(String(instance))?.at(-1)?.ms ?? NaN; },
+    lastAt(instance, { skipDeliveries = false } = {}) {
+      const list = byInstance.get(String(instance));
+      const event = skipDeliveries ? list?.findLast(row => !/^deliver:/.test(row.data.context || '')) : list?.at(-1);
+      return event?.ms ?? NaN;
+    },
     /** Time (ms) this instance last reported working (status active), or NaN. "deliver:<peer>"
      * only says a message arrived for it: that is not work. */
     lastActiveAt(instance) {
