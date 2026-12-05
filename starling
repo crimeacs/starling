@@ -115,7 +115,8 @@ function cmdBoard(args) {
   else throw new Error('Open the printed board URL in your browser');
 }
 
-mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+// `./starling demo` is a look without installing: it creates nothing under runtime/.
+if (process.argv[2] !== 'demo') mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
 
 function refreshLsEnvIfPresent() {
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
