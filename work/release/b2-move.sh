@@ -22,7 +22,8 @@ const move = [
   'validation/README.md', 'validation/hcom-fixes.patch',
 ];
 const discard = ['start-swarm.sh', 'ui/validation-results.json'];
-const edits = ['.gitignore', 'install.sh', 'docs/benchmark-plan.md', 'bridge/spawn-official-antigravity.mjs'];
+const edits = ['.gitignore', 'install.sh', 'docs/benchmark-plan.md', 'bridge/spawn-official-antigravity.mjs',
+  'validation/v2-acceptance.test.mjs'];
 const archive = '.starling-history';
 const liveStates = new Set(['active', 'listening', 'launching', 'blocked']);
 const usage = 'Usage: work/release/b2-move.sh <lab-dir> [--dry-run]';
@@ -156,6 +157,45 @@ function dependencyEdits(root) {
     return text.replace("import { fileURLToPath } from 'node:url';", "import { fileURLToPath } from 'node:url';\nimport { homeRoomFile } from './multi-swarm.mjs';")
       .replace('${ROOT}/PROJECT_ROOM.md', "${homeRoomFile(ROOT, join(ROOT, 'runtime'))}");
   });
+  apply('validation/v2-acceptance.test.mjs', text => {
+    const from = text.indexOf('  // Verify ./starling ams judge refuses declared room owner (@orion on #ams-cli) without sending');
+    if (from < 0) return text;
+    const to = text.indexOf('  // 9. Goal Epoch scoping:', from);
+    if (to < 0) throw new Error('Could not locate the end of the checkout-room dependency in v2 acceptance');
+    const replacement = String.raw`  // An isolated external room declares the owner so this check never depends on the checkout's own room.
+  {
+    const fixture = mkdtempSync(join(tmpdir(), 'starling-ams-owner-'));
+    try {
+      const checkout = join(fixture, 'checkout');
+      const room = join(fixture, 'room');
+      mkdirSync(join(checkout, 'runtime'), { recursive: true });
+      mkdirSync(room);
+      for (const path of ['starling', 'bridge', 'adapter', 'ui']) {
+        cpSync(join(ROOT, path), join(checkout, path), { recursive: true });
+      }
+      writeFileSync(join(checkout, 'runtime', 'swarms.json'), JSON.stringify({ swarms: {
+        starling: { directory: room },
+      } }));
+      writeFileSync(join(room, 'PROJECT_ROOM.md'), [
+        '# Test room', '', '## Work', '', '| Task | Owner | State | Artifact |', '|---|---|---|---|',
+        '| Judge separation probe | @orion | To do #ams-cli | |', '',
+      ].join('\n'));
+      assert.throws(
+        () => execFileSync(process.execPath, ['starling', 'ams', 'judge', '@orion', '--thread', 'ams-cli', '--', 'probe'], {
+          cwd: checkout, env: { PATH: process.env.PATH, HOME: fixture, STARLING_PORT: '1' },
+          encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000,
+        }),
+        err => String(err.stderr || err.message).includes('AMS Judge Separation Error'),
+        './starling ams judge must refuse declared slice owner @orion on #ams-cli',
+      );
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  }
+
+`;
+    return `${text.slice(0, from).replace('import { existsSync, mkdirSync,', 'import { cpSync, existsSync, mkdirSync,')}${replacement}${text.slice(to)}`;
+  });
   apply('.gitignore', text => {
     const movedLines = new Set(['# stray empty files from shell redirects', '/0', '/10',
       'film/**/out/', 'film/**/gen/', 'film/**/captures/', 'work/**/evidence/', 'research/top100-traders/']);
@@ -180,9 +220,9 @@ function createHistory(root, stage, history, revision, mode) {
     const repo = join(stage, 'filtered');
     const ref = `refs/heads/archive/starling/${revision.slice(0, 12)}`;
     mkdirSync(repo);
-    git(repo, ['init', '-q']);
+    git(repo, ['init', '--bare', '-q']);
     git(repo, ['fetch', '-q', '--no-tags', root, `${revision}:${ref}`]);
-    git(repo, ['checkout', '-q', ref.slice('refs/heads/'.length)]);
+    git(repo, ['symbolic-ref', 'HEAD', ref]);
     git(repo, ['filter-repo', '--force', ...move.flatMap(path => ['--path', path]), '--filename-callback',
       "return None if filename and filename.startswith(b'film/') and b'__pycache__' in filename.split(b'/') else filename"]);
     const tip = git(repo, ['rev-parse', ref]);
@@ -210,6 +250,7 @@ function createSnapshot(root, stage, revision) {
   if (tracked.length) {
     runToFile(tar, 'git', ['archive', '--format=tar', revision, '--', ...tracked], root);
     execFileSync('tar', ['-xf', tar, '-C', snapshot]);
+    rmSync(tar);
   }
   for (const path of move) {
     const file = join(root, path);
