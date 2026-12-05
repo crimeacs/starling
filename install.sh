@@ -150,7 +150,7 @@ EOF
   chmod +x "$ENV_SH"
   ok "wrote $ENV_SH"
 fi
-run chmod +x "$ROOT/starling" "$ROOT/start-swarm.sh"
+run chmod +x "$ROOT/starling"
 
 # 4. Prove it ------------------------------------------------------------------------------------
 if [[ $DRY == 0 ]]; then
@@ -184,5 +184,6 @@ cat <<EOF
 Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
-  ./starling board                                           # open the stage (http://127.0.0.1:4399)
+  ./starling board                                           # open the board (http://127.0.0.1:4399)
+  ./starling doctor                                          # if a bird will not start: what is missing
 EOF
