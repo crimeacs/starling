@@ -8,5 +8,6 @@ Third-party software
 hcom (https://github.com/aannoo/hcom)
 Copyright (c) 2025 aannoo
 Licensed under the MIT License. The full licence text is in validation/HCOM_LICENSE.txt.
-hcom is not bundled. install.sh clones it at a pinned commit, applies install/hcom-starling.patch
-and builds it. That patch changes hcom source files and is distributed under hcom's MIT License.
+hcom release archives bundle the patched binary and MIT license. Starling builds these archives from a
+pinned commit and install/hcom-starling.patch. install.sh can build from the same source when a release
+binary is unavailable. The patch changes hcom source files and is distributed under hcom's MIT License.
