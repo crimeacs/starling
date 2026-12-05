@@ -46,7 +46,9 @@ function readVerdict(body) {
   const namedAcceptance = verdict === 'ACCEPT' && namedWork.test(detail);
   if (!reason && (!/^\s/.test(tail) || (!boldHead && !namedAcceptance))) return null;
   const clause = detail.split(/(?<=[.!?])\s+/, 1)[0];
-  if (/\?$|<[^>]*>/.test(clause) || verdictOption.test(clause)) return null;
+  // "<reason>" is an unfilled template; a quoted or code literal ('<X>/.worktrees/<h>') is not.
+  const unquoted = clause.replace(/(`+).*?\1|"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)/g, ' ');
+  if (/\?$/.test(clause) || /<[^>]*>/.test(unquoted) || verdictOption.test(clause)) return null;
   const condition = contingent.exec(clause);
   if (condition) {
     // Canonical reasons can describe tested behavior ("the parser handles empty input when cold").

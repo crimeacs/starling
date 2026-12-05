@@ -213,7 +213,11 @@ function resolvedRecord(message, kind, resolve, parentSeq) {
   if (!fromId && (message.senderKind !== 'external' || !toIds.length)) return null;
   const route = JSON.stringify([message.displayThread, actor, [...toIds].sort()]);
   const beat = { seq: message.id, fromId, toIds, beatKind: kind, label: labels[kind], route };
-  return { message, beat, actor, parentSeq };
+  // Recipients who are not birds of this swarm (a request to a bird of another swarm). They are
+  // kept, so the card names who it really waits on instead of borrowing a local bird.
+  const outsideTo = [...new Set(message.deliveredTo.filter(name => name.toLowerCase() !== actor.toLowerCase() && !resolve(name))
+    .map(name => name.toLowerCase()))];
+  return { message, beat, actor, parentSeq, outsideTo };
 }
 
 function replayJournal(events, idByHandle) {
@@ -737,6 +741,14 @@ function unique(list) {
   return list.length === 1 ? list[0] : null;
 }
 
+// A card that waits only on birds outside this swarm, and a beat that involves neither its
+// requester nor (being unresolvable) those outside birds.
+function strangerTo(slot, beat) {
+  const card = slot.card;
+  if (!card.outsideTo?.length || card.ownerId) return false;
+  return !card.requestedBy || (beat.fromId !== card.requestedBy && !beat.toIds.includes(card.requestedBy));
+}
+
 function findBoardCard(slots, record, subject, parent) {
   const { message, beat, parentKind } = record;
   const posted = slots.find(slot => slot.origin === beat.seq);
@@ -808,7 +820,9 @@ function findBoardCard(slots, record, subject, parent) {
     if (named.length || newTask) return unique(named);
   }
   if (!message.displayThread) return null;
-  const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread));
+  // A thread alone never hands a card that waits on an outside bird to local birds who
+  // neither asked for it nor were asked (lead #10883: lana's request to @guru became kazu's).
+  const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread && !strangerTo(slot, beat)));
   if (beat.beatKind === 'help') return null;
   if (topic && !topic.sharedThread && message.ams && (message.judgeRequest || message.ams.candidate || message.ams.counterfactual
     || message.ams.objection || message.ams.verdict)) return topic;
@@ -955,6 +969,17 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   if (note) {
     card.updatedSeq = beat.seq;
     return card.lane;
+  }
+  // Work asked of birds outside this swarm is done there, out of this journal. A VERDICT: ACCEPT
+  // that answers the request itself closes the card, verified by its author; it never makes
+  // that judge the card's implementer (lead #10883).
+  if (kind === 'verified' && card.outsideTo?.length && !card.ownerId) {
+    // A verdict that does not answer the request cannot say whose delivery it judged.
+    if (message.ams?.verdict !== 'ACCEPT' || !beat.fromId || parentSeq !== slot.origin) return null;
+    Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
+      reviewerId: beat.fromId, verifiedBy: beat.fromId, judgedBy: beat.fromId, updatedSeq: beat.seq });
+    card.progress = cardProgress(card);
+    return 'done';
   }
   // A standalone invitation has no known implementer. Its addressed reviewers
   // can report a verdict without turning its requester or reviewer into an owner.
@@ -1112,10 +1137,13 @@ function matchOrPost(slots, record, subject, parent) {
       : message.displayThread && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq));
   const newPost = kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
-      && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq))));
+      && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
   const description = subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
-  const slot = boardSlot(makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null));
+  const card = makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null);
+  // A request that only went to birds outside this swarm: the card waits on them, by name.
+  if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
+  const slot = boardSlot(card);
   slots.push(slot);
   return slot;
 }
@@ -1129,6 +1157,8 @@ function initialSlot(source) {
   const hasDeliverable = replay?.initialHasDeliverable ?? (!posted && (source.hasDeliverable ?? id.includes('.')));
   const card = { id, title, thread, tag, lane: 'todo', ownerId: ownerId || null, reviewerId: null, badge: null,
     waitingOn: null, awaitingId: null, reworkCount: 0, hasDeliverable, verifiedBy: null, updatedSeq: 0 };
+  // Who an outside request went to is part of the card's definition, set when it was posted.
+  if (posted && Array.isArray(source.outsideTo) && source.outsideTo.length) Object.assign(card, { outsideTo: [...source.outsideTo], requestedBy: source.requestedBy || null });
   card.progress = cardProgress(card);
   if (replay) card.replay = replay;
   return boardSlot(card, { historical: true });
@@ -1551,11 +1581,14 @@ function cardNext(card, row, labelOf) {
     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
     const reviewer = card.reviewerId || card.awaitingId;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
+    if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')}'s verdict (outside this swarm)`;
     const proposals = rows(card.candidates).length;
     if (proposals) return `${proposals} proposal${proposals === 1 ? '' : 's'} · waiting for a judge`;
     return 'Delivered · waiting for an independent verdict';
   }
   if (card.lane === 'doing') return `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}`;
+  // Asked of birds in another swarm: name them, never a local stand-in (lead #10883).
+  if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')} (outside this swarm)`;
   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
 }
 
