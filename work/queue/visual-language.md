@@ -44,7 +44,7 @@ Founder asks, verbatim:
 ### "Ticks", precisely (item 7's word)
 - A tick = one completed real step (a tool call, a commit, a message posted), from snapshot activity. Not a timer. Not decoration.
 - Ticks are monochrome ink. On hover, the last 10 ticks expand into a mini timeline: "edit · test · edit · post" with times. This follows Retool's agent monitor: a run-by-run tick strip plus an activity list.
-- No ticks for N seconds while `active` → the trail simply empties. That is the honest "fast but long-running / maybe stuck" signal (item 6). After 10 min with no tick, the bird gets a faint grey ring and "no step for 10m" on hover. Item 9/15 owns the truth of "stalled".
+- No ticks for N seconds while `active` → the trail simply empties. That is the honest "fast but long-running / maybe stuck" signal (item 6). When the bird appears in `stage.stalls` (guru: open work, no real step for over 15 min), it gets a faint grey ring and "no step for 17m" on hover (age from `since`). Guru owns the truth of "stalled"; the UI never computes its own threshold. Fledglings in `stage.stalls` get the same ring on their tether.
 
 ## 3. How new behaviour is shown ("how agents do new things")
 - **Firsts get a spark.** The first time in this swarm that any bird does a kind of action it hasn't done before shows a one-time comet streak from that bird plus a chip, "NEW · first handoff". Action kinds: handoff, ask, judge, spawn of a fledgling, redelegate, a new tool kind, first commit. The chip fades in 3 s and is logged as a dot on the replay timeline ("firsts" lane).
@@ -88,14 +88,14 @@ Per bird, desynchronised by a seeded phase:
 - Collapses again on mouse-out after 600 ms.
 - Ref: Slack's presence dot + status line; Clubhouse's speaker ring and raised-hand corner badge (one badge per avatar).
 
-## 8. Data the stage needs (#queue-contract; capacity and model size settled, ticks/firsts with @guru)
+## 8. Data the stage needs (#queue-contract: ALL AGREED, capacity #9659, ticks/firsts/lastStepAt/stalls guru #9797)
 Proposed additive snapshot fields on each `model.agents[]` entry. All optional: absent means unknown, and unknown draws neutral.
 ```
 capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9635/#9755), @bali; on stage.agents[] and model.agents[]
 // model size: NO new field. Loki maps stage.agents[].model -> tier 1|2|3 with a lookup table in ui/ (agreed #9755)
 ticks:     [{ id: <event cursor>, at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
 firsts:    [{ id: <event cursor>, at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
-lastStepAt: ISO                                                                                      // for "no step for 10m"
+lastStepAt: ISO                                                                                      // hover age; stall ring comes from stage.stalls (>15 min, guru #9797)
 // ticks/firsts on stage.agents[] (same place as capacity); `id` = the bus event cursor, so the UI dedupes across polls and replay (loki #9760)
 ```
 Existing fields used as-is: `state`, `stateDetail`, `children`, `task`, `model`, `variant`, `isLead`, card `waitingOn`, `reviewerId`.
