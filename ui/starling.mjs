@@ -169,9 +169,12 @@ function adult(o, P, lod, X) {
   // Tail space (s along, t across), wing space, and cervical head space about the atlanto-occipital pivot (88, 42).
   const tr = rotation(30, 90, -lift * 0.07 + tpOff), tp = (s, t) => tr(28 - s * 0.891 + t * 0.455, 93 + s * 0.455 + t * 0.891);
   const wr = rotation(80, 54, asking ? 0.5 : lift >= 0 ? lift * 0.7 : lift * 0.1);
-  const sp = (u, v) => [84.5 - u * 0.86 + v * 0.589, 55.4 + u * 0.545 + v * 0.929], wp = (u, v) => wr(...sp(u, v));
+  const sp = (u, v) => [84.5 - u * 0.86 + v * 0.589, 55.4 + u * 0.545 + v * 0.929];
+  const wp = (u, v) => wr(...sp(u, v * (o.strong ? 1.16 : 1)));
+  const broadenChest = (x, y) => [x + 5 * clamp((x - 74) / 22, 0, 1) * Math.max(0, 1 - Math.abs(y - 75) / 25), y];
+  const body = o.strong ? mapPoints(BODY, broadenChest) : BODY;
   const hr = hp ? rotation(88, 42, hp) : null, hm = p => (hr ? mapPoints(p, hr) : p), hpPt = (x, y) => (hr ? hr(x, y) : [x, y]);
-  const c = { fill, line, dot, o, P, ink, dark, tp, sp, wp, hm, hpPt };
+  const c = { fill, line, dot, o, P, ink, dark, tp, sp, wp, hm, hpPt, body };
 
   // Tail: stepped rectrices, the outer ones longer, so the tip is notched.
   if (full) X.tail(c);
@@ -195,8 +198,8 @@ function adult(o, P, lod, X) {
   // Body: one silhouette in the harness hue with a lighter breast; the flat art carries no speckles.
   if (full) X.body(c);
   else {
-    fill(BODY, P.body);
-    fill(BREAST, P.belly);
+    fill(body, P.body);
+    fill(o.strong ? mapPoints(BREAST, broadenChest) : BREAST, P.belly);
     if (!mini) fill(CROWN_GLOSS, P.h, { opacity: 0.7 });
   }
 
@@ -312,13 +315,13 @@ export function setStarlingPlumage(art) {
  */
 export function starlingShapes({
   variant = 'copper', expression = 'idle', blink = 0, look = 0, lookY = 0, theme = 'light',
-  flap = 0, headPitch = 0, tailPitch = 0, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
+  flap = 0, headPitch = 0, tailPitch = 0, strong = false, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
 } = {}) {
   variant = resolveVariant(variant);
   theme = theme === 'dark' ? 'dark' : 'light';
   const o = {
     variant, theme, blink, look, lookY, flap, headPitch, tailPitch,
-    speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
+    strong, speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
   };
   const lod = detail === 'mini' ? 0 : detail === 'mid' || !plumage ? 1 : 2;
   return fledgling ? chick(o, PALETTES[variant][theme], lod, plumage?.chick) : adult(o, PALETTES[variant][theme], lod, plumage?.adult);

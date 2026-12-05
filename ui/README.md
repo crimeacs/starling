@@ -43,6 +43,23 @@ Expressions are `idle`, `focused`, `waiting`, `asking`, `done`, and `error`; `bl
 
 The renderer has no internal clock or continuous animation timer. The demo's “Blink once” schedules one short animation and honors `prefers-reduced-motion`. Any embedding host owns motion scheduling and should preserve that behavior.
 
+### Model size on the live stage
+
+The canvas prefers `stage.agents[].modelTier` (1–3). Older snapshots use the reported `stage.agents[].model` ID. Tier 3 also has a fuller chest and wider wing. Each tier scales the bird's fitted size, including its ring and pointer target. The lead has its own base size and perch.
+
+| Reported family | Scale |
+| --- | ---: |
+| Codex Astra | 1.20× |
+| Codex Sol | 1.00× |
+| Claude Opus | 1.20× |
+| Claude Sonnet | 1.00× |
+| Claude Haiku | 0.85× |
+| Gemini Pro | 1.20× |
+| Gemini Flash | 1.00× |
+| Missing or other model ID | 1.00× |
+
+These are relative visual tiers within each harness. For example, `gpt-6.2-astra` is larger than `gpt-6.2-sol`, and `claude-opus-5-5` is larger than a Sonnet bird in the same role. The snapshot's model ID also remains available in the bird tooltip.
+
 ## Mount the compact board
 
 Include `swarm-ui.css` in the host. Feed `mountSwarm` our presentation model, **not raw hcom JSON**:

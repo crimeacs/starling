@@ -594,7 +594,7 @@ function starlingPlumage({ parsePath, mapPoints, mix, lin, rad, BODY, WING, CHIC
       feathers(fill, seq(4, i => [...tp(-6, 2.4 - i * 1.5), ...tp(28.6 - [0, 0.7, 1.9, 3.6][i], 6.2 - i * 3.4), 8.4, 0.09]), flight(P, dark), mix(P.m, P.e, 0.55));
     },
     // One silhouette, glazed with gloss where the light catches it, and a single band of spangles.
-    body({ fill, line, P, ink, dark }) {
+    body({ fill, line, P, ink, dark, body: BODY }) {
       fill(blade(33, 80, 18.5, 94.5, 8), mix(P.m, P.d, 0.4));                                      // upper tail coverts
       fill(BODY, lin(74, 26, 60, 106, [0, P.m], [0.55, mix(P.m, P.d, 0.6)], [1, P.d]));
       fill(BODY, rad(95, 67, 30, [0, P.body, 0.9], [0.5, P.body, 0.5], [1, P.body, 0]));          // breast
@@ -667,6 +667,19 @@ setStarlingPlumage(STARLING_PLUMAGE);
 // The toes grip the perch this fraction of the bird's size below its centre.
 const FEET = STARLING_PERCH / STARLING_GRID - 0.5;
 
+// Presentation tiers for reported model families. Unknown IDs keep the base size.
+const MODEL_SIZE = { astra: 1.2, sol: 1, opus: 1.2, sonnet: 1, haiku: 0.85, pro: 1.2, flash: 1 };
+
+function modelSizeScale({ model, modelTier } = {}) {
+  if ([1, 2, 3].includes(modelTier)) return [0.85, 1, 1.2][modelTier - 1];
+  if (typeof model !== 'string') return 1;
+  const id = model.trim().toLowerCase();
+  const family = id.match(/^(?:gpt-[\d.]+-)?(astra|sol)(?:[-.:]|$)/)?.[1]
+    ?? id.match(/^(?:claude-(?:[\d.]+-)*)?(opus|sonnet|haiku)(?:[-.:]|$)/)?.[1]
+    ?? id.match(/^gemini-[\d.]+-(pro|flash)(?:[-.:]|$)/)?.[1];
+  return MODEL_SIZE[family] ?? 1;
+}
+
 function drawBird(ctx, cx, cy, size, opts = {}) {
   const flip = opts.flip === -1 ? -1 : 1;
   // A perched bird tips about its toes; one on the wing banks about its own middle.
@@ -689,6 +702,7 @@ function drawBird(ctx, cx, cy, size, opts = {}) {
     flap: opts.flap || 0,
     headPitch: opts.headPitch || 0,
     tailPitch: opts.tailPitch || 0,
+    strong: Boolean(opts.strong),
     speaking: Boolean(opts.speaking),
     lead: Boolean(opts.lead),
     chick: Boolean(opts.chick),
@@ -1318,8 +1332,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   const isCompact = () => agents.length > 8;
   let peerSize = 64; // fitted in computeAnchors so a big flock on a small screen still perches without piling up
-  // A small flock gets real presence: lead ~76, peers ~64, fledglings ~37. A dense one keeps the compact sizes.
-  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize);
+  // A small flock gets real presence. Apply its reported model tier within each role's size.
+  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize) * modelSizeScale(a);
   const chickFor = size => clamp(Math.round(size * (isCompact() ? 0.52 : 0.58)), 12, 38);
   const chickSize = () => chickFor(peerSize);
 
@@ -1421,33 +1435,38 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
     const usable = Math.max(60, width - margin * 2);
     const floor = height - 86; // keep clear of the dock
-    const kidTotal = peers.reduce((sum, p) => sum + (Array.isArray(p.children) ? p.children.filter(c => c.state !== 'disconnected').length : 0), 0);
+    const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
+    const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
+    const scales = peers.map(modelSizeScale);
+    const totalScale = scales.reduce((sum, scale) => sum + scale, 0);
+    const maxScale = Math.max(...scales);
     // Largest bird that still fits the flock into the rows available below the board.
     const fit = size => {
-      const rowGap = size + (size < 30 ? 22 : compact ? 30 : 42);
-      const firstMid = Math.min(floor, boardRect.y + boardRect.h + (compact ? 58 : 78) + size * FEET);
+      const largest = size * maxScale;
+      const rowGap = largest + (size < 30 ? 22 : compact ? 30 : 42);
+      const firstMid = Math.min(floor, boardRect.y + boardRect.h + (compact ? 58 : 78) + largest * FEET);
       const maxRows = Math.max(1, 1 + Math.floor((floor - firstMid) / rowGap));
       const kidsW = kidTotal * chickFor(size) * 0.9;
-      return { size, rowGap, firstMid, maxRows, need: Math.ceil((peers.length * (size + (compact ? 8 : 40)) + kidsW) / usable) };
+      const birdsW = size * totalScale + peers.length * (compact ? 8 : 40);
+      return { size, rowGap, firstMid, maxRows, need: Math.ceil((birdsW + kidsW) / usable) };
     };
     const tries = (compact ? [36, 30, 24, 20] : [64, 54, 44, 36]).map(fit);
     const pick = tries.find(f => f.need <= f.maxRows) || tries[tries.length - 1];
     peerSize = pick.size;
     const { size, rowGap, firstMid, maxRows } = pick;
-    const comfy = size + (compact ? 26 : 64);
-    const rows = Math.min(maxRows, Math.max(pick.need, Math.ceil((peers.length * comfy) / usable)));
+    const breath = compact ? 26 : 64;
+    const comfyW = size * totalScale + peers.length * breath;
+    const rows = Math.min(maxRows, Math.max(pick.need, Math.ceil(comfyW / usable)));
     const perRow = Math.ceil(peers.length / rows);
     const sag = clamp(width * 0.024, 10, 30);
     for (let r = 0; r < rows; r++) wires.push({ mid: firstMid + r * rowGap, sag: sag * (1 - r * 0.18) });
 
     // Each bird gets a slot as wide as itself plus its fledglings, so families never sit on a neighbour.
     const cs = chickSize();
-    const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
-    const breath = compact ? 26 : 64;
     for (let r = 0; r < rows; r++) {
       const row = peers.slice(r * perRow, (r + 1) * perRow);
       if (!row.length) continue;
-      const slots = row.map(p => size + breath + (kidsOf(p) ? kidsOf(p) * cs * 0.9 + 8 : 0));
+      const slots = row.map(p => birdSize(p) + breath + (kidsOf(p) ? kidsOf(p) * cs * 0.9 + 8 : 0));
       const natural = slots.reduce((a, b) => a + b, 0);
       // Small flocks spread to roughly the board's width; crowded rows shrink their slots to fit.
       const k = Math.min(1, usable / natural);
@@ -1463,7 +1482,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       // Centred on the birds themselves, so the row sits square under the board whatever the families.
       row.forEach((p, i) => {
         const x = cx - span / 2 + (centres[i] - centres[0]) + extra * i + stagger;
-        out.set(p.id, { x, y: wireY(x, r) - size * FEET, row: r });
+        out.set(p.id, { x, y: wireY(x, r) - birdSize(p) * FEET, row: r });
       });
     }
     return out;
@@ -4308,6 +4327,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
       drawBird(ctx, px, py, size, {
         variant: a.variant,
+        strong: modelSizeScale(a) === 1.2,
         theme,
         expression: isBlocked || activeBubble?.beatKind === 'help' ? 'asking' : a.state === 'error' ? 'error' : 'idle',
         flap: pose ? pose.flap : micro.flap,

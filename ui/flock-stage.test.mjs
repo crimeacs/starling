@@ -14,13 +14,14 @@ const { mountFlockStage } = await import('./flock-stage.mjs');
 /** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
 function mount(model, opts = { resetEdges: true }) {
   const words = [];
-  const drawn = { checks: 0, bareQuestions: 0 };
+  const drawn = { checks: 0, bareQuestions: 0, scales: [] };
   const listeners = {};
   const picks = [];
   const gradient = () => ({ addColorStop() {} });
   const ctx = new Proxy({
     measureText: text => ({ width: String(text).length * 6 }),
     fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
+    scale: (x, y) => { if (Math.abs(x) === y && y < 1) drawn.scales.push(y); },
     lineTo: (x, y) => { if (x === 4.2 && y === -3) drawn.checks++; }, // the last stroke of drawGlyph's check
     arc: (x, y, r, a0) => { if (x === 0 && y === -2 && r === 2.5 && Math.abs(a0 - Math.PI * 0.95) < 1e-6) drawn.bareQuestions++; },
     createLinearGradient: gradient,
@@ -42,6 +43,7 @@ function mount(model, opts = { resetEdges: true }) {
     words.length = 0;
     drawn.checks = 0;
     drawn.bareQuestions = 0;
+    drawn.scales.length = 0;
     clock += 1000;
     frame(clock);
   };
@@ -58,6 +60,23 @@ function mount(model, opts = { resetEdges: true }) {
 
 const card = (over = {}) => ({ id: 'gate', title: 'Parser Work', thread: 'parser', lane: 'done', ownerId: 'room/owner', ...over });
 const board = (...cards) => ({ agents: [], board: cards });
+
+// The raw model ID controls bird size in the actual stage. Conflicting display badges and effort
+// have no impact. Size is recalculated when a session changes models.
+{
+  const ids = ['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-3-5-haiku', 'gemini-3.1-pro', 'gemini-3-flash', null];
+  const agents = ids.map((model, i) => ({ id: `room/model-${i}`, variant: 'jade', state: 'listening', model, modelBadge: 'Astra (high)' }));
+  const s = mount({ agents, board: [] });
+  const scales = s.drawn.scales.slice();
+  assert.equal(scales.length, agents.length);
+  assert.ok(scales[0] > scales[1] && scales[2] > scales[3] && scales[3] > scales[4] && scales[5] > scales[6]);
+  assert.equal(scales[1], scales[7]);
+  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, model: 'gpt-6.2-sol' } : a), board: [] });
+  assert.equal(s.drawn.scales[0], s.drawn.scales[1]);
+  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, modelTier: 1 } : a), board: [] });
+  assert.ok(s.drawn.scales[0] < s.drawn.scales[1]);
+  s.stage.destroy();
+}
 
 // 1. The ✓ is the acceptance, not the lane. A recorded acceptance carries it everywhere.
 {
