@@ -32,6 +32,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  unwatchFile,
   watch,
   watchFile,
   writeFileSync,
@@ -70,6 +71,7 @@ import {
 } from './model-catalog.mjs';
 import {
   distillSwarmTabLabel,
+  homeRoomFile,
   loadSwarmsRegistry,
   partitionSwarmSessions,
   rememberThreadOrigin,
@@ -143,6 +145,7 @@ function swarmTabPreferences() {
 const PID_FILE = join(RUNTIME_DIR, 'live-starling-bridge.pid');
 const IPC_TOKEN_FILE = join(RUNTIME_DIR, 'bridge-ipc.token');
 const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
+const getHomeRoomFile = () => homeRoomFile(ROOT, RUNTIME_DIR);
 const ROOM = 'starling-room';
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const CSRF_TOKEN = randomBytes(24).toString('hex');
@@ -1158,7 +1161,8 @@ async function readEffectiveRoomBrief(
       roomBriefByMdCache.set(roomMdOverride, brief);
     }
   } else {
-    const md = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '';
+    const roomFile = getHomeRoomFile();
+    const md = existsSync(roomFile) ? readFileSync(roomFile, 'utf-8') : '';
     if (md !== cachedRoomMd || !cachedRoomBrief) {
       cachedRoomMd = md;
       cachedRoomStamp += 1;
@@ -1722,7 +1726,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     }
     return abs;
   };
-  const isDefaultFile = Boolean(desc.roomFile && canonRoomPath(desc.roomFile) === canonRoomPath(ROOM_FILE));
+  const isDefaultFile = desc.id === 'starling';
   if (
     desc.acceptBlankRoomGoal &&
     desc.roomFile &&
@@ -2115,6 +2119,10 @@ function loadSeenSwarms() {
 }
 function rememberSwarmMembers(entries, descriptors) {
   const seen = loadSeenSwarms();
+  const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
+  for (const [id, entry] of seen) {
+    if (swarms[id]?.directory) entry.directory = swarms[id].directory;
+  }
   const epochs = loadGoalEpochs();
   for (const entry of entries) {
     if (!entry || entry.id === 'starling' || entry.ended) continue;
@@ -2151,15 +2159,17 @@ function rememberSwarmMembers(entries, descriptors) {
 }
 function endVanishedSwarms(descriptors, events) {
   const seen = loadSeenSwarms();
-  const present = new Set(descriptors.map(d => d.id));
+  const present = new Set(descriptors.filter(d => d.roster.length || Object.keys(d.sessions).length).map(d => d.id));
   const ends = loadSwarmEnds(RUNTIME_DIR).swarms;
+  const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
   let ended = 0;
   for (const [id, info] of seen) {
     if (id === 'starling' || present.has(id) || ends[id]) continue;
     const { allStopped, stops } = journalStoppedMembers(info.handles, events);
     if (!allStopped) continue;
     try {
-      saveSwarmEnd(RUNTIME_DIR, vanishedSwarmEndRecord({ swarmId: id, seen: info, stops, settleBoard: visualBeatsMod.settleBoard }));
+      const directory = swarms[id]?.directory || info.directory;
+      saveSwarmEnd(RUNTIME_DIR, vanishedSwarmEndRecord({ swarmId: id, seen: { ...info, directory }, stops, settleBoard: visualBeatsMod.settleBoard }));
       ended++;
     } catch (err) {
       console.error('[swarm-end] auto-end warning:', err?.message || err);
@@ -2362,6 +2372,7 @@ async function runSerializedBroadcast() {
         sw: (snap.swarms || []).map(s => [
           s.id,
           s.label,
+          s.directory,
           s.lead?.agentId || s.lead?.provider,
           s.goal?.full,
           s.model.room?.openRequests,
@@ -2401,16 +2412,25 @@ function scheduleBroadcast(force = false) {
   }, delay);
 }
 
-// Watch PROJECT_ROOM.md, antigravity-sessions.json & swarm-lead.json via low-latency FSEvents + fallback stat
+// Rebind the room watcher when the registry changes, including when a running bridge sees a move.
+let watchedHomeRoom = null;
+let homeRoomWatcher = null;
+function watchHomeRoom() {
+  const next = getHomeRoomFile();
+  if (next === watchedHomeRoom) return;
+  homeRoomWatcher?.close();
+  if (watchedHomeRoom) unwatchFile(watchedHomeRoom);
+  watchedHomeRoom = next;
+  try { homeRoomWatcher = watch(next, () => scheduleBroadcast(true)).on('error', () => {}); } catch {}
+  watchFile(next, { interval: 2000 }, () => scheduleBroadcast(true));
+}
+watchHomeRoom();
 try {
-  watch(ROOM_FILE, () => scheduleBroadcast(true)).on('error', () => {});
   watch(RUNTIME_DIR, (_evt, fname) => {
-    if (fname === 'antigravity-sessions.json' || fname === 'swarm-lead.json') {
-      scheduleBroadcast(true);
-    }
+    if (fname === 'swarms.json') watchHomeRoom();
+    if (['swarms.json', 'antigravity-sessions.json', 'swarm-lead.json'].includes(fname)) scheduleBroadcast(true);
   }).on('error', () => {});
 } catch {}
-watchFile(ROOM_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 watchFile(AGY_SESSIONS_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 watchFile(SWARM_LEAD_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 
@@ -3332,7 +3352,8 @@ const server = createServer(async (req, res) => {
         }
         return abs;
       };
-      const canonRootFile = canonFile(ROOM_FILE);
+      const homeRoom = getHomeRoomFile();
+      const canonRootFile = canonFile(homeRoom);
       const canonRootDir = canonDir(ROOT);
       // Loaded before the commit so the receipt below needs no await between commit and response.
       const receiptRb = await getRoomBriefMod();
@@ -3391,9 +3412,9 @@ const server = createServer(async (req, res) => {
           const r = liveRoomsBySwarm.get(id);
           return r ? resolve(r) : null;
         }
-        if (hasAuthoritativeLivePartition) return id === 'starling' ? resolve(ROOM_FILE) : null;
+        if (hasAuthoritativeLivePartition) return id === 'starling' ? homeRoom : null;
         const snapSw = snapById.get(id);
-        return snapSw?.roomFile ? resolve(snapSw.roomFile) : (id === 'starling' ? resolve(ROOM_FILE) : null);
+        return snapSw?.roomFile ? resolve(snapSw.roomFile) : (id === 'starling' ? homeRoom : null);
       };
       const isFileSharedByOther = (fileToCheck, selfId) => {
         if (!fileToCheck) return false;
@@ -3418,7 +3439,7 @@ const server = createServer(async (req, res) => {
       const deriveGoal = desc => {
         const events = Array.isArray(desc?.events) ? desc.events : [];
         const isRootFile = Boolean(desc?.roomFile && canonFile(desc.roomFile) === canonRootFile);
-        const md = isRootFile ? (existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '') : (desc?.roomMd || '');
+        const md = isRootFile ? (existsSync(homeRoom) ? readFileSync(homeRoom, 'utf-8') : '') : (desc?.roomMd || '');
         const fallback = desc?.explicitGoal || desc?.inferredGoal?.full || '';
         const explicit = String(desc?.explicitGoal || '').trim();
         let brief = receiptRb?.parseProjectRoom ? receiptRb.parseProjectRoom(md) : null;
@@ -3452,7 +3473,7 @@ const server = createServer(async (req, res) => {
         if (isFileSharedByOther(canonRootFile, 'starling')) {
           upsertSwarmSession(RUNTIME_DIR, {
             id: 'starling',
-            directory: ROOT,
+            directory: liveSelfReg?.directory || ROOT,
             goal: rawGoalTrimmed,
             blankRoomScope:
               !headlineChanged && ownedBlankBefore && canonRootFile
@@ -3461,6 +3482,7 @@ const server = createServer(async (req, res) => {
           });
         } else {
           updateGoalInProjectRoom(rawGoalTrimmed, {
+            roomFile: homeRoom,
             previousGoal: prevGoalText,
             previousExplicitGoal: prevExplicitGoal,
             ownedBlankRoomBefore: ownedBlankBefore,

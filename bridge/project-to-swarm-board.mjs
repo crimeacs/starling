@@ -12,12 +12,12 @@ import { fileURLToPath } from 'node:url';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
+import { homeRoomFile } from './multi-swarm.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
 const JOURNAL_FILE = join(ROOT, 'runtime', 'journal-stream.jsonl');
 const AGY_SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
-const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
 const SWARM_CONV_ID = '00000000-0000-4000-8000-000073746172';
 const APPDATA_ROOT = join(ROOT, 'runtime', 'projected-swarm-appdata');
 const SWARM_DIR = join(APPDATA_ROOT, 'brain', SWARM_CONV_ID, '.system_generated', 'swarm');
@@ -101,7 +101,8 @@ export async function writeSwarmBoardProjection({
 
     const rb = await loadRoomBriefMod();
     if (rb?.parseProjectRoom && rb?.summarizeCollaboration && rb?.enrichProjectedWithRoom) {
-      const roomMd = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '';
+      const roomFile = homeRoomFile(ROOT, join(ROOT, 'runtime'));
+      const roomMd = existsSync(roomFile) ? readFileSync(roomFile, 'utf-8') : '';
       const roomBrief = rb.parseProjectRoom(roomMd);
       const collaboration = rb.summarizeCollaboration({ events: acc.events, roster, roomBrief });
       projected = rb.enrichProjectedWithRoom(projected, { roomBrief, collaboration });
