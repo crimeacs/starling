@@ -147,8 +147,8 @@ if [[ $DRY == 0 ]]; then
   ok "hcom runs: $("$ROOT/runtime/hcom-env.sh" hcom --version)"
   if [[ $VERIFY == 1 ]]; then
     say "running ./starling verify"
-    # Two suites check a live swarm on this machine (a roster, a running bridge's token). On a fresh install
-    # there is none yet, so those two are reported as skipped; any other failure fails the install.
+    # Two suites check a live swarm (a roster, a running bridge's token). Since a35994d they skip themselves on a
+    # fresh install; this fallback still reports them as skipped if an older copy fails them. Anything else fails.
     (cd "$ROOT" && "$NODE" ./starling verify --json > "$ROOT/runtime/install-verify.json" 2>&1) || true
     "$NODE" -e '
       const fs = require("fs");

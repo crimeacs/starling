@@ -28,10 +28,9 @@ Prepared 2026-12-04 by @lana (item 12). Evidence lines name the command that fou
 2. **Hard-coded home paths in code.** `bridge/spawn-official-antigravity.mjs:34` defaults agentapi to
    `/Users/anovosel/.gemini/...` (should be `join(homedir(), '.gemini', ...)`); the skill says
    "Run from `/Users/anovosel/Documents/starling`" (should be "from your Starling checkout").
-3. **Two verify suites assume this machine's live swarm.** `adapter/live-room-check.mjs` asserts ≥ 3 roster rows
-   named zeno/nida/vega; `validation/v2-acceptance.test.mjs:479` reads `runtime/bridge-ipc.token` that its own
-   test bridge never wrote. `install.sh` reports them as skipped on a fresh install, but they should skip
-   themselves when there is no live swarm (owners: Workstream A / C).
+3. ~~**Two verify suites assume this machine's live swarm.**~~ Fixed by @guru in a35994d: on a fresh clone
+   `adapter/live-room-check.mjs` and the live parts of `validation/v2-acceptance.test.mjs` now skip with the
+   reason as their result line. `install.sh` still tolerates them as a fallback.
 4. **Test fixtures mention internal projects** ("Study Foresyn" in `bridge/multi-swarm.mjs:409`,
    `ui/validate-ui.mjs`, `adapter/visual-beats.mjs:1423`). Replace them with neutral names.
 5. **LICENSE**: founder picks (recommendation Apache-2.0); then add `LICENSE` (+ `NOTICE`).
