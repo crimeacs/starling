@@ -22,3 +22,9 @@ excluding the labeller's own session. Each turn was shown only as its tool calls
 content blocks merged per message id; Codex: the items between two token_count events). Labelled by
 @lana and committed before any output of the category rule was seen.
 Codex `send_message` bodies are encrypted in the session file, so those turns were labelled from the tool name.
+
+## Sample 2 (hand-labels-v2.jsonl): held-out check of rule v2
+40 fresh turns (24 Claude Code, 16 Codex), seed 20261205, drawn by `sample2.py` from guru's `--blind` dump
+(no category or rule in it), excluding sample 1 and the labeller's own session. Labelled by @lana from the
+same definitions. Caveat: by now the labeller had seen rule v1 and the v2 changes, so these labels are not
+naive to the rule; an independent annotator who never saw the rule labelled the same 40 (second-labels).
