@@ -269,7 +269,38 @@ export function normalizeModel(input) {
   // generation: which record of the room this model was read from. A host whose record can be reset
   // (message ids then start over) passes a whole number that goes up with every reset; null means not
   // told. A number that went down, or one missing on either side, says only that the record is not confirmed.
-  return { title:text(input?.title)||'Swarm',demo:input?.demo===true,generation:Number.isInteger(input?.generation)?input.generation:null,agents,room:normalizeRoom(input?.room),ams:normalizeAms(input?.ams) };
+  return { title:text(input?.title)||'Swarm',demo:input?.demo===true,generation:Number.isInteger(input?.generation)?input.generation:null,agents,room:normalizeRoom(input?.room),ams:normalizeAms(input?.ams),who:normalizeWho(input?.who) };
+}
+
+// M1: whom to ask, from what birds did (bridge: adapter/findings.mjs whoKnows). Read by type; a
+// malformed row is dropped, never guessed at.
+function normalizeWho(rows) {
+  const list=(v,f)=>Array.isArray(v)?v.filter(isRecord).slice(0,50).map(f):[];
+  return (Array.isArray(rows)?rows:[]).filter(r=>isRecord(r)&&text(r.handle)).slice(0,12).map(r=>({
+    handle:text(r.handle),
+    threads:list(r.threads,t=>({thread:text(t.thread),messages:Number(t.messages)||0})),
+    files:list(r.files,f=>({path:text(f.path),sha:text(f.sha)})),
+    findings:list(r.findings,f=>({id:Number(f.id)||null,kind:f.kind==='finding'?'finding':'guess',claim:text(f.claim)})),
+    verdicts:list(r.verdicts,v=>({id:Number(v.id)||null,verdict:text(v.verdict)})),
+  }));
+}
+
+function renderWho(who, ui) {
+  if(!who.length)return '';
+  const open=(ui.roomSections instanceof Set?ui.roomSections:new Set()).has('who');
+  const few=(items,f,n=3)=>items.slice(0,n).map(f).join(', ')+(items.length>n?` +${items.length-n}`:'');
+  const row=r=>{
+    const finds=r.findings.filter(f=>f.kind==='finding'),guesses=r.findings.length-finds.length;
+    const parts=[
+      r.files.length&&`committed ${few(r.files,f=>`<code>${esc(f.path)}</code>`)}`,
+      finds.length&&`found ${few(finds,f=>`#${f.id}`)}`,
+      guesses&&`${guesses} guess${guesses===1?'':'es'}`,
+      r.verdicts.length&&`judged ${few(r.verdicts,v=>`${esc(v.verdict)} #${v.id}`)}`,
+      r.threads.length&&`worked ${few(r.threads,t=>`#${esc(t.thread)} (${t.messages})`)}`,
+    ].filter(Boolean);
+    return `<li><strong>@${esc(r.handle)}</strong> <span class="sb-caption">${parts.join(' · ')}</span></li>`;
+  };
+  return `<section class="sb-room" aria-label="Whom to ask"><button type="button" class="sb-room-toggle" data-action="room-section" data-section="who" data-focus="room:who" aria-expanded="${open}">Whom to ask (${who.length})</button><p class="sb-caption">From what birds did: threads, files git flight committed, findings, verdicts. Never titles.</p>${open?`<ul class="sb-room-list">${who.map(row).join('')}</ul>`:''}</section>`;
 }
 
 /**
@@ -297,7 +328,7 @@ function stateCounts(agents){const c={};for(const a of agents)c[a.state]=(c[a.st
 
 export const VIEWS = Object.freeze(['agents','activity','room']);
 const VIEW_LABELS = { agents:'Agents',activity:'Activity',room:'Room' };
-const ROOM_SECTIONS = ['handoffs','criteria','decisions'];
+const ROOM_SECTIONS = ['handoffs','criteria','decisions','who'];
 const FEED_PAGE = 40, STRIP_MAX = 8, KIDS_MAX = 8, CHIP_MAX = 12, LONG_TEXT = 320;
 const viewOf = ui => VIEWS.includes(ui.view) ? ui.view : 'agents';
 const openSet = ui => ui.open instanceof Set ? ui.open : new Set();
@@ -589,7 +620,7 @@ export function renderSwarmMarkup(model, ui, capabilities={}) {
   const badges=BADGE_ORDER.filter(s=>counts[s]).map(s=>`<span class="sb-badge" data-state="${s}"><span class="sb-dot" aria-hidden="true"></span>${STATE_LABELS[s]} ${counts[s]}</span>`).join('');
   const empty=model.agents.length?'<div class="sb-empty">No agents match this filter.</div>':'<div class="sb-empty">No outer agents reported.</div>';
   const agentsBody=`<div class="sb-columns">${birds}<section class="sb-roster" id="${id}-roster" aria-label="Outer agents" data-open="${rosterOpen}">${filterBar}<div class="sb-list">${roster||empty}</div></section><div>${detail}</div></div>`;
-  const roomBody=(model.ams?renderAms(model.ams):'')+(model.room?renderRoom(model.room,ui):'')||'<p class="sb-empty">No room brief or AMS health reported.</p>';
+  const roomBody=(model.ams?renderAms(model.ams):'')+(model.room?renderRoom(model.room,ui):'')+renderWho(model.who||[],ui)||'<p class="sb-empty">No room brief or AMS health reported.</p>';
   // Every panel is in the markup; CSS shows the one named by data-view. Room comes first in source
   // order only so that nothing drawn (a bird avatar) precedes the room text; tabs name the visual order.
   const panel=(name,body)=>`<div class="sb-panel" data-panel="${name}" role="tabpanel" id="${id}-panel-${name}" aria-labelledby="${id}-tab-${name}"${name===view?'':' hidden'}>${body}</div>`;

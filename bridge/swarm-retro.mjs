@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { JournalAccumulator } from '../adapter/project-hcom.mjs';
-import { ensureBirdWorktree } from '../git/flight.mjs';
+import { traveledDiscoveries } from '../adapter/findings.mjs';
+import { ensureBirdWorktree, flightCommits } from '../git/flight.mjs';
 import { initFastSqliteTailer, readSqliteEventsFromPathSync } from './hcom-fast.mjs';
 import { partitionSwarmSessions } from './multi-swarm.mjs';
 
@@ -113,6 +114,13 @@ export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, 
   });
   if (!selected.length) throw new Error('The scoped journal has no events for this goal');
   const log = selected.map(event => JSON.stringify(event)).join('\n') + '\n';
+  // M1 (c): discoveries that traveled: findings of this goal another bird later cited in a message,
+  // handoff or its own commit. Merge messages are the approver's words, so they are not counted.
+  let commits = [];
+  try { commits = flightCommits({ root, since: startedAt }).filter(c => c.kind === 'commit'); } catch {}
+  const traveled = traveledDiscoveries(selected, commits);
+  const discoveries = { findings: traveled.findings, traveled: traveled.traveled, guesses: traveled.guesses,
+    guessesTraveled: traveled.guessesTraveled, items: traveled.items.filter(item => item.kind === 'finding') };
   const journalSha256 = digest(log);
   const key = digest(JSON.stringify([swarmId, goal.startedAt, goal.full, journalSha256])).slice(0, 12);
   const privateDir = join(runtimeDir, 'retro');
@@ -155,13 +163,15 @@ export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, 
       await writeFile(proposal, [
         `# Starling retrospective for ${swarmId}`, '',
         `Reviewed ${selected.length} events (#${selected[0].id} through #${selected.at(-1).id}) from the goal that started ${goal.startedAt}.`,
-        `Journal SHA-256 \`${journalSha256}\`.`, '', result, '',
+        `Journal SHA-256 \`${journalSha256}\`.`,
+        `Discoveries that traveled: ${discoveries.traveled} of ${discoveries.findings} finding${discoveries.findings === 1 ? '' : 's'}`
+          + ` (another bird cited it later); ${discoveries.guesses} guess${discoveries.guesses === 1 ? '' : 'es'} without evidence.`, '', result, '',
       ].join('\n'));
       await git('add', '--', relative);
       await git('commit', '-m', `retro: propose Starling fixes from ${swarmId}`, '-m', 'Co-Authored-By: Codex <codex@openai.com>', '--', relative);
       commit = (await git('rev-parse', 'HEAD')).stdout.trim();
     }
-    const result = { swarm: swarmId, goalStartedAt: goal.startedAt, through, events: selected.length, journalSha256, branch: tree.branch, commit, proposal, journal };
+    const result = { swarm: swarmId, goalStartedAt: goal.startedAt, through, events: selected.length, journalSha256, branch: tree.branch, commit, proposal, journal, discoveries };
     const tmp = `${receipt}.tmp`;
     await writeFile(tmp, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
     await rename(tmp, receipt);

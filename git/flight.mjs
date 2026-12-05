@@ -394,6 +394,68 @@ function parseFlags(argv) {
   return out;
 }
 
+// ---------- Who committed what (M1: "whom do I ask?") ----------
+// A file counts for a bird only when git flight's own records put it there:
+//   - a commit the steward made for it: author <handle>@starling.local, or a `Committed-for: @handle`
+//     trailer (applyOne writes both);
+//   - a commit on the first-parent line of its own branch bird/<handle>, before or after that branch
+//     was merged (made in its worktree; commits merged into the branch from elsewhere are not on
+//     that line);
+//   - a `merge bird/<handle>` commit on <base>: the files that merge brought in (diff against its
+//     first parent). These are marked kind 'merge': the merge message is the approver's words.
+// A commit by a person, a co-author line or a path named in a message never credits a bird.
+
+const FIELD = '\x1f';
+const RECORD = '\x1e';
+const trailerFor = body => /^Committed-for:\s*@([a-z0-9][a-z0-9_-]*)/im.exec(body)?.[1]?.toLowerCase() || null;
+const flightEmail = email => /^([a-z0-9][a-z0-9_-]*)@starling\.local$/i.exec(String(email || '').trim())?.[1]?.toLowerCase() || null;
+
+function logRecords(root, args) {
+  const out = git(root, ['log', ...args, `--format=${RECORD}%H${FIELD}%ae${FIELD}%aI${FIELD}%s${FIELD}%b${FIELD}`], { allowFail: true });
+  if (typeof out !== 'string') return [];
+  return out.split(RECORD).filter(Boolean).map(chunk => {
+    const [sha, email, at, subject, body, names = ''] = chunk.split(FIELD);
+    return { sha, email, at, subject, body: body.trim(), files: names.split('\n').map(l => l.trim()).filter(Boolean) };
+  });
+}
+
+/**
+ * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit'|'merge' }].
+ * `since` (ISO or ms) limits by author date; `limit` caps the history read.
+ */
+export function flightCommits({ root, base = 'main', since = null, limit = 3000 } = {}) {
+  root = realRoot(root);
+  const window = [`-n${limit}`, ...(since ? [`--since=${new Date(since).toISOString()}`] : [])];
+  const onBranch = new Map();
+  const heads = git(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`], { allowFail: true });
+  for (const branch of typeof heads === 'string' ? heads.split('\n').filter(Boolean) : []) {
+    const handle = branch.slice(BRANCH_PREFIX.length).toLowerCase();
+    // runSwarmRetro's reviewer trees (bird/retro-<swarm>-<key>) are not birds.
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(handle) || handle.startsWith('retro-')) continue;
+    const shas = git(root, ['rev-list', '--first-parent', '--no-merges', `${base}..${branch}`], { allowFail: true });
+    for (const sha of typeof shas === 'string' ? shas.split('\n').filter(Boolean) : []) onBranch.set(sha, handle);
+  }
+  const merges = logRecords(root, ['--first-parent', '--merges', base, ...window])
+    .map(m => ({ ...m, by: /^merge bird\/([a-z0-9][a-z0-9_-]*)\b/.exec(m.subject)?.[1]?.toLowerCase() }))
+    .filter(m => m.by && !m.by.startsWith('retro-'));
+  for (const m of merges) {
+    const shas = git(root, ['rev-list', '--first-parent', '--no-merges', `${m.sha}^1..${m.sha}^2`], { allowFail: true });
+    for (const sha of typeof shas === 'string' ? shas.split('\n').filter(Boolean) : []) if (!onBranch.has(sha)) onBranch.set(sha, m.by);
+  }
+  const out = [];
+  for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window])) {
+    const by = trailerFor(c.body) || flightEmail(c.email) || onBranch.get(c.sha) || null;
+    if (by) out.push({ sha: c.sha, by, at: c.at, subject: c.subject, body: c.body, files: c.files, kind: 'commit' });
+  }
+  for (const m of merges) {
+    const { by } = m;
+    const names = git(root, ['diff', '--name-only', `${m.sha}^1`, m.sha], { allowFail: true });
+    const files = typeof names === 'string' ? names.split('\n').filter(Boolean) : [];
+    out.push({ sha: m.sha, by, at: m.at, subject: m.subject, body: m.body, files, kind: 'merge' });
+  }
+  return out;
+}
+
 const USAGE = `Usage (run from the Starling root, or pass --root <dir>):
   start  @<bird> [--base main]                          create/reuse bird/<bird> in .worktrees/<bird>
   status [--json]                                       every bird: state, ahead/behind, dirty, conflicts
@@ -401,7 +463,8 @@ const USAGE = `Usage (run from the Starling root, or pass --root <dir>):
   merge  @<bird> --approved-by @<judge> --sha <sha> [--note "..."]   --no-ff merge into main
   drop   @<bird> [--force]                              remove worktree and branch
   request-commit --paths a,b -m "item N: ..." [--harness codex]   (from inside a bird tree; sandbox-safe)
-  apply  [--json]                                       steward: commit all pending requests, write receipts`;
+  apply  [--json]                                       steward: commit all pending requests, write receipts
+  commits [--since <iso>] [--json]                      files git flight attributes to each bird (whom to ask)`;
 
 export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
   const f = parseFlags(argv);
@@ -439,6 +502,10 @@ export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
     if (f.json) return print({ receipts });
     if (!receipts.length) log('no pending commit requests');
     for (const r of receipts) log(r.ok ? `@${r.handle} ${r.id}: committed ${r.sha.slice(0, 9)} (${r.paths.join(', ')})` : `@${r.handle} ${r.id}: REFUSED ${r.error}`);
+  } else if (sub === 'commits') {
+    const commits = flightCommits({ root, base, since: f.since || null });
+    if (f.json) return print({ commits });
+    for (const c of commits) log(`@${c.by.padEnd(12)} ${c.kind.padEnd(6)} ${c.sha.slice(0, 9)} ${c.files.length} file(s)  ${c.subject}`);
   } else if (sub === 'drop') {
     const r = dropBird({ root, handle: who, base, force: !!f.force });
     print(f.json ? r : `dropped ${r.branch} and ${r.path}`);

@@ -312,6 +312,14 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     return res.json();
   }
   const start = await snapshot();
+  // M1: the Inspector's "Whom to ask" is built on the bridge from what birds did (here: lead's kickoff).
+  let who = [];
+  for (const until = Date.now() + 8000; Date.now() < until;) {
+    who = (await snapshot()).swarms.find(entry => entry.id === swarm)?.model?.who || [];
+    if (who.length) break;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.ok(who.some(r => r.handle === 'lead' && r.threads.some(t => t.thread === 'original-room')), JSON.stringify(who));
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
   assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });

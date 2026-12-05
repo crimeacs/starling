@@ -10,6 +10,8 @@
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
+ *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
+ *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling verify [--json]
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
@@ -879,6 +881,8 @@ function parseSendFlags(args) {
   let artifact = '';
   let facts = '';
   let next = '';
+  let evidence = null;
+  let doubt = '';
   let wait = false;
   let waitTimeoutSec = 30;
   const bodyParts = [];
@@ -908,6 +912,8 @@ function parseSendFlags(args) {
     else if (tok === '--artifact') artifact = args[++i] || '';
     else if (tok === '--facts') facts = args[++i] || '';
     else if (tok === '--next') next = args[++i] || '';
+    else if (tok === '--evidence') evidence = args[++i] || '';
+    else if (tok === '--doubt') doubt = args[++i] || '';
     else if (tok === '--wait') wait = true;
     else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
     else bodyParts.push(tok);
@@ -923,6 +929,8 @@ function parseSendFlags(args) {
     artifact,
     facts,
     next,
+    evidence,
+    doubt,
     wait,
     waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
     body: bodyParts.join(' ').trim(),
@@ -1203,6 +1211,112 @@ async function cmdHandoff(args) {
     waitTimeoutMs: opts.waitTimeoutMs,
   });
   console.log(JSON.stringify(out));
+}
+
+// M1: `./starling finding --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] -- '<what you found>'`
+// Shares a discovery with the whole swarm on the thread's card. Without evidence it is posted as a
+// GUESS: share what you found, show why you believe it, leave room for another explanation.
+async function cmdFinding(args) {
+  const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--dry-run] -- '<what you found>'\n"
+    + '       Without --evidence it is posted as a GUESS. --dry-run prints the post and sends nothing.';
+  const sep = args.indexOf('--');
+  const flags = sep < 0 ? args : args.slice(0, sep);
+  if (flags.includes('--help') || flags.includes('-h')) return console.log(usage);
+  const dryRun = flags.includes('--dry-run');
+  const opts = parseSendFlags(args.filter((tok, i) => !(tok === '--dry-run' && (sep < 0 || i < sep))));
+  if (!opts.body || !opts.thread || opts.targets.length) throw new Error(usage);
+  const { formatFinding, parseFinding } = await import('./adapter/findings.mjs');
+  const body = formatFinding({ claim: opts.body, evidence: opts.evidence || '', doubt: opts.doubt });
+  if (dryRun) return console.log(JSON.stringify({ dryRun: true, thread: opts.thread, posted: parseFinding(body).kind.toUpperCase(), text: body }));
+  const out = await runFastSend({
+    broadcast: true, thread: opts.thread, intent: 'inform', body, explicitAs: opts.asHandle,
+    wait: opts.wait, waitTimeoutMs: opts.waitTimeoutMs,
+  });
+  const kind = parseFinding(body).kind;
+  console.log(JSON.stringify({ ...out, posted: kind.toUpperCase(), text: body,
+    ...(kind === 'guess' ? { note: 'Posted as a GUESS: add --evidence (a test, log, path or sha) to post a FINDING.' } : {}) }));
+}
+
+/** The whole journal this checkout has (journal file + hcom database), optionally one swarm's share. */
+async function readJournalEvents(swarmId = '') {
+  const [{ JournalAccumulator }, { partitionSwarmSessions }] = await Promise.all([
+    import('./adapter/project-hcom.mjs'), import('./bridge/multi-swarm.mjs'),
+  ]);
+  const acc = new JournalAccumulator();
+  if (existsSync(JOURNAL_FILE)) {
+    for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) if (line.trim()) acc.ingestLine(line);
+  }
+  try {
+    const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+    if (existsSync(dbPath) && await initFastSqliteTailer()) {
+      for (let cursor = Math.max(0, acc.cursor - 500); ;) {
+        const res = readSqliteEventsFromPathSync(dbPath, cursor, 5000);
+        const batch = Array.isArray(res?.events) ? res.events : [];
+        if (!batch.length) break;
+        for (const ev of batch) acc.ingest(ev);
+        cursor = batch.at(-1).id;
+      }
+    }
+  } catch {}
+  if (!swarmId) return acc.events;
+  let sessions = {};
+  try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch {}
+  const { descriptors } = partitionSwarmSessions({
+    rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, events: acc.events, defaultLead: loadSwarmLead(),
+  });
+  const desc = descriptors.find(d => d.id === swarmId);
+  if (!desc) throw new Error(`Unknown swarm id: ${swarmId}`);
+  return desc.events;
+}
+
+// M1: `./starling who [<word>] [--swarm <id>] [--json]`: whom to ask, from what birds actually did:
+// threads they wrote on, files git flight committed for them, findings they posted, verdicts they
+// gave. Built from the journal and git, never from titles birds give themselves.
+async function cmdWho(args) {
+  const usage = 'Usage: ./starling who [<word>] [--swarm <id>] [--json]';
+  let swarmId = '';
+  let json = false;
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--help' || tok === '-h') return console.log(usage);
+    if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
+    else if (tok === '--json') json = true;
+    else if (tok.startsWith('--')) throw new Error(usage);
+    else words.push(tok);
+  }
+  if (swarmId && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error(usage);
+  const word = words.join(' ').trim();
+  const [{ whoKnows, whoLine }, { flightCommits }] = await Promise.all([import('./adapter/findings.mjs'), import('./git/flight.mjs')]);
+  const events = await readJournalEvents(swarmId);
+  let commits = [];
+  try { commits = flightCommits({ root: ROOT }); } catch {}
+  const rows = whoKnows({ events, commits, word });
+  if (json) return console.log(JSON.stringify({ word: word || null, swarm: swarmId || null, events: events.length, commits: commits.length, birds: rows }, null, 2));
+  if (!rows.length) {
+    console.log(word ? `Nobody has worked on "${word}" yet (${events.length} journal events, ${commits.length} flight commits).` : 'No bird activity recorded yet.');
+    return;
+  }
+  console.log(word ? `Whom to ask about "${word}" (from what birds did, not titles):` : 'Whom to ask (from what birds did, not titles):');
+  for (const row of rows.slice(0, 12)) console.log(`  ${whoLine(row)}`);
+  if (rows.length > 12) console.log(`  … ${rows.length - 12} more (--json for all)`);
+}
+
+/** M1 (c): discoveries that traveled in this goal. Best effort: an error is reported, never thrown. */
+async function goalDiscoveries(swarmId, goalStartedAt) {
+  try {
+    const [{ traveledDiscoveries }, { flightCommits }] = await Promise.all([import('./adapter/findings.mjs'), import('./git/flight.mjs')]);
+    const since = Date.parse(goalStartedAt || '');
+    const iso = raw => { const s = String(raw || '').replace(' ', 'T'); return /[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z'; };
+    const events = (await readJournalEvents(swarmId)).filter(ev => !Number.isFinite(since) || Date.parse(iso(ev.ts)) >= since);
+    let commits = [];
+    try { commits = flightCommits({ root: ROOT, since: Number.isFinite(since) ? since : null }).filter(c => c.kind === 'commit'); } catch {}
+    const d = traveledDiscoveries(events, commits);
+    return { findings: d.findings, traveled: d.traveled, guesses: d.guesses, guessesTraveled: d.guessesTraveled,
+      items: d.items.filter(item => item.kind === 'finding') };
+  } catch (err) {
+    return { error: String(err?.message || err).slice(0, 300) };
+  }
 }
 
 async function cmdWait(args) {
@@ -1519,6 +1633,7 @@ async function cmdEnd(args) {
     record = { ...record, eventId: j.eventId, eventFence: Math.max(record.eventFence, j.eventId) };
     saveSwarmEnd(RUNTIME_DIR, record);
   }
+  const discoveries = await goalDiscoveries(swarmId, goalStartedAt || snap.goal?.startedAt);
   console.log(JSON.stringify({
     ok: true,
     swarm: swarmId,
@@ -1526,6 +1641,7 @@ async function cmdEnd(args) {
     alreadyEnded: false,
     record: { ...record, board: undefined, boardCards: board.length },
     journal: j,
+    discoveries,
     ...(retrospective ? { retrospective } : {}),
     stillRunning,
     note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
@@ -1559,6 +1675,10 @@ async function cmdVerify(args) {
       : []),
     ...(existsSync(join(ROOT, 'adapter', 'phantom-cards.test.mjs'))
       ? [['adapter/phantom-cards.test.mjs', join(ROOT, 'adapter', 'phantom-cards.test.mjs')]]
+      : []),
+    // M1: findings (evidence vs guess), whom to ask (journal + git flight), discoveries that traveled.
+    ...(existsSync(join(ROOT, 'adapter', 'findings.test.mjs'))
+      ? [['adapter/findings.test.mjs', join(ROOT, 'adapter', 'findings.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'goal-clock.test.mjs'))
       ? [['bridge/goal-clock.test.mjs', join(ROOT, 'bridge', 'goal-clock.test.mjs')]]
@@ -2515,6 +2635,8 @@ try {
   else if (sub === 'work') await cmdWork(rest);
   else if (sub === 'swarm') await cmdSwarm(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
+  else if (sub === 'finding') await cmdFinding(rest);
+  else if (sub === 'who') await cmdWho(rest);
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
@@ -2542,6 +2664,8 @@ try {
       '  ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"',
       '  ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"',
       '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
+      "  ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] -- '<what you found>'   (no evidence: posted as a GUESS)",
+      '  ./starling who [<word>] [--swarm <id>] [--json]   whom to ask: threads, flight commits, findings, verdicts (never titles)',
       '  ./starling bench [--json]',
       '  ./starling verify [--json]',
       '  ./starling git <start|status|review|merge|drop|apply> ...   (bird branches + worktrees, approved merges)',
