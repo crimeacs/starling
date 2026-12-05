@@ -3,7 +3,7 @@
 //   DEMO_FIXTURE_SCAN=<file> node bridge/demo.test.mjs   scans one fixture only; exit 1 when it leaks.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,7 +20,7 @@ const PRIVATE_WORDS = [
   // Swarm ids and bird handles of real swarms run on the machine this was built on.
   j('agent', 'swarms'), j('swarm', 'film'), j('swarm', 'blog'), j('top', '100'), j('mm', 'of'), j('judge', 'tmp'),
   j('sedemo', 'two'), j('swarm', 'end'), j('coun', 'cil'), j('claude', 'lead'), j('codex', 'lead'), j('big', 'boss'),
-  ...['miko', 'hula', 'dove', 'pica', 'nase', 'luto', 'lana', 'guru', 'labe', 'nida', 'zeno', 'vega', 'orion', 'hone', 'riko', 'rumi', 'lozi'],
+  ...'mi.ko hu.la do.ve pi.ca na.se lu.to la.na gu.ru la.be ni.da ze.no ve.ga ori.on ho.ne ri.ko ru.mi lo.zi'.split(' ').map(w => w.replace('.', '')),
 ];
 const LEAKS = [
   ['home path', /(?:^|[^\w.])\/(?:Users|home)\/(?!Shared\/)[A-Za-z0-9._-]+/],
@@ -133,8 +133,10 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
 }
 
 // 4. Acceptance: a fresh machine. PATH has no hcom, claude or codex; HOME is empty and stays empty;
-//    the CLI serves birds and cards from /api/snapshot within 30 s, never on the live bridge's port,
-//    and writes nothing under runtime/.
+//    the CLI serves birds and cards from /api/snapshot within 30 s, never on the live bridge's port.
+//    It runs from a copy of the code it needs (a fresh clone: no runtime/), so "the demo wrote
+//    nothing" is proved on files only the demo could touch, even while a live bridge rewrites
+//    this checkout's runtime/.
 const get = (port, path) => new Promise((ok, fail) => {
   const req = request({ host: '127.0.0.1', port, path, method: 'GET' }, res => {
     let body = '';
@@ -173,8 +175,13 @@ function listing(dir) {
     const found = spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { env, encoding: 'utf8' });
     assert.notEqual(found.status, 0, `${tool} is still on the stripped PATH: ${found.stdout}`);
   }
-  const runtimeBefore = listing(join(ROOT, 'runtime'));
-  const child = spawn(process.execPath, [join(ROOT, 'starling'), 'demo', '--no-open', '--port', '0', '--speed', '10'], {
+  const clone = mkdtempSync(join(tmpdir(), 'starling-demo-clone-'));
+  for (const part of ['starling', 'package.json', 'bridge', 'adapter', 'ui']) {
+    if (existsSync(join(ROOT, part))) cpSync(join(ROOT, part), join(clone, part), { recursive: true });
+  }
+  assert.ok(!existsSync(join(clone, 'runtime')), 'the copy starts like a fresh clone');
+  const cloneBefore = listing(clone);
+  const child = spawn(process.execPath, [join(clone, 'starling'), 'demo', '--no-open', '--port', '0', '--speed', '10'], {
     cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -221,11 +228,17 @@ function listing(dir) {
     });
     assert.match(frame, /^event: snapshot\ndata: \{/);
     assert.deepEqual(readdirSync(home), [], 'the demo wrote into HOME');
-    assert.equal(listing(join(ROOT, 'runtime')), runtimeBefore, 'the demo touched runtime/');
   } finally {
     child.kill('SIGTERM');
     await new Promise(r => (child.exitCode !== null ? r() : child.once('exit', r)));
+  }
+  try {
+    assert.ok(!existsSync(join(clone, 'runtime')), 'the demo created runtime/');
+    assert.equal(listing(clone), cloneBefore, 'the demo wrote into its checkout');
+    assert.deepEqual(readdirSync(home), [], 'the demo wrote into HOME (by exit)');
+  } finally {
     rmSync(home, { recursive: true, force: true });
+    rmSync(clone, { recursive: true, force: true });
   }
 }
 

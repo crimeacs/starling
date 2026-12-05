@@ -165,7 +165,7 @@
         ],
         "thread": "storage",
         "intent": "request",
-        "text": "OPEN HELP REQUEST: Safari evicts IndexedDB after 7 days without a visit, so the offline cache vanishes. Who knows a storage API that persists?"
+        "text": "OPEN HELP REQUEST: Safari wipes the cache. It evicts IndexedDB after 7 days without a visit, so offline notes vanish. Who knows a storage API that persists?"
       }
     },
     {
