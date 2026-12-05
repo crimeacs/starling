@@ -29,6 +29,17 @@ const msg = (id, from, text, thread = 'pick', extra = {}) => ({ id, type: 'messa
   assert.match(t, /candidate-X\.md/);
   assert.match(t, /<sha>/);
   assert.match(t, /1234567/, 'a pure number is not a sha');
+  // Code stays byte-exact: a diff or fenced block keeps harness words, shas and @-decorators.
+  const diff = 'diff --git a/x.mjs b/x.mjs\nindex 1a2b3c4..5d6e7f8 100644\n--- a/x.mjs\n+++ b/x.mjs\n@@ -1,2 +1,2 @@\n-const tool = "codex";\n+const tool = "claude"; // @media\n ';
+  const fenced = '```js\nif (provider === "antigravity") use("gemini-4-neon");\n```';
+  const mixed = blindText(`Codex wrote this:\n${diff}\nThen Claude said:\n${fenced}\nby @alpha`, ['alpha']);
+  assert.ok(mixed.includes(diff), 'diff unchanged');
+  assert.ok(mixed.includes(fenced), 'fenced code unchanged');
+  assert.match(mixed, /^an agent wrote this:/);
+  assert.match(mixed, /Then an agent said:/);
+  assert.match(mixed, /by someone$/);
+  // The author's own handle is stripped even inside code.
+  assert.doesNotMatch(blindText('+// written by alpha\n', ['alpha']).replace(/someone/g, ''), /alpha/);
 }
 
 // --- record: canonical ids random, per-reviewer order random, deterministic with a seed ---------
