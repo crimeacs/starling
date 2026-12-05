@@ -1,0 +1,178 @@
+diff --git a/ui/cockpit-client.mjs b/ui/cockpit-client.mjs
+index 9e71f35d535ea8fa37461777c8cda517d25dcafe..7d05671a8af28d3c50be368a51f05ba5ce508996 100644
+--- a/ui/cockpit-client.mjs
++++ b/ui/cockpit-client.mjs
+@@ -184,7 +184,7 @@ function summarizeCards(cards = []) {
+ const withoutAmsEvidence = card => {
+   if (!card || typeof card !== 'object') return card;
+   // Approval is AMS evidence too: verifiedBy names the same judge, and ✓ is its badge.
+-  const { judgedBy, verifiedBy, candidates, objections, counterfactuals, ideaBasinRisk, ...rest } = card;
++  const { judgedBy, verifiedBy, candidates, objections, counterfactuals, ideaBasinRisk, provenance, freshness, ...rest } = card;
+   return rest.badge === '✓' ? { ...rest, badge: null } : rest;
+ };
+ function buildPointInTimeFrame(snap, clampedIdx) {
+@@ -199,7 +199,8 @@ function buildPointInTimeFrame(snap, clampedIdx) {
+   }
+   // With no adapter frame yet, the open board can supply lanes without its later AMS evidence.
+   // An ended board's closure belongs to the present, so it cannot supply a historical frame.
+-  const boardAt = frameBeat?.boardAt ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
++  const boardAt = frameBeat?.boardAt?.map(card => card?.freshness ? { ...card, freshness: { ...card.freshness, live: false } } : card)
++    ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
+   const summary = (frameBeat && frameBeat.summary) || summarizeCards(boardAt);
+   // AMS health as of this frame: the latest beat at or before it that carried one. Today's health
+   // is never painted onto the past (same rule as native children); no beat with AMS shows none.
+diff --git a/ui/flock-stage.mjs b/ui/flock-stage.mjs
+index 618a70a506c9df14331606a9ff38d40e805deffe..3f47560590e8f22268323e6f096391ab15ff3ea4 100644
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -11,7 +11,7 @@
+  * - Each bird has one state mark. The board retains card progress and acceptance.
+  */
+ import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
+-import { goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
++import { cardEvidence, goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
+ 
+ const TAU = Math.PI * 2;
+ const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
+@@ -3471,6 +3471,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     if (cs.counterfactuals > 0) metaParts.push(`${cs.counterfactuals} counterfactual${cs.counterfactuals === 1 ? '' : 's'}`);
+     if (cs.thread) metaParts.push(`#${cs.thread.replace(/^#/, '')}`);
+     if (cs.hasDeliverable) metaParts.push('Deliverable');
++    const evidence = cardEvidence(cs.source);
++    metaParts.push(evidence.label, evidence.update);
++    if (evidence.live && !replayHold) metaParts.push('Live');
+ 
+     const waitKind = cardWait(cs);
+     const awaitedLabel = awaited
+@@ -3521,7 +3524,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
+       body,
+       bodyLines: cs.label ? 4 : 2,
+       meta: metaParts.join(' · '),
+-      metaLines: 2, // the proof record may need a second row; it breaks between facts, never inside one
++      metaLines: 4,
+       hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
+       hintTone,
+       extra: next,
+diff --git a/ui/swarm-ui.css b/ui/swarm-ui.css
+index 33d0d4b3f1823ab4e7790c108aff0254593091ef..9006c1affa91347dc37bf10ee6ec658b33601c6e 100644
+--- a/ui/swarm-ui.css
++++ b/ui/swarm-ui.css
+@@ -27,6 +27,7 @@
+ }
+ 
+ .goal-pop-foot > .stop-goal { margin-inline-start: auto; }
++.sb-card-source { color: var(--sb-text); text-underline-offset: 2px; }
+ .stage-state-key {
+   display: none;
+   position: absolute;
+diff --git a/ui/swarm-ui.mjs b/ui/swarm-ui.mjs
+index 1403deaaed8d1032bc676475a004f7ad78119ca2..8ccf420e40c3cd555072ac4786a98feda65c2f1d 100644
+--- a/ui/swarm-ui.mjs
++++ b/ui/swarm-ui.mjs
+@@ -68,7 +68,23 @@ export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.
+   return [remaining, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
+ }
+ 
+-// What a working bird's badge says, by the tool inferToolGlyph reads from its activity.
++export function cardEvidence(card, now = Date.now()) {
++  const label = text(card?.provenance?.label).trim();
++  const href = text(card?.provenance?.href);
++  const freshness = card?.freshness;
++  const at = tsMs(freshness?.lastEventAt);
++  const age = at === null ? null : formatAge(now - at);
++  const when = age === '<1m' ? 'just now' : age ? `${age} ago` : '';
++  const basis = freshness?.basis === 'room-edit' ? 'Room edited' : 'Updated';
++  return {
++    label: label || 'Source unavailable',
++    href: href.startsWith('/api/source?') ? href : '',
++    date: at === null ? '' : new Date(at).toISOString(),
++    update: when ? `${basis} ${when}` : 'Update time unavailable',
++    live: freshness?.live === true,
++  };
++}
++
+ /** Honest age of an unresolved item: shown, toned stale after 30m, never auto-closed or hidden. */
+ export function ageBadge(ts, now) {
+   const label=ts===null?null:formatAge(now-ts);
+@@ -281,14 +297,16 @@ function normalizeFocus(opts) {
+   const closed=c.lane==='closed';
+   const lane=closed||CARD_LANES.includes(c.lane)?c.lane:null;
+   const progress=!closed&&Number.isFinite(c.progress)?Math.max(0,Math.min(100,Math.round(c.progress))):null;
+-  return {cardId:id,title:text(c.title).slice(0,120)||id,lane,badge:!closed&&Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,progress,
++  return {cardId:id,title:(text(c.label)||text(c.title)).slice(0,120)||id,lane,badge:!closed&&Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,progress,
++    provenance:isRecord(c.provenance)?c.provenance:null,freshness:isRecord(c.freshness)?c.freshness:null,
++    what:text(c.what),next:text(c.next),
+     closedAs:closed?(c.closedAs==='not-started'?'not-started':'unverified'):null,
+     thread:threadName(opts.thread)||threadName(c.thread),ownerId:text(c.ownerId),reviewerId:text(c.reviewerId),artifact:text(c.artifact),waitingOn:closed?'':text(c.waitingOn),awaitingId:closed?'':text(c.awaitingId),verifiedBy:closed?'':text(c.verifiedBy),cancelled:c.lane==='cancelled',
+     judgedBy:text(c.judgedBy),counterfactuals:count(c.counterfactuals),ideaBasinRisk:!closed&&c.ideaBasinRisk===true,
+     ...archived('candidates',c.candidates,x=>({by:text(x.by),summary:text(x.summary).slice(0,240)}),x=>x.summary),
+     ...archived('objections',c.objections,x=>({by:text(x.by),reason:text(x.reason).slice(0,240)}),x=>x.reason)};
+ }
+-function renderFocus(f, model) {
++function renderFocus(f, model, now) {
+   if(!f)return '';
+   const nameOf=id=>model.agents.find(a=>a.id===id)?.name||id;
+   const at=CARD_LANES.indexOf(f.lane);
+@@ -298,9 +316,15 @@ function renderFocus(f, model) {
+   const who=id=>esc(id==='room'?'room record':nameOf(id)||'unknown');
+   const status=[f.judgedBy&&`Judged by ${who(f.judgedBy)}`,f.verifiedBy&&f.verifiedBy!==f.judgedBy&&`Verified by ${who(f.verifiedBy)}`,f.counterfactuals>0&&plural(f.counterfactuals,'counterfactual'),f.waitingOn&&`Waiting on ${esc(WAIT[f.waitingOn]||f.waitingOn)}${f.awaitingId?` from ${esc(nameOf(f.awaitingId))}`:''}`,f.reviewerId&&`Reviewer ${esc(nameOf(f.reviewerId))}`,f.artifact&&`<code>${esc(f.artifact)}</code>`].filter(Boolean);
+   if(!status.length&&f.ownerId)status.push(`Owner ${esc(nameOf(f.ownerId))}`);
++  const evidence=cardEvidence(f,now);
++  const source=evidence.href?`<a class="sb-card-source" data-focus="card-source" href="${esc(evidence.href)}" target="_blank" rel="noopener">${esc(evidence.label)}</a>`:esc(evidence.label);
++  const updated=evidence.date?`<time datetime="${esc(evidence.date)}" title="${esc(evidence.date)}">${esc(evidence.update)}</time>`:esc(evidence.update);
++  const origin=f.absent?'':`<p class="sb-caption">${source} · ${updated}${evidence.live?' · Live':''}</p>`;
++  const details=f.what?`<p class="sb-caption">${esc(f.what)}</p>`:'';
++  const next=f.next?`<p class="sb-caption">${esc(f.next)}</p>`:'';
+   // Archive: newest last, the latest 5 shown; older entries are counted, never dropped silently.
+   const archive=(label,list,body,total=list.length)=>list.length?`<div class="sb-cf-archive"><span class="sb-caption">${label} (${total})${total>5?` · latest 5`:''}</span><ul>${list.slice(-5).map(x=>`<li><strong>${who(x.by)}:</strong> ${esc(body(x))}</li>`).join('')}</ul></div>`:'';
+-  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(BADGE_LABELS[f.badge])}">${esc(BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div>${closed?`<p class="sb-caption">Closed · ${f.closedAs==='not-started'?'not started':'unverified'}</p>`:`<ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}`}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
++  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(BADGE_LABELS[f.badge])}">${esc(BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div>${closed?`<p class="sb-caption">Closed · ${f.closedAs==='not-started'?'not started':'unverified'}</p>`:`<ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}`}${details}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${origin}${next}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
+ }
+ 
+ // One stream over every agent's thread. A message held by several agents appears once (by id, or
+@@ -453,7 +477,7 @@ export function renderSwarmMarkup(model, ui, capabilities={}) {
+   // Every panel is in the markup; CSS shows the one named by data-view. Room comes first in source
+   // order only so that nothing drawn (a bird avatar) precedes the room text; tabs name the visual order.
+   const panel=(name,body)=>`<div class="sb-panel" data-panel="${name}" role="tabpanel" id="${id}-panel-${name}" aria-labelledby="${id}-tab-${name}"${name===view?'':' hidden'}>${body}</div>`;
+-  return `<header class="sb-head"><strong>${esc(model.title)}</strong><span class="sb-caption">${model.demo?'DEMO · ':''}${model.agents.length} outer agents${model.demo?' · simulated data':''}</span>${badges?`<span class="sb-badges" aria-label="Agents by state">${badges}</span>`:''}</header>${renderFocus(ui.focus||null,model)}${renderNext(model.room,ui)}${renderTabs(model,ui,view)}<div class="sb-views" data-view="${view}">${panel('room',roomBody)}${panel('agents',agentsBody)}${panel('activity',renderActivity(model,ui,capabilities,view))}</div>`;
++  return `<header class="sb-head"><strong>${esc(model.title)}</strong><span class="sb-caption">${model.demo?'DEMO · ':''}${model.agents.length} outer agents${model.demo?' · simulated data':''}</span>${badges?`<span class="sb-badges" aria-label="Agents by state">${badges}</span>`:''}</header>${renderFocus(ui.focus||null,model,nowOf(ui))}${renderNext(model.room,ui)}${renderTabs(model,ui,view)}<div class="sb-views" data-view="${view}">${panel('room',roomBody)}${panel('agents',agentsBody)}${panel('activity',renderActivity(model,ui,capabilities,view))}</div>`;
+ }
+ 
+ /** Handlers receive captured identity; the adapter must revalidate before acting. */
+@@ -726,7 +750,7 @@ export function mountSwarm(root, initialModel, handlers={}) {
+       if(opts?.refresh){
+         if(!f||ui.focus?.cardId!==f.cardId)return;
+         // Absent from the frame on screen (replay scrubbed before the card existed): keep the title, drop the state.
+-        ui.focus=opts.absent?{...ui.focus,absent:true,lane:null,cancelled:false,badge:null,progress:null,waitingOn:'',awaitingId:'',verifiedBy:'',reviewerId:'',judgedBy:'',counterfactuals:null,ideaBasinRisk:false,candidates:[],objections:[],candidatesTotal:0,objectionsTotal:0}:{...f,thread:text(opts?.thread)?f.thread:(ui.focus.thread||f.thread)};
++        ui.focus=opts.absent?{...ui.focus,absent:true,lane:null,cancelled:false,badge:null,progress:null,waitingOn:'',awaitingId:'',verifiedBy:'',reviewerId:'',judgedBy:'',counterfactuals:null,ideaBasinRisk:false,candidates:[],objections:[],candidatesTotal:0,objectionsTotal:0,provenance:null,freshness:null,what:'',next:''}:{...f,thread:text(opts?.thread)?f.thread:(ui.focus.thread||f.thread)};
+         paint();return;
+       }
+       // A new focus first releases whatever the previous card selected, so an unowned or
+diff --git a/ui/validate-ui.mjs b/ui/validate-ui.mjs
+index 8899c1b969f4ff4cdbc3b4e54b6e45c809dce17e..ac9725775922bbc94d089ba8d7622dd35bb3b70a 100644
+--- a/ui/validate-ui.mjs
++++ b/ui/validate-ui.mjs
+@@ -2296,6 +2296,23 @@ test('starling legibility: three detail levels by size, each simpler than the ne
+   assert.equal(setStarlingPlumage(was), was, 'the plumage is left as it was found');
+ });
+ 
++test('focused cards link local evidence and state the timestamp backing live freshness', () => {
++  const root = new MockRoot();
++  const updatedAt = new Date(Date.now() - 125_000).toISOString();
++  const view = mountSwarm(root, { agents: [] });
++  view.focusCard({ card: {
++    id: 'source-card', label: 'Collect weekly capacity', lane: 'doing',
++    provenance: { label: 'Work row 20', href: '/api/source?swarm=queue&row=20' },
++    freshness: { lastEventAt: updatedAt, live: true },
++  } });
++  assert.match(root.innerHTML, /<a class="sb-card-source"[^>]*href="\/api\/source\?swarm=queue&amp;row=20"[^>]*>Work row 20<\/a>/);
++  assert.match(root.innerHTML, /Updated 2m ago<\/time> · Live/);
++  view.focusCard({ card: { id: 'source-card', provenance: { label: '<external>', href: '//other.invalid/api/source' } } });
++  assert.doesNotMatch(root.innerHTML, /class="sb-card-source"/);
++  assert.match(root.innerHTML, /&lt;external&gt; · Update time unavailable/);
++  view.destroy();
++});
++
+ test('tasteful status cues: focused-card badges explain themselves, and clicking a bird badge opens the inspector', async () => {
+   const root = new MockRoot();
+   const view = mountSwarm(root, richModel(3));
