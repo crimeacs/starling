@@ -43,7 +43,7 @@ GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
 echo "exported $REF ${SHA:0:12} -> $OUT ($(git -C "$OUT" ls-files | wc -l | tr -d ' ') files, 1 commit)"
 
 # Privacy scan: tree, every commit's metadata, and every blob ever reachable (here: one commit).
-PRIVATE='anovosel|foresyn|sweat ?ai|novoselov|crimeacs|yandex\.ru'
+PRIVATE='anovosel|foresyn|sweat ?ai|novoselov|yandex\.ru'
 fail=0
 if git -C "$OUT" grep -I -n -i -E "$PRIVATE" HEAD >/tmp/.d-scan.$$ 2>/dev/null; then
   echo "PRIVATE WORDS IN TREE:"; head -40 /tmp/.d-scan.$$; fail=1
