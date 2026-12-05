@@ -87,6 +87,7 @@ import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
+import { createTokenLedger } from './token-usage.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
 
@@ -104,6 +105,21 @@ function goalStatusEvents(instances) {
   }
   return statusHistoryOk ? statusHistory.eventsFor(instances) : null;
 }
+
+// Semantic token tracking (#tokens-contract): each bird's token use, read from its harness's own
+// records by bridge/token-usage.mjs. Read in the background, at most 24 MB per pass, so a first
+// read of a large transcript never stalls a snapshot; a snapshot only takes the cached result.
+const tokenLedger = createTokenLedger();
+const tokenRows = new Map();
+const tokenInterval = setInterval(() => {
+  if (!tokenRows.size) return;
+  try {
+    tokenLedger.refresh([...tokenRows.values()], { budgetBytes: 24 << 20 });
+  } catch (err) {
+    console.error('[tokens] warning:', err?.message || err);
+  }
+}, 3000);
+tokenInterval.unref?.();
 
 const execFileAsync = promisify(execFile);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -2016,6 +2032,25 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     stage.agents = stage.agents.map(agent => agent.ticks || firsts.has(agent.id) ? { ...agent, firsts: firsts.get(agent.id) || [] } : agent);
   } catch (err) {
     console.error('[agent-steps] warning:', err?.message || err);
+  }
+  // Token use per bird and per native subagent (#tokens-contract). Absent until first read.
+  try {
+    const rowByName = new Map();
+    // A swarm's own roster leaves out the lead; the whole roster has it.
+    for (const row of [...(cachedRoster || []), ...(desc.roster || [])]) {
+      if (row?.base_name) rowByName.set(row.base_name, row);
+      if (row?.name) rowByName.set(row.name, row);
+    }
+    stage.agents = stage.agents.map(agent => {
+      // The lead has no raw name in the stage: its handle is the end of its id.
+      const row = rowByName.get(rawNameById.get(agent.id) || String(agent.id).split('/').pop());
+      if (!row?.name) return agent;
+      tokenRows.set(row.name, row);
+      const tokens = tokenLedger.usageFor(row);
+      return tokens ? { ...agent, tokens } : agent;
+    });
+  } catch (err) {
+    console.error('[tokens] warning:', err?.message || err);
   }
   // Item 16: the goal's working time (birds actually active), next to the wall clock.
   try {
