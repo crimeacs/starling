@@ -93,6 +93,9 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   assert.match(html, /<script type="module" src="\/ui\/cockpit-client\.mjs"><\/script>/);
   assert.ok(!html.includes('${'), 'unfilled interpolation in the demo page');
   assert.match(html, /Recorded demo/);
+  assert.match(html, /<meta name="starling-demo" content="recorded">/, 'the client reads this to say Replay, not Live');
+  const client = readFileSync(join(ROOT, 'ui', 'cockpit-client.mjs'), 'utf8');
+  assert.match(client, /meta\[name="starling-demo"\]/, 'the client no longer looks for the demo marker');
 }
 
 // 3. The recording tells the whole loop through the real adapter: explore apart, a claimed help
@@ -114,6 +117,7 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   assert.deepEqual(new Set(agents.map(a => a.provider)), new Set(['Claude Code', 'Codex', 'Antigravity']));
   assert.ok(board.length >= 4 && board.every(c => c.lane === 'done'), `every card ends Done: ${board.map(c => `${c.title}:${c.lane}`)}`);
   assert.equal(end.stage.summary.pct, 100);
+  assert.equal(end.stage.lifecycle.complete, true, 'a settled board with a claimed, answered help request is complete');
   const help = room.openRequests[0];
   assert.ok(help.claimedBy && help.claimedBy !== help.from, 'the help request is claimed by a peer');
   assert.match(room.handoffs[0].nextAction, /persist/);

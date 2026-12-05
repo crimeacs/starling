@@ -56,6 +56,9 @@ export function extractClientHtml(source, token) {
     + 'z-index:2147483647;font:500 12px/1.2 system-ui,sans-serif;padding:6px 12px;border-radius:999px;'
     + 'background:rgba(20,22,28,.82);color:#f4f1ea;pointer-events:none;letter-spacing:.01em">'
     + 'Recorded demo · no agents are running · ./starling up to fly your own</div>';
+  const meta = '<meta name="starling-demo" content="recorded">';
+  html = html.replace('<meta name="starling-token"', `${meta}\n<meta name="starling-token"`);
+  if (!html.includes(meta)) throw new Error('demo: cannot mark the page as a recording');
   return { html: html.replace('</body></html>', `${badge}\n</body></html>`), version };
 }
 
@@ -279,7 +282,8 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
     edges,
     timeline,
     lifecycle: { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null,
-      stillRunning: agents.map(a => a.id), complete: completion.complete },
+      stillRunning: agents.map(a => a.id), complete: completion.complete,
+      ...(completion.complete ? { hint: `All work done · ./starling end --swarm ${fx.swarm.id}` } : {}) },
     ...(ams ? { ams } : {}),
     stalls: [],
   };
