@@ -79,14 +79,29 @@ const HARNESS_LEGEND_MAP = [
 ];
 
 function initBrandBirdIcons() {
+  if (!flockBadges) return;
+  document.querySelector('.dock')?.after(flockBadges);
+  flockBadges.setAttribute('role', 'group');
+  flockBadges.setAttribute('aria-label', 'Filter by harness');
   const dark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
   for (const [prov, variant] of HARNESS_LEGEND_MAP) {
-    const badge = flockBadges?.querySelector('[data-prov="' + prov + '"]');
-    if (badge) badge.dataset.variant = variant;
-    const slot = badge?.querySelector('.bird-ico');
-    if (slot) {
-      slot.innerHTML = renderStarlingSvg({ variant, size: 22, expression: 'idle', decorative: true, theme: dark });
-    }
+    const original = flockBadges.querySelector('[data-prov="' + prov + '"]');
+    if (!original) continue;
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'hb';
+    badge.dataset.prov = prov;
+    badge.dataset.variant = variant;
+    badge.setAttribute('aria-label', prov);
+    badge.setAttribute('aria-pressed', 'false');
+    const icon = document.createElement('span');
+    icon.className = 'bird-ico';
+    icon.innerHTML = renderStarlingSvg({ variant, size: 22, expression: 'idle', decorative: true, theme: dark });
+    const label = document.createElement('span');
+    label.className = 'hb-label';
+    label.textContent = prov === 'Claude Code' ? 'Claude' : prov;
+    badge.append(icon, label);
+    original.replaceWith(badge);
   }
 }
 initBrandBirdIcons();
@@ -552,7 +567,9 @@ const stage = mountFlockStage(canvas, {
   onFocus(f) {
     if (!flockBadges) return;
     for (const el of flockBadges.querySelectorAll('.hb[data-variant]')) {
-      el.dataset.focused = String(Boolean(f?.variant && el.dataset.variant === f.variant));
+      const focused = String(Boolean(f?.variant && el.dataset.variant === f.variant));
+      el.dataset.focused = focused;
+      el.setAttribute('aria-pressed', focused);
     }
   },
   onMurmuration(info) {
