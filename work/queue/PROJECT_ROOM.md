@@ -15,10 +15,10 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 
 ## Workstreams and ownership (disjoint files)
 - A. Stage truth & liveness — @guru — bridge/, adapter/ (projection, lifecycle, timers, card text). Items 9, 11, 14, 15, 16.
-- B. Visual language — design @hone (Claude, Mobbin refs required), build @qui (Codex) — ui/ only. Items 7, 17, 18, 20, 22.
+- B. Visual language — design @hone (Claude, Mobbin refs required), build @loki (Codex) — ui/ only. Items 7, 17, 18, 20, 22.
   Needs from A/C: snapshot fields (activity, quota/food, model size) — agree names on #queue-contract.
-- C. Orchestration — @qrun (Codex) — starling CLI, new runtime modules, skill text. Items 4, 6, 8, 13, 19, 21, 23.
-- D. Content & decisions — @qdoc (Claude) — docs/, work/queue/. Items 5, 10, 12 (repo prepared locally, no push).
+- C. Orchestration — @bali (Codex) — starling CLI, new runtime modules, skill text. Items 4, 6, 8, 13, 19, 21, 23.
+- D. Content & decisions — @lana (Claude) — docs/, work/queue/. Items 5, 10, 12 (repo prepared locally, no push).
 
 ## Work
 | Task | Owner | State | Artifact |
@@ -28,19 +28,33 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
 | 16: goal timer says 11h; track real session time per goal | @guru | to do | |
-| 7: visual language (ticks) for what each bird is doing | @hone design, @qui build | to do | |
-| 17: tiny idle animations | @qui | to do | |
-| 18: legend (provider pills) to the bottom, expand on hover | @qui | to do | |
-| 20: remaining weekly limit per bird ("food") | @qui UI, @qrun data | to do | |
-| 22: bigger model = bigger/stronger bird (Astra > Sol) | @qui | to do | |
-| 4: board opens in the harness sidecar | @qrun | to do | |
-| 6: birds "listening" instead of working; fast but long-running | @qrun | to do | |
-| 19: maximize utilization, no idle birds | @qrun | to do | |
-| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @qrun | to do | |
-| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @qrun | to do | |
-| 21: Kokotajlo transcript research -> best practices (help board) | @qrun | to do | |
-| 23: quota errors (Antigravity "Individual quota reached") handled | @qrun | to do | |
-| 5: blog post: what agentic swarms are, how they work, benefits | @qdoc | to do | |
-| 10: decide whether claude-note belongs in Starling install | @qdoc | to do | |
-| 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @qdoc | to do | |
+| 7: visual language (ticks) for what each bird is doing | @hone design, @loki build | to do | |
+| 17: tiny idle animations | @loki | to do | |
+| 18: legend (provider pills) to the bottom, expand on hover | @loki | to do | |
+| 20: remaining weekly limit per bird ("food") | @loki UI, @bali data | to do | |
+| 22: bigger model = bigger/stronger bird (Astra > Sol) | @loki | to do | |
+| 4: board opens in the harness sidecar | @bali | to do | |
+| 6: birds "listening" instead of working; fast but long-running | @bali | to do | |
+| 19: maximize utilization, no idle birds | @bali | to do | |
+| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @bali | to do | |
+| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @bali | to do | |
+| 21: Kokotajlo transcript research -> best practices (help board) | @bali | to do | |
+| 23: quota errors (Antigravity "Individual quota reached") handled | @bali | to do | |
+| 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
+| 10: decide whether claude-note belongs in Starling install | @lana | to do | |
+| 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | to do | |
+| Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | to do | |
+| Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
+| spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
 | Outside judge per workstream | @filmjudge | to do | |
+
+## Git rules (every bird, from now)
+Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
+`git add <your paths>` (never `git add -A`/`.`), message starts with the item number ("item 15: ..."), ends with a
+Co-Authored-By line for your model. Never `git stash`, `git reset --hard`, `git checkout -- <file>` on files you don't own,
+never rewrite history, never push (no remote exists; publishing needs the founder). Run ./starling verify before committing code.
+
+## Founder direction on the metaphor (2026-12-04)
+"a sledge of starlings": the starlings are harnessed to the founder's sled and carry it through the sky ("we are flying
+because they are in our sledge"). Keep the Starling name and birds. Lead bird at the front of the team; every bird on one
+gangline (the board); the human is the rider on the sled who steers. Harness = literal (Claude Code / Codex / Antigravity).
