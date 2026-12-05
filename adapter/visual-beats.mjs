@@ -1418,11 +1418,135 @@ function workLane(state) {
   return 'todo';
 }
 
+// Item 11 (founder: "this is a bad description, it literally tells me nothing"). Every card
+// carries plain text for people, separate from `title`, which stays the matching key:
+//   label  a short title from the Work row's task or the request's task ("Top 100 Traders
+//          finished but shows Stalled"), never "Work Item";
+//   what   one line: what this card is;
+//   next   one line: what is left, from its lane, owner, reviewer and the room's State.
+// Every card's `detail` (the hover text) becomes `what` instead of raw message text.
+const weakWords = new Set('must say says show shows shown finished make makes made track real per each every nothing hidden bigger stronger tiny remaining instead working doing maximize decide decided prepare reads read proposes belongs opens expand handled provably what whether idle should would could more less better best fast faster really done ready round candidate'.split(' '));
+const boilerplate = /^(?:decoupled exploration|coupled execution|independent judge review|commit (?:&|and) prune context|work independently|challenge your own|reply on #|do not read|you are an independent|read the artifact|decisive (?:&|and) counterfactual check)\b/i;
+function clipWords(text, max) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  if (value.length <= max) return value;
+  let out = '';
+  for (const word of value.split(' ')) {
+    if ((out ? out.length + 1 : 0) + word.length > max - 1) break;
+    out += (out ? ' ' : '') + word;
+  }
+  return (out || value.slice(0, max - 1)).replace(/[\s,;:&+-]+$/, '') + '…';
+}
+const sentenceCase = text => text ? text[0].toUpperCase() + text.slice(1) : text;
+function plainLine(raw) {
+  const kept = [];
+  for (let line of String(raw || '').split(/\r?\n/)) {
+    line = line.replace(/\[(?:phase|artifact|task|thread|files?)\s*:[^\]]*\]/gi, ' ')
+      .replace(/\((?:AMS|#)[^)]*\)/g, ' ')
+      .replace(/^\s*(?:[-*>]\s*)?(?:open help request|handoff|candidate|committed candidate|task|request|fyi|note)\s*:\s*/i, '')
+      .replace(/\s+/g, ' ').trim();
+    if (!line || boilerplate.test(line) || !/[a-z]/i.test(line)) continue;
+    // A shouted header ("INDEPENDENT JUDGE REVIEW") says the protocol, not the work.
+    if (line === line.toUpperCase() && line.length > 6) continue;
+    kept.push(line);
+    if (kept.join(' ').length > 160) break;
+  }
+  const text = kept.join(' ');
+  const first = text.split(/(?<=[.!?])\s+(?=[A-Z])/)[0] || text;
+  return clipWords(first.replace(/\s+([:;,.!?])/g, '$1').replace(/[.\s]+$/, ''), 140);
+}
+function rowLabel(task, { colon = true } = {}) {
+  const text = plain(task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '');
+  const clause = text.split(colon ? /\s*;\s+|\s+[—–]\s+|:\s+/ : /\s*;\s+|\s+[—–]\s+/)[0];
+  const lean = clause.replace(/\([^)]*\)|"[^"]*"|“[^”]*”/g, ' ').replace(/\s+/g, ' ').replace(/\s+([:;,.!?])/g, '$1').trim() || clause;
+  return clipWords(sentenceCase(lean), 40);
+}
+// "[task: [mmof] Wave 7A Catalog Scan]" nests a swarm tag; the subject parser stops at "]".
+function taskTag(text) {
+  const raw = /\[task:\s*((?:\[[^\]\n]*\]|[^\]\n])+)\]/i.exec(String(text || ''))?.[1] || '';
+  return raw.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*\(#[\w-]+\)\s*$/, '').trim();
+}
+// "ETA_10USD_REPORT.md" reads "Eta 10USD Report".
+function fileLabel(path) {
+  const stem = String(path || '').split('/').at(-1).replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim();
+  return stem === stem.toUpperCase()
+    ? stem.split(' ').map(w => /\d/.test(w) ? w : w[0] + w.slice(1).toLowerCase()).join(' ')
+    : sentenceCase(stem);
+}
+const humanThread = thread => sentenceCase(String(thread || '').replace(/^#/, '').replace(/[-_]+/g, ' ').trim());
+const who = id => !id ? '' : id === 'room' ? 'the room' : '@' + String(id).split('/').pop();
+
+function cardWhat(slot, records, row) {
+  if (row) return clipWords(sentenceCase(plain(row.task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '')), 140);
+  const origin = records.find(record => record.beat.seq === slot.origin);
+  if (!origin) return plainLine(slot.card.detail) || humanThread(slot.card.thread) || slot.card.title;
+  const { message, beat } = origin;
+  const subject = origin.subject ??= boardSubject(origin);
+  const taskLine = /(?:^|\n|\s)Task:\s*([^\n]+?)(?=\s+Work independently|\s+Challenge|\n|$)/i.exec(message.text)?.[1];
+  const tagged = taskTag(message.text);
+  const task = (tagged.length > plain(subject.task).length ? tagged : plain(subject.task).replace(/\s*\(#[\w-]+\)\s*$/, '')) || plain(taskLine);
+  const file = subject.files[0] ? fileLabel(subject.files[0]) : '';
+  const reviewed = task.replace(/^(?:independent\s+)?(?:judge\s+)?(?:review|re-?audit|audit)\s*(?:of|:)?\s*/i, '');
+  if (message.judgeRequest) return clipWords(`Independent review of ${reviewed || file || humanThread(message.displayThread) || 'a deliverable'}`, 140);
+  if (beat.beatKind === 'candidate' && !task) return clipWords(`Proposal: ${plainLine(message.ams?.candidate || message.text)}`, 140);
+  if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || humanThread(message.displayThread)}`, 140);
+  if (beat.beatKind === 'help') return clipWords(`Help needed: ${task || plainLine(message.text)}`, 140);
+  return clipWords(sentenceCase(task || plainLine(message.text) || humanThread(message.displayThread)), 140);
+}
+
+function cardNext(card, row, labelOf) {
+  const state = plain(row?.state);
+  const waiting = card.awaitingId ? who(card.awaitingId) : '';
+  switch (card.lane) {
+    case 'done': {
+      const by = card.judgedBy || card.verifiedBy;
+      if (by && by !== 'room') return `Done · verified by ${who(by)}`;
+      return row?.receipt ? `Done · receipt #${row.receipt} in the room` : 'Done';
+    }
+    case 'cancelled':
+      if (card.retiredAs === 'merged') return `Folded into "${labelOf(card.mergedInto) || 'another card'}"`;
+      if (card.retiredAs === 'answered') return 'Answered · nothing left';
+      return /^superseded\b/i.test(state) ? 'Superseded' : 'Cancelled';
+    case 'closed':
+      return card.closedAs === 'not-started' ? 'Closed when the swarm ended · never started' : 'Closed when the swarm ended · not verified';
+  }
+  if (/^blocked\b/i.test(state)) return clipWords(`Blocked: ${state.replace(/^blocked\s*:?\s*/i, '') || 'no reason given'}`, 120);
+  if (card.waitingOn === 'input') return `Waiting for ${waiting || 'a reply'} to answer`;
+  if (card.badge === '!' || card.waitingOn === 'rework') return `Changes requested${waiting ? ` by ${waiting}` : ''}`;
+  if (card.lane === 'review') {
+    if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
+    const reviewer = card.reviewerId || card.awaitingId;
+    if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
+    const proposals = rows(card.candidates).length;
+    if (proposals) return `${proposals} proposal${proposals === 1 ? '' : 's'} · waiting for a judge`;
+    return 'Delivered · waiting for an independent verdict';
+  }
+  if (card.lane === 'doing') return `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}`;
+  return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
+}
+
+function describeCards(slots, records, rowRefs) {
+  for (const slot of slots) {
+    const row = rowRefs.get(slot.card.id) || null;
+    const what = cardWhat(slot, records, row);
+    slot.card.what = what;
+    slot.card.label = row ? rowLabel(row.task)
+      : rowLabel(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, ''), { colon: false }) || slot.card.title;
+    // The hover text of every card (round closure, the only reader of a row's detail, ran already).
+    slot.card.detail = what;
+  }
+  const labels = new Map(slots.map(slot => [slot.card.id, slot.card.label]));
+  for (const slot of slots) slot.card.next = cardNext(slot.card, rowRefs.get(slot.card.id), id => labels.get(id));
+}
+
 // Prefer a thread's distinguishing word when several cards share a generic title.
 function assignTags(cards) {
-  const generic = new Set(['flock', 'stage', 'work', 'item', 'task', 'shared', 'live', 'swarm', 'foresyn']);
+  const generic = new Set(['flock', 'stage', 'work', 'item', 'task', 'shared', 'live', 'swarm', 'foresyn', 'goal', 'card', 'cards', 'mmof']);
   const options = cards.map(card => {
-    const title = words(card.title).map(fold);
+    // Longer words name the work better than "Top" or "And"; ties keep the title's order.
+    const title = words(card.label || card.title).map(fold)
+      .filter(word => word.length > 2 && !weakWords.has(word) && !stopWords.has(word))
+      .sort((a, b) => Number(b.length >= 4) - Number(a.length >= 4));
     const thread = words(card.thread.replace(/^#?v\d+-/i, '')).map(fold);
     return { title, thread: thread.filter(word => !generic.has(word) && !stopWords.has(word)) };
   });
@@ -1478,8 +1602,11 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   const journal = replayJournal(events, idByHandle.size ? idByHandle : ids);
   const { records } = journal;
   const seeds = new Map();
+  const rowRefs = new Map();
   const workThread = /(?:^|[\s(`])#([a-z][\w-]*)/i;
+  let rowNumber = 0;
   for (const row of rows(room?.work)) {
+    rowNumber++;
     if (!row || (!plain(row.task) && !plain(row.artifact))) continue;
     const files = artifactPaths(row.artifact);
     const state = plain(row.state);
@@ -1496,6 +1623,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
     const fixed = /^(?:fixed|patched|fix applied)\b/i.test(state);
     if (seq || lane !== 'todo') card.replay.checkpoints.push({ seq, lane, badge, fixed });
     seeds.set(card.id, card);
+    rowRefs.set(card.id, { task: plain(row.task), state, number: rowNumber, receipt: seq || null });
   }
 
   const observed = new Set(journal.evidence.keys());
@@ -1564,6 +1692,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   const { slots, moves, linked } = replayBoard(records, definitions, { create: true });
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
+  describeCards(slots, records, rowRefs);
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
@@ -1583,6 +1712,10 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   const board = selectBoard(ranked, limit);
   // Open message cards past the visible cap still count against completion.
   Object.defineProperty(board, 'openBeyondCap', { value: ranked.filter(c => !board.includes(c) && isOpenMessageCard(c)).length });
+  // The board never hides work silently: how many live cards (not retired) sit past the cap,
+  // and how many of those are still open.
+  const beyond = ranked.filter(c => !board.includes(c) && c.lane !== 'cancelled');
+  Object.defineProperty(board, 'hidden', { value: { count: beyond.length, open: beyond.filter(c => ['todo', 'doing', 'review'].includes(c.lane)).length } });
   // A retirement can free the last visible seat. Carry its definition through
   // JSON so replay can fill that same seat with the original card before retirement.
   const retired = ranked.filter(c => c.lane === 'cancelled' && c.updatedSeq && !board.includes(c));

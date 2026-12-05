@@ -1667,6 +1667,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
         };
       }),
       ...(liveBoard ? { board: liveBoard } : {}),
+      ...(board?.hidden ? { hidden: board.hidden } : {}),
       ...(liveSummary ? { summary: liveSummary } : {}),
       ...(model.room ? { room: model.room } : {}),
       ...(lastBeatAt ? { lastBeatAt } : {}),
