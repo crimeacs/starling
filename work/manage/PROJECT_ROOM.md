@@ -18,7 +18,7 @@ Let the founder manage swarms from the stage: close tabs, reorder and find swarm
 | Task | Owner | State | Artifact |
 |---|---|---|---|
 | Close/hide/archive tabs + overflow + undo + CLI (Mobbin refs first) | @kazu | in review #11128: 7a5dafb (lead saw it live) | work/manage/evidence/ |
-| Outside judge | @filmjudge | in progress | |
+| Outside judge | @zulu (Claude; Antigravity judge offline) | in progress | |
 
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
