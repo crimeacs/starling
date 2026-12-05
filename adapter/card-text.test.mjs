@@ -22,15 +22,24 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
     { task: 'Pick best sky take per shot', owner: '@hone', state: 'done #41', artifact: '' },
   ];
   const cards = board([], work);
-  const top = byLabel(cards, 'Top 100 Traders finished but shows…');
+  const top = byLabel(cards, 'Top 100 Traders shows Stalled');
   assert.ok(top, JSON.stringify(cards.map(c => c.label)));
   assert.equal(top.what, 'Top 100 Traders finished but shows Stalled');
   assert.equal(top.detail, top.what, 'the hover text of a row card is its task');
   assert.equal(top.next, 'Marked done in the room · no receipt (#event) cited yet');
   assert.equal(byLabel(cards, 'Card descriptions say nothing').next, 'Not started · assigned to @codex');
   assert.equal(byLabel(cards, 'Goal timer says 11h').next, 'Not started · nobody assigned');
-  assert.equal(byLabel(cards, 'Final captures b09 + b13 replay').next, 'Blocked: waits for judge');
-  assert.equal(byLabel(cards, 'Pick best sky take per shot').next, 'Done · receipt #41 in the room');
+  assert.equal(byLabel(cards, 'Final captures b09 + b13').next, 'Blocked: waits for judge');
+  assert.equal(byLabel(cards, 'Pick sky take per shot').next, 'Done · receipt #41 in the room');
+  // The face is the label (lead #10308): two to five words, never a lone tag word, no dangling joiner.
+  for (const card of cards) {
+    const n = card.label.split(' ').length;
+    assert.ok(n >= 2 && n <= 5 && card.label.length <= 34, `face "${card.label}"`);
+    assert.doesNotMatch(card.label, /(?:\s[+&]|->|\b(?:and|but|of|the|to))$/i, card.label);
+  }
+  assert.equal(board([], [{ task: 'Workstream C (takeover from bali): items 4, 6, 19, 8, 13', owner: '', state: 'to do', artifact: '' },
+    { task: 'Kokotajlo transcript research -> best practices (help board)', owner: '', state: 'to do', artifact: '' }])
+    .map(c => c.label).sort().join(' / '), 'Kokotajlo transcript research / Workstream C', 'item-number lists and dangling arrows dropped');
   const tags = cards.map(c => c.tag);
   assert.equal(new Set(tags.map(t => t.toLowerCase())).size, tags.length, `tags are unique: ${tags}`);
   for (const tag of tags) assert.doesNotMatch(tag, /^(?:Work|Item|Top|And|Card|Goal)\d*$/i, `a telling face word, not "${tag}"`);
@@ -91,6 +100,38 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   assert.equal(cards.length, 10);
   assert.deepEqual(cards.hidden, { count: 4, open: 4 });
   assert.deepEqual(board([], work.slice(0, 3), 10).hidden, { count: 0, open: 0 });
+}
+
+// 6. A delivery report is never an objection (lead #10308: "ITEM 23 DONE: replay of the founder's
+// quota wording grounds the failed session ... remain unknown" showed as "Objection from Codex").
+{
+  const request = message(800, 'lead', '[task: Workstream C: items 4, 23] Take over items 4 and 23.', 'codex', { intent: 'request', thread: 'queue-run' });
+  const done = message(810, 'codex', 'ITEM 23 DONE: replay of the founder’s quota wording grounds the failed session and reassigns its queued work. '
+    + 'Numeric weekly capacity and timezone-less resets remain unknown. 8255965.', 'lead', { thread: 'queue-run' });
+  for (const text of [done.data.text, 'DONE: all six probes pass; regression test added.', 'done: the failing import is fixed']) {
+    const card = board([request, { ...done, data: { ...done.data, text } }]).find(c => c.id.startsWith('post-800'));
+    assert.deepEqual(card.objections, [], text);
+    assert.equal(card.lane, 'review', `delivered, waiting for the lead's verdict: ${text}`);
+  }
+  assert.equal(board([request]).find(c => c.id.startsWith('post-800')).label, 'Workstream C', 'a request card drops the item-number list too');
+  // Control: a real objection on the same card still lands.
+  const reject = message(820, 'lead', 'VERDICT: REJECT — item 23 still fails on a timezone-less reset.', 'codex', { thread: 'queue-run', reply_to: '810' });
+  assert.equal(board([request, done, reject]).find(c => c.id.startsWith('post-800')).objections.length, 1);
+}
+
+// 7. Item 15: every card says where it comes from and when it last moved.
+{
+  const work = [{ task: 'Goal timer says 11h', owner: '@codex', state: 'done #905', artifact: '' }];
+  const judge = { ...message(900, 'lead', '[phase: judge] [task: Snipers playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2' }), ts: '2026-12-05T03:00:00.000000+00:00' };
+  const accept = { ...message(905, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2', reply_to: '900' }), ts: '2026-12-05 03:10:00' };
+  const cards = board([judge, accept], work);
+  const row = cards.find(c => c.id.startsWith('work-'));
+  assert.deepEqual(row.provenance, { kind: 'work-row', id: 1, label: 'Work row 1' });
+  assert.deepEqual(row.freshness, { lastEventId: 905, lastEventAt: '2026-12-05T03:10:00.000Z' }, 'the cited receipt dates the row');
+  const post = cards.find(c => c.id.startsWith('post-900'));
+  assert.deepEqual(post.provenance, { kind: 'message', id: 900, label: 'Message #900 from @lead' });
+  assert.equal(post.freshness.lastEventId, 905);
+  assert.equal(post.freshness.lastEventAt, '2026-12-05T03:10:00.000Z');
 }
 
 console.log('CARD_TEXT_OK');

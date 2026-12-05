@@ -58,6 +58,7 @@ function reviewOnlyRequest(body) {
 
 // These are reports made by speakers. A request to verify, or a description of a test
 // case in a task assignment, does not itself establish an outcome.
+const deliveryReport = { test: prose => /^(?:item\s+\d+[a-z]?\s+done\b|done\s*:)/i.test(prose) || /^DONE\b/.test(prose) };
 function classify(message, idByHandle) {
   const prose = (message.prose ??= authoredProse(message.text)).replace(/^(?:\[phase:\s*(?:explore|prove|build|judge|backtrack)\]\s*)+/i, '');
   // A swarm lifecycle marker (`./starling end`) is bookkeeping: it never moves or creates a card.
@@ -85,6 +86,10 @@ function classify(message, idByHandle) {
   if (optionOnlyHelp(message.text)) return 'sync';
   if (message.isHelpRequest || /^open help request\b/i.test(prose)) return 'help';
   if (/^handoff\s*:/i.test(prose)) return 'handoff';
+  // "ITEM 23 DONE: …", "done: …" or "DONE …" opens a delivery report: the work is handed back
+  // for its requester's verdict. Words inside it ("grounds the failed session", "remain unknown")
+  // describe the delivery and are never an objection (lead #10308).
+  if (deliveryReport.test(prose)) return 'handoff';
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
   if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
@@ -1458,8 +1463,31 @@ function plainLine(raw) {
 function rowLabel(task, { colon = true } = {}) {
   const text = plain(task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '');
   const clause = text.split(colon ? /\s*;\s+|\s+[—–]\s+|:\s+/ : /\s*;\s+|\s+[—–]\s+/)[0];
-  const lean = clause.replace(/\([^)]*\)|"[^"]*"|“[^”]*”/g, ' ').replace(/\s+/g, ' ').replace(/\s+([:;,.!?])/g, '$1').trim() || clause;
-  return clipWords(sentenceCase(lean), 40);
+  const lean = clause.replace(/\([^)]*\)|"[^"]*"|“[^”]*”/g, ' ')
+    // "Workstream C: items 4, 6, 19" -> "Workstream C": a list of item numbers names nothing.
+    .replace(/[:,]?\s*\bitems?\s+\d.*$/i, '')
+    .replace(/\s+/g, ' ').replace(/\s+([:;,.!?])/g, '$1').trim() || clause;
+  return faceLabel(sentenceCase(lean));
+}
+// The card face (lead #10308: "2-5 words a stranger understands, never a lone tag word"):
+// over five words, drop connectives, then soft verbs inside the phrase, then cut at five words
+// without ending on a connective. "Top 100 Traders finished but shows Stalled" reads
+// "Top 100 Traders shows Stalled".
+const faceGlue = new Set('a an the and but or so yet of to for with in on at by from as that which who is are was be been being it its into than then via'.split(' '));
+function faceLabel(text, maxWords = 5, maxChars = 34) {
+  let words = String(text || '').replace(/[.,;:]+(?=\s|$)/g, '').split(/\s+/).filter(Boolean);
+  const fits = () => words.length <= maxWords && words.join(' ').length <= maxChars;
+  const drop = test => {
+    for (let i = 1; i < words.length - 1 && !fits();) if (test(words[i].toLowerCase())) words.splice(i, 1); else i++;
+  };
+  // A lone "+" or "->" joins two halves: kept inside, never left dangling at the end.
+  const glue = w => faceGlue.has(w) || !/[\p{L}\p{N}]/u.test(w);
+  drop(w => faceGlue.has(w));
+  drop(w => weakWords.has(w));
+  while (words.length > 1 && !fits()) words.pop();
+  while (words.length > 1 && glue(words.at(-1).toLowerCase())) words.pop();
+  const out = words.join(' ');
+  return out.length > maxChars ? out.slice(0, maxChars - 1).trimEnd() + '…' : out;
 }
 // "[task: [mmof] Wave 7A Catalog Scan]" nests a swarm tag; the subject parser stops at "]".
 function taskTag(text) {
@@ -1475,6 +1503,12 @@ function fileLabel(path) {
 }
 const humanThread = thread => sentenceCase(String(thread || '').replace(/^#/, '').replace(/[-_]+/g, ' ').trim());
 const who = id => !id ? '' : id === 'room' ? 'the room' : '@' + String(id).split('/').pop();
+// hcom stamps "2026-12-05T03:22:58.123456+00:00"; a bare "2026-12-05 03:22:58" is UTC.
+function isoTime(raw) {
+  const s = plain(raw);
+  const ms = Date.parse(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s) ? s.replace(' ', 'T') + 'Z' : s);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
 
 function cardWhat(slot, records, row) {
   if (row) return clipWords(sentenceCase(plain(row.task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '')), 140);
@@ -1525,7 +1559,30 @@ function cardNext(card, row, labelOf) {
   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
 }
 
+// Item 15 (founder: "i dont trust those cards, i must know if its for real and in real time").
+// provenance: where a card comes from, a Work row of the room or one journal message (or a bird's
+// own task); the bridge adds a link that opens that exact source. freshness: the last journal
+// event that moved the card and when; the bridge adds `live` (a bird on it is working now).
+function cardProvenance(card, row, origin) {
+  if (row) return { kind: 'work-row', id: row.number, label: `Work row ${row.number}` };
+  const seq = Number(/^post-(\d+)/.exec(card.id)?.[1]);
+  if (Number.isSafeInteger(seq)) {
+    const from = origin ? who(origin.beat.fromId) || '@' + plain(origin.message.from) : '';
+    return { kind: 'message', id: seq, label: from ? `Message #${seq} from ${from}` : `Message #${seq}` };
+  }
+  if (card.id.startsWith('agent-')) return { kind: 'agent', id: card.ownerId, label: `${who(card.ownerId) || 'A bird'}'s current task` };
+  return { kind: 'unknown', id: null, label: 'Source unknown' };
+}
+
 function describeCards(slots, records, rowRefs) {
+  const bySeq = new Map(records.map(record => [record.beat.seq, record]));
+  for (const slot of slots) {
+    const row = rowRefs.get(slot.card.id) || null;
+    slot.card.provenance = cardProvenance(slot.card, row, bySeq.get(slot.origin));
+    const lastEventId = slot.card.updatedSeq || row?.receipt || null;
+    const at = lastEventId ? bySeq.get(lastEventId)?.message.ts : null;
+    slot.card.freshness = { lastEventId, lastEventAt: at ? isoTime(at) : null };
+  }
   for (const slot of slots) {
     const row = rowRefs.get(slot.card.id) || null;
     const what = cardWhat(slot, records, row);

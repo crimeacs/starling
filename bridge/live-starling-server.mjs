@@ -30,13 +30,14 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   watch,
   watchFile,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
@@ -51,6 +52,7 @@ import {
   execHcomFastAsync,
   HCOM_STATE_DIR,
   initFastSqliteTailer,
+  readSqliteEventsFromPathSync,
   spawnHcomFast,
   tailEventsFromSqliteSync,
 } from './hcom-fast.mjs';
@@ -1898,6 +1900,36 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     finishedMeans: Array.isArray(model.room?.finishedMeans) ? model.room.finishedMeans : [],
     startedAt: epoch.startedAt || resolveSwarmStartedAt(desc.events, desc.id),
   };
+  // Item 15: every card links to its exact source (/api/source) and says whether a bird on it
+  // is working right now; a Work row with no journal event dates from its room file's last edit.
+  if (Array.isArray(stage.board)) {
+    const roomRel = desc.roomFile ? relative(ROOT, desc.roomFile) : null;
+    let roomEditedAt = null;
+    try { roomEditedAt = desc.roomFile ? statSync(desc.roomFile).mtime.toISOString() : null; } catch {}
+    const working = new Set(stage.agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id));
+    const q = encodeURIComponent(desc.id);
+    const eventById = new Map();
+    for (const ev of acc.events) if (ev && Number.isSafeInteger(ev.id)) eventById.set(ev.id, ev);
+    stage.board = stage.board.map(card => {
+      const p = card?.provenance;
+      if (!p) return card;
+      const href = p.kind === 'message' ? `/api/source?swarm=${q}&event=${p.id}`
+        : p.kind === 'work-row' ? `/api/source?swarm=${q}&row=${p.id}` : null;
+      // Idempotent: a frozen or re-projected board may pass through here again.
+      const base = String(p.label || '').split(' · ')[0];
+      const label = p.kind === 'work-row' && roomRel ? `${base} · ${roomRel}` : base;
+      const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null];
+      const live = ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
+      const freshness = { ...card.freshness, live };
+      if (!freshness.lastEventAt && freshness.lastEventId) {
+        const ev = eventById.get(freshness.lastEventId);
+        const ms = ev ? Date.parse(String(ev.ts || ev.timestamp || '').replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')) : NaN;
+        if (Number.isFinite(ms)) freshness.lastEventAt = new Date(ms).toISOString();
+      }
+      if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
+      return { ...card, provenance: { ...p, label, ...(href ? { href } : {}) }, freshness };
+    });
+  }
   // Item 16: the goal's working time (birds actually active), next to the wall clock.
   try {
     const instances = new Set([
@@ -2744,6 +2776,44 @@ const server = createServer(async (req, res) => {
       }
       res.end(bodyJson);
       return;
+    }
+
+    // Item 15: open the exact source of a card, the journal message or the room's Work row.
+    // Only sources of cards on that swarm's board are served, so no swarm reads another's.
+    if (req.method === 'GET' && url.pathname === '/api/source') {
+      const reply = (status, body) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+      };
+      const snap = await buildSnapshot(false);
+      const swarmId = (url.searchParams.get('swarm') || '').trim().toLowerCase();
+      const chosen = snap.swarms.find(sw => sw.id === swarmId);
+      if (!chosen) return reply(404, { ok: false, error: `Unknown swarm id: ${swarmId}` });
+      const eventId = Number(url.searchParams.get('event'));
+      const rowNumber = Number(url.searchParams.get('row'));
+      const kind = Number.isSafeInteger(eventId) && eventId > 0 ? 'message' : Number.isSafeInteger(rowNumber) && rowNumber > 0 ? 'work-row' : null;
+      const id = kind === 'message' ? eventId : rowNumber;
+      const card = (chosen.stage?.board || []).find(c => c?.provenance?.kind === kind && c.provenance.id === id);
+      if (!kind || !card) return reply(404, { ok: false, error: 'No card on this board comes from that source' });
+      if (kind === 'message') {
+        let ev = acc.events.find(e => e?.id === eventId);
+        if (!ev) ev = readSqliteEventsFromPathSync(join(HCOM_STATE_DIR, 'hcom.db'), eventId - 1, 1).events.find(e => e.id === eventId);
+        if (!ev || ev.type !== 'message') return reply(404, { ok: false, error: `Message #${eventId} is not in the journal` });
+        const d = ev.data || {};
+        return reply(200, { ok: true, kind, card: card.id, id: eventId, from: d.from || ev.instance || null, to: d.delivered_to || [],
+          thread: d.thread || null, intent: d.intent || null, replyTo: d.reply_to || null, at: ev.ts || ev.timestamp || null, text: String(d.text || '') });
+      }
+      const roomFile = chosen.roomFile;
+      if (!roomFile || !existsSync(roomFile)) return reply(404, { ok: false, error: 'This swarm has no room file' });
+      const md = readFileSync(roomFile, 'utf-8');
+      const rb = await getRoomBriefMod();
+      const parsedRows = rb?.parseProjectRoom ? rb.parseProjectRoom(md)?.work : null;
+      const row = Array.isArray(parsedRows) ? parsedRows[rowNumber - 1] : null;
+      if (!row) return reply(404, { ok: false, error: `Work row ${rowNumber} is not in ${relative(ROOT, roomFile)}` });
+      const lineIndex = md.split(/\r?\n/).findIndex(line => line.trim().startsWith('|') && String(row.task || '').trim() && line.includes(String(row.task).trim()));
+      return reply(200, { ok: true, kind, card: card.id, id: rowNumber, path: relative(ROOT, roomFile), line: lineIndex >= 0 ? lineIndex + 1 : null,
+        task: row.task || '', owner: row.owner || '', state: row.state || '', artifact: row.artifact || '',
+        editedAt: statSync(roomFile).mtime.toISOString() });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/comm-stats') {
