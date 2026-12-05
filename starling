@@ -688,30 +688,40 @@ async function cmdUp(args) {
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
   const { upDirectory } = await import('./bridge/spawn-launch.mjs');
-  const effectiveSwarmId = swarmId
+  const cwd = process.cwd();
+  const implicitDir = !explicitDir && !swarmId && cwd !== ROOT && !cwd.startsWith(`${ROOT}/`) ? cwd : '';
+  const selectedDir = explicitDir || implicitDir;
+  const requestedId = swarmId
     ? slugifySwarmId(swarmId)
-    : explicitDir && resolve(explicitDir) !== ROOT
-      ? slugifySwarmId(basename(resolve(explicitDir)))
+    : selectedDir && resolve(selectedDir) !== ROOT
+      ? slugifySwarmId(basename(resolve(selectedDir)))
       : 'starling';
+  const effectiveSwarmId = implicitDir && requestedId === 'starling' ? 'starling-project' : requestedId;
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
+  const registered = swarms[effectiveSwarmId];
+  if (implicitDir && registered?.directory && resolve(registered.directory) !== implicitDir) {
+    throw new Error(`Swarm "${effectiveSwarmId}" already uses ${registered.directory}. Specify a different --swarm with --dir . for this project.`);
+  }
   // Previous releases left an unregistered home room in the checkout and wrote the lead file on up.
-  const newHome = !isSecondarySwarm && !explicitDir && !swarms.starling && !existsSync(SWARM_LEAD_FILE);
+  const newHome = !isSecondarySwarm && !selectedDir && !swarms.starling && !existsSync(SWARM_LEAD_FILE);
   const targetDir = newHome
     ? join(homedir(), '.starling', 'rooms', effectiveSwarmId)
-    : upDirectory({ explicitDir, swarmId: effectiveSwarmId, swarms, root: ROOT, slugify: slugifySwarmId });
+    : upDirectory({ explicitDir: selectedDir, swarmId: effectiveSwarmId, swarms, root: ROOT, slugify: slugifySwarmId });
   if ((originThread && !/^[\w.:-]{1,64}$/.test(originThread))
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
   }
-  if (newHome) {
-    mkdirSync(targetDir, { recursive: true });
+  if (newHome || implicitDir) {
+    const roomFile = registered?.roomFile || join(targetDir, 'PROJECT_ROOM.md');
+    mkdirSync(dirname(roomFile), { recursive: true });
     try {
-      copyFileSync(join(ROOT, 'templates', 'PROJECT_ROOM.md'), join(targetDir, 'PROJECT_ROOM.md'), fsConstants.COPYFILE_EXCL);
+      copyFileSync(join(ROOT, 'templates', 'PROJECT_ROOM.md'), roomFile, fsConstants.COPYFILE_EXCL);
     } catch (err) {
-      if (err.code !== 'EEXIST' || !statSync(join(targetDir, 'PROJECT_ROOM.md')).isFile()) throw err;
+      if (err.code !== 'EEXIST' || !statSync(roomFile).isFile()) throw err;
     }
     upsertSwarmSession(RUNTIME_DIR, { id: effectiveSwarmId, directory: targetDir });
+    if (implicitDir) console.log(`Starling selected the current directory ${targetDir} for swarm "${effectiveSwarmId}". Room: ${roomFile}`);
   }
   const effectiveTaskHint = taskHint || swarmGoal;
   const catalog = discoverAllHarnessModels();
@@ -1603,6 +1613,7 @@ async function cmdVerify(args) {
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
+    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
