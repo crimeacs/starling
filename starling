@@ -1708,7 +1708,7 @@ async function cmdSpawn(args) {
       if (!args[i] || !existsSync(dir)) throw new Error('Provide an existing directory after --writable');
       writable.push(dir);
     }
-    else if (f === '--yolo') yolo = true; // Codex: no sandbox, no approvals (founder-authorised; can write .git and skills)
+    else if (f === '--yolo') yolo = true; // Codex: no sandbox, no approvals (only when the operator allows it; can write .git and skills)
     else if (f === '--model' || f === '-m') model = args[++i] || '';
     else if (f === '--effort') effort = args[++i] || '';
     else if (f === '--task') task = args[++i] || '';
