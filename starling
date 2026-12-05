@@ -409,6 +409,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
         lead: snap.lead || loadSwarmLead(),
         ams: snap.ams ?? snap.stage?.ams ?? snap.model?.ams ?? null,
         board: snap.stage?.board || [],
+        work: snap.stage?.work || null,
         cursor: snap.cursor,
         subagentCount: snap.subagentCount || 0,
         rssMb: snap.rssMb || null,
@@ -628,6 +629,8 @@ async function cmdUp(args) {
   let codexModel = '';
   let agyModel = '';
   let effortFlag = '';
+  let originThread = '';
+  let originReplyTo = '';
   let taskHint = '';
   let swarmId = '';
   let swarmGoal = '';
@@ -652,6 +655,8 @@ async function cmdUp(args) {
     else if (flag === '--label') swarmLabel = (args[++i] || '').trim();
     else if (flag === '--dir') targetDir = resolve(args[++i] || ROOT);
     else if (flag === '--lead') explicitLead = args[++i] || 'auto';
+    else if (flag === '--origin-thread') originThread = args[++i] || '';
+    else if (flag === '--origin-reply-to') originReplyTo = args[++i] || '';
     else if (flag === '--ghostty') useGhostty = true;
     else if (flag === '--restart-bridge') restartBridge = true;
     else throw new Error(`Unknown flag for up: ${flag}`);
@@ -666,6 +671,10 @@ async function cmdUp(args) {
       ? slugifySwarmId(targetDir.split('/').pop() || 'swarm')
       : 'starling';
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
+  if ((originThread && !/^[\w.:-]{1,64}$/.test(originThread))
+    || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
+    throw new Error('Supply a valid origin thread and optional origin reply token');
+  }
   const effectiveTaskHint = taskHint || swarmGoal;
   const catalog = discoverAllHarnessModels();
   const autoRec = recommendModelsForTask(effectiveTaskHint, catalog).recommendations;
@@ -805,13 +814,16 @@ async function cmdUp(args) {
     }
   }
 
-  if (isSecondarySwarm || swarmGoal || swarmLabel) {
+  if (isSecondarySwarm || swarmGoal || swarmLabel || originThread) {
     upsertSwarmSession(RUNTIME_DIR, {
       id: effectiveSwarmId,
       label: swarmLabel || undefined,
       goal: swarmGoal || undefined,
       directory: targetDir,
-      lead: detectedLead,
+      lead: {
+        ...detectedLead,
+        ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
+      },
       handles: boundMyHandle ? [boundMyHandle] : [],
     });
   }
@@ -1034,16 +1046,72 @@ async function cmdDispatch(args) {
   console.log(JSON.stringify(out));
 }
 
+async function workRequest(swarm, body) {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarm)) throw new Error('Invalid swarm id');
+  const token = readLocalIpcToken();
+  if (!token) throw new Error('The local Starling bridge must be running');
+  const res = await fetch(`${BASE_URL}/api/swarms/${swarm}/work`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-starling-token': token },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(12000),
+  });
+  const payload = await res.json();
+  if (!res.ok) throw new Error(payload.error || `Work board request failed (HTTP ${res.status})`);
+  console.log(JSON.stringify(payload));
+}
+
+async function cmdWork(args) {
+  const usage = 'Usage: ./starling work <list|add|done|reopen> [<id>] --swarm <id> [--as <handle>] [--thread <t>] [-- "<assignment>"]';
+  const [action, ...rest] = args;
+  if (!action || action === '--help' || action === '-h') return console.log(usage);
+  let swarm = 'starling';
+  let asHandle = '';
+  let thread = '';
+  let id = '';
+  let body = '';
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === '--swarm') swarm = rest[++i] || '';
+    else if (flag === '--as') asHandle = rest[++i] || '';
+    else if (flag === '--thread') thread = rest[++i] || '';
+    else if (flag === '--') {
+      body = rest.slice(i + 1).join(' ').trim();
+      break;
+    } else if (!id && !flag.startsWith('--')) id = flag;
+    else throw new Error(usage);
+  }
+  if (!['list', 'add', 'done', 'reopen'].includes(action)) throw new Error(usage);
+  if (action === 'list') {
+    const snap = await loadStatusSnapshot(true, swarm);
+    if (!snap.work) throw new Error('This swarm work board requires a running Starling bridge');
+    return console.log(JSON.stringify(snap.work, null, 2));
+  }
+  if ((action === 'add' && !body) || (['done', 'reopen'].includes(action) && !id)) throw new Error(usage);
+  await workRequest(swarm, {
+    action, id, type: 'backlog', thread, body,
+    sender: resolveSenderIdentity(asHandle.replace(/^@/, '')) || 'operator',
+  });
+}
+
 async function cmdAsk(args) {
-  const usage = 'Usage: ./starling ask [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"';
+  const usage = 'Usage: ./starling ask [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"';
   const separator = args.indexOf('--');
   const flags = separator === -1 ? args : args.slice(0, separator);
   if (flags.includes('--help') || flags.includes('-h')) {
     console.log(usage);
     return;
   }
-  const opts = parseSendFlags(args);
+  const swarmFlag = flags.indexOf('--swarm');
+  const opts = parseSendFlags(swarmFlag < 0 ? args : args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1));
   if (!opts.body) throw new Error(usage);
+  if (swarmFlag >= 0) {
+    if (opts.wait) throw new Error('Scoped help is queued. Follow progress with ./starling work list.');
+    return workRequest(flags[swarmFlag + 1] || '', {
+      action: 'add', type: 'help', body: opts.body, thread: opts.thread,
+      sender: resolveSenderIdentity(opts.asHandle) || 'operator',
+    });
+  }
   const fullText = /^OPEN HELP REQUEST/i.test(opts.body) ? opts.body : `OPEN HELP REQUEST: ${opts.body}`;
   const out = await runFastSend({
     broadcast: true,
@@ -1389,6 +1457,7 @@ async function cmdVerify(args) {
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
+    ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -2186,6 +2255,7 @@ try {
     else printHumanStatus(snap);
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask') await cmdAsk(rest);
+  else if (sub === 'work') await cmdWork(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
@@ -2214,6 +2284,7 @@ try {
       '  ./starling verify [--json]',
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
+      '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]',
       '  ./starling reset',
     ].join('\n'));

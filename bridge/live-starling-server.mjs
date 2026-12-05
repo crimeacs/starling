@@ -44,6 +44,7 @@ import * as visualBeatsMod from '../adapter/visual-beats.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
+import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import {
   closeFastSqliteTailer,
@@ -537,6 +538,7 @@ async function relayToOfficialAntigravity(ev) {
         relayedKeys.add(dedupKey);
         saveRelayedKeys();
       } catch (err) {
+        orchestration.observeQuotaFailure(convId, [err.stderr, err.stdout, err.message].filter(Boolean).join('\n'));
         console.error(`[agy-relay] failed for ${recipient} (#${ev.id}):`, err.message);
       }
     });
@@ -2048,6 +2050,8 @@ async function buildSnapshot(forceRoster = false) {
       ),
     );
     const swarms = builtSwarms.map(b => b.entry);
+    orchestration.project(swarms, partitioned.descriptors, () =>
+      genSnap === (acc.resets || 0) && cursorSnap === acc.cursor);
     try { rememberSwarmMembers(swarms, partitioned.descriptors); } catch {}
     const primary = swarms.find(s => s.id === partitioned.defaultSwarmId) || swarms[0];
     const totalSubagentCount = swarms.reduce((sum, s) => sum + (s.subagentCount || 0), 0);
@@ -2067,6 +2071,7 @@ async function buildSnapshot(forceRoster = false) {
       subagentCount: totalSubagentCount,
       rssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
       verification: lastVerification,
+      descriptors: partitioned.descriptors,
       rawRoster: roster,
       rawSessions: sessions,
     };
@@ -2206,7 +2211,8 @@ async function runSerializedBroadcast() {
           s.stage?.lifecycle?.state,
           s.stage?.lifecycle?.endedAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
-          (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId]),
+          s.stage?.work,
+          (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId, x.capacity, x.modelTier]),
         ]),
       });
       if (!doForce && fp === lastPushedFingerprint) continue;
@@ -2252,7 +2258,7 @@ watchFile(SWARM_LEAD_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 
 // Periodic lightweight check for external ConversationService / Codex rollout updates when SSE clients exist
 const pollInterval = setInterval(() => {
-  if (sseClients.size > 0) scheduleBroadcast(false);
+  if (sseClients.size > 0 || orchestration.hasPendingWork()) scheduleBroadcast(false);
 }, 2500);
 
 // SSE keepalive ping every 15s
@@ -2606,10 +2612,71 @@ const STATIC_FILES = new Map([
   ['/ui/swarm-ui.css', [join(ROOT, 'ui', 'swarm-ui.css'), 'text/css; charset=utf-8']],
 ]);
 
+async function sendOrchestrationMessage({ target, sender, intent, thread, body, replyTo }) {
+  const { stdout } = await sendWithLeadInbox(RUNTIME_DIR, [
+    'send', '--from', sender, '--intent', intent, '--json', '--thread', thread,
+    ...(replyTo ? ['--reply-to', String(replyTo)] : []),
+    `@${target}`, '--', body,
+  ]);
+  pollSqliteWalImmediate();
+  return JSON.parse(stdout);
+}
+
+const orchestration = createOrchestration({
+  runtimeDir: RUNTIME_DIR,
+  getSnapshot: buildSnapshot,
+  getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
+  getNativeStatus: conversationId => agyConvCache.get(conversationId),
+  refresh: () => scheduleBroadcast(true),
+  dispatch: async message => {
+    const worker = message.worker;
+    const rows = worker.provider === 'antigravity' ? null : await getRoster(true);
+    if (worker.provider === 'antigravity') {
+      const binding = loadAgySessions()[worker.target];
+      if (binding?.conversationId !== worker.sessionId || binding.relayIncoming !== true) {
+        return { rejected: true, error: 'Native worker binding changed before dispatch' };
+      }
+    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && row.status === 'listening' && !row.unread_count)) {
+      return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
+    }
+    if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };
+    return sendOrchestrationMessage(message);
+  },
+  kill: async worker => {
+    const rows = await getRoster(true);
+    const current = rows.find(row => row.name === worker.target);
+    if (current?.session_id !== worker.sessionId || current.process_bound !== true || current.parent_name) {
+      return { stopped: false, error: 'Worker session changed before termination' };
+    }
+    const { stdout } = await execHcomFastAsync(['kill', worker.target, '--json'], { timeout: 8000 });
+    const outcome = JSON.parse(stdout)?.results?.[0];
+    if (outcome?.result === 'already_dead') return { stopped: true };
+    if (outcome?.result !== 'sent' || !Number.isInteger(outcome.pid) || outcome.pid <= 1) {
+      return { stopped: false, error: outcome?.error || 'Harness did not acknowledge process termination' };
+    }
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try { process.kill(outcome.pid, 0); } catch (err) {
+        if (err.code === 'ESRCH') return { stopped: true };
+        throw err;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { stopped: false, error: 'Harness process still present after termination signal' };
+  },
+  report: async ({ entry, lead, events, summary, leadHandle }) => {
+    const origin = stopReportOrigin(entry, lead, events, leadHandle);
+    if (!origin) return { delivered: false, error: 'Calling inbox could not be verified. The stop report was saved locally.' };
+    const receipt = await sendOrchestrationMessage({ ...origin, sender: 'starling-stop', intent: 'inform', body: summary });
+    const delivered = Boolean(receipt.event_id && receipt.delivered_to?.some(target => target === origin.target || target.endsWith(`-${origin.target}`)));
+    return delivered ? { delivered, eventId: receipt.event_id } : { delivered, error: 'Calling inbox delivery could not be verified' };
+  },
+});
+
 const server = createServer(async (req, res) => {
   try {
     assertLocalSecurity(req, req.method === 'POST');
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+    if (await orchestration.route(req, res, url, readJsonBody)) return;
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
