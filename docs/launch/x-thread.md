@@ -30,8 +30,8 @@ metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/
 **5/**
 Lex Fridman tells that story with Daniel Kokotajlo on #506.
 
-Starling's agents are supposed to talk, so asking for help is a command, not an exploit, and every request lands
-on a board a human is watching.
+Starling's agents are supposed to talk, so asking for help is a command, not an exploit. And
+`./starling ask --human` puts an alert in front of the person watching.
 
 **6/**
 What it doesn't have yet: a benchmark of its own. The loop follows Agent Management Science's best phases

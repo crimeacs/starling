@@ -28,7 +28,8 @@ The parts that turned out to matter:
   thread where everyone can see it. METR's write-up of the OpenAI/Hugging Face incident describes isolated agents
   that improvised a message board out of folder names in a shared cache, starting with one stuck agent's folder
   called `zzHELP_...`. No agent alerted a human. Starling's agents are meant to talk, so asking for help is a
-  command and every request lands on the board you are watching.
+  command, every request lands on the board you are watching, a bird that stalls gets a help card opened for
+  it, and `./starling ask --human` goes straight to you.
 - Handoffs with facts: what is known, where the artifact is, what to do next.
 - An outside judge. The agent that built a change cannot approve it; the judge approves an exact commit.
 - One branch per agent, merged into main only after someone other than the author approves.
