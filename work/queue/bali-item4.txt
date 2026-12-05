@@ -1,0 +1,10 @@
+http://127.0.0.1:4399/?swarm=queue
+<title>Starling
+{
+  "lead": "Claude Code",
+  "goal": "Resolve every remaining founder queue item (4-23) with working,…",
+  "agents": 4
+}
+Skill patch applies cleanly
+{"baseline":"FAIL: 12/13 suites passed (validation/v2-acceptance.test.mjs failed).","failure":["validation/v2-acceptance.test.mjs"]}
+Native preview unverified: in-app browser host unavailable in this session. OS open returned kLSExecutableIncorrectFormat.

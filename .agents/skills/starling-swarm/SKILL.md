@@ -57,6 +57,10 @@ Run from `/Users/anovosel/Documents/starling`:
 ```
 - `./starling up` automatically detects the calling harness (`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`/`CODEX_SANDBOX`, `HCOM_PROCESS_ID`, or `CLI`), records you as `👑 LEAD` of that swarm without clobbering other running swarms, and renders dedicated session subtabs (`?swarm=<slug>`) on `http://127.0.0.1:4399/`.
 - Inspect all parallel swarms via `./starling status` or a specific swarm via `./starling status --swarm <slug>`.
+- On every interactive `/starling-swarm` invocation, open the selected swarm board after `up`. Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
+  - **Antigravity App:** Invoke the native `browser` subagent to open the board in a foreground tab. On supported personal accounts this opens the built-in side panel. Include a clickable board link when the browser subagent uses Chrome. [Antigravity browser command](https://antigravity.google/docs/commands/browser)
+  - **Codex:** Open the URL in the built-in browser when available. In the terminal run `./starling board --swarm <slug>` to open the system browser. [Codex built-in browser](https://developers.openai.com/blog/build-a-game-with-retro-handheld-codex)
+  - **Claude Code:** Use the connected Chrome tool when available. Otherwise run `./starling board --swarm <slug>` to open the system browser. Include a clickable URL if the shell cannot start a browser. [Claude Code with Chrome](https://code.claude.com/docs/en/chrome)
 
 ## 4. Orchestrate the Collaboration Loop (You = Lead)
 1. **Shared Brief & Pre-Run Acceptance Check (`PROJECT_ROOM.md`):**
