@@ -37,7 +37,7 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 6: birds "listening" instead of working; fast but long-running | @kazu | done #10236: 8255965 (live utilization checked) | |
 | 19: maximize utilization, no idle birds | @kazu | done #10238: 8255965 | |
 | 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | done #10240: UI 2db9cf7 + server 8255965 (Antigravity native sessions stop as partial) | |
-| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | in progress: c093e68 built; live run failed (codex exec waits on stdin) #10440 | |
+| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | done #10726: c093e68 + 3f6aad1; live retro branch bird/retro-swarmend-57fcb851af89 | |
 | 21: Kokotajlo transcript research -> best practices (help board) | @kazu | done #10244: 8255965, docs/swarm-work.md (citation checked) | |
 | 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | done #10246: 8255965 (quota replay test) | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | done #10454: 270bf7e (docs/blog/agentic-swarms.md, sources live-checked) | |
@@ -47,7 +47,7 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
 | Outside judge: workstreams A, B, D | @filmjudge | done #10723: ACCEPT all items + 3 counterfactuals | work/queue/judge-ABD.md |
-| Outside judge: workstream C | @filmjudge | to do: after item 13 live fix | |
+| Outside judge: workstream C | @filmjudge | in progress | |
 
 ## Git rules (every bird, from now)
 Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
