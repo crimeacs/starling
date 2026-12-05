@@ -10,19 +10,34 @@ globalThis.matchMedia = query => ({ matches: query.includes('reduce'), addEventL
 globalThis.requestAnimationFrame = fn => { nextFrame = fn; return 1; };
 globalThis.cancelAnimationFrame = () => { nextFrame = null; };
 const { mountFlockStage } = await import('./flock-stage.mjs');
+const { starlingPalette, STARLING_GRID } = await import('./starling.mjs');
 
 /** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
 function mount(model, opts = { resetEdges: true }) {
   const words = [];
-  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0 };
+  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0, plumage: [] };
   const listeners = {};
   const picks = [];
-  const gradient = () => ({ addColorStop() {} });
+  const gradient = () => ({ colors: [], addColorStop(_offset, color) { this.colors.push(color); } });
+  let plumage = null;
   let previousTranslate = null, lastTranslate = null, lastMove = null;
   const ctx = new Proxy({
     measureText: text => ({ width: String(text).length * 6 }),
     fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
-    translate: (x, y) => { previousTranslate = lastTranslate; lastTranslate = { x, y }; },
+    filter: 'none',
+    save: () => filters.push(ctx.filter),
+    restore: () => { plumage = null; ctx.filter = filters.pop(); },
+    translate: (x, y) => {
+      previousTranslate = lastTranslate;
+      lastTranslate = { x, y };
+      if (x === -STARLING_GRID / 2 && y === -STARLING_GRID / 2) {
+        plumage = { filter: ctx.filter, colors: [] };
+        drawn.plumage.push(plumage);
+      }
+    },
+    fill: () => {
+      if (plumage) plumage.colors.push(...(ctx.fillStyle.colors || [ctx.fillStyle]));
+    },
     scale: (x, y) => {
       if (Math.abs(x) !== y || y >= 1) return;
       drawn.scales.push(y);
@@ -42,6 +57,7 @@ function mount(model, opts = { resetEdges: true }) {
     createLinearGradient: gradient,
     createRadialGradient: gradient,
   }, { get: (own, key) => own[key] ?? (() => {}) });
+  const filters = [];
   const canvas = {
     style: {},
     getContext: () => ctx,
@@ -62,6 +78,7 @@ function mount(model, opts = { resetEdges: true }) {
     drawn.birds.length = 0;
     drawn.rings.length = 0;
     drawn.dashes = 0;
+    drawn.plumage.length = 0;
     clock += 1000;
     frame(clock);
   };
@@ -78,6 +95,37 @@ function mount(model, opts = { resetEdges: true }) {
 
 const card = (over = {}) => ({ id: 'gate', title: 'Parser Work', thread: 'parser', lane: 'done', ownerId: 'room/owner', ...over });
 const board = (...cards) => ({ agents: [], board: cards });
+
+// Stall poses preserve the theme's harness palette on adults and native children.
+{
+  const originalMedia = globalThis.matchMedia;
+  try {
+    for (const theme of ['light', 'dark']) {
+      globalThis.matchMedia = query => ({
+        matches: query.includes('reduce') || theme === 'dark',
+        addEventListener() {}, removeEventListener() {},
+      });
+      for (const variant of ['jade', 'copper', 'cobalt']) {
+        const child = { id: 'child', name: 'Child', state: 'listening' };
+        const adult = { id: 'adult', name: 'Adult', variant, state: 'listening', children: [child] };
+        const s = mount({
+          agents: [adult], board: [],
+          stalls: [{ agentId: 'adult' }, { agentId: 'child', parentId: 'adult', kind: 'fledgling' }],
+        });
+        const palette = starlingPalette(variant, theme);
+        const rgb = palette.body.slice(1).match(/../g).map(hex => parseInt(hex, 16)).join(',');
+        const [fledgling, bird] = s.drawn.plumage;
+        assert.equal(bird.filter, 'none', `${theme} ${variant} adult retains its hue`);
+        assert.equal(fledgling.filter, 'none', `${theme} ${variant} fledgling retains its hue`);
+        assert.ok(bird.colors.some(color => color === palette.body || color.startsWith(`rgba(${rgb},`)));
+        assert.ok(fledgling.colors.includes(palette.belly));
+        s.stage.destroy();
+      }
+    }
+  } finally {
+    globalThis.matchMedia = originalMedia;
+  }
+}
 
 // The raw model ID controls bird size in the actual stage. Conflicting display badges and effort
 // have no impact. Size is recalculated when a session changes models.

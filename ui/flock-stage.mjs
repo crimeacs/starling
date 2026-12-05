@@ -1946,7 +1946,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const size = birdSize(agent);
     const r = size * 0.61;
     if (state === 'asking') return { kind: state, x, y, r, ring: true, emoji: CUE.asking };
-    if (state === 'grounded' && stalls.has(id) && agent.state !== 'error') return { kind: state, x, y, r, ring: true };
+    if (state === 'grounded' && stalls.has(id) && agent.state !== 'error') return { kind: state, x, y, r, ring: true, stalled: true };
     if (state === 'reviewing') {
       const target = card.hidden ? null : currentCardPos(card, now);
       return { kind: state, x, y, r, target, emoji: CUE.reviewing };
@@ -3828,8 +3828,32 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.restore();
   }
 
+  function drawStallMark(x, y, r, t) {
+    ctx.save();
+    ctx.strokeStyle = t.ink3;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.stroke();
+
+    const badgeX = x + r * Math.SQRT1_2;
+    const badgeY = y - r * Math.SQRT1_2;
+    ctx.fillStyle = t.board;
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, 6, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = t.ink2;
+    ctx.fillRect(badgeX - 2.5, badgeY - 3, 1.5, 6);
+    ctx.fillRect(badgeX + 1, badgeY - 3, 1.5, 6);
+    ctx.restore();
+  }
+
   function drawBirdMark(mark, ticks, wallTime, flip, size, t, now, animate) {
     if (mark.silent) return;
+    if (mark.stalled) {
+      drawStallMark(mark.x, mark.y, mark.r, t);
+      return;
+    }
     if (mark.kind === 'working') {
       const recent = ticks.filter(tick => wallTime - tick.time < TICK_LIFETIME_MS).slice(0, 10);
       ctx.save();
@@ -4008,17 +4032,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
         focusPt: { x: parent.x, y: parent.y - 12 },
         socialPt,
       });
-      if (stall) {
-        ctx.save();
-        ctx.strokeStyle = t.ink3;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, cSize * 0.62, 0, TAU);
-        ctx.stroke();
-        ctx.restore();
-      }
       ctx.save();
-      if (stall) ctx.filter = 'grayscale(1)';
-      if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
+      if (stall) ctx.globalAlpha = 0.85;
+      else if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
       drawBird(ctx, pt.x, pt.y - micro.hop * cGrounded, cSize, {
         variant: cn.variant,
         theme,
@@ -4036,6 +4052,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         dense: compact,
       });
       ctx.restore();
+      if (stall) drawStallMark(pt.x, pt.y, cSize * 0.62, t);
 
       if (isHoveredChild) {
         const ch = cn.child || {};
@@ -4270,10 +4287,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
       ctx.save();
       if (state === 'done') ctx.globalAlpha = 0.7;
-      if (state === 'grounded') {
-        ctx.globalAlpha = 0.8;
-        ctx.filter = 'grayscale(1)';
-      }
+      if (state === 'grounded') ctx.globalAlpha = 0.85;
       drawBird(ctx, px, py, size, {
         variant: a.variant,
         strong: modelSizeScale(a) === 1.2,
