@@ -45,7 +45,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica | review: 7834fe0 (V2+V3) judged by @kite | README.md, docs/launch/ |
 | I1 Install without Rust: prebuilt patched hcom from our GitHub releases, checksum, cargo fallback | @hula | done: merged 90bd4f0 (@wren ACCEPT #13409 at 7be2945) | .github/workflows/hcom-binaries.yml, install.sh |
 | I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | doing: briefed #thread release-global | install.sh, starling |
-| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | review: 54fa0a1 judged by @kite | starling, bridge/doctor.mjs |
+| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | rework: @kite REJECT #13879 (down with other port; git identity check) | starling, bridge/doctor.mjs |
 | V4 Core line ('Let agents try things their own way...') + docs/riding-a-swarm.md (management science) + related projects | @pica | doing: #thread release-riding | README.md, docs/riding-a-swarm.md |
 | M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | doing: #thread release-findings | starling, bridge/ |
 | M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | queued after I2: #thread release-integrator | templates/, starling |
