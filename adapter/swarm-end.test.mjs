@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { distillBoardCards, settleBoard, summarizeBoardProgress } from './visual-beats.mjs';
 import { summarizeAmsHealth } from './ams.mjs';
 import {
+  freezeCandidate,
   journalLifecycle,
   journalStoppedMembers,
   loadSwarmEnds,
@@ -218,6 +219,65 @@ const orbit = [
   assert.equal(rec.goalKey, 'demo goal');
   assert.equal(summarizeBoardProgress(rec.board).pct, 20);
   assert.ok(rec.board.every(c => c.lane === 'done' || c.lane === 'closed'));
+}
+
+// Terminated Antigravity lead (founder, 2026-12-05): an official conversation never exits, it sits
+// IDLE. The bridge marks one idle past its threshold `inactive` + `parked`; that is terminal, a
+// fresh IDLE (`listening`) is not, and a parked session counts as stopped even when its hcom row
+// was last re-created rather than stopped.
+{
+  const parkedLead = { id: 'r/lead', _rawName: 'lead', state: 'inactive', parked: true, children: [] };
+  const freshIdle = { id: 'r/lead', _rawName: 'lead', state: 'listening', children: [] };
+  const inactiveUnproven = { id: 'r/lead', _rawName: 'lead', state: 'inactive', children: [] };
+  assert.equal(memberTerminalState([parkedLead], []).allStopped, true, 'a parked Antigravity lead is terminal');
+  assert.equal(memberTerminalState([freshIdle], []).allStopped, false, 'a freshly idle Antigravity lead keeps the swarm open');
+  assert.equal(memberTerminalState([inactiveUnproven], []).allStopped, false, 'inactive without parked or launch_failed stays unproven');
+  assert.equal(memberTerminalState([{ ...parkedLead, children: [{ name: 'k', state: 'active' }] }], []).allStopped, false, 'a running child keeps a parked parent open');
+
+  const lifeEv = (id, instance, action) => ({ id, type: 'life', instance, data: { action } });
+  const events = [lifeEv(1, 'kiri', 'stopped'), lifeEv(2, 'sora', 'stopped'), lifeEv(3, 'titan', 'stopped'), lifeEv(4, 'titan', 'created')];
+  assert.equal(journalStoppedMembers(['kiri', 'sora', 'titan'], events).allStopped, false, 're-created row alone is not a stop');
+  const parkedStops = journalStoppedMembers(['kiri', 'sora', 'titan'], events, { parked: new Set(['titan']) });
+  assert.equal(parkedStops.allStopped, true, 'a parked Antigravity member counts as stopped');
+  assert.ok(parkedStops.stops.some(s => s.handle === 'titan' && s.parked));
+}
+
+// A tag swarm whose tagged rows were terminated keeps its identity: the remembered directory still
+// maps to it, so its surviving Antigravity lead (bound only by its session artifact) stays in
+// `mmofx` instead of re-forming as a directory-named swarm, and the remembered absent members'
+// journal stays with it.
+{
+  const root = mkdtempSync(join(tmpdir(), 'starling-remember-'));
+  const proj = mkdtempSync(join(tmpdir(), 'starling-proj-'));
+  try {
+    mkdirSync(join(root, 'runtime'), { recursive: true });
+    const sessions = { titanx: { conversationId: 'c-1', artifact: join(proj, 'AGENT_COORDINATION.md') } };
+    const events = [{ id: 5, type: 'message', instance: 'kirix', data: { from: 'kirix', intent: 'inform', delivered_to: ['titanx'], text: 'done' } }];
+    const without = partitionSwarmSessions({ rootDir: root, runtimeDir: join(root, 'runtime'), roster: [], sessions, events });
+    assert.ok(!without.descriptors.some(d => d.id === 'mmofx'), 'control: without memory the lead re-forms under its directory name');
+    const withMemory = partitionSwarmSessions({
+      rootDir: root, runtimeDir: join(root, 'runtime'), roster: [], sessions, events,
+      remembered: { mmofx: { handles: ['kirix', 'sorax', 'titanx'], directory: proj } },
+    });
+    const mm = withMemory.descriptors.find(d => d.id === 'mmofx');
+    assert.ok(mm, 'remembered tag swarm keeps its id');
+    assert.ok(Object.keys(mm.sessions).includes('titanx'));
+    assert.equal(withMemory.handleToSwarm.get('kirix'), 'mmofx', 'a remembered terminated member stays with its swarm');
+    assert.ok(mm.events.some(e => e.id === 5), 'its journal stays with the swarm');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(proj, { recursive: true, force: true });
+  }
+}
+
+// The end freezes the richer board: a rebuild from a bounded journal window can lose early verdicts.
+{
+  const live = [card('a', 'done', { badge: '✓' }), card('b', 'done', { badge: '✓' }), card('c', 'review')];
+  const rebuilt = [card('a', 'review'), card('b', 'todo'), card('c', 'todo')];
+  assert.equal(freezeCandidate(rebuilt, live), live, 'the last live board with more Done cards wins');
+  assert.equal(freezeCandidate(live, rebuilt), live, 'the current board wins when it holds more');
+  assert.equal(freezeCandidate(rebuilt, null), rebuilt, 'no remembered board: the current one');
+  assert.equal(freezeCandidate(rebuilt, [card('x', 'todo')]), rebuilt, 'a tie keeps the current board');
 }
 
 console.log('SWARM_END_UNIT_OK');

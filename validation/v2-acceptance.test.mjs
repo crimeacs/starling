@@ -318,7 +318,16 @@ function readFileSyncSafe(p) {
 
   // Check live HTTP snapshot, /api/models & SSE stream headers on :4399
   const port = process.env.STARLING_PORT || '4399';
-  const liveMissing = await liveBridgeMissing(port);
+  let liveMissing = await liveBridgeMissing(port);
+  // Like adapter/live-room-check.mjs: the live checks need the live starling room (3+ outer
+  // collaborators). After a restart that stopped its birds, skip them instead of failing.
+  if (!liveMissing) {
+    try {
+      const peek = JSON.parse(execFileSync(join(ROOT, 'starling'), ['status', '--json'], { encoding: 'utf-8' }));
+      const n = Array.isArray(peek.agents) ? peek.agents.length : 0;
+      if (n < 3) liveMissing = `the live starling room has ${n} outer collaborator(s), the live checks need 3`;
+    } catch {}
+  }
   if (liveMissing) skipped.push(`live bridge checks: ${liveMissing}`);
   if (!liveMissing) {
   const cliOut = execFileSync(join(ROOT, 'starling'), ['status', '--json'], { encoding: 'utf-8' });

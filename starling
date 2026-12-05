@@ -8,6 +8,7 @@
  *   ./starling status [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
+ *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling verify [--json]
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
@@ -616,6 +617,11 @@ function printHumanStatus(snap) {
       console.log(`  ! [#${q.eventId}] from ${q.from}: ${q.body.replace(/\s+/g, ' ').slice(0, 95)}`);
     }
   }
+  const riderAlerts = (snap.work?.requests || []).filter(item => item.type === 'human' && item.state !== 'done');
+  if (riderAlerts.length) {
+    console.log(`Rider alerts (${riderAlerts.length}):`);
+    for (const item of riderAlerts) console.log(`  ! @${item.requestedBy} · #${item.thread} · ${(item.body || item.title).replace(/\s+/g, ' ')}`);
+  }
   const threads = snap.room?.threads || [];
   if (threads.length) {
     console.log(
@@ -1132,8 +1138,8 @@ async function cmdWork(args) {
   });
 }
 
-async function cmdAsk(args) {
-  const usage = 'Usage: ./starling ask [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"';
+async function cmdAsk(args, human = false) {
+  const usage = 'Usage: ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"';
   const separator = args.indexOf('--');
   const flags = separator === -1 ? args : args.slice(0, separator);
   if (flags.includes('--help') || flags.includes('-h')) {
@@ -1141,13 +1147,24 @@ async function cmdAsk(args) {
     return;
   }
   const swarmFlag = flags.indexOf('--swarm');
-  const opts = parseSendFlags(swarmFlag < 0 ? args : args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1));
+  human ||= flags.includes('--human');
+  const opts = parseSendFlags(args.filter((value, index) => index >= flags.length
+    || (value !== '--human' && (swarmFlag < 0 || (index !== swarmFlag && index !== swarmFlag + 1)))));
   if (!opts.body) throw new Error(usage);
-  if (swarmFlag >= 0) {
-    if (opts.wait) throw new Error('Scoped help is queued. Follow progress with ./starling work list.');
-    return workRequest(flags[swarmFlag + 1] || '', {
-      action: 'add', type: 'help', body: opts.body, thread: opts.thread,
-      sender: resolveSenderIdentity(opts.asHandle) || 'operator',
+  if (human || swarmFlag >= 0) {
+    if (opts.wait) throw new Error('Board requests are queued. Follow progress with ./starling work list.');
+    const sender = resolveSenderIdentity(opts.asHandle) || 'operator';
+    let swarm = swarmFlag < 0 ? '' : flags[swarmFlag + 1] || '';
+    if (human && swarmFlag < 0) {
+      let sessions = {};
+      try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
+      const { handleToSwarm, defaultSwarmId } = partitionSwarmSessions({
+        rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(),
+      });
+      swarm = handleToSwarm.get(sender.toLowerCase()) || defaultSwarmId;
+    }
+    return workRequest(swarm, {
+      action: 'add', type: human ? 'human' : 'help', body: opts.body, thread: opts.thread, sender,
     });
   }
   const fullText = /^OPEN HELP REQUEST/i.test(opts.body) ? opts.body : `OPEN HELP REQUEST: ${opts.body}`;
@@ -1470,7 +1487,7 @@ async function cmdEnd(args) {
       throw new Error('The goal or open work changed during its retrospective. Review the board before ending.');
     }
   }
-  const board = vb.settleBoard(Array.isArray(snap.board) ? snap.board : []);
+  const board = vb.settleBoard((snap.board || []).filter(card => !card.workType));
   const summary = vb.summarizeBoardProgress(board);
   const endedBy = asHandle || resolveSenderIdentity('') || 'operator';
   let record = {
@@ -2493,7 +2510,7 @@ try {
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else printHumanStatus(snap);
   } else if (sub === 'dispatch') await cmdDispatch(rest);
-  else if (sub === 'ask') await cmdAsk(rest);
+  else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');
   else if (sub === 'work') await cmdWork(rest);
   else if (sub === 'swarm') await cmdSwarm(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
@@ -2521,7 +2538,8 @@ try {
       '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
       '  ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"',
       '  ./starling wait [--after <id>] [--from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--timeout <sec>]',
-      '  ./starling ask [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"',
+      '  ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"',
+      '  ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"',
       '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
       '  ./starling bench [--json]',
       '  ./starling verify [--json]',

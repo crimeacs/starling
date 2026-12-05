@@ -33,7 +33,7 @@ export function ageText(delta) {
  * @param board   stage.board cards (lane, ownerId, awaitingId, label|title)
  * @param lastStatusAt  agent id -> time of its last hcom status event (ms or ISO), or null
  * @param lastActiveAt  agent id -> time it last reported working (status active), or null
- * @returns [{agentId, name, parentId, kind:'bird'|'fledgling', reason, since, task, text}] oldest first
+ * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
 export function findStalls({ agents = [], board = [], lastStatusAt = () => null, lastActiveAt = () => null, now = Date.now(),
   stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS } = {}) {
@@ -65,7 +65,8 @@ export function findStalls({ agents = [], board = [], lastStatusAt = () => null,
       text = `${who} holds "${task}"${more} and has not worked on anything for ${ageText(still)}`;
     }
     if (reason) out.push({ agentId: agent.id, name: name(agent), parentId: null, kind: 'bird', reason,
-      since: new Date(reason === 'idle-work' ? worked : last).toISOString(), task, text });
+      since: new Date(reason === 'idle-work' ? worked : last).toISOString(), task, text,
+      card: held[0] ? { title: task, thread: held[0].thread } : null });
     for (const child of Array.isArray(agent.children) ? agent.children : []) {
       const at = ms(child?.lastActiveAt);
       if (!child || !RUNNING_CHILD.has(child.state) || !Number.isFinite(at) || now - at < stallAfterMs) continue;

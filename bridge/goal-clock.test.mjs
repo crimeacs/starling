@@ -118,6 +118,7 @@ const msg = (id, min, thread) => ({ id, type: 'message', instance: 'lead', ts: a
     db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(7, at(5), 'status', 'z', JSON.stringify({ status: 'active', context: 'tool:Bash', detail: 'git commit -m x' }));
     db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(8, at(7), 'status', 'z', JSON.stringify({ status: 'active', context: 'deliver:lead' }));
     history.refresh();
+    assert.equal(history.lastAt('z', { skipDeliveries: true }), Date.parse(at(5)), 'notification delivery cannot clear a stall');
     assert.equal(history.lastActiveAt('z'), Date.parse(at(5)), 'deliver:<peer> is not work');
     assert.deepEqual(history.eventsFor(['z']).events.at(-2).data, { status: 'active', context: 'tool:Bash', detail: 'git commit -m x' });
     db.exec('DELETE FROM events'); add(1, 20, 'a', 'active'); add(2, 22, 'a', 'listening');

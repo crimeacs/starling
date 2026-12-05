@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
@@ -72,6 +72,7 @@ import {
   distillSwarmTabLabel,
   loadSwarmsRegistry,
   partitionSwarmSessions,
+  slugifySwarmId,
   rememberThreadOrigin,
   sendWithLeadInbox,
   swarmsForMessageEvent,
@@ -1000,6 +1001,32 @@ async function getAgyConvCached(convId, force = false) {
   return p;
 }
 
+// An official Antigravity conversation idle (RUN_STATE_IDLE, no running child) for this long is
+// parked: the session finished or was terminated by the operator. It reopens on its own the
+// moment the conversation runs again (runState RUNNING).
+const AGY_PARKED_MS = Number(process.env.STARLING_AGY_PARKED_MS) || 30 * 60 * 1000;
+function agyConversationParked(conv, children = null) {
+  if (conv?.state?.runState !== 'RUN_STATE_IDLE') return null;
+  if (Array.isArray(children) && children.some(c => c && (c.state === 'active' || c.state === 'launching'))) return null;
+  const updatedMs = Date.parse(conv.state?.updateTime || '');
+  if (!Number.isFinite(updatedMs)) return null;
+  const idleMs = Date.now() - updatedMs;
+  return idleMs >= AGY_PARKED_MS ? { idleMs } : null;
+}
+function formatIdleAge(ms) {
+  const m = Math.floor(ms / 60000);
+  return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+}
+/** Handles whose cached Antigravity conversation is parked (no network call). */
+function parkedAgyHandles(sessions = loadAgySessions()) {
+  const out = new Set();
+  for (const [handle, binding] of Object.entries(sessions || {})) {
+    const hit = binding?.conversationId ? agyConvCache.get(binding.conversationId) : null;
+    if (hit?.conv && agyConversationParked(hit.conv, null)) out.add(handle.toLowerCase());
+  }
+  return out;
+}
+
 async function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
   const sessions = sessionsOverride || loadAgySessions();
   if (!Object.keys(sessions).length) return projected;
@@ -1059,12 +1086,20 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       mappedState = 'listening';
       stateDetail = `${roleBadge}Waiting on background task / idle (${Math.floor(stepAgeMs / 60000)}m since last step) · conv ${conv.id.slice(0, 8)}`;
     }
+    // An Antigravity conversation never "exits": a terminated or finished session just sits IDLE.
+    // Idle past AGY_PARKED_MS with no running child is parked: not a live member any more.
+    const parked = agyConversationParked(conv, children);
+    if (parked) {
+      mappedState = 'inactive';
+      stateDetail = `${roleBadge}Antigravity session parked · idle ${formatIdleAge(parked.idleMs)} · conv ${conv.id.slice(0, 8)}`;
+    }
     return {
       ...agent,
       provider: binding.label || 'Antigravity',
       sessionId: conv.id,
       state: mappedState,
       stateDetail,
+      ...(parked ? { agyParked: true } : {}),
       ...(mappedState === 'active' && activity ? { liveActivity: activity } : {}),
       task: agent.task || binding.task || '',
       artifact: agent.artifact || binding.artifact || '',
@@ -1256,7 +1291,10 @@ async function getRoster(force = false) {
   if (Date.now() - lastAgyRejoinAt > 15000) {
     const sessions = loadAgySessions();
     const present = new Set(list.map(r => r.base_name || r.name));
-    const missing = Object.keys(sessions).filter(h => /^[a-z0-9_-]{1,32}$/i.test(h) && !present.has(h));
+    // A parked conversation is not re-joined: re-creating its hcom row every 15 s wrote fresh
+    // `created` life events that kept a terminated swarm from ever ending.
+    const parked = parkedAgyHandles(sessions);
+    const missing = Object.keys(sessions).filter(h => /^[a-z0-9_-]{1,32}$/i.test(h) && !present.has(h) && !parked.has(h.toLowerCase()));
     if (missing.length && !agyRejoinRunning) {
       // Re-join in the background: awaiting up to 5 s per missing peer inside the roster fetch made
       // /api/snapshot time out. Run with the harness session variables removed, or hcom binds the
@@ -1691,6 +1729,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           ...a,
           children,
           isLead: Boolean(leadById.get(a.id)),
+          ...(ca?.agyParked ? { parked: true } : {}),
           glyph: glyphById.get(a.id) || null,
           ...(liveAct ? { liveActivity: liveAct } : {}),
           ...(promotedCardId ? { activeCardId: promotedCardId } : {}),
@@ -1761,6 +1800,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     events: desc.events,
     roomBrief: preBrief,
     fallbackStartedAt: resolveSwarmStartedAt(desc.events, desc.id),
+    createdAt: desc.createdAt || null,
     gen: typeof genSnap === 'number' ? genSnap : undefined,
     cursor: typeof cursorSnap === 'number' ? cursorSnap : undefined,
   });
@@ -1854,6 +1894,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       agents: stage.agents,
       board: stage.board || [],
       settleBoard: visualBeatsMod.settleBoard,
+      lastLiveBoard: desc.id === 'starling' ? null : (loadSeenSwarms().get(desc.id)?.board || null),
       label: desc.explicitLabel || distillSwarmTabLabel(rawGoalForEnd, desc.id, desc.directory),
       directory: desc.directory,
       persist: true,
@@ -1966,7 +2007,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const lastInWindow = new Map();
     const lastActiveInWindow = new Map();
     for (const ev of desc.events) {
-      if (ev?.type !== 'status' || !ev.instance) continue;
+      if (ev?.type !== 'status' || !ev.instance || /^deliver:/.test(ev.data?.context || '')) continue;
       lastInWindow.set(ev.instance, ev.ts || ev.timestamp);
       if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, ev.ts || ev.timestamp);
     }
@@ -1977,7 +2018,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       lastStatusAt: id => {
         const raw = rawNameById.get(id);
         if (!raw) return null;
-        const fromDb = historyOk ? statusHistory.lastAt(raw) : NaN;
+        const fromDb = historyOk ? statusHistory.lastAt(raw, { skipDeliveries: true }) : NaN;
         return Number.isFinite(fromDb) ? fromDb : lastInWindow.get(raw) ?? null;
       },
       lastActiveAt: id => {
@@ -2111,7 +2152,33 @@ function loadSeenSwarms() {
     const parsed = JSON.parse(readFileSync(SWARM_MEMBERS_FILE, 'utf-8'));
     for (const [id, v] of Object.entries(parsed?.swarms || {})) if (v && Array.isArray(v.handles)) seenSwarms.set(id, v);
   } catch {}
+  pruneDirectoryAliases(seenSwarms);
   return seenSwarms;
+}
+/**
+ * A swarm named after its own directory (`making-money-on-future`) that only exists because a
+ * named swarm for the same directory (`mmof`) lost its tagged rows is an alias, not a swarm:
+ * forget it, so it is neither re-formed nor auto-ended as a phantom tab.
+ */
+function pruneDirectoryAliases(seen) {
+  const canonOf = p => { try { return realpathSync(resolve(p)); } catch { return resolve(p); } };
+  const byDir = new Map();
+  for (const [id, v] of seen) {
+    if (!v?.directory) continue;
+    const d = canonOf(v.directory);
+    if (!byDir.has(d)) byDir.set(d, []);
+    byDir.get(d).push(id);
+  }
+  for (const [dir, ids] of byDir) {
+    if (ids.length < 2) continue;
+    const alias = slugifySwarmId(basename(dir), 'swarm');
+    if (ids.includes(alias) && ids.some(id => id !== alias)) seen.delete(alias);
+  }
+}
+function rememberedSwarmsForPartition() {
+  const out = {};
+  for (const [id, v] of loadSeenSwarms()) out[id] = { handles: v.handles, directory: v.directory || null };
+  return out;
 }
 function rememberSwarmMembers(entries, descriptors) {
   const seen = loadSeenSwarms();
@@ -2136,6 +2203,7 @@ function rememberSwarmMembers(entries, descriptors) {
       board: Array.isArray(entry.stage?.board) ? entry.stage.board : [],
     });
   }
+  pruneDirectoryAliases(seen);
   const stamp = JSON.stringify([...seen]);
   if (stamp !== seenSwarmsStamp && Date.now() - seenSwarmsWrittenAt > 5000) {
     try {
@@ -2156,7 +2224,7 @@ function endVanishedSwarms(descriptors, events) {
   let ended = 0;
   for (const [id, info] of seen) {
     if (id === 'starling' || present.has(id) || ends[id]) continue;
-    const { allStopped, stops } = journalStoppedMembers(info.handles, events);
+    const { allStopped, stops } = journalStoppedMembers(info.handles, events, { parked: parkedAgyHandles() });
     if (!allStopped) continue;
     try {
       saveSwarmEnd(RUNTIME_DIR, vanishedSwarmEndRecord({ swarmId: id, seen: info, stops, settleBoard: visualBeatsMod.settleBoard }));
@@ -2196,6 +2264,7 @@ async function buildSnapshot(forceRoster = false) {
       sessions,
       events: eventsSnap,
       defaultLead: loadSwarmLead(),
+      remembered: rememberedSwarmsForPartition(),
     });
     let partitioned = partitionNow();
     // A swarm whose terminated birds hcom already removed ends instead of vanishing.
@@ -2804,7 +2873,8 @@ const orchestration = createOrchestration({
       if (binding?.conversationId !== worker.sessionId || binding.relayIncoming !== true) {
         return { rejected: true, error: 'Native worker binding changed before dispatch' };
       }
-    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && row.status === 'listening' && !row.unread_count)) {
+    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
+      ? ['active', 'listening', 'blocked', 'launching'].includes(row.status) : row.status === 'listening' && !row.unread_count))) {
       return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
     }
     if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };
@@ -3548,6 +3618,7 @@ const server = createServer(async (req, res) => {
         events: receiptEvents,
         roomBrief: receiptBrief,
         fallbackStartedAt: receiptStartedAtFallback,
+        createdAt: receiptDesc?.createdAt || loadSwarmsRegistry(RUNTIME_DIR)?.swarms?.[targetSwarm]?.createdAt || null,
         gen: typeof acc === 'object' && acc ? acc.resets || 0 : undefined,
         cursor: typeof acc === 'object' && acc && typeof acc.cursor === 'number' ? acc.cursor : undefined,
       });

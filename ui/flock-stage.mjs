@@ -3462,7 +3462,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     // ran. The same bird is named once: a judge is not repeated as verifier or reviewer.
     const judgedLabel = !cs.judgedBy ? '' : cs.judgedBy === 'room' ? 'Room record' : resolveName(cs.judgedBy);
 
-    const metaParts = [`Owner: ${ownerLabel}`];
+    const riderAlert = cs.source?.workType === 'human';
+    const metaParts = riderAlert ? [`From @${cs.source.requestedBy}`] : [`Owner: ${ownerLabel}`];
     if (judgedLabel) metaParts.push(`Judged: ${judgedLabel}`);
     if (cs.lane === 'done' && verifiedLabel) {
       if (verifiedByRaw !== cs.judgedBy) metaParts.push(`Verified by: ${verifiedLabel}`);
@@ -3484,7 +3485,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
         : '';
     let hint = 'Click to open #thread in Inspector';
     let hintTone = 'muted';
-    if (waitKind === 'input') {
+    if (riderAlert) {
+      hint = 'Waiting for the human rider';
+      hintTone = 'amber';
+    } else if (waitKind === 'input') {
       hint = `Waiting on reply${awaitedLabel ? ` from ${awaitedLabel}` : ''} · Click to inspect`;
       hintTone = 'amber';
     } else if (waitKind === 'rework') {
