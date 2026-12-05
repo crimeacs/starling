@@ -8,12 +8,27 @@ agents ("birds") in a swarm.
 
 ```bash
 git clone <repo-url> starling && cd starling
-./install.sh          # checks Node >= 22.5, git >= 2.38 and your harnesses, builds hcom, runs the tests
+./install.sh          # checks Node, git and your harnesses, installs hcom, runs the tests
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
 
 Starling has no npm dependencies. Please keep it that way: use Node's standard library, and put tests next to
 the code they cover (`*.test.mjs`), so `./starling verify` picks them up.
+
+## Cut a release
+
+Once the release has been approved, an authorized maintainer tags the reviewed commit as `vX.Y.Z` and pushes
+that tag to the GitHub repository. The [hcom binaries workflow](.github/workflows/hcom-binaries.yml) builds
+the pinned hcom source with `install/hcom-starling.patch` on arm64 and x86_64 for macOS and Linux. It attaches
+four tarballs and `SHA256SUMS` to the tag's release after all four builds pass. Check those assets before
+announcing the release.
+
+Test `./install.sh` from a fresh checkout of the tag. With `curl` available, it verifies and installs the
+matching release binary without Rust. On a branch, the installer checks the latest GitHub release for an
+archive with the checkout's hcom commit and patch. Set `STARLING_RELEASE_URL` to the directory containing a
+trusted mirror's archives and `SHA256SUMS` to override the GitHub URL. If the matching archive is unavailable,
+fails verification, or cannot run, the installer builds from source with Cargo. `--hcom-bin PATH` supplies a
+local binary and `--rebuild-hcom` rebuilds the pinned source.
 
 ## Make a change
 

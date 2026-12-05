@@ -89,6 +89,13 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ```bash
      ./starling ask --thread <slice> -- "<what help is needed>"
      ```
+     A bird that is stuck or goes silent gets one help card opened for it automatically; a listening peer claims it. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
+   - **Tell the human (rider) directly** about suspected cheating, a safety concern, or a decision above the swarm's authority. This is never offered to a bird; it shows as a Rider card and in `./starling status`:
+     ```bash
+     ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
+     ```
+     If `--swarm` refuses you as "not a participant", the swarm's recorded lead is not you: run `./starling up --swarm <slug> --lead @<your-handle>` first.
+   - When a bird's capacity runs out it is asked for a `HANDOFF` with facts, artifact and next, and its claimed work is re-queued to a live peer.
    - Hand off work cleanly:
      ```bash
      ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"
