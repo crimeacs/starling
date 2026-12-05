@@ -1,5 +1,5 @@
 /**
- * Starling flock stage (Canvas 2D): a shared board at the centre, the flock perched around it.
+ * Starling flock stage (Canvas 2D): a shared board at the centre and the flock around it.
  *
  * Reading rules, so progress is legible at any point in time without prose:
  * - Hue means WHO: coral = Claude, jade = Codex, cobalt = Antigravity. Nothing else uses those hues.
@@ -8,7 +8,7 @@
  *   stages as a filling disc with a count.
  * - Amber means NEEDS ATTENTION: an open help request (?) or a review finding (!).
  * - Each card carries its owner's bird, a one-word tag, its % and a bar in the owner's hue.
- * - A working bird wears a ring showing the % of the card it is driving, tethered to that card.
+ * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
 
@@ -24,7 +24,7 @@ const THEMES = {
     card: '#2d293c', cardHi: '#383349', cardEdge: 'rgba(255,255,255,0.10)', cardShadow: 'rgba(0,0,0,0)',
     ink: '#f4f0ea', ink2: '#aca6bc', ink3: '#6f6981', track: 'rgba(244,240,234,0.11)',
     inkRgb: '244,240,234', amber: '#f6bb42', amberInk: '#f6bb42', amberRgb: '246,187,66', onAmber: '#2b1d00',
-    wire: 'rgba(244,240,234,0.20)', flock: 0.9,
+    error: '#ef827b', wire: 'rgba(244,240,234,0.20)', flock: 0.9,
   },
   light: {
     sky: ['#fcfbfd', '#eae8f0'],
@@ -33,7 +33,7 @@ const THEMES = {
     card: '#ffffff', cardHi: '#f8f7fb', cardEdge: 'rgba(29,26,38,0.12)', cardShadow: 'rgba(29,26,38,0.10)',
     ink: '#1d1a26', ink2: '#696379', ink3: '#a7a2b5', track: 'rgba(29,26,38,0.09)',
     inkRgb: '29,26,38', amber: '#e59c0e', amberInk: '#945d00', amberRgb: '229,156,14', onAmber: '#2b1d00',
-    wire: 'rgba(29,26,38,0.26)', flock: 1,
+    error: '#a93138', wire: 'rgba(29,26,38,0.26)', flock: 1,
   },
 };
 
@@ -62,6 +62,23 @@ const BEAT_STYLE = {
 // One small emoji per state, always on a calm disc and always explained in words on hover.
 const FONT_EMOJI = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 const CUE = { asking: '💬', reviewing: '👀', attention: '⚠️' };
+const TICK_LIFETIME_MS = 6000;
+const FIRST_LIFETIME_MS = 3000;
+
+function readActivity(records) {
+  const seen = new Set();
+  return (Array.isArray(records) ? records : []).flatMap(record => {
+    if (record?.id == null || typeof record.kind !== 'string' || seen.has(record.id)) return [];
+    const time = Date.parse(record.at);
+    if (!Number.isFinite(time)) return [];
+    seen.add(record.id);
+    return [{ ...record, time }];
+  }).sort((a, b) => b.time - a.time);
+}
+
+const activityTime = timestamp => new Date(timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const firstLabel = kind => `First ${kind.replace(/^tool:/, 'tool · ')}`;
+const ageText = ms => ms < 60000 ? '<1m' : ms < 3600000 ? `${Math.floor(ms / 60000)}m` : `${Math.floor(ms / 3600000)}h`;
 // What a working bird's badge says, by the tool inferToolGlyph reads from its activity.
 const TOOL_CUES = {
   code: { emoji: '🛠️', title: 'Editing Code' },
@@ -410,34 +427,6 @@ function drawEmoji(ctx, x, y, emoji, px) {
  * A status cue: a calm disc (fill, optional tint over it, crisp rim, soft drop shadow) holding one
  * small emoji. The emoji is r * 1.12 pixels, so a 10-pixel disc carries an 11-pixel glyph.
  */
-function drawEmojiBadge(ctx, x, y, r, emoji, { fill, tint = null, stroke, strokeWidth = 1.25, shadow = 'rgba(0,0,0,0.3)' } = {}) {
-  ctx.save();
-  ctx.shadowColor = shadow;
-  ctx.shadowBlur = 5;
-  ctx.shadowOffsetY = 1.5;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, TAU);
-  ctx.fill();
-  ctx.shadowColor = 'transparent';
-  ctx.shadowBlur = 0;
-  ctx.shadowOffsetY = 0;
-  if (tint) {
-    ctx.fillStyle = tint;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, TAU);
-    ctx.fill();
-  }
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = strokeWidth;
-  ctx.beginPath();
-  ctx.arc(x, y, r - strokeWidth / 2, 0, TAU);
-  ctx.stroke();
-  ctx.restore();
-  drawEmoji(ctx, x, y, emoji, Math.round(r * 1.12));
-}
-
-/** Line icons on a 12-unit box: one stroke weight, round joins, crisp at any DPR. */
 function drawGlyph(ctx, x, y, glyph, color, scale = 1) {
   ctx.save();
   ctx.translate(x, y);
@@ -980,7 +969,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
   const cardStates = new Map();
   const pulses = [];
   const ripples = [];
-  const bubbles = new Map();
+  let stalls = new Map();
+  let historyCursor = null;
+  const seenFirsts = new Set();
+  const sparks = new Map();
   let nextFlockGestureAt = 0;
   const murmuration = buildMurmuration();
   const cells = []; // master-bar cells: animated tone (0..1 ink) and amber (0..1)
@@ -1436,7 +1428,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       if (cs.progAt && now - cs.progAt < 440) return true;
       if (cs.alpha !== undefined && Math.abs(cardAlphaTarget(cs) - cs.alpha) > 0.01) return true;
     }
-    for (const b of bubbles.values()) if (b.until > now) return true;
+    if (sparks.size && !replayHold) return true;
     for (const n of nodes.values()) {
       if (n.slideAt) return true;
       if (n.life.current && n.life.current.end > now) return true;
@@ -1456,11 +1448,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     if (!alive) return;
     let earliest = Infinity;
-    for (const b of bubbles.values()) {
+    for (const b of sparks.values()) {
       if (b.until > now) earliest = Math.min(earliest, b.until + 8);
+    }
+    if (reducedMotion?.matches && !replayHold) {
+      const wallTime = Date.now();
+      for (const node of nodes.values()) {
+        for (const tick of node.ticks || []) {
+          if (tick.time <= wallTime && tick.time + TICK_LIFETIME_MS > wallTime) {
+            earliest = Math.min(earliest, now + tick.time + TICK_LIFETIME_MS - wallTime);
+          }
+        }
+      }
     }
     if (!reducedMotion?.matches) {
       for (const node of [...nodes.values(), ...childNodes.values()]) {
+        if (node.animatesState) earliest = Math.min(earliest, now + 40);
         if (!node.life.canBreathe) continue;
         earliest = Math.min(earliest, now + IDLE_FRAME_MS,
           ...node.life.gestures.map(gesture => Math.max(gesture.next, nextFlockGestureAt)));
@@ -1530,6 +1533,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         n.row = anchor.row ?? 0;
         n.agent = a;
       }
+      n.ticks = readActivity(a.ticks);
     }
     for (const a of agents) {
       const n = nodes.get(a.id);
@@ -1624,11 +1628,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     const speaker = fromAgent || toAgents[0];
     if (speaker) {
-      bubbles.set(speaker.id, { beatKind, born: now, until: now + 1900 });
       const spNode = nodes.get(speaker.id);
       if (spNode && !reducedMotion?.matches) {
         lastSocial = { x: spNode.drawX ?? spNode.x, y: spNode.drawY ?? spNode.y, id: speaker.id, until: now + 2600 };
-
       }
     }
 
@@ -1761,6 +1763,21 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function setSnapshot(model, { timelineEvent = null, resetEdges = false, replay = false } = {}) {
     const now = performance.now();
     agents = Array.isArray(model?.agents) ? model.agents : [];
+    historyCursor = replay ? Number(timelineEvent?.seq) : null;
+    stalls = new Map((replay || !Array.isArray(model?.stalls) ? [] : model.stalls)
+      .filter(stall => stall?.agentId != null).map(stall => [stall.agentId, stall]));
+    if (resetEdges || replay) sparks.clear();
+    if (resetEdges) seenFirsts.clear();
+    for (const agent of agents) {
+      for (const first of readActivity(agent.firsts).reverse()) {
+        if (!replay && seenFirsts.has(first.id)) continue;
+        if (!replay) seenFirsts.add(first.id);
+        if ((!replay && !resetEdges && Math.abs(Date.now() - first.time) < FIRST_LIFETIME_MS) ||
+          (replay && Number(first.id) === historyCursor)) {
+          sparks.set(agent.id, { label: firstLabel(first.kind), until: now + FIRST_LIFETIME_MS });
+        }
+      }
+    }
     const wasEnded = stageEnded;
     stageEnded = !replay && model?.lifecycle?.state === 'ended';
     boardLanes = stageEnded ? SETTLED_LANES : LANES;
@@ -1786,7 +1803,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (resetEdges || stageEnded) {
       pulses.length = 0;
       ripples.length = 0;
-      bubbles.clear();
       seenTimelineSeq = -1;
     }
 
@@ -1884,43 +1900,45 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return matches.find(q => q.question) || matches[0];
   }
 
-  function computeBirdBadge(id, n) {
-    if (!n) return null;
-    const a = n.agent || {};
-    const pose = n.pose;
-    const grounded = pose ? pose.grounded : 1;
-    if (grounded < 0.2) return null;
-    const compact = isCompact();
-    const size = birdSize(a);
-    const ringR = size * 0.7;
-    const px = n.drawX ?? n.x;
-    const py = n.drawY ?? n.y;
-    const activeCard = findActiveCardForBird(id, a);
-    const hasActiveChild = Array.isArray(a.children) && a.children.some(c => c && (c.state === 'active' || c.state === 'launching'));
-    const isBlocked = a.state === 'blocked' || cardWait(activeCard) === 'input';
-    const isRunning = !isBlocked && (a.state === 'active' || a.state === 'launching' || hasActiveChild);
-    const needsRework = !isBlocked && cardWait(activeCard) === 'rework';
-    const isReviewerOnCard = Boolean(activeCard?.lane === 'review' && activeCard.reviewerId === id);
-    const isWorking = !isBlocked && (isRunning || Boolean(activeCard));
-    const badgeA = -Math.PI * 0.27;
-    const bx = px + Math.cos(badgeA) * ringR;
-    const by = py + Math.sin(badgeA) * ringR;
-    const r = compact ? 8.5 : 10;
-    if (isBlocked) {
-      return { kind: 'asking', emoji: CUE.asking, title: 'Asking for Input', bx, by, r, ringR };
+  function birdState(id, agent, card) {
+    if (agent.state === 'blocked' || cardWait(card) === 'input') return 'asking';
+    if (agent.state === 'error' || stalls.has(id)) return 'grounded';
+    if (card?.lane === 'review' && card.reviewerId === id) return 'reviewing';
+    const activeChild = Array.isArray(agent.children) && agent.children.some(child => child?.state === 'active' || child?.state === 'launching');
+    if (!stageEnded && (agent.state === 'active' || agent.state === 'launching' || activeChild)) return 'working';
+    if (cardWait(card) === 'rework') return 'rework';
+    if (!card && [...cardStates.values()].some(done => done.lane === 'done' &&
+      [done.ownerId, done.reviewerId, done.judgedBy].includes(id))) return 'done';
+    return 'gliding';
+  }
+
+  function findChildStall(node) {
+    const child = node.child;
+    const direct = stalls.get(child?.id);
+    if (direct) return direct;
+    return [...stalls.values()].find(stall => stall.kind === 'fledgling' &&
+      stall.parentId === node.parentId && stall.name === child?.name);
+  }
+
+  function computeBirdMark(id, node, now) {
+    if (!node || (node.pose && node.pose.grounded < 0.2)) return null;
+    const agent = node.agent;
+    const card = findActiveCardForBird(id, agent);
+    const state = birdState(id, agent, card);
+    const x = node.drawX ?? node.x;
+    const y = node.drawY ?? node.y;
+    const size = birdSize(agent);
+    const r = size * 0.61;
+    if (state === 'asking') return { kind: state, x, y, r, ring: true, emoji: CUE.asking };
+    if (state === 'grounded' && stalls.has(id) && agent.state !== 'error') return { kind: state, x, y, r, ring: true };
+    if (state === 'reviewing') {
+      const target = card.hidden ? null : currentCardPos(card, now);
+      return { kind: state, x, y, r, target, emoji: CUE.reviewing };
     }
-    if (isWorking && isReviewerOnCard) {
-      return { kind: 'reviewing', emoji: CUE.reviewing, title: isRunning ? 'Reviewing Candidate' : 'Review Queued · Idle', bx, by, r, ringR };
+    if (state === 'rework' || state === 'done' || (state === 'grounded' && agent.state === 'error')) {
+      return { kind: state, x: x + size * 0.44, y: y - size * 0.42, r: 9, emoji: state === 'rework' ? CUE.attention : '' };
     }
-    if (needsRework && !isRunning) {
-      return { kind: 'rework', emoji: CUE.attention, title: 'Changes Requested · Idle', bx, by, r, ringR };
-    }
-    if (isRunning) {
-      const tc = toolCue(a);
-      const rawGlyph = inferToolGlyph(a);
-      const kind = Object.hasOwn(TOOL_CUES, rawGlyph) ? rawGlyph : 'bolt';
-      return { kind, emoji: tc.emoji, title: tc.title, bx, by, r, ringR };
-    }
+    if (state === 'working') return { kind: state, x, y, r, ...toolCue(agent) };
     return null;
   }
 
@@ -1930,20 +1948,25 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const my = clientY - rect.top;
     const now = performance.now();
 
-    // Pass 1: check ALL visible bird ring badges in reverse paint order so a neighbouring bird's body never steals a badge click.
+    // Give visible state marks priority over overlapping bird bodies.
     const nodeList = [...nodes.entries()];
     for (let i = nodeList.length - 1; i >= 0; i--) {
       const [id, n] = nodeList[i];
-      const badge = computeBirdBadge(id, n);
-      if (badge && Math.hypot(mx - badge.bx, my - badge.by) <= badge.r + 4) {
-        return { agentId: id, cardId: null, childKey: null, badge: badge.kind, x: badge.bx, y: badge.by };
-      }
+      const mark = computeBirdMark(id, n, now);
+      if (!mark) continue;
+      const distance = Math.hypot(mx - mark.x, my - mark.y);
+      const hit = mark.ring ? Math.abs(distance - mark.r) <= 5
+        : (mark.kind === 'rework' || mark.kind === 'done' || mark.kind === 'grounded') && distance <= mark.r + 4;
+      if (hit) return { agentId: id, cardId: null, childKey: null, badge: mark.kind, x: mark.x, y: mark.y };
     }
     // Pass 2: check adult bird bodies in reverse paint order.
     for (let i = nodeList.length - 1; i >= 0; i--) {
       const [id, n] = nodeList[i];
       const x = n.drawX ?? n.x, y = n.drawY ?? n.y;
-      if (Math.hypot(mx - x, my - y) <= birdSize(n.agent) * 0.62) return { agentId: id, cardId: null, childKey: null, badge: null, x, y };
+      if (Math.hypot(mx - x, my - y) <= birdSize(n.agent) * 0.62) {
+        const mark = computeBirdMark(id, n, now);
+        return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y };
+      }
     }
     const childList = [...childNodes.entries()];
     for (let i = childList.length - 1; i >= 0; i--) {
@@ -2130,7 +2153,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         childKey: hit.childKey || null,
         child: hitChild?.child || null,
         badge: hit.badge || null,
-        openInspector: Boolean(!hit.childKey && hit.agentId && (hit.badge || isBlockedBird || isIdleReworkBird)),
+        openInspector: Boolean(!hit.childKey && hit.agentId && (['asking', 'reviewing', 'rework', 'working'].includes(hit.badge) || isBlockedBird || isIdleReworkBird)),
         activeCardId: keepActiveCard ? activeCard.id : null,
         openThread,
       };
@@ -3648,6 +3671,80 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.restore();
   }
 
+  function wingBeat(now, phase, animate) {
+    return animate ? 0.35 + Math.sin(now / 420 * TAU + phase) * 0.45 : 0.52;
+  }
+
+  function drawBirdMark(mark, ticks, wallTime, flip, size, t, now, animate) {
+    if (mark.kind === 'working') {
+      const recent = ticks.filter(tick => wallTime - tick.time < TICK_LIFETIME_MS).slice(0, 10);
+      ctx.save();
+      ctx.strokeStyle = t.ink2;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      recent.forEach((tick, index) => {
+        const age = (wallTime - tick.time) / TICK_LIFETIME_MS;
+        const x = mark.x - flip * (size * 0.55 + index * 7 + (animate ? age * 12 : 0));
+        ctx.globalAlpha = animate ? 0.8 * (1 - age) : 0.7;
+        ctx.beginPath();
+        ctx.moveTo(x, mark.y);
+        ctx.lineTo(x - flip * 4, mark.y);
+        ctx.stroke();
+      });
+      ctx.restore();
+      return;
+    }
+
+    ctx.save();
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = mark.kind === 'asking' ? t.amber : t.ink3;
+    if (mark.ring) {
+      if (mark.kind === 'asking' && animate) ctx.globalAlpha = 0.82 + Math.sin(now / 3800 * TAU) * 0.15;
+      ctx.beginPath();
+      ctx.arc(mark.x, mark.y, mark.r, 0, TAU);
+      ctx.stroke();
+    } else if (mark.kind === 'reviewing' && mark.target) {
+      ctx.setLineDash([1, 5]);
+      ctx.beginPath();
+      ctx.moveTo(mark.x, mark.y);
+      ctx.lineTo(mark.target.x, mark.target.y);
+      ctx.stroke();
+    } else if (mark.kind !== 'reviewing') {
+      ctx.font = `700 13px ${FONT_UI}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = mark.kind === 'grounded' ? t.error : t.ink2;
+      ctx.fillText(mark.kind === 'done' ? '✓' : mark.kind === 'rework' ? '↺' : '×', mark.x, mark.y);
+    }
+    ctx.restore();
+  }
+
+  function drawFirstSpark(spark, node, size, t, now, animate) {
+    const y = node.drawY - size * 0.59;
+    ctx.save();
+    ctx.font = `600 10px ${FONT_UI}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = `NEW · ${spark.label.toLowerCase()}`;
+    const w = ctx.measureText(label).width + 18;
+    const x = clamp(node.drawX, w / 2 + 8, width - w / 2 - 8);
+    ctx.globalAlpha = animate ? clamp((spark.until - now) / 400, 0, 1) : 1;
+    if (animate) {
+      ctx.strokeStyle = t.ink2;
+      ctx.beginPath();
+      ctx.moveTo(x - 12, y + 9);
+      ctx.lineTo(x - 24, y + 15);
+      ctx.stroke();
+    }
+    ctx.fillStyle = t.card;
+    roundRect(ctx, x - w / 2, y - 9, w, 18, 9);
+    ctx.fill();
+    ctx.fillStyle = t.ink;
+    ctx.fillText(label, x, y);
+    ctx.restore();
+  }
+
   function frame(now) {
     rafId = null;
     if (!alive) return;
@@ -3670,10 +3767,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const sum = { ...(explicitSummary || computeSummaryFromCards(cardsArr)) };
     sum.blocked = Math.max(Number(sum.blocked) || 0, cardsArr.filter(cardNeedsAttention).length);
 
-    for (const [id, b] of bubbles.entries()) {
-      if (b.until <= now) bubbles.delete(id);
-    }
-
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
@@ -3682,21 +3775,19 @@ export function mountFlockStage(canvas, callbacks = {}) {
     drawWires(t);
     drawBoardShell(g, t, sum, now, lanesNow(now));
 
-    // Work tethers sit under the cards; the one being inspected is redrawn on top.
+    // Draw a work tether for the inspected card. Reviewers point to their exact card.
     // Cards ease toward full strength, the focus dim, or nothing (folded into Done's "+N").
     for (const cs of cardsArr) {
       const to = cardAlphaTarget(cs);
       cs.alpha = cs.alpha === undefined || !allowMotion ? to : Math.abs(to - cs.alpha) < 0.01 ? to : cs.alpha + (to - cs.alpha) * 0.22;
     }
-    const tetherIsLive = cs => !cs.hidden && (cs.lane === 'doing' || cs.lane === 'review' || cardNeedsAttention(cs) || (cs.lane === 'todo' && Boolean(cs.ownerId)));
     const tetherIsHot = cs => {
       if (focus?.kind === 'card') return cs.id === focus.key || cs.id === hoveredCardId;
       const actorId = cs.lane === 'review' && cs.reviewerId ? cs.reviewerId : cs.ownerId;
       return cs.id === hoveredCardId || (actorId && (actorId === hoveredId || actorId === selectedId));
     };
-    for (const cs of cardsArr) if (tetherIsLive(cs) && !tetherIsHot(cs)) drawTether(cs, t, hues, now, false);
     for (const cs of cardsByDepth) drawCard(cs, t, hues, now);
-    for (const cs of cardsArr) if (tetherIsHot(cs)) drawTether(cs, t, hues, now, true);
+    for (const cs of cardsArr) if (cs.lane !== 'review' && tetherIsHot(cs)) drawTether(cs, t, hues, now, true);
 
     // Ripples
     for (let i = ripples.length - 1; i >= 0; i--) {
@@ -3725,6 +3816,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const hue = hues[cn.variant] || t.ink2;
       const working = cn.child?.state === 'active' || cn.child?.state === 'launching';
       const isHoveredChild = ck === hoveredChildKey;
+      const stall = findChildStall(cn);
+      cn.animatesState = working && !stall && !stageEnded && !replayHold;
       const cFlip = pose && pose.k > 0.03 ? pose.flip : cn.homeX <= parent.x ? 1 : -1;
       const cGrounded = pose ? pose.grounded : 1;
       const lastMs = cn.child?.lastActiveAt ? (typeof cn.child.lastActiveAt === 'number' ? cn.child.lastActiveAt : Date.parse(cn.child.lastActiveAt)) : NaN;
@@ -3732,7 +3825,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const isParkedOld = !working && Number.isFinite(idleAgeMs) && idleAgeMs > 20 * 60 * 1000;
       const hasWorkEvidence = Boolean((cn.child?.steps && cn.child.steps > 0) || cn.child?.summary || cn.child?.turnsCompleted);
 
-      if (cGrounded > 0.04 && (working || isHoveredChild)) {
+      if (cGrounded > 0.04) {
         ctx.save();
         ctx.globalAlpha = cGrounded;
         const px0 = parent.drawX ?? parent.x;
@@ -3748,31 +3841,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.globalAlpha = cGrounded;
-        ctx.fillStyle = hexAlpha(hue, working ? 0.22 : 0.18);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, cSize * 0.72, 0, TAU);
-        ctx.fill();
-
-        if (working) {
-          const cr = cSize * 0.68;
-          ctx.strokeStyle = hexAlpha(hue, 0.85);
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, cr, 0, TAU);
-          ctx.stroke();
-          const ba = -Math.PI * 0.28;
-          const bx = pt.x + Math.cos(ba) * cr;
-          const by = pt.y + Math.sin(ba) * cr;
-          ctx.fillStyle = t.board;
-          ctx.strokeStyle = hue;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.arc(bx, by, 5.8, 0, TAU);
-          ctx.fill();
-          ctx.stroke();
-          drawGlyph(ctx, bx, by, 'bolt', hue, 0.52);
-        }
         ctx.restore();
       }
 
@@ -3781,19 +3849,28 @@ export function mountFlockStage(canvas, callbacks = {}) {
         x: pt.x,
         y: pt.y,
         flip: cFlip,
-        isWorking: working,
+        isWorking: working || Boolean(stall),
         gliding: cn.child?.state === 'listening',
         focusPt: { x: parent.x, y: parent.y - 12 },
         socialPt,
       });
+      if (stall) {
+        ctx.save();
+        ctx.strokeStyle = t.ink3;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, cSize * 0.62, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.save();
+      if (stall) ctx.filter = 'grayscale(1)';
       if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
       drawBird(ctx, pt.x, pt.y - micro.hop * cGrounded, cSize, {
         variant: cn.variant,
         theme,
         chick: true,
         blink: micro.blink,
-        flap: pose ? pose.flap : micro.flap,
+        flap: pose ? pose.flap : cn.animatesState ? wingBeat(now, cn.life.phase, allowMotion) : micro.flap,
         look: micro.look,
         lookY: micro.lookY,
         headPitch: micro.headPitch * cGrounded,
@@ -3815,8 +3892,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const pName = agentCleanName(parent?.agent) || 'Parent agent';
         const ageMin = Number.isFinite(idleAgeMs) ? Math.floor(idleAgeMs / 60000) : null;
         const ageLabel = ageMin === null ? '' : ageMin < 1 ? '<1m ago' : ageMin < 60 ? `${ageMin}m ago` : `${Math.floor(ageMin / 60)}h ago`;
-        const pill = working
-          ? '⚡ Working now'
+        const pill = stall ? 'Stalled' : working
+          ? 'Working now'
           : hasWorkEvidence
             ? `Standby${ageLabel ? ' · ' + ageLabel : ''}`
             : 'Idle';
@@ -3830,6 +3907,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
           ch.turnsCompleted ? `${ch.turnsCompleted} ${ch.turnsCompleted === 1 ? 'turn' : 'turns'} done` : '',
           ch.kind && ch.kind !== 'codex' ? ch.kind : '',
           ch.model ? `${ch.model}${ch.effort ? ` (${ch.effort})` : ''}` : '',
+          Number.isFinite(Date.parse(stall?.since)) ? `No step for ${ageText(Math.max(0, Date.now() - Date.parse(stall.since)))}` : '',
           `Parent: ${pName}`,
         ].filter(Boolean);
         hoverTooltip = {
@@ -3996,75 +4074,33 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const isHovered = id === hoveredId && !hoveredChildKey;
       const isLit = isHovered || (focus?.kind === 'variant' && focus.key === a.variant); // its harness is the focus
       const activeCard = findActiveCardForBird(id, a);
-      const cardProg = activeCard ? Math.round(clamp(currentCardProgress(activeCard, now), 0, 100)) : null;
-      const birdProg = Number.isFinite(Number(a.progress)) && a.progress !== null ? clamp(Math.round(Number(a.progress)), 0, 100) : cardProg;
 
-      const hasActiveChild = Array.isArray(a.children) && a.children.some(c => c && (c.state === 'active' || c.state === 'launching'));
-      const isBlocked = a.state === 'blocked' || cardWait(activeCard) === 'input';
-      const isRunning = !isBlocked && (a.state === 'active' || a.state === 'launching' || hasActiveChild);
-      const needsRework = !isBlocked && cardWait(activeCard) === 'rework';
-      const isReviewerOnCard = Boolean(activeCard?.lane === 'review' && activeCard.reviewerId === id);
-      const isWorking = !isBlocked && (isRunning || Boolean(activeCard));
-      const isSpeakingNow = activeSenders.has(id);
-      const activeBubble = bubbles.get(id);
-      const ringR = size * 0.7;
-      const ringW = compact ? 2.2 : 2.8;
-      // On the wing the bird is drawn where its flight has it; its ring, halo and badge fade as it lifts off.
+      const state = birdState(id, a, activeCard);
+      const isBlocked = state === 'asking';
+      const isRunning = state === 'working';
+      const needsRework = state === 'rework';
+      const isReviewerOnCard = state === 'reviewing';
+      const ringR = size * 0.61;
       const pose = n.pose;
       const px = n.drawX, py = n.drawY;
       const grounded = pose ? pose.grounded : 1;
-
-      ctx.save();
-      ctx.globalAlpha = grounded;
-      if (n.row < 0 && grounded > 0.98) {
-        // The lead stands on the board, so its halo and ring rise from behind the board's top edge.
-        ctx.beginPath();
-        ctx.rect(px - ringR - 8, py - ringR - 8, ringR * 2 + 16, br.y - (py - ringR - 8));
-        ctx.clip();
-      }
-      if (grounded < 0.02) {
-        // Aloft: nothing but the bird.
-      } else if (isRunning || isBlocked || (needsRework && !isRunning) || isSelected || isLit) {
-        const glow = ctx.createRadialGradient(px, py, size * 0.2, px, py, ringR);
-        const glowHue = isBlocked || (needsRework && !isRunning) ? t.amber : hue;
-        glow.addColorStop(0, hexAlpha(glowHue, dark ? 0.24 : 0.2));
-        glow.addColorStop(1, hexAlpha(glowHue, 0));
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.arc(px, py, ringR, 0, TAU);
-        ctx.fill();
-      }
-      if (grounded < 0.02) {
-        // No ring in the sky.
-      } else if (isWorking || isBlocked) {
-        // Working birds always wear a visible hue arc (even in >8-agent flocks or before a card is created);
-        // idle owners of assigned/queued cards wear a dashed arc so they never look actively spinning.
-        ctx.strokeStyle = t.track;
-        ctx.lineWidth = ringW;
+      const mark = computeBirdMark(id, n, now);
+      const wallTime = Date.now();
+      const ticks = n.ticks.filter(tick => replayHold ? Number(tick.id) <= historyCursor : tick.time <= wallTime);
+      const spark = sparks.get(id);
+      if (spark && spark.until <= now) sparks.delete(id);
+      n.animatesState = !stageEnded && !replayHold && (isRunning || isBlocked);
+      if ((isSelected || isLit) && !mark && grounded > 0.2) {
+        ctx.save();
+        ctx.strokeStyle = hexAlpha(hue, isSelected ? 0.75 : 0.4);
         ctx.beginPath();
         ctx.arc(px, py, ringR, 0, TAU);
         ctx.stroke();
-        const effProg = birdProg !== null ? Math.max(3, birdProg) : (isRunning ? 35 : null);
-        if (effProg !== null) {
-          ctx.strokeStyle = isBlocked || (needsRework && !isRunning) ? t.amber : hue;
-          ctx.lineCap = 'round';
-          if (!isRunning && !isBlocked) ctx.setLineDash([3.5, 4.5]);
-          ctx.beginPath();
-          ctx.arc(px, py, ringR, -Math.PI / 2, -Math.PI / 2 + (effProg / 100) * TAU);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-      } else if (isSelected || isLit) {
-        ctx.strokeStyle = hexAlpha(hue, isSelected ? 0.9 : 0.5);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(px, py, ringR, 0, TAU);
-        ctx.stroke();
+        ctx.restore();
       }
-      ctx.restore();
 
       const cardFocusPt = activeCard ? currentCardPos(activeCard, now) : null;
-      const lookX = cardFocusPt ? cardFocusPt.x : (n.facingX ?? (br.x + br.w / 2));
+      const lookX = isBlocked ? 0 : cardFocusPt ? cardFocusPt.x : (n.facingX ?? (br.x + br.w / 2));
       const perchFlip = Math.abs(lookX - n.x) < 14 ? 1 : (lookX >= n.x ? 1 : -1);
       const flip = pose && pose.k > 0.03 ? pose.flip : perchFlip;
       const socialPt = lastSocial && lastSocial.until > now && lastSocial.id !== id ? lastSocial : null;
@@ -4072,67 +4108,51 @@ export function mountFlockStage(canvas, callbacks = {}) {
         x: px,
         y: py,
         flip,
-        isWorking: isRunning,
-        gliding: a.state === 'listening' && !activeCard && !isBlocked,
+        isWorking: isRunning || state === 'grounded',
+        gliding: state === 'gliding',
         focusPt: cardFocusPt || { x: br.x + br.w / 2, y: br.y + br.h * 0.45 },
         socialPt,
       });
 
+      ctx.save();
+      if (state === 'done') ctx.globalAlpha = 0.7;
+      if (state === 'grounded') {
+        ctx.globalAlpha = 0.8;
+        ctx.filter = 'grayscale(1)';
+      }
       drawBird(ctx, px, py, size, {
         variant: a.variant,
         strong: modelSizeScale(a) === 1.2,
         theme,
-        expression: isBlocked || activeBubble?.beatKind === 'help' ? 'asking' : a.state === 'error' ? 'error' : 'idle',
-        flap: pose ? pose.flap : micro.flap,
-        blink: micro.blink,
+        expression: isBlocked ? 'waiting' : state === 'grounded' ? 'error' : isRunning ? 'focused' : 'idle',
+        flap: pose ? pose.flap : isRunning ? wingBeat(now, n.life.phase, allowMotion && !replayHold) : isBlocked ? 0.12 : micro.flap,
+        blink: state === 'grounded' ? 0.55 : micro.blink,
         look: micro.look,
-        lookY: micro.lookY,
-        headPitch: micro.headPitch * grounded,
+        lookY: isReviewerOnCard ? -0.35 : micro.lookY,
+        headPitch: micro.headPitch * grounded + (isReviewerOnCard ? -0.37 : 0),
         tailPitch: micro.tailPitch * grounded,
         breath: micro.breath * grounded,
-        tilt: pose ? pose.tilt + micro.tilt * grounded : micro.tilt,
+        tilt: pose ? pose.tilt + micro.tilt * grounded : needsRework ? 0.12 : micro.tilt,
         airborne: Boolean(pose && pose.k > 0),
         flip,
-        speaking: isSpeakingNow,
+        speaking: allowMotion && activeSenders.has(id),
         lead: Boolean(a.isLead),
         dense: compact && !a.isLead,
       });
-
-      // What the bird is doing right now, as one tasteful studio emoji badge on its ring.
-      const badge = computeBirdBadge(id, n);
-      const isBadgeHovered = badge && hoveredBadgeId === id && !hoveredChildKey && !hoveredCardId;
-      ctx.save();
-      ctx.globalAlpha = grounded;
-      if (badge) {
-        const drawR = isBadgeHovered ? badge.r + 0.8 : badge.r;
-        if (badge.kind === 'asking' || badge.kind === 'rework') {
-          drawEmojiBadge(ctx, badge.bx, badge.by, drawR, badge.emoji, {
-            fill: t.board,
-            tint: `rgba(${t.amberRgb},${dark ? 0.24 : 0.16})`,
-            stroke: t.amber,
-            strokeWidth: isBadgeHovered ? 1.8 : 1.5,
-            shadow: t.boardShadow,
-          });
-        } else if (badge.kind === 'reviewing') {
-          drawEmojiBadge(ctx, badge.bx, badge.by, drawR, badge.emoji, {
-            fill: t.board,
-            tint: hexAlpha(hue, dark ? 0.18 : 0.11),
-            stroke: hexAlpha(hue, isBadgeHovered ? 0.92 : 0.68),
-            strokeWidth: isBadgeHovered ? 1.6 : 1.3,
-            shadow: t.boardShadow,
-          });
-        } else {
-          drawEmojiBadge(ctx, badge.bx, badge.by, drawR, badge.emoji, {
-            fill: t.board,
-            stroke: isBadgeHovered ? hue : t.boardEdge,
-            strokeWidth: isBadgeHovered ? 1.5 : 1.15,
-            shadow: t.boardShadow,
-          });
-        }
-      }
       ctx.restore();
 
-      if (isBadgeHovered) {
+      if (mark && grounded > 0.2) {
+        if (spark?.until > now && state !== 'asking' && state !== 'grounded') {
+          drawFirstSpark(spark, n, size, t, now, allowMotion);
+        } else {
+          drawBirdMark(mark, replayHold ? [] : ticks, wallTime, flip, size, t, now, allowMotion && !replayHold);
+        }
+      } else if (spark?.until > now && grounded > 0.2) {
+        drawFirstSpark(spark, n, size, t, now, allowMotion);
+      }
+
+      const badge = mark;
+      if (badge && isHovered && !hoveredCardId) {
         const cleanName = agentCleanName(a) || 'Collaborator';
         const openReq = findOpenQuestionForBird(id, a, activeCard);
         const rawTask = plainText(a.task).replace(/\s+/g, ' ').trim();
@@ -4147,66 +4167,79 @@ export function mountFlockStage(canvas, callbacks = {}) {
             || rawTask
             || 'Paused waiting on an answer from a teammate or operator.';
           hoverTooltip = {
-            x: badge.bx,
-            aboveY: badge.by - badge.r - 8,
-            belowY: badge.by + badge.r + 8,
+            x: badge.x,
+            aboveY: badge.y - badge.r - 8,
+            belowY: badge.y + badge.r + 8,
             preferBelow: n.row < 0,
             hue: t.amber,
             title: `${badge.emoji} Asking for Input`,
             pill: 'Needs reply',
             pillTone: 'amber',
             body: questionBody,
+            bodyLines: 6,
             meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
-            hint: 'Click badge to open question & reply in Inspector',
+            hint: 'Click bird to open question & reply in Inspector',
             hintTone: 'amber',
           };
         } else if (badge.kind === 'rework') {
           const lastObj = activeCard ? currentObjections(activeCard).at(-1) : null;
           const objReason = lastObj ? lastObj.reason.replace(/\s+/g, ' ').trim() : '';
           hoverTooltip = {
-            x: badge.bx,
-            aboveY: badge.by - badge.r - 8,
-            belowY: badge.by + badge.r + 8,
+            x: badge.x,
+            aboveY: badge.y - badge.r - 8,
+            belowY: badge.y + badge.r + 8,
             preferBelow: n.row < 0,
-            hue: t.amber,
-            title: `${badge.emoji} Changes Requested`,
+            hue,
+            title: 'Changes Requested',
             pill: 'Idle · Needs rework',
-            pillTone: 'amber',
             body: objReason && objReason.toUpperCase() !== 'REJECT'
               ? objReason
               : (cardTitle ? `"${cardTitle}" returned from review, and ${cleanName} is currently idle.` : 'Returned from review and waiting to be picked up.'),
             meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
-            hint: 'Click badge to inspect review objection & resume in Inspector',
-            hintTone: 'amber',
+            hint: 'Click bird to inspect the review objection',
           };
         } else if (badge.kind === 'reviewing') {
           hoverTooltip = {
-            x: badge.bx,
-            aboveY: badge.by - badge.r - 8,
-            belowY: badge.by + badge.r + 8,
+            x: badge.x,
+            aboveY: badge.y - badge.r - 8,
+            belowY: badge.y + badge.r + 8,
             preferBelow: n.row < 0,
             hue,
             title: `${badge.emoji} Reviewing Candidate`,
-            pill: isRunning ? 'In Review' : 'Awaiting Review',
+            pill: 'Reviewing',
             body: cardTitle
               ? `Independently verifying "${cardTitle}" before it can advance to Done.`
               : (rawTask || 'Auditing a peer candidate on the shared board.'),
             meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
-            hint: 'Click badge to inspect review thread & proof',
+            hint: 'Click bird to inspect review thread & proof',
+          };
+        } else if (state === 'grounded' || state === 'done') {
+          const stall = stalls.get(id);
+          const since = Date.parse(stall?.since);
+          const completed = cardsArr.filter(card => card.lane === 'done' &&
+            [card.ownerId, card.reviewerId, card.judgedBy].includes(id)).length;
+          hoverTooltip = {
+            x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10, title: cleanName, hue,
+            pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled' : 'Error',
+            body: plainText(stall?.task || a.stateDetail || a.task),
+            meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
         } else {
           const liveAct = plainText(a.liveActivity || a.stateDetail).replace(/\s+/g, ' ').trim();
           hoverTooltip = {
-            x: badge.bx,
-            aboveY: badge.by - badge.r - 8,
-            belowY: badge.by + badge.r + 8,
+            x: badge.x,
+            aboveY: badge.y - badge.r - 8,
+            belowY: badge.y + badge.r + 8,
             preferBelow: n.row < 0,
             hue,
-            title: `${badge.emoji} ${badge.title}`,
-            pill: birdProg !== null ? `${birdProg}%` : 'Working',
+            title: badge.title,
+            pill: 'Working',
+            metaLines: 7,
             body: liveAct || rawTask || cardTitle || 'Actively working on its assigned swarm slice.',
-            meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
-            hint: 'Click badge to open live workspace in Inspector',
+            meta: [cleanName, !replayHold && Number.isFinite(Date.parse(a.lastStepAt)) && Date.parse(a.lastStepAt) <= wallTime
+              ? `Last step ${ageText(wallTime - Date.parse(a.lastStepAt))} ago` : '',
+              ...ticks.slice(0, 10).map(tick => `${activityTime(tick.time)} ${tick.kind}`)].filter(Boolean).join(' · '),
+            hint: 'Click bird to open live workspace in Inspector',
           };
         }
       } else if (isHovered && !hoveredCardId) {
@@ -4221,7 +4254,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const allBoardDone = sum.total > 0 && sum.done === sum.total;
         const statePill = isBlocked
           ? `${CUE.asking} Needs input`
-          : isReviewerOnCard && isWorking
+          : isReviewerOnCard
             ? `${CUE.reviewing} ${isRunning ? 'Reviewing' : 'Review queued'}`
             : needsRework && !isRunning
               ? `${CUE.attention} Needs rework`
@@ -4281,23 +4314,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
           hintTone: isBlocked || (needsRework && !isRunning) ? 'amber' : 'muted',
         };
       }
-    }
-
-    // Speech: one icon in a bubble above whoever just spoke.
-    for (const [id, b] of bubbles.entries()) {
-      const n = nodes.get(id);
-      if (!n) continue;
-      const remain = b.until - now;
-      const age = now - (b.born ?? now);
-      const fade = remain < 280 ? remain / 280 : 1;
-      const pop = allowMotion ? easeOutCubic(clamp(age / 220, 0, 1)) : 1;
-      const size = birdSize(n.agent);
-      const r = compact ? 9 : 11;
-      const y = (n.drawY ?? n.y) - size * 0.62 - r - 9 + (1 - pop) * 8;
-      ctx.save();
-      ctx.globalAlpha = clamp(fade, 0, 1) * pop;
-      drawMessageChip(n.drawX ?? n.x, y, r, b.beatKind, t, true);
-      ctx.restore();
     }
 
     if (hoverTooltip) drawTooltip(hoverTooltip, t);

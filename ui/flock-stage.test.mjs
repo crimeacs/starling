@@ -14,16 +14,31 @@ const { mountFlockStage } = await import('./flock-stage.mjs');
 /** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
 function mount(model, opts = { resetEdges: true }) {
   const words = [];
-  const drawn = { checks: 0, bareQuestions: 0, scales: [] };
+  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0 };
   const listeners = {};
   const picks = [];
   const gradient = () => ({ addColorStop() {} });
+  let previousTranslate = null, lastTranslate = null, lastMove = null;
   const ctx = new Proxy({
     measureText: text => ({ width: String(text).length * 6 }),
     fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
-    scale: (x, y) => { if (Math.abs(x) === y && y < 1) drawn.scales.push(y); },
-    lineTo: (x, y) => { if (x === 4.2 && y === -3) drawn.checks++; }, // the last stroke of drawGlyph's check
-    arc: (x, y, r, a0) => { if (x === 0 && y === -2 && r === 2.5 && Math.abs(a0 - Math.PI * 0.95) < 1e-6) drawn.bareQuestions++; },
+    translate: (x, y) => { previousTranslate = lastTranslate; lastTranslate = { x, y }; },
+    scale: (x, y) => {
+      if (Math.abs(x) !== y || y >= 1) return;
+      drawn.scales.push(y);
+      if (previousTranslate && lastTranslate?.x === 0) {
+        drawn.birds.push({ x: previousTranslate.x, y: previousTranslate.y + lastTranslate.y });
+      }
+    },
+    moveTo: (x, y) => { lastMove = { x, y }; },
+    lineTo: (x, y) => {
+      if (x === 4.2 && y === -3) drawn.checks++;
+      if (ctx.lineWidth === 1.6 && lastMove?.y === y && Math.abs(Math.abs(lastMove.x - x) - 4) < 0.0001) drawn.dashes++;
+    }, // the last stroke of drawGlyph's check
+    arc: (x, y, r, a0) => {
+      if (x === 0 && y === -2 && r === 2.5 && Math.abs(a0 - Math.PI * 0.95) < 1e-6) drawn.bareQuestions++;
+      if (r > 16 && a0 === 0 && ['#f6bb42', '#e59c0e'].includes(ctx.strokeStyle)) drawn.rings.push({ x, y, r });
+    },
     createLinearGradient: gradient,
     createRadialGradient: gradient,
   }, { get: (own, key) => own[key] ?? (() => {}) });
@@ -44,6 +59,9 @@ function mount(model, opts = { resetEdges: true }) {
     drawn.checks = 0;
     drawn.bareQuestions = 0;
     drawn.scales.length = 0;
+    drawn.birds.length = 0;
+    drawn.rings.length = 0;
+    drawn.dashes = 0;
     clock += 1000;
     frame(clock);
   };
@@ -225,21 +243,19 @@ const board = (...cards) => ({ agents: [], board: cards });
   };
   const s = mount(flockModel);
   assert.equal(s.drawn.bareQuestions, 0, 'no bare "?" glyph is ever painted for asking birds or header pills');
-  for (const cue of ['💬', '👀', '🛠️', '🔎', '⚠️']) {
-    assert.ok(s.texts().includes(cue), `expected tasteful cue ${cue} in ${JSON.stringify(s.texts())}`);
-  }
+  assert.ok(!s.texts().some(text => ['💬', '👀', '🛠️', '🔎'].includes(text)), 'quiet stage poses keep the activity labels on hover');
 
   // Hovering the outer edge of the '💬' ring badge (outside 0.62 * size!) hits the badge and explains what it means + what clicking does.
-  const askBadge = s.words.filter(w => w.text === '💬').at(-1);
-  const badgeTip = s.hoverAt(askBadge.x + 8, askBadge.y - 4).join(' | ');
+  const askBadge = s.drawn.rings.at(-1);
+  const badgeTip = s.hoverAt(askBadge.x + askBadge.r + 2, askBadge.y).join(' | ');
   assert.equal(s.canvas.style.cursor, 'pointer', 'outer half of ring badge has pointer cursor');
   assert.ok(badgeTip.includes('💬 Asking for Input') && badgeTip.includes('Needs reply'), `badge header: ${badgeTip}`);
   assert.ok(badgeTip.includes('Should we keep the amber rim on light mode?'), `quotes stripped open question: ${badgeTip}`);
   assert.ok(!badgeTip.includes('OPEN HELP REQUEST') && !badgeTip.includes('Old closed question'), `strips routing prefix and ignores closed: ${badgeTip}`);
-  assert.ok(badgeTip.includes('Click badge to open question & reply in Inspector'), `action hint: ${badgeTip}`);
+  assert.ok(badgeTip.includes('Click bird to open question & reply in Inspector'), `action hint: ${badgeTip}`);
 
   // Clicking right on that outer badge edge tells the host to open the Inspector on the bird's active card/thread.
-  const picked = s.clickAt(askBadge.x + 8, askBadge.y - 4);
+  const picked = s.clickAt(askBadge.x + askBadge.r + 2, askBadge.y);
   assert.equal(picked.id, 'ask-bird');
   assert.equal(picked.meta.badge, 'asking');
   assert.equal(picked.meta.openInspector, true);
@@ -249,9 +265,9 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.leave();
 
   // Hovering the '👀' reviewing badge explains the peer review role.
-  const revBadge = s.at('👀');
-  const revTip = s.hoverAt(revBadge.x + 6, revBadge.y).join(' | ');
-  assert.ok(revTip.includes('👀 Reviewing Candidate') && revTip.includes('Bridge Sync') && revTip.includes('Click badge to inspect review thread & proof'), revTip);
+  const revBadge = s.drawn.birds.at(-2);
+  const revTip = s.hoverAt(revBadge.x, revBadge.y).join(' | ');
+  assert.ok(revTip.includes('👀 Reviewing Candidate') && revTip.includes('Bridge Sync') && revTip.includes('Click bird to inspect review thread & proof'), revTip);
   s.leave();
 
   // Hovering the header attention pill names the stuck cards and why they wait.
@@ -268,7 +284,7 @@ const board = (...cards) => ({ agents: [], board: cards });
       "room":{"openRequests":[null,"x",{"from":${hostile},"status":"open","body":${hostile}},{"from":"ask-bird","status":"open","body":"Live-only question"}]}}`),
     { resetEdges: true, replay: true },
   );
-  const replayBadge = s.words.filter(w => w.text === '💬').at(-1);
+  const replayBadge = s.drawn.rings.at(-1);
   const replayTip = s.hoverAt(replayBadge.x + 6, replayBadge.y).join(' | ');
   assert.ok(!replayTip.includes('Live-only question') && !replayTip.includes('[object'), `replay never leaks live openRequests or hostile objects: ${replayTip}`);
 
@@ -301,17 +317,16 @@ const board = (...cards) => ({ agents: [], board: cards });
       ],
     },
   });
-  const orinAsk = s.words.filter(w => w.text === '💬').at(-1);
+  const orinAsk = s.drawn.rings.at(-1);
   assert.ok(s.hoverAt(orinAsk.x, orinAsk.y).join(' | ').includes('Real second question?'), 'empty open row does not hide next valid question');
-  const codexEye = s.at('👀');
+  const codexEye = s.drawn.birds.at(-2);
   const revPick = s.clickAt(codexEye.x, codexEye.y);
   assert.equal(revPick.meta.badge, 'reviewing');
   assert.equal(revPick.meta.openThread, 'v2-bridge', 'clicking 👀 opens the review card thread, never an unrelated open question');
   // Idle owner of a rework card wears '⚠️' (Changes Requested · Idle), never a fake '⚡' working badge.
-  const reworkBadges = s.words.filter(w => w.text === '⚠️');
-  const birdRework = reworkBadges.at(-1);
+  const birdRework = s.at('↺');
   const reworkTip = s.hoverAt(birdRework.x, birdRework.y).join(' | ');
-  assert.ok(reworkTip.includes('⚠️ Changes Requested') && reworkTip.includes('Idle · Needs rework') && reworkTip.includes('Fix badge hit priority'), reworkTip);
+  assert.ok(reworkTip.includes('Changes Requested') && reworkTip.includes('Idle · Needs rework') && reworkTip.includes('Fix badge hit priority'), reworkTip);
   s.leave();
 
   // 5c. Compact flock (>= 9 agents) still paints 👀 on a reviewing bird, 💬 on an asking bird, AND 🛠️/🔎/⚡ on working birds!
@@ -332,9 +347,27 @@ const board = (...cards) => ({ agents: [], board: cards });
       { id: 'k4', title: 'Finished Slice', lane: 'done', badge: '✓', ownerId: 'p6', judgedBy: 'p7', progress: 100 },
     ],
   });
-  for (const cue of ['💬', '👀', '🛠️', '⚡']) {
-    assert.ok(s.texts().includes(cue), `compact 9-agent stage paints ${cue} (including working & active-subagent parents): ${JSON.stringify(s.texts())}`);
-  }
+  const activeParent = s.drawn.birds.at(-6);
+  assert.ok(s.hoverAt(activeParent.x, activeParent.y).includes('Working'), 'compact stage identifies parents with active fledglings');
+  s.leave();
+  assert.equal(s.drawn.dashes, 0, 'no step evidence means no trail');
+  s.stage.destroy();
+}
+
+// The trail consists of unique, recent, server-reported steps. Older steps are hover history.
+{
+  const now = Date.now();
+  const event = (id, kind, age) => ({ id, kind, at: new Date(now - age).toISOString() });
+  const agent = { id: 'working', name: 'Editor', state: 'active', variant: 'jade', ticks: [
+    event(21, 'edit', 100), event(21, 'edit', 100), event(20, 'test', 900), event(18, 'post', 7000),
+  ] };
+  const s = mount({ agents: [agent], board: [] });
+  assert.equal(s.drawn.dashes, 2, 'two unique recent steps, including under reduced motion');
+  const position = s.drawn.birds.at(-1);
+  const tooltip = s.hoverAt(position.x, position.y).join(' ');
+  assert.match(tooltip, /edit.*test.*post/, 'hover keeps the older real step and its order');
+  s.update({ agents: [{ ...agent, ticks: [] }], board: [] });
+  assert.equal(s.drawn.dashes, 0);
   s.stage.destroy();
 }
 
@@ -368,9 +401,9 @@ const board = (...cards) => ({ agents: [], board: cards });
       s.words.length = 0;
       fn(performance.now() + 80);
     }
-    const askGlyph = s.words.filter(w => w.text === '💬').at(-1);
+    const askGlyph = s.drawn.rings.at(-1);
     assert.ok(askGlyph, 'A badge drawn mid-glide');
-    const hit = s.clickAt(askGlyph.x, askGlyph.y);
+    const hit = s.clickAt(askGlyph.x + askGlyph.r, askGlyph.y);
     assert.equal(hit.id, 'A', 'center of A painted 💬 selects A even when B body overlaps');
     assert.equal(hit.meta.badge, 'asking');
     assert.equal(hit.meta.openInspector, true);
