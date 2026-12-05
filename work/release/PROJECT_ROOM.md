@@ -25,8 +25,8 @@ So: NOT a separate allowlisted copy (work/queue/release/release-checklist.md blo
 ## Work
 | Task | Owner | State | Artifact |
 |---|---|---|---|
-| A1 Spawn for a new user: trust-prompt detection + clear message + opt-in --trust; --name honoured; --worktree from a room dir; `up` without --dir keeps the swarm's directory; no hard-coded home paths in code; `starling doctor` | @guru | to do | |
-| A2 LICENSE Apache-2.0 + NOTICE; neutral test fixtures; README/skill/CONTRIBUTING for strangers; classify every root file + dir keep/move (list) | @lana | to do | work/release/classify.md |
+| A1 Spawn for a new user: trust-prompt detection + clear message + opt-in --trust; --name honoured; --worktree from a room dir; `up` without --dir keeps the swarm's directory; no hard-coded home paths in code; `starling doctor` | @guru | in progress | |
+| A2 LICENSE Apache-2.0 + NOTICE; neutral test fixtures; README/skill/CONTRIBUTING for strangers; classify every root file + dir keep/move (list) | @lana | done #11442: merged d62c2eb (lead reviewed) | work/release/classify.md |
 | B Move internal material to ~/Documents/starling-lab via a tested room-move command | lead | to do | |
 | C Fresh-install test as new user + privacy/secret scan | @filmjudge | to do | |
 | D History: bundle archive + clean root, rescan | lead | to do | |
