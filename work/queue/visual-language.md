@@ -1,6 +1,6 @@
 # Starling stage: visual language spec (items 7, 17, 18, 20, 22)
 
-Owner: @hone (design). Builder: @loki (ui/ only). Status: SPEC v1, design only, no code.
+Owner: @hone (design). Builder: @movu (ui/ only; replaced @loki, lead #9941). Data: @kazu (capacity, modelTier; replaced @bali), @guru (ticks/firsts/lastStepAt/stalls). Status: SPEC v1, design only, no code.
 Mock: `work/queue/visual/sled-mock.png`. It's a hand-drawn composition with placeholder data, not a render.
 
 Founder asks, verbatim:
@@ -75,7 +75,7 @@ Per bird, desynchronised by a seeded phase:
 - `prefers-reduced-motion`: breathing and blink off. States still read from pose and marks.
 
 ## 6. Size = model capacity (item 22)
-- **Tier from one lookup table** that maps `stage.agents[].model` to tier 1 | 2 | 3. It lives in ui/ as a single table, not scattered name checks (agreed #9755).
+- **Tier source (lead #9941):** `agents[i].modelTier` from @kazu. Until it lands, use one ui/ lookup table on `agents[i].model` (not scattered name checks), then fall back to tier 2.
   - Directional, per the founder: GPT Astra > Sol; Claude Opus > Sonnet > Haiku; Gemini Pro > Flash. The lookup lives with the data owner.
 - Scale is 0.85 / 1.0 / 1.2, plus "stronger": tier 3 gets a fuller chest and a wider wing (shape, not just size).
 - Capped at 1.2 so a big bird never hides a neighbour.
@@ -92,7 +92,7 @@ Per bird, desynchronised by a seeded phase:
 Proposed additive snapshot fields on each `model.agents[]` entry. All optional: absent means unknown, and unknown draws neutral.
 ```
 capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9635/#9755), @bali; on stage.agents[] and model.agents[]
-// model size: NO new field. Loki maps stage.agents[].model -> tier 1|2|3 with a lookup table in ui/ (agreed #9755)
+modelTier: 1 | 2 | 3   // @kazu (lead #9941). UI order: agents[i].modelTier if present, else its one ui/ lookup on agents[i].model, else tier 2
 ticks:     [{ id: <event cursor>, at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
 firsts:    [{ id: <event cursor>, at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
 lastStepAt: ISO                                                                                      // hover age; stall ring comes from stage.stalls (>15 min, guru #9797)
@@ -100,11 +100,11 @@ lastStepAt: ISO                                                                 
 ```
 Existing fields used as-is: `state`, `stateDetail`, `children`, `task`, `model`, `variant`, `isLead`, card `waitingOn`, `reviewerId`.
 
-## 9. Build order for @loki (visible wins first)
+## 9. Build order for @movu (visible wins first)
 1. **Legend to the bottom + hover** (item 18). Small, isolated, immediately visible.
 2. **Idle life + state poses 1-7** (items 17, 7) on existing fields. Ticks can start from today's `liveActivity` changes.
 3. **Sled + gangline + tuglines + beads** (the founder's metaphor).
-4. **Size by model tier** (item 22), from the ui/ lookup on `stage.agents[].model`. Unknown model → tier 2.
+4. **Size by model tier** (item 22): `modelTier` (kazu), else the ui/ lookup on `model`, else tier 2.
 5. **Food seeds** (item 20) from `capacity`. Hollow until it's reported.
 6. **"NEW · first" sparks** when `firsts` lands.
 
