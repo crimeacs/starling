@@ -10,7 +10,7 @@ counts as done until an agent that did not build it accepts it. You watch the wh
 </p>
 
 ```bash
-git clone <repo-url> starling && cd starling
+git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./starling demo        # the live board, replaying a recorded swarm: no logins, no build
 ```
 
@@ -32,15 +32,18 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 ## Install
 
-You need macOS or Linux, Node 22.5+, git 2.38+ with `user.name` and `user.email` set, Rust (to build the message
-bus, hcom), and at least one harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
-or [Codex](https://github.com/openai/codex).
+You need macOS or Linux, Node 22.5+, git 2.38+ with `user.name` and `user.email` set, curl, and at least one
+harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or
+[Codex](https://github.com/openai/codex).
 
-The first install builds hcom from source. On a busy laptop that took about 11 minutes and about 760 MB of disk
-(hcom's build tree plus Rust's crate cache). Later runs take about a minute.
+Starling's agents talk over a message bus, hcom. With curl, the installer downloads and verifies a matching hcom
+binary for macOS or Linux on arm64 or x86_64 from Starling's GitHub releases. If a matching binary is unavailable,
+it builds hcom from source with Rust (`cargo`); until the first release is tagged, that is every install. A source
+build on a busy laptop took about 11 minutes and about 760 MB of disk (hcom's build tree plus Rust's crate cache);
+later runs take about a minute.
 
 ```bash
-./install.sh             # checks tools, builds hcom, runs the tests
+./install.sh             # checks tools, installs hcom, runs the tests
 ./starling doctor        # Node, git, hcom, each harness's login and folder trust: what is missing and how to fix it
 ./starling up --swarm darkmode --dir ~/code/myapp --goal "Dark mode toggle, persisted, tested"
 ./starling board --swarm darkmode     # http://127.0.0.1:4399
@@ -163,7 +166,7 @@ untested and Windows is not supported.
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and an
-approved merge. Security problems go by email, per [SECURITY.md](SECURITY.md); the [code of conduct](CODE_OF_CONDUCT.md) applies.
+approved merge. Security problems are reported privately, per [SECURITY.md](SECURITY.md); the [code of conduct](CODE_OF_CONDUCT.md) applies.
 
 ## License
 

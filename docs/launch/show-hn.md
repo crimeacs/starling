@@ -11,7 +11,7 @@ Alternates:
 
 ## URL
 
-`<repo-url>`
+https://github.com/crimeacs/starling
 
 ## Text
 
@@ -34,10 +34,10 @@ The parts that turned out to matter:
 - An outside judge. The agent that built a change cannot approve it; the judge approves an exact commit.
 - One branch per agent, merged into main only after someone other than the author approves.
 
-Try the board without logging in to anything: `git clone <repo-url> && cd starling && ./starling demo`. It
-replays a recorded swarm. A real swarm needs Node 22.5+, git, Rust and one logged-in harness. The first
-`./install.sh` builds hcom from source, which took about 11 minutes and 760 MB on my laptop; then
-`./starling up --swarm myapp --dir ~/code/myapp --goal "..."`.
+Try the board without logging in to anything: `git clone https://github.com/crimeacs/starling && cd starling && ./starling demo`. It
+replays a recorded swarm. A real swarm needs Node 22.5+, git and one logged-in harness. `./install.sh`
+downloads a checksum-verified hcom binary for macOS or Linux; anywhere else it builds hcom with Rust, which took
+about 11 minutes and 760 MB on my laptop. Then `./starling up --swarm myapp --dir ~/code/myapp --goal "..."`.
 
 What it is not: it has no benchmark result yet. The loop follows the phases that did best in Agent Management
 Science's experiments (explore apart, commit to one candidate, outside judge), and METR's November update found

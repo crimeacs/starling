@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Security problems go by email, not here: see `SECURITY.md` in the repository root.
+        Thanks for reporting. Security problems go privately, not here: use the Security tab's Report a vulnerability (https://github.com/crimeacs/starling/security/advisories/new), as `SECURITY.md` explains.
         Before pasting anything, replace your home folder, user name, swarm names and card text you would not
         publish with placeholders such as `~/...` or `<my-swarm>`.
   - type: textarea

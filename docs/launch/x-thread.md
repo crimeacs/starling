@@ -41,7 +41,7 @@ budget and publish whatever comes out.
 **7/**
 Try the board with no logins:
 
-git clone <repo-url>
+git clone https://github.com/crimeacs/starling
 cd starling && ./starling demo
 
 Apache-2.0, alpha, macOS-first. Tell me where it breaks.

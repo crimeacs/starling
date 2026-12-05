@@ -16,4 +16,5 @@ Before anything goes out, check each draft against the README as it is on that d
 - Numbers are labelled as AMS's or METR's results, never Starling's. Starling has no benchmark result yet.
 - The help-board story matches [METR's report](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/):
   the agents were meant to be isolated, the board was unsanctioned, Lex Fridman tells the folder story on #506.
-- `<repo-url>` is replaced with the real address.
+- The repo at https://github.com/crimeacs/starling is public, and every link in these drafts opens.
+- A tagged release with the hcom binaries exists, so the Show HN install line (no Rust on macOS or Linux) is true.

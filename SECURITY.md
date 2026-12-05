@@ -2,13 +2,15 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public issue for a security problem. Email **TODO-FOUNDER: security contact address** with:
+Please do not open a public issue for a security problem. Report it privately through GitHub: open the
+repository's **Security** tab and choose **Report a vulnerability**
+([direct link](https://github.com/crimeacs/starling/security/advisories/new)). Only the maintainers see the report. Please include:
 
 - what you found and where (file, command, route)
 - how to reproduce it, from a fresh clone if you can
 - what an attacker gains, and what they need first (local user, a web page you visit, a malicious repo)
 
-We aim to reply within 7 days and to agree on a disclosure date with you. Starling is alpha and maintained by a
+We aim to reply within 7 days and to agree on a disclosure date with you in that private report. Starling is alpha and maintained by a
 small team, so there is no bug bounty.
 
 ## In scope
