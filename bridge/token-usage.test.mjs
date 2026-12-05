@@ -39,6 +39,16 @@ assert.equal(cat("sed -i '' 's/a/b/' /private/tmp/s/h/shot.cjs && node /private/
 assert.equal(cat("cat > /private/tmp/claude-503/s/1/scratchpad/h/x.mjs <<'EOF'\nx\nEOF\nnode /private/tmp/claude-503/s/1/scratchpad/h/x.mjs"), 'testing');
 // (c) Test files run from a loop.
 assert.equal(cat('for t in adapter/a.test.mjs ui/b.test.mjs; do node $t >/dev/null 2>&1; echo "$t $?"; done'), 'testing');
+// A script that writes only files it names under a temp folder is a harness (lana #11207, v2.1):
+// the same temp test as for sed -i and cat >, applied to the script's write targets.
+assert.equal(cat("python3 - <<'PY'\nfrom pathlib import Path\nbase=Path('/private/tmp/n-feed.mjs').read_text()\nPath('/private/tmp/n-swarm.mjs').write_text(base)\nPY\nnode /private/tmp/n-swarm.mjs"), 'testing');
+assert.equal(cat("python3 - <<'PY'\nout='/private/tmp/s/scratchpad/r.json'\nopen(out,'w').write('x')\nPY"), 'reading', 'writes only a named temp file');
+assert.equal(cat("node -e \"require('fs').writeFileSync('/tmp/x.json','1')\""), 'reading');
+//     A target the call does not name is not assumed to be temp.
+assert.equal(cat("python3 - <<'PY'\nd=Path('${d}')\n(d/'probe.py').write_text('x')\nPY\npython3 ${d}/probe.py"), 'coding');
+assert.equal(cat("python3 - <<'PY'\nopen(sys.argv[1],'w').write('x')\nPY"), 'coding');
+//     One project target among temp ones is coding.
+assert.equal(cat("python3 - <<'PY'\nPath('/tmp/a.txt').write_text('1')\np='bridge/x.mjs'\nopen(p,'w').write('2')\nPY"), 'coding');
 // Redirecting output to an evidence file is not coding.
 assert.equal(cat('timeout 900 ./starling verify > work/x/verify.txt 2>&1'), 'testing');
 

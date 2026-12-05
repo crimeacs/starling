@@ -37,7 +37,8 @@
 //     communication hcom send/ask/handoff/bundle, hcom term inject
 //     coding        git add/commit/apply/mv/rm, sed -i / perl -i on a project file, `cat > file <<`
 //                   to a project file, a script that writes a file (open(...,'w'|'a'),
-//                   write_text, writeFileSync). Before testing: a call that patches and then
+//                   write_text, writeFileSync) unless every file it writes is one it names
+//                   under a temp folder or scratchpad (a target it does not name counts). Before testing: a call that patches and then
 //                   runs the tests generated the patch. Temp/scratchpad files never count.
 //     testing       ./starling verify, node --test / --check, a *.test.* file run by node (also
 //                   from a loop), validate*.mjs, npm|pnpm|yarn|bun test, pytest, -m unittest,
@@ -92,8 +93,34 @@ function projectWrite(outer, bodies) {
     if (IN_PLACE.test(segment) && !new RegExp(TEMP).test(segment)) return 'shell:write';
   }
   for (const m of outer.matchAll(CAT_TO)) if (!isTemp(m[2]) && !m[2].startsWith('/dev/')) return 'shell:write';
-  if (WRITES.test(outer) || bodies.some(b => WRITES.test(b))) return 'shell:script-writes';
+  for (const script of [outer, ...bodies]) {
+    if (!WRITES.test(script)) continue;
+    // A script that writes only to temp or scratchpad files it names is a harness (lana #11207);
+    // a target it does not name in this call (a variable from elsewhere) counts as project code.
+    const targets = writeTargets(script);
+    if (!targets.length || targets.some(t => t === null || !isTemp(t))) return 'shell:script-writes';
+  }
   return null;
+}
+
+// The files a script writes, as far as the script itself names them: string literals, or
+// variables assigned a literal (also through Path('...') and `dir / 'name'`). null = unknown.
+function writeTargets(script) {
+  const vars = new Map();
+  for (const m of script.matchAll(/(?:^|[\s;(])(?:const\s+|let\s+|var\s+)?(\w+)\s*=\s*(?:Path\()?(['"])([^'"\n]+)\2/g)) vars.set(m[1], m[3]);
+  const resolve = expr => {
+    const e = expr.trim().replace(/^\(|\)$/g, '').trim();
+    const lit = /^(?:Path\()?(['"])([^'"\n]+)\1\)?$/.exec(e);
+    if (lit) return lit[2];
+    const joined = /^(\w+)\s*\/\s*(['"])([^'"\n]+)\2$/.exec(e);
+    if (joined) return vars.has(joined[1]) ? `${vars.get(joined[1])}/${joined[3]}` : null;
+    return /^\w+$/.test(e) && vars.has(e) ? vars.get(e) : null;
+  };
+  const out = [];
+  for (const m of script.matchAll(/((?:Path\([^()\n]*\)|\([^()\n]*\)|[\w.]+))\.write_(?:text|bytes)\(/g)) out.push(resolve(m[1]));
+  for (const m of script.matchAll(/\bopen\(\s*([^,()\n]+?)\s*,\s*(?:mode\s*=\s*)?['"][wax]/g)) out.push(resolve(m[1]));
+  for (const m of script.matchAll(/\b(?:writeFileSync|appendFileSync)\(\s*([^,()\n]+?)\s*,/g)) out.push(resolve(m[1].replace(/^`([^`$]*)`$/, "'$1'")));
+  return out;
 }
 
 /** Category of one shell command. Returns { category, rule }. */
