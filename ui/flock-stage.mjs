@@ -1052,8 +1052,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   const isCompact = () => agents.length > 8;
   let peerSize = 64; // fitted in computeAnchors so a big flock on a small screen still perches without piling up
+  let railBirdSize = Infinity;
   // A small flock gets real presence. Apply its reported model tier within each role's size.
-  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize) * modelSizeScale(a);
+  const birdSize = a => {
+    const base = a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize;
+    return Math.min(base, a && isGrounded(a) ? railBirdSize : Infinity) * modelSizeScale(a);
+  };
   const chickFor = size => clamp(Math.round(size * (isCompact() ? 0.52 : 0.58)), 12, 38);
   const chickSize = () => chickFor(peerSize);
 
@@ -1148,13 +1152,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const lead = pulling.find(a => a.isLead);
     const peers = pulling.filter(a => a !== lead);
     const grounded = list.filter(isGrounded);
-    const railSpan = Math.min(Math.max(35, width - start.x - 22), grounded.length * 40 + 24);
-    gangline = { start, end, vertical, railSpan, hasBirds: pulling.length > 0 };
-
     const length = Math.hypot(end.x - start.x, end.y - start.y);
     const totalScale = peers.reduce((sum, a) => sum + modelSizeScale(a), 0);
     const maxPeerSize = isCompact() ? 42 : 64;
     peerSize = clamp(length * (vertical ? 1.35 : 0.8) / (totalScale + 2), vertical ? 18 : 20, maxPeerSize);
+    const railSpan = Math.min(Math.max(35, width - start.x - 22), grounded.length * (peerSize * 1.3 + 10) + 24);
+    railBirdSize = grounded.length ? Math.max(14, (railSpan - 12) / grounded.length / 1.48) : Infinity;
+    gangline = { start, end, vertical, railSpan, hasBirds: pulling.length > 0 };
     const margin = vertical ? 0.09 : 0.1;
     const span = lead ? 0.78 : 0.94;
     let offset = 0;
@@ -1712,7 +1716,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const now = performance.now();
     agents = (Array.isArray(model?.agents) ? model.agents : [])
       .filter(agent => agent && (!['inactive', 'disconnected'].includes(agent.state) ||
-        (Array.isArray(model?.stalls) && model.stalls.some(stall => stall.agentId === agent.id))));
+        (Array.isArray(model?.stalls) && model.stalls.some(stall => !replay &&
+          (stall?.agentId === agent.id || stall?.parentId === agent.id)))));
     const goalTitle = plainText(goal?.headline || goal?.full || model?.room?.goal).split(/\r?\n/)[0];
     stageGoal = replay || !goalTitle ? null : { ...goal, headline: goalTitle };
     historyCursor = replay ? Number(timelineEvent?.seq) : null;
@@ -4253,7 +4258,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
           const completed = cardsArr.filter(card => card.lane === 'done' &&
             [card.ownerId, card.reviewerId, card.judgedBy].includes(id)).length;
           hoverTooltip = {
-            x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10, title: cleanName, hue,
+            x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10,
+            title: stall?.name ? `@${stall.name.replace(/^@/, '')} · ${cleanName}` : cleanName, hue,
             pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
               : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
             body: plainText(stall?.task || a.stateDetail || a.task),
@@ -4379,6 +4385,19 @@ export function mountFlockStage(canvas, callbacks = {}) {
       } else if (!keepCard) {
         setFocus(nodes.has(agentId) ? { kind: 'agent', key: agentId } : null);
       }
+      requestPaint();
+    },
+    revealStall(agentId) {
+      const stall = stalls.get(agentId);
+      if (!stall) return;
+      const parentId = stall.parentId || stall.agentId;
+      if (!nodes.has(parentId)) return;
+      const child = stall.parentId ? [...childNodes].find(([, node]) => findChildStall(node)?.agentId === agentId) : null;
+      hoveredId = parentId;
+      hoveredChildKey = child?.[0] ?? null;
+      hoveredBadgeId = hoveredCardId = hoveredZone = null;
+      selectedId = parentId;
+      setFocus({ kind: 'agent', key: parentId });
       requestPaint();
     },
     /**

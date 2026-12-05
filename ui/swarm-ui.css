@@ -22,8 +22,38 @@
   #flock-badges { bottom: 72px; }
 }
 @media (max-width: 620px) {
-  #flock-badges { right: 10px; bottom: 61px; }
+  #flock-badges { right: 10px; bottom: 108px; }
   #flock-badges .hb { min-height: 32px; }
+}
+
+.stage-stalls {
+  position: fixed;
+  top: 106px;
+  left: 50%;
+  z-index: 8;
+  display: grid;
+  max-height: 88px;
+  width: max-content;
+  max-width: min(calc(100vw - 40px), 560px);
+  overflow: auto;
+  gap: 1px;
+  padding: 5px;
+  transform: translateX(-50%);
+}
+.stage-stalls[hidden] { display: none; }
+.stage-stalls button {
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 9px;
+  color: var(--ink2);
+  cursor: pointer;
+  font: 600 11.5px/1.35 system-ui, sans-serif;
+  text-align: left;
+}
+.stage-stalls button:hover { background: var(--raised); color: var(--ink); }
+@media (max-width: 900px) {
+  .stage-stalls { top: 140px; max-height: 72px; }
 }
 
 .goal-pop-foot > .stop-goal { margin-inline-start: auto; }

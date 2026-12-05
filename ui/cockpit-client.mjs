@@ -42,6 +42,11 @@ const goalEditor = document.getElementById('goal-editor');
 const goalCriteria = document.getElementById('goal-criteria');
 const goalStatus = document.getElementById('goal-status');
 const goalSaveBtn = document.getElementById('goal-save');
+const stallStrip = document.createElement('section');
+stallStrip.className = 'hud-panel stage-stalls';
+stallStrip.setAttribute('aria-label', 'Stalled birds');
+stallStrip.hidden = true;
+document.body.append(stallStrip);
 const stopGoalBtn = document.createElement('button');
 stopGoalBtn.type = 'button';
 stopGoalBtn.className = 'chip-btn plain stop-goal';
@@ -345,10 +350,27 @@ function renderTopHud(snap) {
     return;
   }
   renderGoalBanner(snap);
+  renderStageStalls(snap);
   updateLegendTooltips(snap);
   if (snap.verification) {
     verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
     if (snap.verification.summary) verifyBtn.title = snap.verification.summary;
+  }
+}
+
+function renderStageStalls(snap) {
+  const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
+  const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
+  stallStrip.hidden = stalls.length === 0;
+  const html = stalls.map(stall => {
+    const label = typeof stall.text === 'string' && stall.text
+      ? stall.text : `${stall.name || stall.agentId} · Stalled`;
+    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}" title="${escHtml(label)}">${escHtml(label)}</button>`;
+  }).join('');
+  if (stallStrip.innerHTML !== html) {
+    const focused = document.activeElement?.dataset?.stalledBird;
+    stallStrip.innerHTML = html;
+    if (focused) [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
   }
 }
 
@@ -615,6 +637,10 @@ const stage = mountFlockStage(canvas, {
       : 'Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion';
   },
 });
+stallStrip.addEventListener('click', event => {
+  const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
+  if (bird) stage.revealStall?.(bird);
+});
 
 flockBadges?.addEventListener?.('click', e => {
   const hb = e.target?.closest?.('.hb[data-variant]');
@@ -679,6 +705,7 @@ function stopReplayAndReturnLive() {
     const tl = latestSnap.stage?.timeline || [];
     replayIdx = Math.max(0, tl.length - 1);
     stage.update(latestSnap.stage || latestSnap.model, { goal: latestSnap.goal, resetEdges: true, replay: false });
+    renderStageStalls(latestSnap);
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
   }
@@ -710,6 +737,7 @@ function stepReplayTo(index, resetFirst = false) {
     resetEdges: resetFirst,
     replay: true,
   });
+  renderStageStalls(src);
   view?.update(inspectorModel(latestSnap?.model));
   renderTimelineScrubber(src, clamped);
   updatePeekCard();
