@@ -3,6 +3,8 @@
 #
 #   ./install.sh                  check tools, build patched hcom, link harnesses, write runtime/, verify
 #   ./install.sh --hcom-bin PATH  use an hcom binary you already built instead of building one
+#   ./install.sh --rebuild-hcom   rebuild hcom-swarm/ from the pinned commit + the current patch
+#                                 (after a Starling update changed install/hcom-starling.patch)
 #   ./install.sh --no-verify      skip ./starling verify at the end
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
@@ -17,13 +19,14 @@ HCOM_COMMIT="47e6d9f94618e695f2e6125c2fe1553149dd62eb"   # hcom 0.7.31, MIT; pat
 HCOM_SRC="$ROOT/hcom-swarm"
 PATCH="$ROOT/install/hcom-starling.patch"
 
-DRY=0; VERIFY=1; HCOM_BIN=""
+DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --no-verify) VERIFY=0 ;;
     --hcom-bin) HCOM_BIN="${2:-}"; shift ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --rebuild-hcom) REBUILD=1 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -74,13 +77,21 @@ if [[ -n "$HCOM_BIN" ]]; then
   [[ -x "$HCOM_BIN" ]] || die "--hcom-bin $HCOM_BIN is not an executable"
   HCOM_BIN="$(cd "$(dirname "$HCOM_BIN")" && pwd)/$(basename "$HCOM_BIN")"
   warn "using your hcom at $HCOM_BIN; Starling is tested with hcom $HCOM_COMMIT + install/hcom-starling.patch"
-elif [[ -x "$HCOM_SRC/target/release/hcom" ]]; then
+elif [[ $REBUILD == 0 && -x "$HCOM_SRC/target/release/hcom" ]]; then
   HCOM_BIN="$HCOM_SRC/target/release/hcom"
   ok "hcom already built: $HCOM_BIN ($("$HCOM_BIN" --version 2>/dev/null || echo '?'))"
+  # The patch adds `--instance-name` (spawn --name); an hcom without it was built from an older patch.
+  "$HCOM_BIN" claude --help 2>/dev/null | grep -q -- '--instance-name' \
+    || warn "this hcom was built from an older install/hcom-starling.patch; rerun ./install.sh --rebuild-hcom"
 else
   command -v cargo >/dev/null || die "Building hcom needs Rust: https://rustup.rs (or pass --hcom-bin PATH)."
   if [[ ! -d "$HCOM_SRC/.git" ]]; then
     run git clone --quiet "$HCOM_REPO" "$HCOM_SRC"
+  fi
+  if [[ $REBUILD == 1 && -d "$HCOM_SRC/.git" ]]; then
+    # hcom-swarm/ is the installer's own build tree: drop the old patch, then apply the current one.
+    say "resetting $HCOM_SRC to $HCOM_COMMIT before applying the current patch"
+    run git -C "$HCOM_SRC" -c advice.detachedHead=false checkout --quiet --force "$HCOM_COMMIT"
   fi
   run git -C "$HCOM_SRC" -c advice.detachedHead=false checkout --quiet "$HCOM_COMMIT"
   if [[ $DRY == 1 ]] || git -C "$HCOM_SRC" apply --check "$PATCH" 2>/dev/null; then

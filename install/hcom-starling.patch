@@ -153,6 +153,160 @@ index 8919cde..0dbe44a 100644
          if fetched < FOLLOW_BATCH {
              // Like `tail -f`: when the reader is gone (`| head -1` done), exit
              // now rather than on the next matching event, which may never come.
+diff --git a/src/commands/help.rs b/src/commands/help.rs
+index e286ad6..7681333 100644
+--- a/src/commands/help.rs
++++ b/src/commands/help.rs
+@@ -1026,6 +1026,10 @@ fn generate_tool_help(spec: &crate::integration_spec::IntegrationSpec) -> String
+         "    {:<29}{}",
+         "--device <name>", "Launch on a remote relay device"
+     ));
++    lines.push(format!(
++        "    {:<29}{}",
++        "--instance-name <name>", "Name the new agent (one agent; --name is you)"
++    ));
+ 
+     // Environment
+     lines.push(String::new());
+diff --git a/src/commands/launch.rs b/src/commands/launch.rs
+index 6fccc93..9d551fb 100644
+--- a/src/commands/launch.rs
++++ b/src/commands/launch.rs
+@@ -35,6 +35,11 @@ pub fn run(argv: &[String], flags: &GlobalFlags) -> Result<i32> {
+         bail!("Too many agents requested (max {}).", max_count);
+     }
+ 
++    let instance_name = validate_instance_name(hcom_flags.instance_name.as_deref(), count)?;
++    if instance_name.is_some() && hcom_flags.device.is_some() {
++        bail!("--instance-name is not supported with --device");
++    }
++
+     let tag = hcom_flags.tag;
+     let terminal = hcom_flags.terminal;
+     let headless = hcom_flags.headless;
+@@ -201,7 +206,8 @@ pub fn run(argv: &[String], flags: &GlobalFlags) -> Result<i32> {
+             launcher: Some(launcher_name.clone()),
+             run_here: hcom_flags.run_here,
+             batch_id: hcom_flags.batch_id,
+-            name: None, // --name is caller identity, not instance name
++            // --name is the caller's identity; --instance-name names the new agent.
++            name: instance_name,
+             skip_validation: false,
+             terminal,
+             append_reply_handoff: true,
+@@ -457,6 +463,9 @@ pub(crate) struct HcomLaunchFlags {
+     pub dir: Option<String>,
+     /// `--json`: report the outcome as one JSON object on stdout.
+     pub json: bool,
++    /// `--instance-name <name>`: the new agent's own name (a fresh launch of
++    /// one agent only). `--name` stays the caller's identity.
++    pub instance_name: Option<String>,
+ }
+ 
+ /// `--json` output is meant to be captured by a script, so the agent must not
+@@ -472,6 +481,27 @@ pub(crate) fn json_run_here(flags: &HcomLaunchFlags) -> Result<Option<bool>> {
+     Ok(Some(false))
+ }
+ 
++/// `--instance-name`: a plain base name (the tag, if any, is prefixed on
++/// display as `tag-name`), for exactly one agent. A name a live agent holds is
++/// refused later by the launcher (`resolve_explicit_name_conflict`).
++pub(crate) fn validate_instance_name(name: Option<&str>, count: usize) -> Result<Option<String>> {
++    let Some(raw) = name else { return Ok(None) };
++    let name = raw.trim().to_ascii_lowercase();
++    let valid = !name.is_empty()
++        && name.len() <= 24
++        && name.starts_with(|c: char| c.is_ascii_lowercase())
++        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
++    if !valid {
++        bail!(
++            "--instance-name '{raw}' is not a valid name: use a lowercase letter, then letters, digits or _ (at most 24; no '-', the tag is added as tag-name)"
++        );
++    }
++    if count != 1 {
++        bail!("--instance-name names one agent; got a count of {count}");
++    }
++    Ok(Some(name))
++}
++
+ /// hcom launch flags that take the next token as their value, matching the
+ /// arms of `extract_launch_flags` (a test keeps the two in step).
+ const LAUNCH_VALUE_FLAGS: &[&str] = &[
+@@ -484,6 +514,7 @@ const LAUNCH_VALUE_FLAGS: &[&str] = &[
+     "--hcom-prompt",
+     "--batch-id",
+     "--name",
++    "--instance-name",
+ ];
+ 
+ /// `args` minus the `--json` tokens that `extract_launch_flags` reads as the
+@@ -635,6 +666,11 @@ pub(crate) fn extract_launch_flags(args: &[String]) -> (HcomLaunchFlags, Vec<Str
+             i += 1;
+             continue;
+         }
++        if let Some(v) = args[i].strip_prefix("--instance-name=") {
++            flags.instance_name = Some(v.to_string());
++            i += 1;
++            continue;
++        }
+         match args[i].as_str() {
+             "--tag" if i + 1 < args.len() => {
+                 flags.tag = Some(args[i + 1].clone());
+@@ -676,6 +712,10 @@ pub(crate) fn extract_launch_flags(args: &[String]) -> (HcomLaunchFlags, Vec<Str
+                 flags.batch_id = Some(args[i + 1].clone());
+                 i += 2;
+             }
++            "--instance-name" if i + 1 < args.len() => {
++                flags.instance_name = Some(args[i + 1].clone());
++                i += 2;
++            }
+             "--run-here" => {
+                 flags.run_here = Some(true);
+                 i += 1;
+@@ -1178,6 +1218,29 @@ mod tests {
+         assert!(args.is_empty());
+     }
+ 
++    #[test]
++    fn test_parse_launch_argv_instance_name() {
++        let (_, _, flags, args) = parse_launch_argv(&s(&[
++            "1", "claude", "--name", "boss", "--instance-name", "cona", "--model", "haiku",
++        ]))
++        .unwrap();
++        assert_eq!(flags.instance_name, Some("cona".to_string()));
++        assert_eq!(args, s(&["--model", "haiku"]));
++        let (_, _, flags, _) =
++            parse_launch_argv(&s(&["codex", "--instance-name=Cona"])).unwrap();
++        assert_eq!(flags.instance_name, Some("Cona".to_string()));
++    }
++
++    #[test]
++    fn test_validate_instance_name() {
++        assert_eq!(validate_instance_name(None, 3).unwrap(), None);
++        assert_eq!(validate_instance_name(Some(" Cona "), 1).unwrap(), Some("cona".to_string()));
++        assert!(validate_instance_name(Some("cona"), 2).is_err(), "one agent only");
++        for bad in ["", "council-cona", "9lives", "a b", "x".repeat(25).as_str()] {
++            assert!(validate_instance_name(Some(bad), 1).is_err(), "{bad:?} must be refused");
++        }
++    }
++
+     #[test]
+     fn test_parse_launch_argv_batch_id() {
+         let (_, _, flags, args) = parse_launch_argv(&s(&[
+diff --git a/src/commands/resume.rs b/src/commands/resume.rs
+index 10032ae..1834c64 100644
+--- a/src/commands/resume.rs
++++ b/src/commands/resume.rs
+@@ -461,6 +461,9 @@ fn prepare_resume_plan_from_source(
+ 
+     // Extract hcom-level flags from extra args before tool parsing.
+     let (dir_override, launch_flags, clean_extra) = extract_resume_flags(extra_args);
++    if launch_flags.instance_name.is_some() {
++        bail!("--instance-name names a new launch; a resumed or forked agent keeps its own name");
++    }
+     let run_here = crate::commands::launch::json_run_here(&launch_flags)?;
+ 
+     // Determine effective working directory:
 diff --git a/src/hooks/claude.rs b/src/hooks/claude.rs
 index b82a72b..eba7634 100644
 --- a/src/hooks/claude.rs
