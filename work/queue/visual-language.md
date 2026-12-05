@@ -91,7 +91,7 @@ Per bird, desynchronised by a seeded phase:
 ## 8. Data the stage needs (#queue-contract: ALL AGREED, capacity #9659, ticks/firsts/lastStepAt/stalls guru #9797)
 Proposed additive snapshot fields on each `model.agents[]` entry. All optional: absent means unknown, and unknown draws neutral.
 ```
-capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9635/#9755), @bali; on stage.agents[] and model.agents[]
+capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9755, lead #9941), @kazu; on stage.agents[] and model.agents[]
 modelTier: 1 | 2 | 3   // @kazu (lead #9941). UI order: agents[i].modelTier if present, else its one ui/ lookup on agents[i].model, else tier 2
 ticks:     [{ id: <event cursor>, at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
 firsts:    [{ id: <event cursor>, at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
