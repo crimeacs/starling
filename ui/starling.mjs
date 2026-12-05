@@ -168,7 +168,7 @@ function adult(o, P, lod, X) {
   const skin = dark ? '#e0a184' : '#c5805f';
   // Tail space (s along, t across), wing space, and cervical head space about the atlanto-occipital pivot (88, 42).
   const tr = rotation(30, 90, -lift * 0.07 + tpOff), tp = (s, t) => tr(28 - s * 0.891 + t * 0.455, 93 + s * 0.455 + t * 0.891);
-  const wr = rotation(80, 54, o.flying ? 0.15 + lift * 0.94 : asking ? 0.5 : lift >= 0 ? lift * 0.7 : lift * 0.1);
+  const wr = rotation(80, 54, asking ? 0.5 : lift >= 0 ? lift * 0.7 : lift * 0.1);
   const sp = (u, v) => [84.5 - u * 0.86 + v * 0.589, 55.4 + u * 0.545 + v * 0.929];
   const wp = (u, v) => wr(...sp(u, v * (o.strong ? 1.16 : 1)));
   const broadenChest = (x, y) => [x + 5 * clamp((x - 74) / 22, 0, 1) * Math.max(0, 1 - Math.abs(y - 75) / 25), y];
@@ -181,8 +181,7 @@ function adult(o, P, lod, X) {
   else fill(mapPoints(parsePath('M-6 3.6L27 9.4L28.8 5.6L26.6 2L25.4 -1.8L23.6 -5.6L-6 -3.6Z'), tp), P.shade);
 
   // Legs come out of the belly: tarsus, three toes forward and the hallux back around the perch.
-  if (o.flying) line(parsePath('M54 102L51 106L46 105M68 102L64 107L59 106'), skin, mini ? 3.5 : 2.5);
-  else if (mini) line(parsePath('M54.6 103L56.6 114.6L62.6 116.2M68.6 103L72.4 114.6L79 116.2'), skin, 4.6);
+  if (mini) line(parsePath('M54.6 103L56.6 114.6L62.6 116.2M68.6 103L72.4 114.6L79 116.2'), skin, 4.6);
   else {
     leg(k, 54.6, 100, 56.6, 113.3, mix(skin, P.d, 0.45), 0.88, full ? 1 : 1.25);
     leg(k, 68.6, 100, 72.4, 113.3, skin, 0.88, full ? 1 : 1.25);
@@ -260,8 +259,7 @@ function chick(o, P, lod, X) {
   if (full) X.tail(c);
   else fill(mapPoints(parsePath('M-5 5.2Q7 9 17 4.6L14.2 3.2L14.6 1.8L13.2 .4L14.2 -1L13.8 -2.4L16.4 -3.8Q7 -8.6 -5 -4.8Z'), tp), P.body);
 
-  if (o.flying) line(parsePath('M54 102L51 106L46 105M66 102L62 107L57 106'), skin, mini ? 3.5 : 2.5);
-  else if (mini) line(parsePath('M54 102L55.6 114.6L61 116.2M66 102L69.4 114.6L75.4 116.2'), skin, 4.6);
+  if (mini) line(parsePath('M54 102L55.6 114.6L61 116.2M66 102L69.4 114.6L75.4 116.2'), skin, 4.6);
   else {
     leg(k, 54, 100, 55.6, 113.6, mix(skin, P.shade, 0.4), 0.8, full ? 1 : 1.4);
     leg(k, 66, 100, 69.4, 113.6, skin, 0.8, full ? 1 : 1.4);
@@ -317,13 +315,13 @@ export function setStarlingPlumage(art) {
  */
 export function starlingShapes({
   variant = 'copper', expression = 'idle', blink = 0, look = 0, lookY = 0, theme = 'light',
-  flap = 0, headPitch = 0, tailPitch = 0, strong = false, flying = false, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
+  flap = 0, headPitch = 0, tailPitch = 0, strong = false, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
 } = {}) {
   variant = resolveVariant(variant);
   theme = theme === 'dark' ? 'dark' : 'light';
   const o = {
     variant, theme, blink, look, lookY, flap, headPitch, tailPitch,
-    strong, flying, speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
+    strong, speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
   };
   const lod = detail === 'mini' ? 0 : detail === 'mid' || !plumage ? 1 : 2;
   return fledgling ? chick(o, PALETTES[variant][theme], lod, plumage?.chick) : adult(o, PALETTES[variant][theme], lod, plumage?.adult);

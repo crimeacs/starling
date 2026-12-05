@@ -11,7 +11,7 @@
  * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
-import { cardEvidence, goalWorkedLabel, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
+import { cardEvidence, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
 
 const TAU = Math.PI * 2;
 const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
@@ -66,7 +66,6 @@ const CUE = { asking: '💬', reviewing: '👀', attention: '⚠️' };
 const TICK_LIFETIME_MS = 6000;
 const FIRST_LIFETIME_MS = 3000;
 const FIRST_DELIVERY_WINDOW_MS = 15000;
-const JOIN_MS = 900;
 
 function readActivity(records) {
   const seen = new Set();
@@ -82,7 +81,7 @@ function readActivity(records) {
 const activityTime = timestamp => new Date(timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 const firstLabel = kind => `First ${kind.replace(/^tool:/, 'tool · ')}`;
 const ageText = ms => ms < 60000 ? '<1m' : ms < 3600000 ? `${Math.floor(ms / 60000)}m` : `${Math.floor(ms / 3600000)}h`;
-
+// What a working bird's badge says, by the tool inferToolGlyph reads from its activity.
 const TOOL_CUES = {
   code: { emoji: '🛠️', title: 'Editing Code' },
   search: { emoji: '🔎', title: 'Exploring Codebase' },
@@ -407,6 +406,15 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function quadPoint(p0, p1, p2, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+    y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
+  };
+}
+
+/** One emoji, optically centred on (x, y) at `px` pixels. */
 function drawEmoji(ctx, x, y, emoji, px) {
   ctx.save();
   ctx.font = `${px}px ${FONT_EMOJI}`;
@@ -686,7 +694,6 @@ function drawBird(ctx, cx, cy, size, opts = {}) {
     headPitch: opts.headPitch || 0,
     tailPitch: opts.tailPitch || 0,
     strong: Boolean(opts.strong),
-    flying: Boolean(opts.flying),
     speaking: Boolean(opts.speaking),
     lead: Boolean(opts.lead),
     chick: Boolean(opts.chick),
@@ -963,6 +970,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   const childNodes = new Map();
   const cardStates = new Map();
   const pulses = [];
+  const ripples = [];
   let stalls = new Map();
   let historyCursor = null;
   const seenFirsts = new Set();
@@ -991,7 +999,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let openQuestions = [];    // the room's unanswered help requests (see readOpenQuestions)
   let hoveredZone = null;   // a header counter under the pointer: 'stuck' or 'lane:<id>'
   let pointerPt = null;     // quiet pointer cue for nearby saccades (no extra repaints on move)
-  let lastSocial = null;    // last real bead arrival, for peer gaze cues
+  let lastSocial = null;    // recent speaking bird { x, y, id, until } for peer gaze cues
   // Focus narrows the board to one thing (a bird, a card, a lane, a harness, or what is stuck);
   // every other card and tether recedes to DIM. { kind, key } or null.
   let focus = null;
@@ -1015,8 +1023,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let width = 900;
   let height = 680;
   let seenTimelineSeq = -1;
-  let gangline = null;
-  let stageGoal = null;
+  let wires = []; // the lead stands on the board; everyone else perches on wires strung below it
   const media = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
   const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 
@@ -1053,11 +1060,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   const isCompact = () => agents.length > 8;
   let peerSize = 64; // fitted in computeAnchors so a big flock on a small screen still perches without piling up
-  let railBirdSize = Infinity;
   // A small flock gets real presence. Apply its reported model tier within each role's size.
   const birdSize = a => {
     const base = a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize;
-    return Math.min(base, a && isGrounded(a) ? railBirdSize : Infinity) * modelSizeScale(a);
+    return base * modelSizeScale(a);
   };
   const chickFor = size => clamp(Math.round(size * (isCompact() ? 0.52 : 0.58)), 12, 38);
   const chickSize = () => chickFor(peerSize);
@@ -1134,74 +1140,102 @@ export function mountFlockStage(canvas, callbacks = {}) {
     });
   }
 
-  function linePoint(fraction) {
-    const { start, end } = gangline;
-    return { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction };
+  function wireY(x, row = 0) {
+    const w = wires[row] || wires[0];
+    if (!w) return height - 100;
+    const u = clamp((x - width / 2) / (width / 2), -1, 1);
+    return w.mid - w.sag * u * u;
   }
 
+  /**
+   * The lead stands on the board. Peers share wires below it that sag towards the middle:
+   * one wire while they fit comfortably, more rows (staggered) as the flock grows.
+   */
   function computeAnchors(list, boardRect) {
-    const anchors = new Map();
-    gangline = null;
-    if (!list.length && !stageGoal?.headline) return anchors;
+    const out = new Map();
+    wires = [];
+    if (!list.length) return out;
+    const leadIdx = list.findIndex(a => a.isLead);
+    const lead = leadIdx >= 0 ? list[leadIdx] : null;
+    const peers = lead ? list.filter((_, i) => i !== leadIdx) : [...list];
+    const cx = width * 0.5;
+    if (lead) out.set(lead.id, { x: cx, y: boardRect.y - birdSize(lead) * FEET + 1.5, row: -1 });
+    if (!peers.length) return out;
 
-    const vertical = width < 690;
-    const bottom = height - (vertical ? 108 : 126);
-    const top = Math.min(bottom - 64, boardRect.y + boardRect.h + (vertical ? 35 : 76));
-    const start = { x: vertical ? width / 2 : clamp(width * 0.087, 70, 124), y: bottom };
-    const end = { x: vertical ? width / 2 : width - 65, y: top };
-    const pulling = list.filter(a => !isGrounded(a));
-    const lead = pulling.find(a => a.isLead);
-    const peers = pulling.filter(a => a !== lead);
-    const grounded = list.filter(isGrounded);
-    const length = Math.hypot(end.x - start.x, end.y - start.y);
-    const totalScale = peers.reduce((sum, a) => sum + modelSizeScale(a), 0);
-    const maxPeerSize = isCompact() ? 42 : 64;
-    peerSize = clamp(length * (vertical ? 1.35 : 0.8) / (totalScale + 2), vertical ? 18 : 20, maxPeerSize);
-    const railSpan = Math.min(Math.max(35, width - start.x - 22), grounded.length * (peerSize * 1.3 + 10) + 24);
-    railBirdSize = grounded.length ? Math.max(14, (railSpan - 12) / grounded.length / 1.48) : Infinity;
-    gangline = { start, end, vertical, railSpan, hasBirds: pulling.length > 0 };
-    const margin = vertical ? 0.09 : 0.1;
-    const span = lead ? 0.78 : 0.94;
-    let offset = 0;
-    peers.forEach((agent, index) => {
-      const scale = modelSizeScale(agent);
-      const fraction = margin + span * ((offset + scale / 2) / totalScale);
-      offset += scale;
-      const point = linePoint(fraction);
-      const size = birdSize(agent);
-      const sign = index % 2 === 0 ? -1 : 1;
-      const reach = Math.max(17, size * 0.65);
-      const card = findActiveCardForBird(agent.id, agent);
-      const rework = birdState(agent.id, agent, card) === 'rework';
-      const slack = rework ? Math.min(18, length / (peers.length + 1) * 0.3) : 0;
-      anchors.set(agent.id, {
-        fraction, row: 0,
-        x: vertical ? point.x + sign * reach : point.x - slack,
-        y: vertical ? point.y + slack : Math.min(bottom + 4, point.y + sign * reach),
+    const compact = isCompact();
+    const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
+    const usable = Math.max(60, width - margin * 2);
+    const floor = height - 86; // keep clear of the dock
+    const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
+    const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
+    const scales = peers.map(modelSizeScale);
+    const totalScale = scales.reduce((sum, scale) => sum + scale, 0);
+    const maxScale = Math.max(...scales);
+    // Largest bird that still fits the flock into the rows available below the board.
+    const fit = size => {
+      const largest = size * maxScale;
+      const rowGap = largest + (size < 30 ? 22 : compact ? 30 : 42);
+      const firstMid = Math.min(floor, boardRect.y + boardRect.h + (compact ? 58 : 78) + largest * FEET);
+      const maxRows = Math.max(1, 1 + Math.floor((floor - firstMid) / rowGap));
+      const kidsW = kidTotal * chickFor(size) * 0.9;
+      const birdsW = size * totalScale + peers.length * (compact ? 8 : 40);
+      return { size, rowGap, firstMid, maxRows, need: Math.ceil((birdsW + kidsW) / usable) };
+    };
+    const tries = (compact ? [36, 30, 24, 20] : [64, 54, 44, 36]).map(fit);
+    const pick = tries.find(f => f.need <= f.maxRows) || tries[tries.length - 1];
+    peerSize = pick.size;
+    const { size, rowGap, firstMid, maxRows } = pick;
+    const breath = compact ? 26 : 64;
+    const comfyW = size * totalScale + peers.length * breath;
+    const rows = Math.min(maxRows, Math.max(pick.need, Math.ceil(comfyW / usable)));
+    const perRow = Math.ceil(peers.length / rows);
+    const sag = clamp(width * 0.024, 10, 30);
+    for (let r = 0; r < rows; r++) wires.push({ mid: firstMid + r * rowGap, sag: sag * (1 - r * 0.18) });
+
+    // Each bird gets a slot as wide as itself plus its fledglings, so families never sit on a neighbour.
+    const cs = chickSize();
+    for (let r = 0; r < rows; r++) {
+      const row = peers.slice(r * perRow, (r + 1) * perRow);
+      if (!row.length) continue;
+      const slots = row.map(p => birdSize(p) + breath + (kidsOf(p) ? kidsOf(p) * cs * 0.9 + 8 : 0));
+      const natural = slots.reduce((a, b) => a + b, 0);
+      // Small flocks spread to roughly the board's width; crowded rows shrink their slots to fit.
+      const k = Math.min(1, usable / natural);
+      const centres = [];
+      let acc = 0;
+      for (const w of slots) { centres.push(acc + (w * k) / 2); acc += w * k; }
+      let span = centres[centres.length - 1] - centres[0];
+      const edge = ((slots[0] + slots[slots.length - 1]) * k) / 2;
+      const target = rows === 1 && !compact ? Math.min(usable - edge, boardRect.w + 90) : 0;
+      const extra = row.length > 1 && span < target ? (target - span) / (row.length - 1) : 0;
+      span += extra * (row.length - 1);
+      const stagger = r % 2 === 1 && rows > 1 ? Math.min(size * 0.5, Math.max(0, (usable - natural * k) / 2)) : 0;
+      // Centred on the birds themselves, so the row sits square under the board whatever the families.
+      row.forEach((p, i) => {
+        const x = cx - span / 2 + (centres[i] - centres[0]) + extra * i + stagger;
+        out.set(p.id, { x, y: wireY(x, r) - birdSize(p) * FEET, row: r });
       });
-    });
-    if (lead) anchors.set(lead.id, {
-      fraction: 1, row: 0, x: end.x, y: end.y - (vertical ? 16 : birdSize(lead) * 0.45),
-    });
-    grounded.forEach((agent, index) => {
-      const x = start.x + 14 + (index + 0.5) * (railSpan - 12) / grounded.length;
-      anchors.set(agent.id, { fraction: 0, row: 0, x, y: bottom - birdSize(agent) * FEET - 1 });
-    });
-    return anchors;
+    }
+    return out;
   }
 
-  function childPerch(parentNode, index, total) {
+  /** Fledglings line up beside their parent on the same perch. */
+  function childPerch(parentNode, idx, total) {
+    const cs = chickSize();
     const size = birdSize(parentNode.agent);
-    const step = chickSize() * 0.9;
-    const reach = size * 0.52 + step / 2;
-    const roomLeft = parentNode.x > reach + Math.ceil(total / 2) * step + 14;
+    // Normally clear of the progress ring; in a dense flock, tucked in against the parent.
+    const reach = isCompact() ? size * 0.5 + cs * 0.5 + 1 : size * 0.7 + cs * 0.5 + 5;
+    const step = cs * 0.9;
+    const roomLeft = parentNode.x - reach - Math.ceil(total / 2) * step > 14;
     const roomRight = parentNode.x + reach + Math.ceil(total / 2) * step < width - 14;
-    const side = !roomLeft && roomRight ? 1 : !roomRight && roomLeft ? -1 : index % 2 === 0 ? -1 : 1;
-    const rank = roomLeft && roomRight ? Math.floor(index / 2) : index;
-    return {
-      x: clamp(parentNode.x + side * (reach + rank * step), 14, width - 14),
-      y: parentNode.y + step * (0.55 + Math.floor(rank / 2) * 0.35),
-    };
+    let side = idx % 2 === 0 ? -1 : 1;
+    let rank = Math.floor(idx / 2);
+    if (!roomLeft && roomRight) { side = 1; rank = idx; }
+    else if (!roomRight && roomLeft) { side = -1; rank = idx; }
+    const x = clamp(parentNode.x + side * (reach + rank * step), 14, width - 14);
+    const onWire = parentNode.row >= 0 && wires.length > 0;
+    const perchY = onWire ? wireY(x, parentNode.row) : parentNode.y + size * FEET;
+    return { x, y: perchY - cs * FEET };
   }
 
   function currentCardPos(cs, now) {
@@ -1390,7 +1424,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function needsContinuousAnimation(now) {
     if (murm) return true;
     if (reducedMotion?.matches) return false;
-    if (pulses.length > 0) return true;
+    if (pulses.length > 0 || ripples.length > 0) return true;
     if (masterPctAt && now - masterPctAt < 440) return true;
     if (cellsSettling()) return true;
     if (lanesAt && now - lanesAt < 440) return true;
@@ -1402,11 +1436,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     if (sparks.size && !replayHold) return true;
     for (const n of nodes.values()) {
-      if (n.slideAt || n.joinAt) return true;
+      if (n.slideAt) return true;
       if (n.life.current && n.life.current.end > now) return true;
     }
     for (const cn of childNodes.values()) {
-      if (cn.slideAt || cn.leavingAt) return true;
+      if (cn.slideAt) return true;
       if (cn.animateSpawn && now - cn.born < 520) return true;
       if (cn.life.current && cn.life.current.end > now) return true;
     }
@@ -1419,7 +1453,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       idleWakeTimer = null;
     }
     if (!alive) return;
-    let earliest = stageGoal?.activeNow && !replayHold ? now + 30000 : Infinity;
+    let earliest = Infinity;
     for (const b of sparks.values()) {
       if (b.until > now) earliest = Math.min(earliest, b.until + 8);
     }
@@ -1490,12 +1524,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const anchor = anchors.get(a.id) || { x: width / 2, y: height / 2 };
       let n = nodes.get(a.id);
       if (!n) {
-        const joins = isNew && initialLoadDone && historyCursor === null && !replayHold && !stageEnded && !reducedMotion?.matches && !isGrounded(a);
-        n = {
-          x: anchor.x, y: anchor.y, toX: anchor.x, toY: anchor.y, row: anchor.row ?? 0,
-          agent: a, fraction: anchor.fraction, joinAt: joins ? now : null,
-          life: createMicroLife(now, seedCounter++),
-        };
+        n = { x: anchor.x, y: anchor.y, row: anchor.row ?? 0, agent: a, facingX: br.x + br.w / 2, life: createMicroLife(now, seedCounter++) };
         nodes.set(a.id, n);
       } else {
         // On a model change the bird shuffles along the wire to its new spot; on resize it snaps.
@@ -1508,7 +1537,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
         n.toX = anchor.x;
         n.toY = anchor.y;
         n.row = anchor.row ?? 0;
-        n.fraction = anchor.fraction;
         n.agent = a;
       }
       n.ticks = readActivity(a.ticks);
@@ -1516,7 +1544,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     for (const a of agents) {
       const n = nodes.get(a.id);
       if (!n || !Array.isArray(a.children)) continue;
-      const visibleKids = a.children.filter(c => c && (c.state === 'active' || c.state === 'launching' || findChildStall({ child: c, parentId: a.id })));
+      const visibleKids = a.children.filter(c => c.state !== 'disconnected');
       visibleKids.forEach((c, idx) => {
         const ck = `${a.id}::${c.name}`;
         liveChildKeys.add(ck);
@@ -1542,7 +1570,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
           else if (!n.slideAt) cn.slideAt = 0;
           cn.targetX = perch.x;
           cn.targetY = perch.y;
-          if (isNew) { cn.child = c; cn.variant = a.variant; cn.leavingAt = null; }
+          if (isNew) { cn.child = c; cn.variant = a.variant; }
         }
       });
     }
@@ -1604,11 +1632,37 @@ export function mountFlockStage(canvas, callbacks = {}) {
       layoutBoardCards(now, true);
     }
 
-    if (gangline && ['dispatch', 'help', 'handoff'].includes(beatKind) && !reducedMotion?.matches) {
-      const recipients = toAgents.length ? toAgents : [null];
-      for (const target of recipients) {
-        if (target && target.id === fromAgent?.id) continue;
-        pulses.push({ fromId: fromAgent?.id, toId: target?.id, beatKind, born: now, duration: 880 });
+    const speaker = fromAgent || toAgents[0];
+    if (speaker) {
+      const spNode = nodes.get(speaker.id);
+      if (spNode && !reducedMotion?.matches) {
+        lastSocial = { x: spNode.drawX ?? spNode.x, y: spNode.drawY ?? spNode.y, id: speaker.id, until: now + 2600 };
+      }
+    }
+
+    const senderNode = fromAgent ? nodes.get(fromAgent.id) : null;
+    const cardPt = card ? currentCardPos(card, now) : null;
+    if (senderNode && cardPt) senderNode.facingX = cardPt.x;
+
+    if (!reducedMotion?.matches) {
+      if (cardPt && senderNode) {
+        pulses.push({ fromId: fromAgent.id, toCardId: card.id, beatKind, variant: fromAgent.variant, born: now, duration: 620 });
+        if (toAgents.length && (beatKind === 'dispatch' || beatKind === 'help' || beatKind === 'finding' || beatKind === 'handoff')) {
+          for (const target of toAgents) {
+            if (!target || target.id === fromAgent.id) continue;
+            const tn = nodes.get(target.id);
+            if (tn) tn.facingX = cardPt.x;
+            pulses.push({ fromCardId: card.id, toId: target.id, beatKind, variant: fromAgent.variant, born: now + 300, duration: 620 });
+          }
+        }
+      } else if (senderNode && toAgents.length) {
+        for (const target of toAgents) {
+          if (!target || target.id === fromAgent.id) continue;
+          pulses.push({ fromId: fromAgent.id, toId: target.id, beatKind, variant: fromAgent.variant, born: now, duration: 780 });
+        }
+      }
+      if (beatKind === 'help' && cardPt) {
+        ripples.push({ x: cardPt.x, y: cardPt.y, tone: 'amber', born: now + 360, duration: 960, maxR: 84 });
       }
     }
     requestPaint();
@@ -1713,14 +1767,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     layoutBoardCards(now, animate && initialLoadDone);
   }
 
-  function setSnapshot(model, { goal = model?.goal, timelineEvent = null, resetEdges = false, replay = false } = {}) {
+  function setSnapshot(model, { timelineEvent = null, resetEdges = false, replay = false } = {}) {
     const now = performance.now();
     agents = (Array.isArray(model?.agents) ? model.agents : [])
       .filter(agent => agent && (!['inactive', 'disconnected'].includes(agent.state) ||
         (Array.isArray(model?.stalls) && model.stalls.some(stall => !replay &&
           (stall?.agentId === agent.id || stall?.parentId === agent.id)))));
-    const goalTitle = plainText(goal?.headline || goal?.full || model?.room?.goal).split(/\r?\n/)[0];
-    stageGoal = replay || !goalTitle ? null : { ...goal, headline: goalTitle };
     historyCursor = replay ? Number(timelineEvent?.seq) : null;
     stalls = new Map((replay || !Array.isArray(model?.stalls) ? [] : model.stalls)
       .filter(stall => stall?.agentId != null).map(stall => [stall.agentId, stall]));
@@ -1761,6 +1813,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     if (resetEdges || stageEnded) {
       pulses.length = 0;
+      ripples.length = 0;
       seenTimelineSeq = -1;
     }
 
@@ -1769,11 +1822,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const liveIds = new Set(agents.map(a => a.id));
     for (const id of [...nodes.keys()]) if (!liveIds.has(id)) nodes.delete(id);
     const liveChildKeys = placeFlock(now, true);
-    for (const [key, child] of childNodes) {
-      if (liveChildKeys.has(key)) continue;
-      if (!nodes.has(child.parentId) || replay || stageEnded || reducedMotion?.matches) childNodes.delete(key);
-      else if (!child.leavingAt) child.leavingAt = now;
-    }
+    for (const ck of [...childNodes.keys()]) if (!liveChildKeys.has(ck)) childNodes.delete(ck);
     if (focus?.kind === 'agent' && !nodes.has(focus.key)) setFocus(null); // the bird it followed has left
 
     if (!stageEnded && timelineEvent && timelineEvent.seq !== seenTimelineSeq) {
@@ -1862,6 +1911,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return matches.find(q => q.question) || matches[0];
   }
 
+  // Errored, stalled, or out of weekly quota: the bird sits grounded on its wire.
   function isGrounded(agent) {
     return agent.state === 'error' || stalls.has(agent.id) || (historyCursor === null && weeklyCapacity(agent.capacity).exhausted);
   }
@@ -1940,7 +1990,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const childList = [...childNodes.entries()];
     for (let i = childList.length - 1; i >= 0; i--) {
       const [ck, cn] = childList[i];
-      if (cn.leavingAt) continue;
       const pt = cn.drawX === undefined ? childPosition(cn, now) : { x: cn.drawX, y: cn.drawY };
       if (Math.hypot(mx - pt.x, my - pt.y) <= chickSize() * 0.62) return { agentId: cn.parentId, cardId: null, childKey: ck, x: pt.x, y: pt.y };
     }
@@ -2158,7 +2207,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
   const onReducedMotionChange = () => {
     if (reducedMotion?.matches) {
       if (murm && !murm.still) murm = null;
-      pulses.length = 0;
       if (murmTimer !== null) {
         clearTimeout(murmTimer);
         murmTimer = null;
@@ -2174,6 +2222,15 @@ export function mountFlockStage(canvas, callbacks = {}) {
   media?.addEventListener?.('change', requestPaint);
   reducedMotion?.addEventListener?.('change', onReducedMotionChange);
   resize();
+
+  function resolveEndpoint(id, cardId, now) {
+    if (cardId && cardStates.has(cardId)) return currentCardPos(cardStates.get(cardId), now);
+    if (id && nodes.has(id)) {
+      const n = nodes.get(id);
+      return { x: n.drawX ?? n.x, y: n.drawY ?? n.y };
+    }
+    return null;
+  }
 
   function findActiveCardForBird(agentId, agentObj) {
     if (stageEnded) return null;
@@ -2288,11 +2345,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function flockNow(now) {
     const out = [];
     for (const [id, n] of nodes.entries()) {
-      if (isGrounded(n.agent)) continue;
       out.push({ key: id, x: n.drawX ?? n.x, y: n.drawY ?? n.y, home: n, size: birdSize(n.agent), lead: Boolean(n.agent?.isLead), flying: Boolean(n.pose) });
     }
     for (const [ck, cn] of childNodes.entries()) {
-      if (!nodes.has(cn.parentId) || cn.leavingAt || findChildStall(cn)) continue;
+      if (!nodes.has(cn.parentId)) continue;
       const home = childPosition(cn, now);
       out.push({ key: ck, x: cn.drawX ?? home.x, y: cn.drawY ?? home.y, home, size: chickSize(), lead: false, flying: Boolean(cn.pose) });
     }
@@ -2449,40 +2505,19 @@ export function mountFlockStage(canvas, callbacks = {}) {
   /** Before painting: where every bird is this frame. `drawX/drawY` is what hit-testing and tooltips use. */
   function poseFlock(now) {
     const flights = murm && !murm.still ? murm.flights : null;
-    for (const [id, node] of nodes) {
-      const flight = flights?.get(id);
-      node.pose = flight ? airPose(flight, node, now) : null;
-      node.drawX = node.pose ? node.pose.x : node.x;
-      node.drawY = node.pose ? node.pose.y : node.y;
-      if (!node.joinAt) continue;
-      const progress = clamp((now - node.joinAt) / JOIN_MS, 0, 1);
-      if (progress >= 1 || reducedMotion?.matches) {
-        node.joinAt = null;
-        continue;
-      }
-      const amount = easeOutCubic(progress);
-      node.drawX = width + 50 + (node.x - width - 50) * amount;
-      node.drawY = node.y - 50 * (1 - amount);
-      node.pose = { k: 1 - amount, grounded: 0, flip: -1, flap: wingBeat(now, node.life.phase, true), tilt: 0.12 };
+    for (const [id, n] of nodes.entries()) {
+      const f = flights?.get(id);
+      n.pose = f ? airPose(f, n, now) : null;
+      n.drawX = n.pose ? n.pose.x : n.x;
+      n.drawY = n.pose ? n.pose.y : n.y;
     }
-    for (const [key, child] of childNodes) {
-      const home = childPosition(child, now);
-      if (child.leavingAt) {
-        const amount = clamp((now - child.leavingAt) / 550, 0, 1);
-        if (amount >= 1 || reducedMotion?.matches) {
-          childNodes.delete(key);
-          continue;
-        }
-        home.x += amount * 70;
-        home.y -= amount * 56;
-        child.pose = { k: amount, grounded: 0, flip: 1, flap: wingBeat(now, child.life.phase, true), tilt: -0.15 };
-      } else {
-        const flight = flights?.get(key);
-        child.pose = flight ? airPose(flight, home, now) : null;
-      }
-      child.homeX = home.x;
-      child.drawX = child.pose && !child.leavingAt ? child.pose.x : home.x;
-      child.drawY = child.pose && !child.leavingAt ? child.pose.y : home.y;
+    for (const [ck, cn] of childNodes.entries()) {
+      const home = childPosition(cn, now);
+      const f = flights?.get(ck);
+      cn.pose = f ? airPose(f, home, now) : null;
+      cn.homeX = home.x;
+      cn.drawX = cn.pose ? cn.pose.x : home.x;
+      cn.drawY = cn.pose ? cn.pose.y : home.y;
     }
   }
 
@@ -2758,117 +2793,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.restore();
   }
 
-  function drawGangline(t, now) {
-    if (!gangline) return;
-    const { start, end, vertical, railSpan, hasBirds } = gangline;
+  function drawWires(t) {
+    if (!wires.length) return;
     ctx.save();
-    ctx.lineCap = 'round';
-    if (hasBirds) {
-      ctx.strokeStyle = t.ink3;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(start.x, start.y);
-      ctx.lineTo(end.x, end.y);
-      ctx.stroke();
-    }
-
     ctx.strokeStyle = t.wire;
-    ctx.lineWidth = 1.2;
-    for (const node of nodes.values()) {
-      if (isGrounded(node.agent) || node.pose?.grounded === 0) continue;
-      const hook = linePoint(node.fraction);
-      const size = birdSize(node.agent);
-      const slack = birdState(node.agent.id, node.agent, findActiveCardForBird(node.agent.id, node.agent)) === 'rework';
-      const collar = { x: node.drawX + size * 0.06, y: node.drawY + size * 0.09 };
+    ctx.lineWidth = 1.25;
+    wires.forEach((w, row) => {
       ctx.beginPath();
-      ctx.moveTo(hook.x, hook.y);
-      if (slack) ctx.quadraticCurveTo((hook.x + collar.x) / 2 - 8, Math.max(hook.y, collar.y) + 7, collar.x, collar.y);
-      else ctx.lineTo(collar.x, collar.y);
+      ctx.moveTo(-10, wireY(-10, row));
+      ctx.quadraticCurveTo(width / 2, w.mid + w.sag, width + 10, wireY(width + 10, row));
       ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(hook.x, hook.y, 2, 0, TAU);
-      ctx.fillStyle = t.ink3;
-      ctx.fill();
-    }
-
-    const { x, y } = start;
-    const left = x - (vertical ? 36 : 62);
-    const nose = x + railSpan;
-    ctx.strokeStyle = t.ink3;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(left - 9, y + 11);
-    ctx.quadraticCurveTo(left - 5, y + 16, left + 5, y + 16);
-    ctx.lineTo(nose - 7, y + 16);
-    ctx.quadraticCurveTo(nose + 10, y + 16, nose + 10, y + 4);
-    ctx.stroke();
-
-    ctx.fillStyle = t.cardHi;
-    roundRect(ctx, left, y - 1, nose - left, 11, 5);
-    ctx.fill();
-    ctx.strokeStyle = t.wire;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    // A small seated rider with arms reaching forward toward the gangline.
-    const rider = left + 25;
-    ctx.fillStyle = t.ink3;
-    roundRect(ctx, rider - 9, y - 25, 17, 24, 6);
-    ctx.fill();
-    ctx.fillStyle = t.ink2;
-    ctx.beginPath();
-    ctx.arc(rider, y - 31, 6.5, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = t.ink2;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(rider + 4, y - 19);
-    ctx.lineTo(rider + 14, y - 14);
-    ctx.lineTo(rider + 23, y - 17);
-    ctx.stroke();
-
-    if (stageGoal?.headline) {
-      ctx.font = `600 11px ${FONT_UI}`;
-      const clock = replayHold ? '' : goalWorkedLabel(stageGoal);
-      const maxWidth = Math.min(365, width - 32);
-      const suffix = clock ? ` · ${clock}` : '';
-      const goalText = ellipsizeSingleLine(stageGoal.headline, ctx.font, maxWidth - ctx.measureText(suffix).width - 22);
-      const label = goalText + suffix;
-      const labelWidth = ctx.measureText(label).width + 18;
-      const labelX = clamp(vertical ? x - labelWidth / 2 : left, 12, width - labelWidth - 12);
-      ctx.fillStyle = t.card;
-      roundRect(ctx, labelX, y + 24, labelWidth, 22, 11);
-      ctx.fill();
-      ctx.fillStyle = t.ink;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, labelX + 9, y + 35);
-    }
+    });
     ctx.restore();
-
-    for (let i = pulses.length - 1; i >= 0; i--) {
-      const pulse = pulses[i];
-      const progress = (now - pulse.born) / pulse.duration;
-      const sender = nodes.get(pulse.fromId);
-      const receiver = nodes.get(pulse.toId);
-      if (progress >= 1) {
-        if (receiver) {
-          lastSocial = { ...linePoint(receiver.fraction), id: pulse.fromId, until: now + 900 };
-          const glance = receiver.life.gestures.find(gesture => gesture.kind === 'glance');
-          if (glance) glance.next = now;
-        }
-        pulses.splice(i, 1);
-        continue;
-      }
-      const from = sender?.fraction ?? 0;
-      const to = receiver?.fraction ?? 0;
-      const point = linePoint(from + (to - from) * easeInOut(progress));
-      ctx.save();
-      ctx.fillStyle = pulse.beatKind === 'help' ? t.amber : t.ink;
-      ctx.beginPath();
-      ctx.arc(point.x, point.y, 3.1, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-    }
   }
 
   function drawBoardShell(g, t, sum, now, lanes) {
@@ -3372,6 +3308,58 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.restore();
   }
 
+  /** A message chip: calm amber-rimmed studio surface for emoji beats ('💬' / '⚠️'), neutral ink for routine strokes. */
+  function drawMessageChip(x, y, r, beatKind, t, tail = false) {
+    const style = BEAT_STYLE[beatKind] || BEAT_STYLE.sync;
+    const hasEmoji = Boolean(style.emoji);
+    const fill = hasEmoji ? t.board : style.tone === 'amber' ? t.amber : t.ink;
+    const glyphColor = style.tone === 'amber' ? t.onAmber : t.board;
+    ctx.save();
+    ctx.shadowColor = t.boardShadow;
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    if (tail) {
+      roundRect(ctx, x - r * 1.15, y - r, r * 2.3, r * 2, r * 0.72);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      if (hasEmoji) {
+        ctx.fillStyle = `rgba(${t.amberRgb},0.22)`;
+        roundRect(ctx, x - r * 1.15, y - r, r * 2.3, r * 2, r * 0.72);
+        ctx.fill();
+        ctx.strokeStyle = t.amber;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.fillStyle = hasEmoji ? t.amber : fill;
+      ctx.beginPath();
+      ctx.moveTo(x - r * 0.34, y + r - 0.5);
+      ctx.lineTo(x, y + r + r * 0.42);
+      ctx.lineTo(x + r * 0.34, y + r - 0.5);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.fill();
+      if (hasEmoji) {
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = `rgba(${t.amberRgb},0.22)`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = t.amber;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(x, y, r - 0.7, 0, TAU);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    if (hasEmoji) drawEmoji(ctx, x, y, style.emoji, Math.round(r * 1.12));
+    else drawGlyph(ctx, x, y, style.icon, glyphColor, r / 10.5);
+  }
+
   function wrapTextLines(text, font, maxW, maxLines = 2) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (!clean) return [];
@@ -3747,8 +3735,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   }
 
   function foodY(node, y) {
-    return isGrounded(node.agent) ? Math.max(y + birdSize(node.agent) * 0.63, gangline.start.y + 20)
-      : y + birdSize(node.agent) * 0.63;
+    return y + birdSize(node.agent) * 0.63;
   }
 
   function drawFood(node, x, y, size, t) {
@@ -3878,7 +3865,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.clearRect(0, 0, width, height);
 
     drawSky(t, now);
-    drawGangline(t, now);
+    drawWires(t);
     drawBoardShell(g, t, sum, now, lanesNow(now));
 
     // Draw a work tether for the inspected card. Reviewers point to their exact card.
@@ -3894,6 +3881,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
     };
     for (const cs of cardsByDepth) drawCard(cs, t, hues, now);
     for (const cs of cardsArr) if (cs.lane !== 'review' && tetherIsHot(cs)) drawTether(cs, t, hues, now, true);
+
+    // Ripples
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      if (now < rp.born) continue;
+      const k = (now - rp.born) / rp.duration;
+      if (k >= 1) { ripples.splice(i, 1); continue; }
+      ctx.save();
+      ctx.strokeStyle = rp.tone === 'amber' ? t.amber : rp.color || t.ink;
+      ctx.globalAlpha = (1 - k) * 0.5;
+      ctx.lineWidth = 1.8 * (1 - k * 0.5);
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, 12 + easeOutCubic(k) * rp.maxR, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Fledglings (native subagents)
     let hoverTooltip = null;
@@ -3954,13 +3957,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
       }
       ctx.save();
       if (stall) ctx.filter = 'grayscale(1)';
-      if (cn.leavingAt) ctx.globalAlpha = Math.max(0, 1 - (now - cn.leavingAt) / 550);
-      else if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
+      if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
       drawBird(ctx, pt.x, pt.y - micro.hop * cGrounded, cSize, {
         variant: cn.variant,
         theme,
         chick: true,
-        flying: working || Boolean(cn.leavingAt),
         blink: micro.blink,
         flap: pose ? pose.flap : cn.animatesState ? wingBeat(now, cn.life.phase, allowMotion) : micro.flap,
         look: micro.look,
@@ -4111,6 +4112,52 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
 
     // In-flight messages: a tapering trail in the sender's hue, led by a message chip.
+    const activeSenders = new Set();
+    for (let i = pulses.length - 1; i >= 0; i--) {
+      const p = pulses[i];
+      if (now < p.born) continue;
+      const k = (now - p.born) / p.duration;
+      if (k >= 1) {
+        const endPt = resolveEndpoint(p.toId, p.toCardId, now);
+        if (endPt && (p.beatKind === 'finding' || p.beatKind === 'fix' || p.beatKind === 'verified' || p.beatKind === 'claim')) {
+          ripples.push({ x: endPt.x, y: endPt.y, tone: p.beatKind === 'finding' ? 'amber' : 'ink', born: now, duration: 520, maxR: 34 });
+        }
+        pulses.splice(i, 1);
+        continue;
+      }
+      if (p.fromId) activeSenders.add(p.fromId);
+      const a = resolveEndpoint(p.fromId, p.fromCardId, now);
+      const b = resolveEndpoint(p.toId, p.toCardId, now);
+      if (!a || !b) { pulses.splice(i, 1); continue; }
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const bow = Math.min(46, len * 0.18);
+      const ctrl = { x: (a.x + b.x) / 2 + (-dy / len) * bow, y: (a.y + b.y) / 2 + (dx / len) * bow };
+      const eased = easeOutCubic(k);
+      const pt = quadPoint(a, ctrl, b, eased);
+      const style = BEAT_STYLE[p.beatKind] || BEAT_STYLE.sync;
+      const trail = style.tone === 'amber' ? t.amber : style.tone === 'who' ? hues[p.variant] || t.ink : t.ink;
+
+      ctx.save();
+      ctx.strokeStyle = trail;
+      ctx.lineCap = 'round';
+      for (let step = 1; step <= 7; step++) {
+        const tPrev = Math.max(0, eased - step * 0.03);
+        const tCur = Math.max(0, eased - (step - 1) * 0.03);
+        const p1 = quadPoint(a, ctrl, b, tPrev);
+        const p2 = quadPoint(a, ctrl, b, tCur);
+        ctx.globalAlpha = (1 - step / 8) * 0.6;
+        ctx.lineWidth = (8 - step) * 0.62;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+      drawMessageChip(pt.x, pt.y, compact ? 8 : 9.5, p.beatKind, t);
+    }
+
     // The flock, each bird wearing the progress of the card it is driving.
     for (const [id, n] of nodes.entries()) {
       const a = n.agent;
@@ -4146,7 +4193,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       }
 
       const cardFocusPt = activeCard ? currentCardPos(activeCard, now) : null;
-      const lookX = isBlocked ? gangline.start.x : isReviewerOnCard && cardFocusPt ? cardFocusPt.x : width;
+      const lookX = isBlocked ? 0 : cardFocusPt ? cardFocusPt.x : (n.facingX ?? (br.x + br.w / 2));
       const perchFlip = Math.abs(lookX - n.x) < 14 ? 1 : (lookX >= n.x ? 1 : -1);
       const flip = pose && pose.k > 0.03 ? pose.flip : perchFlip;
       const socialPt = lastSocial && lastSocial.until > now && lastSocial.id !== id ? lastSocial : null;
@@ -4178,10 +4225,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
         headPitch: micro.headPitch * grounded + (isReviewerOnCard ? -0.37 : 0),
         tailPitch: micro.tailPitch * grounded,
         breath: micro.breath * grounded,
-        tilt: pose ? pose.tilt + micro.tilt * grounded : needsRework ? -0.12 : state === 'grounded' ? 0 : -0.22 + micro.tilt,
+        tilt: pose ? pose.tilt + micro.tilt * grounded : needsRework ? 0.12 : micro.tilt,
         airborne: Boolean(pose && pose.k > 0),
         flip,
-        flying: state !== 'grounded',
+        speaking: allowMotion && activeSenders.has(id),
         lead: Boolean(a.isLead),
         dense: compact && !a.isLead,
       });

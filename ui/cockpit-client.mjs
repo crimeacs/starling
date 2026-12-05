@@ -662,7 +662,7 @@ function syncStageLive(snap, isInitial = false) {
     lastSeenLiveSeq = newestSeq;
     replayIdx = Math.max(0, tl.length - 1);
     displayedFrameAgents = null;
-    stage.update(snap.stage || snap.model, { goal: snap.goal, resetEdges: true, replay: false });
+    stage.update(snap.stage || snap.model, { resetEdges: true, replay: false });
     renderTimelineScrubber(snap, replayIdx);
     syncPlayButtons();
     return;
@@ -682,7 +682,7 @@ function syncStageLive(snap, isInitial = false) {
     displayedFrameAgents = null;
     // Keep authoritative live board (`snap.stage.board`), not beat.boardAt override, when live!
     const livePulseOnly = liveEvent ? { ...liveEvent, boardAt: undefined, summary: undefined } : null;
-    stage.update(snap.stage || snap.model, { goal: snap.goal, timelineEvent: livePulseOnly, replay: false });
+    stage.update(snap.stage || snap.model, { timelineEvent: livePulseOnly, replay: false });
     renderTimelineScrubber(snap, replayIdx);
     updatePeekCard();
   }
@@ -704,7 +704,7 @@ function stopReplayAndReturnLive() {
   if (latestSnap) {
     const tl = latestSnap.stage?.timeline || [];
     replayIdx = Math.max(0, tl.length - 1);
-    stage.update(latestSnap.stage || latestSnap.model, { goal: latestSnap.goal, resetEdges: true, replay: false });
+    stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
     renderStageStalls(latestSnap);
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
@@ -1406,7 +1406,6 @@ function bindLiveStream() {
     // Every card change, including "done", waits for the next snapshot's board.
     const liveModel = latestSnap.stage || latestSnap.model;
     stage.update(liveModel, {
-      goal: latestSnap.goal,
       timelineEvent: { ...beat, targetLane: undefined, text: beat.text ?? beat.label, boardAt: undefined, summary: undefined },
       replay: false,
     });
