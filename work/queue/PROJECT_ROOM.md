@@ -23,16 +23,16 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 ## Work
 | Task | Owner | State | Artifact |
 |---|---|---|---|
-| 9: Top 100 Traders finished but shows Stalled | @guru | to do | |
+| 9: Top 100 Traders finished but shows Stalled | @guru | done: shows 'All work done', then ended by lead on founder's word (100% verified) — evidence work/queue/evidence/item-9-top100-ended.png | |
 | 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | to do | |
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
 | 16: goal timer says 11h; track real session time per goal | @guru | to do | |
 | 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | in progress: spec accepted, building | |
 | 17: tiny idle animations | @movu | to do | |
-| 18: legend (provider pills) to the bottom, expand on hover | @movu | done: commit 54a2a4c (by loki) | |
+| 18: legend (provider pills) to the bottom, expand on hover | @movu | done: 54a2a4c (lead checked live) | |
 | 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | to do | |
-| 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | to do | |
+| 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | in review: e626f6f, side-by-side proof requested #10086 | |
 | 4: board opens in the harness sidecar | @kazu | done #10027: 2913caf (live Antigravity sidecar not yet exercised) | |
 | 6: birds "listening" instead of working; fast but long-running | @kazu | to do | |
 | 19: maximize utilization, no idle birds | @kazu | to do | |
