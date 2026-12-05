@@ -5,6 +5,8 @@
 #   ./install.sh --hcom-bin PATH  use an existing hcom binary without downloading or building one
 #   ./install.sh --rebuild-hcom   rebuild hcom-swarm/ from the pinned commit + the current patch
 #                                 (after a Starling update changed install/hcom-starling.patch)
+#   ./install.sh --no-link        skip the ~/.local/bin/starling link
+#   ./install.sh --no-skill       skip the per-user starling-swarm skill links
 #   ./install.sh --no-verify      skip ./starling verify at the end
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
@@ -14,21 +16,23 @@
 # Antigravity is optional and only ever runs inside Google's official app (never wrapped by hcom).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")" && pwd -P)"
 HCOM_SRC="$ROOT/hcom-swarm"
 # shellcheck source=install/hcom-release.sh
 source "$ROOT/install/hcom-release.sh"
 
-DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0
+DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0; LINK_CLI=1; LINK_SKILL=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --no-verify) VERIFY=0 ;;
+    --no-link) LINK_CLI=0 ;;
+    --no-skill) LINK_SKILL=0 ;;
     --hcom-bin)
       [[ -n "${2:-}" ]] || { echo "--hcom-bin needs a path" >&2; exit 2; }
       HCOM_BIN="$2"; shift ;;
     --rebuild-hcom) REBUILD=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '/^# /s/^# //p; /^set -euo pipefail/q' "$0"; exit 0 ;;
     *) echo "unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -216,7 +220,53 @@ EOF
 fi
 run chmod +x "$ROOT/starling" "$ROOT/start-swarm.sh"
 
-# 4. Prove it ------------------------------------------------------------------------------------
+# 4. Optional per-user links ----------------------------------------------------------------------
+user_link() {
+  local target="$1" destination="$2"
+  if [[ -L "$destination" && "$(readlink "$destination")" == "$target" ]]; then
+    ok "already linked: $destination"
+    return 0
+  fi
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    warn "leaving existing entry at $destination"
+    return 1
+  fi
+  if [[ $DRY == 1 ]]; then
+    say "would link $destination -> $target"
+    return 0
+  fi
+  # symlinkSync fails if anything claims the destination, including a directory.
+  if mkdir -p "$(dirname "$destination")" && "$NODE" -e '
+    try { require("node:fs").symlinkSync(process.argv[1], process.argv[2]); }
+    catch (error) { console.error(error.message); process.exit(1); }
+  ' "$target" "$destination"; then
+    ok "linked $destination -> $target"
+  else
+    warn "could not link $destination"
+    return 1
+  fi
+}
+
+if [[ $LINK_CLI == 1 ]] && user_link "$ROOT/starling" "$HOME/.local/bin/starling"; then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) ;;
+    *) say 'Add this to your shell startup file to run starling from any directory:'
+       say 'export PATH="$HOME/.local/bin:$PATH"' ;;
+  esac
+fi
+
+if [[ $LINK_SKILL == 1 ]]; then
+  skill="$ROOT/.agents/skills/starling-swarm"
+  if [[ -f "$skill/SKILL.md" ]]; then
+    user_link "$skill" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/starling-swarm" || true
+    user_link "$skill" "$HOME/.agents/skills/starling-swarm" || true
+    user_link "$skill" "$HOME/.gemini/config/skills/starling-swarm" || true
+  else
+    warn "starling-swarm skill missing at $skill"
+  fi
+fi
+
+# 5. Prove it ------------------------------------------------------------------------------------
 if [[ $DRY == 0 ]]; then
   "$ROOT/runtime/hcom-env.sh" hcom --version >/dev/null || die "hcom does not run through runtime/hcom-env.sh"
   ok "hcom runs: $("$ROOT/runtime/hcom-env.sh" hcom --version)"
