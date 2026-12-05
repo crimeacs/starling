@@ -55,7 +55,8 @@ if (process.env.DEMO_FIXTURE_SCAN) {
   process.exit(0);
 }
 
-const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, startDemo } = await import('./demo-server.mjs');
+const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, startDemo, stateAt } = await import('./demo-server.mjs');
+const { traveledDiscoveries } = await import('../adapter/findings.mjs');
 
 // 1. The fixture is clean, and the check is not blind: a planted copy fails it (counterfactual).
 {
@@ -128,6 +129,26 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   assert.deepEqual(resumed.stage.stalls, [], 'the stall clears when the bird reports again');
   assert.deepEqual(resumed.stage.work.requests.map(r => r.state), ['done', 'done']);
   assert.equal(resumed.stage.board.filter(c => c.workType).length, 0, 'answered help and the acknowledged rider alert leave the board');
+  // M1: birds share what they found. remo's GUESS rides on the Merge conflicts card and does not
+  // retire it; kavi's FINDING carries evidence and a doubt on the storage card, and tula's later
+  // handoff cites it by event id, so that discovery traveled. "Whom to ask" comes from what birds did.
+  const guessAt = lineAt(l => /^GUESS:/.test(l.msg?.text || ''));
+  const guessed = buildDemoSnapshot(compiled, guessAt).stage.board.find(c => c.thread === 'conflicts');
+  assert.equal(guessed.lane, 'doing', 'a shared guess does not answer or retire the card');
+  assert.deepEqual(guessed.findings.map(f => [f.kind, f.by]), [['guess', 'remo']]);
+  const foundAt = lineAt(l => /^FINDING:/.test(l.msg?.text || ''));
+  const storage = buildDemoSnapshot(compiled, foundAt).stage.board.find(c => c.thread === 'storage');
+  assert.equal(storage.findings[0].kind, 'finding');
+  assert.match(storage.findings[0].evidence, /test\/storage\.spec\.ts/);
+  assert.match(storage.findings[0].doubt, /never installed/);
+  const story = stateAt(compiled, compiled.end).events;
+  const traveled = traveledDiscoveries(story);
+  assert.deepEqual([traveled.findings, traveled.traveled, traveled.guesses], [1, 1, 1]);
+  assert.deepEqual(traveled.items.find(i => i.kind === 'finding').traveledTo, ['tula']);
+  const whoRows = buildDemoSnapshot(compiled, compiled.end).model.who;
+  assert.ok(whoRows.find(r => r.handle === 'kavi').findings.some(f => f.kind === 'finding'));
+  assert.ok(whoRows.find(r => r.handle === 'jori').verdicts.some(v => v.verdict === 'REJECT'));
+  assert.ok(whoRows.every(r => r.files.length === 0), 'a recording has no git: nobody is credited a file');
   const end = buildDemoSnapshot(compiled, compiled.end);
   const { board, room, timeline, agents } = end.stage;
   assert.equal(agents.length, 5);
