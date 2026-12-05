@@ -975,6 +975,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let stageEnded = false;
   let boardLanes = LANES;
   let explicitSummary = null;
+  let hiddenCards = 0;
   let explicitAms = null;   // the room's AMS record (phase, topology, risks) when the snapshot has one
   let animatedMasterPct = null;
   let masterPctFrom = 0;
@@ -1059,7 +1060,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function computeBoardRect() {
     const compact = isCompact();
     const maxW = Math.max(300, width - 40);
-    const bw = Math.min(maxW, clamp(width * (compact ? 0.48 : 0.5), 420, 660));
+    const bw = Math.min(maxW, clamp(width * (compact ? 0.55 : 0.62), 420, 780));
     const bh = clamp(height * (compact ? 0.34 : 0.37), 232, 300);
     const bx = (width - bw) / 2;
     const by = clamp(height * 0.45 - bh / 2, 150, Math.max(150, height - bh - 190));
@@ -1071,7 +1072,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const gap = narrow ? 4 : 6;
     const pad = narrow ? 6 : 8;
     const wellY = br.y + HEAD_H + 2;
-    const wellH = br.h - HEAD_H - 2 - pad;
+    const wellH = br.h - HEAD_H - 2 - pad - (hiddenCards ? 17 : 0);
     return {
       br, narrow, gap, pad, wellY, wellH,
       inner: br.w - pad * 2 - gap * (boardLanes.length - 1),
@@ -1639,6 +1640,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const tag = tags[idx];
       // The shared card contract. Every field may be missing: the card is then read from its badge.
       const contract = {
+        label: plainText(c.label).replace(/\s+/g, ' ').trim(),
         thread: c.thread ? String(c.thread) : '',
         closedAs: lane === 'closed' ? c.closedAs : null,
         waitingOn: c.waitingOn === 'input' || c.waitingOn === 'review' || c.waitingOn === 'rework' ? c.waitingOn : null,
@@ -1748,6 +1750,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         : stageEnded ? [] : synthesizeFallbackBoard(agents, effectiveRoom);
 
     explicitSummary = timelineEvent?.summary || model?.summary || null;
+    hiddenCards = replay ? 0 : wholeCount(model?.hidden?.count);
     explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
 
     if (resetEdges || stageEnded) {
@@ -3075,6 +3078,15 @@ export function mountFlockStage(canvas, callbacks = {}) {
       drawFigures(ctx, label, px, donePill.y + 0.5, 'center');
       ctx.restore();
     }
+    if (hiddenCards > 0) {
+      ctx.save();
+      ctx.font = `600 10px ${FONT_UI}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = t.ink2;
+      ctx.fillText(`+${hiddenCards} more`, br.x + br.w - padX, br.y + br.h - 11);
+      ctx.restore();
+    }
   }
 
   function tetherPath(n, cardPt, cs) {
@@ -3160,7 +3172,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   }
 
   /**
-   * A card says one thing, chosen by where it stands. Owner chip (or an empty seat) and one word
+   * A card says one thing, chosen by where it stands. Owner chip (or an empty seat) and task label
    * always; then: todo nothing more, doing a hairline in the owner's hue, review the reviewer's
    * chip, done a check on a card that recedes. Amber marks who must act: a left edge and the awaited
    * bird in an amber ring when a reply is owed, an amber pip on the reviewer when it was sent back.
@@ -3182,6 +3194,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const done = cs.lane === 'done';
     const wait = cardWait(cs);
     const tiny = cw < 104;
+    const labelFirst = Boolean(cs.label && cw < 88);
     const isHi = cs.id === hoveredCardId || Boolean(cs.ownerId && cs.ownerId === hoveredId)
       || (focus?.kind === 'card' ? cs.id === focus.key : Boolean(cs.ownerId && cs.ownerId === selectedId));
     const fold = cs.hasDeliverable ? (tiny ? 7 : 8) : 0;
@@ -3232,8 +3245,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const chipR = tiny ? 9 : 11;
     const chipX = x0 + (tiny ? 14 : 17);
     ctx.globalAlpha = A * recede;
-    if (ownerNode) drawChip(chipX, pt.y, chipR, ownerVariant, t, hues);
-    else drawSeat(chipX, pt.y, chipR - 2, t.ink3);
+    if (!labelFirst) {
+      if (ownerNode) drawChip(chipX, pt.y, chipR, ownerVariant, t, hues);
+      else drawSeat(chipX, pt.y, chipR - 2, t.ink3);
+    }
 
     // The one slot on the right: who the card waits for, who is checking it, or that it is finished.
     const slotX = x0 + cw - (tiny ? 12 : 16);
@@ -3243,11 +3258,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : wait === 'input' ? 'awaited'
         : wait === 'rework' ? (sender ? 'sender' : null)
           : cs.lane === 'review' ? 'reviewer' : null;
-    const textX = chipX + chipR + (tiny ? 5 : 7);
+    const textX = labelFirst ? x0 + 7 : chipX + chipR + (tiny ? 5 : 7);
     const textEnd = withSlot => x0 + cw - (withSlot ? (tiny ? 23 : 31) : (tiny ? 8 : 11));
-    // On a card too small for both, the whole word outranks the slot: amber still shows on the
-    // left edge (a reply owed) or on the owner's chip (sent back).
-    if (tiny && slot) {
+    if (labelFirst && slot !== 'check') slot = null;
+    if (tiny && slot && !cs.label) {
       ctx.font = `600 9px ${FONT_UI}`;
       if (ctx.measureText(cs.tag || '').width > textEnd(true) - textX) slot = null;
     }
@@ -3284,7 +3298,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       if (reviewer) drawChip(slotX, pt.y, slotR, reviewer.agent?.variant, t, hues, -1);
       else drawSeat(slotX, pt.y, slotR - 2, t.ink3); // in review, no reviewer yet
     }
-    if (wait === 'rework' && slot !== 'sender') pip(chipX, pt.y, chipR, 1);
+    if (wait === 'rework' && slot !== 'sender' && !labelFirst) pip(chipX, pt.y, chipR, 1);
     // Times it bounced back from review: a tally of up to three ink ticks in the corner under the slot.
     const bounces = done || cs.lane === 'closed' ? 0 : Math.min(3, cs.reworkCount || 0);
     if (bounces) {
@@ -3308,15 +3322,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = done && !isHi ? t.ink2 : t.ink;
-    let tag = cs.tag || '';
-    // A whole word in a slightly smaller size beats a clipped one; clip only as a last resort.
-    for (const px of [11.5, 10.5, 9.5, 9]) {
-      ctx.font = `600 ${px}px ${FONT_UI}`;
-      if (ctx.measureText(tag).width <= textW) break;
-    }
-    while (tag.length > 1 && ctx.measureText(tag).width > textW) tag = tag.slice(0, -1);
     const closed = cs.lane === 'closed';
-    if (tag) ctx.fillText(tag, textX, hairline || closed ? pt.y - 6 : pt.y + 0.5);
+    const faceLabel = cs.label || cs.tag || '';
+    const maxLines = cs.label && !closed ? 2 : 1;
+    let lines = [];
+    for (const px of tiny ? [10.5, 9.5, 9] : [11.5, 10.5, 9.5]) {
+      const font = `600 ${px}px ${FONT_UI}`;
+      lines = wrapTextLines(faceLabel, font, textW, maxLines)
+        .map(line => ellipsizeSingleLine(line, font, textW));
+      if (lines.every(line => !line.endsWith('…'))) break;
+    }
+    const textY = hairline || closed ? pt.y - (lines.length > 1 ? 8 : 6) : pt.y - (lines.length > 1 ? 5 : 0);
+    lines.forEach((line, index) => ctx.fillText(line, textX, textY + index * 11));
     if (closed) {
       ctx.font = `500 9px ${FONT_UI}`;
       ctx.fillStyle = t.ink2;
@@ -3329,7 +3346,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (hairline) {
       // Doing: the bar alone, in the hue of whoever is doing it. No figure.
       const prog = clamp(currentCardProgress(cs, now), 0, 100);
-      const barY = pt.y + 7;
+      const barY = pt.y + (lines.length > 1 ? 11 : 7);
       ctx.fillStyle = t.track;
       roundRect(ctx, textX, barY, textW, 2, 1);
       ctx.fill();
@@ -3426,9 +3443,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : cs.lane === 'closed' ? closedLabel(cs) : laneDef.label;
     const pillTone = cardNeedsAttention(cs) ? 'amber' : 'neutral';
 
-    const rawFullTitle = String(cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task').replace(/\s+/g, ' ').trim();
-    const headTitle = cs.tag || shortCardTitle(rawFullTitle, 'Task');
+    const rawFullTitle = plainText(cs.source?.what || cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task').replace(/\s+/g, ' ').trim();
+    const headTitle = cs.label || cs.tag || shortCardTitle(rawFullTitle, 'Task');
     const body = rawFullTitle.toLowerCase() !== headTitle.toLowerCase() ? rawFullTitle : '';
+    const next = plainText(cs.source?.next).trim();
 
     const ownerLabel = owner ? agentCleanName(owner.agent) : 'Unclaimed';
     const verifiedByRaw = cs.source?.verifiedBy || '';
@@ -3501,10 +3519,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
       pill,
       pillTone,
       body,
+      bodyLines: cs.label ? 4 : 2,
       meta: metaParts.join(' · '),
       metaLines: 2, // the proof record may need a second row; it breaks between facts, never inside one
-      hint,
+      hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
       hintTone,
+      extra: next,
     };
   }
 
@@ -3685,6 +3705,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
         cy += 7;
       }
     }
+    if (hintLine) {
+      cy += 4 + 6.5;
+      ctx.font = hintFont;
+      ctx.fillStyle = tip.hintTone === 'amber' ? (t.amberInk || t.amber) : t.ink3;
+      ctx.fillText(hintLine, x + padX, cy);
+      cy += 7;
+    }
     if (extraLines.length) {
       cy += 5;
       ctx.font = metaFont;
@@ -3694,12 +3721,6 @@ export function mountFlockStage(canvas, callbacks = {}) {
         ctx.fillText(line, x + padX, cy);
         cy += 7;
       }
-    }
-    if (hintLine) {
-      cy += 4 + 6.5;
-      ctx.font = hintFont;
-      ctx.fillStyle = tip.hintTone === 'amber' ? (t.amberInk || t.amber) : t.ink3;
-      ctx.fillText(hintLine, x + padX, cy);
     }
 
     ctx.restore();
