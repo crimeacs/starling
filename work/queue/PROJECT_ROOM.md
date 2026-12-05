@@ -27,9 +27,9 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | to do | |
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
-| 16: goal timer says 11h; track real session time per goal | @guru | to do | |
+| 16: goal timer says 11h; track real session time per goal | @guru | done #10126: fd62cf7 (lead: pill 6h 10m -> 14m) | |
 | 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | in progress: spec accepted, building | |
-| 17: tiny idle animations | @movu | to do | |
+| 17: tiny idle animations | @movu | done #10111: 7ed1258 (lead frame-diff checked) | |
 | 18: legend (provider pills) to the bottom, expand on hover | @movu | done: 54a2a4c (lead checked live) | |
 | 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | to do | |
 | 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | in review: e626f6f, side-by-side proof requested #10086 | |
