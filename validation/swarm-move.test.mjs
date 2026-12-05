@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -177,6 +177,65 @@ test('all live states block the move, including with --force-stopped', async t =
     assert.equal(existsSync(to), false);
     assert.equal(json(f, 'swarms.json').swarms.orbit.directory, from);
   }
+});
+
+test('a late write at the old location fails the move and preserves both copies', async t => {
+  const f = await fixture(t);
+  const { from, to, room } = setUpRoom(f);
+  const before = statSync(from).ino;
+  assert.throws(() => moveSwarmRoom({ ...f, id: 'orbit', to, checkpoint(step) {
+    if (step !== 'destination-published') return;
+    // P5: a writer recreates the old path while the move is between publish and commit.
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, 'late.txt'), 'Late room edit');
+  } }), /old room path was recreated.*Concurrent writes preserved/);
+  const recovery = readdirSync(dirname(from)).find(name => name.startsWith('.starling-room-concurrent-'));
+  assert.equal(readFileSync(join(dirname(from), recovery, 'late.txt'), 'utf8'), 'Late room edit');
+  assert.equal(readFileSync(room, 'utf8'), roomText);
+  assert.equal(statSync(from).ino, before);
+  assert.equal(existsSync(to), false);
+  assert.equal(json(f, 'swarms.json').swarms.orbit.directory, from);
+
+  const moved = moveSwarmRoom({ ...f, id: 'orbit', to, checkpoint(step) {
+    if (step === 'destination-published') writeFileSync(join(to, 'late.txt'), 'Edit in the renamed room');
+  } });
+  assert.equal(moved.changed, true);
+  assert.equal(statSync(to).ino, before);
+  assert.equal(readFileSync(join(to, 'late.txt'), 'utf8'), 'Edit in the renamed room');
+});
+
+test('a competing empty destination is never replaced', async t => {
+  const f = await fixture(t);
+  const { from, to, room } = setUpRoom(f);
+  let competingInode;
+  assert.throws(() => moveSwarmRoom({ ...f, id: 'orbit', to, checkpoint(step) {
+    if (step !== 'before-destination-reservation') return;
+    mkdirSync(to);
+    competingInode = statSync(to).ino;
+  } }), /Destination already exists/);
+  assert.equal(statSync(to).ino, competingInode);
+  assert.equal(readFileSync(room, 'utf8'), roomText);
+  assert.equal(json(f, 'swarms.json').swarms.orbit.directory, from);
+});
+
+test('cross-volume fallback rolls back changes to the held source and published copy', async t => {
+  const f = await fixture(t);
+  const { from, to } = setUpRoom(f);
+  const renameRoom = () => { throw Object.assign(new Error('different volume'), { code: 'EXDEV' }); };
+  assert.throws(() => moveSwarmRoom({ ...f, id: 'orbit', to, renameRoom, checkpoint(step) {
+    if (step !== 'destination-published') return;
+    const held = readdirSync(dirname(from)).find(name => name.startsWith('.starling-room-held-'));
+    assert.equal(existsSync(from), false);
+    writeFileSync(join(dirname(from), held, 'late.txt'), 'Late write to held room');
+    writeFileSync(join(to, 'late.txt'), 'Late write to published room');
+  } }), /source room changed.*Concurrent writes preserved/);
+  const recovery = readdirSync(dirname(to)).find(name => name.endsWith('-destination'));
+  assert.equal(readFileSync(join(dirname(to), recovery, 'late.txt'), 'utf8'), 'Late write to published room');
+  assert.equal(readFileSync(join(from, 'late.txt'), 'utf8'), 'Late write to held room');
+  assert.equal(existsSync(to), false);
+  assert.equal(json(f, 'swarms.json').swarms.orbit.directory, from);
+  assert.equal(moveSwarmRoom({ ...f, id: 'orbit', to, renameRoom }).changed, true);
+  assert.equal(readFileSync(join(to, 'late.txt'), 'utf8'), 'Late write to held room');
 });
 
 test('force is a stopped assertion for unobservable Antigravity bindings only', async t => {
