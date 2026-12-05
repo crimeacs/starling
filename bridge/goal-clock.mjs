@@ -51,6 +51,14 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
     },
     /** The newest status row read: unchanged means every clock is unchanged. */
     get lastId() { return lastId; },
+    /** Time (ms) of this hcom instance's last status event, or NaN. */
+    lastAt(instance) { return byInstance.get(String(instance))?.at(-1)?.ms ?? NaN; },
+    /** Time (ms) this instance last reported working (status active), or NaN. */
+    lastActiveAt(instance) {
+      const list = byInstance.get(String(instance)) || [];
+      for (let i = list.length - 1; i >= 0; i--) if (list[i].data.status === 'active') return list[i].ms;
+      return NaN;
+    },
     /** Status events of these hcom instances, plus the oldest time the database covers. */
     eventsFor(instances) {
       const events = [];

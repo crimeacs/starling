@@ -84,6 +84,7 @@ import {
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
+import { findStalls } from './stalls.mjs';
 
 // Item 16: every status event since the goal began, read from hcom's database (the journal
 // window evicts old ones). Refreshed at most once a second across all swarm builds.
@@ -1929,6 +1930,37 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
       return { ...card, provenance: { ...p, label, ...(href ? { href } : {}) }, freshness };
     });
+  }
+  // Item 14: stalled birds and fledglings are listed on the stage itself, not only in the
+  // Inspector. A bird's quiet time is its last hcom status event (database history, or the
+  // journal window while the history is not readable).
+  try {
+    const lastInWindow = new Map();
+    const lastActiveInWindow = new Map();
+    for (const ev of desc.events) {
+      if (ev?.type !== 'status' || !ev.instance) continue;
+      lastInWindow.set(ev.instance, ev.ts || ev.timestamp);
+      if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, ev.ts || ev.timestamp);
+    }
+    const historyOk = goalStatusEvents([]) !== null;
+    // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
+    stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
+      agents: stage.agents, board: stage.board,
+      lastStatusAt: id => {
+        const raw = rawNameById.get(id);
+        if (!raw) return null;
+        const fromDb = historyOk ? statusHistory.lastAt(raw) : NaN;
+        return Number.isFinite(fromDb) ? fromDb : lastInWindow.get(raw) ?? null;
+      },
+      lastActiveAt: id => {
+        const raw = rawNameById.get(id);
+        if (!raw) return null;
+        const fromDb = historyOk ? statusHistory.lastActiveAt(raw) : NaN;
+        return Number.isFinite(fromDb) ? fromDb : lastActiveInWindow.get(raw) ?? null;
+      },
+    });
+  } catch (err) {
+    console.error('[stalls] warning:', err?.message || err);
   }
   // Item 16: the goal's working time (birds actually active), next to the wall clock.
   try {

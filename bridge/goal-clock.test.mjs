@@ -106,6 +106,9 @@ const msg = (id, min, thread) => ({ id, type: 'message', instance: 'lead', ts: a
     let got = history.eventsFor(['a']);
     assert.deepEqual(got.events.map(e => [e.id, e.data.status]), [[2, 'active'], [3, 'listening']]);
     assert.equal(got.coverFrom, at(-5));
+    assert.equal(history.lastAt('a'), Date.parse(at(4)), 'item 14: last status of any kind');
+    assert.equal(history.lastActiveAt('a'), Date.parse(at(0)), 'item 14: last time it worked');
+    assert.ok(Number.isNaN(history.lastActiveAt('nobody')));
     assert.equal(goalActiveTime(got.events, { startedAt: at(0), now: T0 + 600000, windowFrom: got.coverFrom }).activeMs, 4 * 60000);
     add(5, 6, 'a', 'active'); add(6, 9, 'a', 'listening');
     history.refresh();
