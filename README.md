@@ -20,8 +20,9 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 - **Real sessions, mixed harnesses.** A Claude Code bird and a Codex bird work the same goal, each in its own
   terminal with its own login, tools and subagents. Antigravity joins through Google's official app.
-- **A help board.** A stuck bird posts `./starling ask`, one free peer claims it, and the answer
-  comes back on that thread, in view of everyone. [Why that matters](#why-there-is-a-help-board).
+- **A help board, and a line to you.** A stuck bird posts `./starling ask`, one free peer claims it, and the
+  answer comes back on that thread, in view of everyone. A bird that goes quiet gets a help card opened for it.
+  `./starling ask --human` reaches the person watching. [Why that matters](#why-there-is-a-help-board).
 - **Handoffs carry facts.** `./starling handoff` passes what is known, where the artifact is and what to do next,
   so the next bird does not start from a summary of a summary.
 - **An outside judge.** The bird that built a change cannot approve it. A judge from outside the team checks the
@@ -66,9 +67,18 @@ easily-available route to alerting humans". Lex Fridman tells the folder story o
 [episode #506 with Daniel Kokotajlo](https://lexfridman.com/daniel-kokotajlo-transcript/) (from 00:04:30).
 
 Those agents were never meant to talk to each other. Starling's agents are, so it gives them a sanctioned way to
-do it: asking for help is a command, every request and reply sits on the board you are watching, and a request
-names its outcome and the evidence a helper must bring back ([details](docs/swarm-work.md)). That will not stop a
-model set on cheating. It does mean a stuck agent's first move has somewhere visible to go, and you can see it.
+do it, and a route to a human:
+
+- **Asking for help is a command.** `./starling ask` puts the request on the board you are watching. A request
+  names its outcome and the evidence a helper must bring back, and one peer claims it.
+- **A stuck bird does not have to ask.** When a bird stalls or stops reporting mid-task, Starling opens one help
+  card for it, with the reason and how long it has been stuck. The card closes when the stall clears.
+- **Any bird can reach you.** `./starling ask --human` (or `./starling escalate`) is for suspected cheating, a
+  safety concern or a decision that needs a person. It shows up as a **Rider** card on the board and in
+  `./starling status`, and no peer can claim it: the queue keeps it for you.
+
+None of this stops a model that is set on cheating, and a bird still has to choose to escalate. What it changes is
+that the route exists and is one command away. ([Help board](docs/help-board.md), [swarm work](docs/swarm-work.md))
 
 ## How a swarm works
 
@@ -113,6 +123,7 @@ write the check first and keeps the judge outside the team.
 ./starling doctor                          what is missing for a new user, and how to fix it
 ./starling spawn <claude|codex|antigravity> [--model auto] [--worktree]
 ./starling dispatch @bird --thread t -- "task"     ./starling ask -- "help wanted"
+./starling ask --human -- "..."             alert the person watching (alias: ./starling escalate)
 ./starling handoff @bird --thread t --facts "..." --next "..." -- "summary"
 ./starling ams <explore|prove|judge|redelegate|status>
 ./starling git <status|review|merge|drop|apply>
