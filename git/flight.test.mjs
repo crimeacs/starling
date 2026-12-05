@@ -5,11 +5,16 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
+const identity = {
+  GIT_AUTHOR_NAME: 'Flight Fixture', GIT_AUTHOR_EMAIL: 'flight@example.invalid',
+  GIT_COMMITTER_NAME: 'Flight Fixture', GIT_COMMITTER_EMAIL: 'flight@example.invalid',
+};
+Object.assign(process.env, identity);
+const {
   applyCommitRequests, birdStatus, ownerCheckout, dropBird, ensureBirdWorktree, FlightError, mergeBird, requestCommit, reviewBird, runCli,
-} from './flight.mjs';
+} = await import('./flight.mjs');
 
-const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
 const g = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const refused = (fn, code) => assert.throws(fn, e => e instanceof FlightError && e.code === code, `expected refusal ${code}`);
 
