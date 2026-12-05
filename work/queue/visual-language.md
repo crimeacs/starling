@@ -57,6 +57,10 @@ Founder asks, verbatim:
   - At ≤ 1 seed, the seeds turn amber. This is the one permitted non-human amber, because it predicts a human action (top up / switch).
   - At 0, the bird is grounded (state 7).
 - **Unknown = all 5 hollow and dashed**, hover "limit not reported by <provider>". Never estimate.
+- **Reads `capacity` (agreed contract):** seeds = `weeklyRemainingPct`.
+  - `weeklyRemainingPct: null` → hollow seeds.
+  - A quota error with a null weekly number → the bird is **grounded** with "quota reached · back <resetsAt>", and the seeds stay hollow (unknown), because the exhausted window may not be the weekly one.
+  - An explicit `0` → empty seeds + grounded.
 - **Hover:** "Codex · 62 % of weekly limit left · resets Mon 09:00 · from `codex /status`, 3 min ago" (source and freshness, item 15 rule).
 - Pattern refs: Duolingo energy bar with a lightning cap, Finch "MAX" energy, Relevance AI "169 remaining /200 · resets in 22 days". We keep the "resets in" phrasing.
 - Item 23 (Antigravity "Individual quota reached") lands here: that error grounds the bird with "back <refresh time from the error>".
@@ -71,7 +75,7 @@ Per bird, desynchronised by a seeded phase:
 - `prefers-reduced-motion`: breathing and blink off. States still read from pose and marks.
 
 ## 6. Size = model capacity (item 22)
-- **Tier from a lookup table, not from names in UI code**: `modelTier: 1 | 2 | 3` per model id (shared contract, §8).
+- **Tier from one lookup table** that maps `stage.agents[].model` to tier 1 | 2 | 3. It lives in ui/ as a single table, not scattered name checks (agreed #9755).
   - Directional, per the founder: GPT Astra > Sol; Claude Opus > Sonnet > Haiku; Gemini Pro > Flash. The lookup lives with the data owner.
 - Scale is 0.85 / 1.0 / 1.2, plus "stronger": tier 3 gets a fuller chest and a wider wing (shape, not just size).
 - Capped at 1.2 so a big bird never hides a neighbour.
@@ -84,11 +88,11 @@ Per bird, desynchronised by a seeded phase:
 - Collapses again on mouse-out after 600 ms.
 - Ref: Slack's presence dot + status line; Clubhouse's speaker ring and raised-hand corner badge (one badge per avatar).
 
-## 8. Data the stage needs (to agree on #queue-contract before coding)
+## 8. Data the stage needs (#queue-contract; capacity and model size settled, ticks/firsts with @guru)
 Proposed additive snapshot fields on each `model.agents[]` entry. All optional: absent means unknown, and unknown draws neutral.
 ```
-food:      { remainingPct: 0-100, resetsAt: ISO, source: "codex /status" | ..., observedAt: ISO }   // @bali
-modelTier: 1 | 2 | 3                                                                                // @bali/@guru lookup
+capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9635/#9755), @bali; on stage.agents[] and model.agents[]
+// model size: NO new field. Loki maps stage.agents[].model -> tier 1|2|3 with a lookup table in ui/ (agreed #9755)
 ticks:     [{ at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
 firsts:    [{ at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
 lastStepAt: ISO                                                                                      // for "no step for 10m"
@@ -99,8 +103,8 @@ Existing fields used as-is: `state`, `stateDetail`, `children`, `task`, `model`,
 1. **Legend to the bottom + hover** (item 18). Small, isolated, immediately visible.
 2. **Idle life + state poses 1-7** (items 17, 7) on existing fields. Ticks can start from today's `liveActivity` changes.
 3. **Sled + gangline + tuglines + beads** (the founder's metaphor).
-4. **Size by `modelTier`** (item 22). Once the field exists, fall back to tier 2.
-5. **Food seeds** (item 20), when @bali's `food` lands. Hollow until then.
+4. **Size by model tier** (item 22), from the ui/ lookup on `stage.agents[].model`. Unknown model → tier 2.
+5. **Food seeds** (item 20) from `capacity`. Hollow until it's reported.
 6. **"NEW · first" sparks** when `firsts` lands.
 
 Acceptance per step: a screenshot of the live stage at http://127.0.0.1:4399/?swarm=queue with each visible state labelled. Also a reduced-motion screenshot. The mmof swarm stays untouched.
