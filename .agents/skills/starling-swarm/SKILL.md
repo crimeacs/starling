@@ -84,6 +84,8 @@ Run from `/Users/anovosel/Documents/starling`:
      ```bash
      ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"
      ```
+   - Queue independent, bounded work via `./starling work add --swarm <slug> -- "<scope and acceptance check>"`. Helpers reply with evidence before running `./starling work done <id> --swarm <slug>`.
+   - Preserve the calling hcom thread via `./starling up --origin-thread <thread> --origin-reply-to <event-id>` when those values are available.
    - Benchmark live communication speed at any time via `./starling bench`.
 3. **Agent Management Science (AMS) Phased Organization (`https://agent-sciences.org/blog/ams/`):**
    Match organizational structure to the phase of problem-solving (2.2× gain on hard research problems):
@@ -107,6 +109,10 @@ Run from `/Users/anovosel/Documents/starling`:
        ```
 4. **Cross-Harness Verification Gate:**
    - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
+
+## 5. Goal Retrospective
+
+When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
 
 ## 6. Git-Native Flight (Every Bird on Its Own Branch)
 Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.

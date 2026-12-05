@@ -1315,6 +1315,30 @@ function readGoalEpoch(swarmId) {
   }
 }
 
+async function reviewGoal(swarmId, snap) {
+  const [{ runSwarmRetro }, { discoverAllHarnessModels, recommendModelsForTask }] = await Promise.all([
+    import('./bridge/swarm-retro.mjs'),
+    import('./bridge/model-catalog.mjs'),
+  ]);
+  const models = discoverAllHarnessModels();
+  const model = recommendModelsForTask('Review Starling source and swarm coordination', models).recommendations.codex.model;
+  let sessions = {};
+  if (existsSync(AGY_SESSIONS_FILE)) sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8'));
+  return runSwarmRetro({
+    root: ROOT, runtimeDir: RUNTIME_DIR, swarmId, goal: snap.goal,
+    through: snap.cursor, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(), model,
+  });
+}
+
+async function cmdRetro(args) {
+  if (args.length !== 2 || args[0] !== '--swarm' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(args[1])) {
+    throw new Error('Usage: ./starling retro --swarm <id>');
+  }
+  const swarmId = args[1];
+  const snap = await loadStatusSnapshot(true, swarmId);
+  console.log(JSON.stringify(await reviewGoal(swarmId, snap), null, 2));
+}
+
 // `./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--force]`
 // Ends a swarm explicitly: journals `SWARM-END: <reason>` to its live members and writes the
 // durable record (runtime/swarm-ends.json) with the settled final board. Idempotent. It never
@@ -1325,6 +1349,7 @@ async function cmdEnd(args) {
   let asHandle = '';
   let undo = false;
   let force = false;
+  let withRetro = false;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
@@ -1332,6 +1357,7 @@ async function cmdEnd(args) {
     else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').replace(/^@/, '');
     else if (tok === '--undo' || tok === '--reopen') undo = true;
     else if (tok === '--force') force = true;
+    else if (tok === '--with-retro') withRetro = true;
     else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
   }
   if (!swarmId) {
@@ -1396,6 +1422,17 @@ async function cmdEnd(args) {
     return;
   }
 
+  let retrospective = null;
+  if (withRetro || snap.lifecycle?.complete === true) {
+    if (snap.work?.requests?.some(item => item.state !== 'done')) throw new Error('Close or complete open help and backlog requests before completing the goal.');
+    retrospective = await reviewGoal(swarmId, snap);
+    const latest = await loadStatusSnapshot(true, swarmId);
+    if (latest.goal?.startedAt !== snap.goal?.startedAt || latest.goal?.full !== snap.goal?.full
+      || (!withRetro && latest.lifecycle?.complete !== true)
+      || latest.work?.requests?.some(item => item.state !== 'done')) {
+      throw new Error('The goal or open work changed during its retrospective. Review the board before ending.');
+    }
+  }
   const board = vb.settleBoard(Array.isArray(snap.board) ? snap.board : []);
   const summary = vb.summarizeBoardProgress(board);
   const endedBy = asHandle || resolveSenderIdentity('') || 'operator';
@@ -1435,6 +1472,7 @@ async function cmdEnd(args) {
     alreadyEnded: false,
     record: { ...record, board: undefined, boardCards: board.length },
     journal: j,
+    ...(retrospective ? { retrospective } : {}),
     stillRunning,
     note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
   }, null, 2));
@@ -1459,6 +1497,7 @@ async function cmdVerify(args) {
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
+    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -2290,6 +2329,7 @@ try {
     console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));
   }
   else if (sub === 'end') await cmdEnd(rest);
+  else if (sub === 'retro') await cmdRetro(rest);
   else if (sub === 'reset') await cmdReset();
   else {
     console.log([
@@ -2310,7 +2350,8 @@ try {
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
       '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
-      '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]',
+      '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
+      '  ./starling retro --swarm <id>',
       '  ./starling reset',
     ].join('\n'));
   }

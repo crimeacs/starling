@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { test } from 'node:test';
+import { runSwarmRetro } from '../bridge/swarm-retro.mjs';
+
+const swarmId = 'retro-fixture';
+const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
+
+test('retro reads the full bounded goal, rejects failed review, and commits a proposal only on its branch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Starling Fixture');
+  git('config', 'user.email', 'fixture@starling.local');
+  writeFileSync(join(root, '.gitignore'), '/runtime/\n/.worktrees/\n');
+  const room = join(root, 'PROJECT_ROOM.md');
+  writeFileSync(room, `# Fixture\n\n## Goal\n${goal.full}\n`);
+  git('add', '--', '.gitignore', 'PROJECT_ROOM.md');
+  git('commit', '-m', 'Fixture baseline');
+  const baseline = git('rev-parse', 'HEAD');
+  const runtimeDir = join(root, 'runtime');
+  mkdirSync(runtimeDir);
+  writeFileSync(join(runtimeDir, 'swarms.json'), JSON.stringify({ defaultSwarmId: 'starling', swarms: { [swarmId]: {
+    id: swarmId, goal: goal.full, directory: root, roomFile: room, handles: ['worker'],
+  } } }));
+  const activity = Array.from({ length: 2502 }, (_, i) => ({
+    id: i + 2, type: 'status', instance: `${swarmId}-worker`, ts: '2026-12-04T00:01:00Z',
+    data: { status: 'active', context: 'tool:fixture' },
+  }));
+  const events = [
+    { ...activity[0], id: 1, ts: '2026-12-03T23:59:00Z' },
+    ...activity,
+    { ...activity[0], id: 2504, instance: 'other-foreign' },
+    { ...activity[0], id: 2505 },
+  ];
+  writeFileSync(join(runtimeDir, 'journal-stream.jsonl'), events.map(value => JSON.stringify(value)).join('\n') + '\n');
+  const params = {
+    root, runtimeDir, swarmId, goal, through: 2504, model: 'fixture-model', sessions: {},
+    roster: [
+      { name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'active' },
+      { name: 'other-foreign', base_name: 'foreign', tag: 'other', tool: 'codex', status: 'active' },
+    ],
+  };
+  await assert.rejects(runSwarmRetro({
+    ...params,
+    review: async () => { throw new Error('reviewer unavailable'); },
+  }), /reviewer unavailable/);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+  let calls = 0;
+  const result = await runSwarmRetro({
+    ...params,
+    review: async ({ prompt, output, worktree, model }) => {
+      calls++;
+      assert.equal(model, 'fixture-model');
+      assert.match(worktree, /\.worktrees\/retro-/);
+      const path = /journal at ([^\n]+\.jsonl)\./.exec(prompt)?.[1];
+      assert.ok(path);
+      const rows = readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse);
+      assert.equal(rows.length, 2502);
+      assert.equal(rows[0].id, 2);
+      assert.equal(rows.at(-1).id, 2503);
+      assert.ok(rows.every(row => row.instance === `${swarmId}-worker`));
+      writeFileSync(output, '## Change proposed\n\nCheck the first event at #2 and the final event at #2503.\n');
+    },
+  });
+  assert.match(result.branch, /^bird\/retro-retro-fixture-/);
+  assert.equal(result.events, 2502);
+  assert.equal(result.through, 2504);
+  assert.equal(git('rev-parse', result.branch), result.commit);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+  const tracked = git('show', '--name-only', '--format=', result.commit).split('\n');
+  assert.equal(tracked.length, 1);
+  assert.match(tracked[0], /^docs\/retrospectives\/retro-fixture-.*\.md$/);
+  assert.match(git('show', `${result.commit}:${tracked[0]}`), /first event at #2 and the final event at #2503/);
+  assert.deepEqual(await runSwarmRetro({ ...params, review: async () => { calls++; } }), result);
+  assert.equal(calls, 1);
+});
+
+test('CLI completion waits for the fresh reviewer and leaves the goal open if review fails', { timeout: 16000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-cli-'));
+  const source = fileURLToPath(new URL('..', import.meta.url));
+  const runtime = join(root, 'runtime');
+  const binDir = join(runtime, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  for (const path of ['starling', 'adapter', 'bridge', 'git']) cpSync(join(source, path), join(root, path), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Starling Fixture');
+  git('config', 'user.email', 'fixture@starling.local');
+  writeFileSync(join(root, '.gitignore'), '/runtime/\n/.worktrees/\n');
+  const room = join(root, 'PROJECT_ROOM.md');
+  writeFileSync(room, `# Fixture\n\n## Goal\n${goal.full}\n`);
+  git('add', '--', '.gitignore', 'PROJECT_ROOM.md');
+  git('commit', '-m', 'Fixture baseline');
+  writeFileSync(join(runtime, 'goal-epochs.json'), JSON.stringify({ [swarmId]: { startedAt: goal.startedAt, gen: 1 } }));
+  writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarmId]: {
+    id: swarmId, directory: root, roomFile: room, goal: goal.full, handles: ['worker'],
+  } } }));
+  writeFileSync(join(runtime, 'journal-stream.jsonl'), JSON.stringify({
+    id: 1, ts: '2026-12-04T00:01:00Z', type: 'status', instance: `${swarmId}-worker`,
+    data: { status: 'active', context: 'tool:fixture' },
+  }) + '\n');
+  writeFileSync(join(binDir, 'hcom'), `#!/usr/bin/env node
+  console.log(${JSON.stringify(JSON.stringify([{ name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'listening' }]))});
+  `, { mode: 0o755 });
+  writeFileSync(join(binDir, 'codex'), `#!/usr/bin/env node
+  const { writeFileSync, existsSync } = require('node:fs');
+  if (existsSync(process.env.STARLING_RETRO_FIXTURE_FAIL)) process.exit(7);
+  if (process.argv[2] !== 'exec' || process.argv[process.argv.indexOf('--sandbox') + 1] !== 'read-only') process.exit(8);
+  writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '## Fixture retrospective\\nReview event #1.\\n');
+  `, { mode: 0o755 });
+  const stage = { lifecycle: { state: 'live', complete: true }, board: [{ id: 'verified', lane: 'done' }], work: { requests: [] } };
+  const bridge = createServer((_req, res) => res.end(JSON.stringify({
+    cursor: 1, defaultSwarmId: swarmId, goal, stage, model: { agents: [] }, swarms: [{ id: swarmId, goal, stage }],
+  })));
+  bridge.listen(0, '127.0.0.1');
+  await once(bridge, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => bridge.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  });
+  const failureFlag = join(runtime, 'reviewer-fails');
+  writeFileSync(failureFlag, '');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_'))),
+    STARLING_PORT: String(bridge.address().port),
+    PATH: binDir + ':' + process.env.PATH,
+    STARLING_RETRO_FIXTURE_FAIL: failureFlag,
+  };
+  const exec = promisify(execFile);
+  const end = () => exec(process.execPath, ['starling', 'end', '--swarm', swarmId], { cwd: root, env, timeout: 10000 });
+  await assert.rejects(end());
+  assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false);
+  rmSync(failureFlag);
+  const receipt = JSON.parse((await end()).stdout);
+  assert.equal(receipt.ended, true);
+  assert.equal(receipt.retrospective.events, 1);
+  assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Fixture retrospective/);
+  assert.equal(git('branch', '--show-current'), 'main');
+  assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
+});
