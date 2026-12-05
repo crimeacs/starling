@@ -32,28 +32,35 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 ## Install
 
-You need macOS or Linux, Node 22.5+, git 2.38+, Rust (once, to build the message bus), and at least one harness
-you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or
-[Codex](https://github.com/openai/codex).
+You need macOS or Linux, Node 22.5+, git 2.38+ with `user.name` and `user.email` set, Rust (to build the message
+bus, hcom), and at least one harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
+or [Codex](https://github.com/openai/codex).
+
+The first install builds hcom from source. On a busy laptop that took about 11 minutes and about 760 MB of disk
+(hcom's build tree plus Rust's crate cache). Later runs take about a minute.
 
 ```bash
-./install.sh                              # checks tools, builds hcom, runs the tests
-./starling up --task "Add dark mode"      # you lead; a Claude Code and a Codex bird join
-./starling board                          # http://127.0.0.1:4399
+./install.sh             # checks tools, builds hcom, runs the tests
+./starling doctor        # Node, git, hcom, each harness's login and folder trust: what is missing and how to fix it
+./starling up --swarm darkmode --dir ~/code/myapp --goal "Dark mode toggle, persisted, tested"
+./starling board --swarm darkmode     # http://127.0.0.1:4399
 ```
 
-One harness only? `./starling up --codex 0 --task "..."` runs Claude Code alone; `--claude 0` runs Codex alone.
-Something missing or not logged in? `./starling doctor` says what and how to fix it.
+`--dir` is the repo the swarm works on. Leave it out and the swarm works on the Starling checkout itself.
+`--goal` is what "finished" means; the board shows it at the top. You lead from your terminal; a Claude Code bird
+and a Codex bird join. One harness only? Add `--codex 0` (Claude Code alone) or `--claude 0` (Codex alone).
+
+**Claude Code's folder-trust question.** Claude Code asks once per folder whether to trust it, and a headless bird
+cannot answer. If you have never opened Claude Code in `--dir`, Starling refuses to spawn there and says so. Run
+`claude` in that folder once and answer, or pass `--trust` to record trust for that one folder. Trust lets the
+folder's own settings and hooks run commands, which is why Starling never does it unless you ask.
+
+**Port, SSH, headless.** The board listens on `127.0.0.1:4399`. Set `STARLING_PORT` to use another port.
+`./starling board --url` prints the address instead of opening a browser; over SSH, forward the port
+(`ssh -L 4399:127.0.0.1:4399 host`) and open it locally.
 
 You can also start from inside an agent. Open Claude Code or Codex in the `starling` folder and say
 *"use /starling-swarm to add a dark mode toggle"*. The harness you asked becomes the lead.
-
-Point a swarm at your own repo:
-
-```bash
-./starling up --swarm darkmode --dir ~/code/myapp \
-  --label "Dark mode" --goal "Dark mode toggle, persisted, tested"
-```
 
 ## Why there is a help board
 
