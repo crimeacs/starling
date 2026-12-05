@@ -355,6 +355,9 @@ button.stop-goal { color: var(--bad); }
 .swarm-ui .sb-tok-bar > span { min-width: 2px; flex-basis: 0; }
 .swarm-ui .sb-tok-rows, .swarm-ui .sb-tok-kids { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; color: var(--sb-text); }
 .swarm-ui .sb-tok-rows li { display: grid; grid-template-columns: 10px 1fr auto 3.2em; align-items: center; gap: 7px; }
+.swarm-ui .sb-tok-rows li.sb-tok-gen, .swarm-ui .sb-tok-rows li.sb-tok-colhead { grid-template-columns: 10px 1fr auto 3.2em 4.6em; }
+.swarm-ui .sb-tok-colhead { font-size: 10.5px; color: var(--sb-muted); }
+.swarm-ui .sb-tok-colhead span { text-align: right; }
 .swarm-ui .sb-tok-num, .swarm-ui .sb-tok-pct { font-variant-numeric: tabular-nums; text-align: right; }
 .swarm-ui .sb-tok-pct { color: var(--sb-muted); }
 .swarm-ui .sb-tok-key { width: 8px; height: 8px; border-radius: 50%; }

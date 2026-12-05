@@ -127,6 +127,19 @@ export function tokenSummary(agent) {
   return [`${formatTokens(t.total)} tokens`, ...top].join(' · ');
 }
 
+/** Hover card content: a header line (total and generated) and a key naming every drawn category. */
+export function tokenHover(agent) {
+  const t = agent?.tokens && 'known' in agent.tokens ? agent.tokens : normalizeTokens(agent?.tokens);
+  if (!t) return null;
+  if (!t.known) return { line: `Token use not reported by ${harnessOf(agent)}`, segs: [], key: [] };
+  const segs = tokenMix(t.total, t.byCategory), out = t.parts?.output;
+  return {
+    line: [`${formatTokens(t.total)} tokens`, Number.isFinite(out) && out > 0 ? `${formatTokens(out)} generated` : ''].filter(Boolean).join(' · '),
+    segs,
+    key: segs.map(x => ({ key: x.key, text: `${x.label} ${x.frac < 0.01 ? '<1' : Math.round(x.frac * 100)}%` })),
+  };
+}
+
 /** Swarm total: known birds and their subagents summed; birds without a record are counted, not guessed. */
 export function swarmTokens(agents) {
   let total = 0, known = 0, unknown = 0;
@@ -537,12 +550,17 @@ function renderTokens(selected,ui){
   const now=nowOf(ui),at=tsMs(t.asOf),age=at===null?'':formatAge(now-at);
   const from=[t.source&&`From ${t.source}`,age&&(age==='<1m'?'just now':`${age} ago`)].filter(Boolean).join(' · ');
   if(!t.known)return `<div class="sb-tokens"><h4>Tokens</h4><p class="sb-caption">Token use not reported by ${esc(harnessOf(selected))}${t.reason?`: ${esc(t.reason)}`:''}.</p></div>`;
-  const rows=tokenMix(t.total,t.byCategory).map(x=>`<li><span class="sb-tok-key" data-cat="${x.key}" aria-hidden="true"></span><span>${esc(x.label)}</span><span class="sb-tok-num">${formatTokens(x.value)}</span><span class="sb-tok-pct">${Math.round(x.frac*100)}%</span></li>`).join('');
+  // Cache re-reads are most of every total, so the share of what the model generated sits beside it.
+  const outSum=t.outputByCategory?TOKEN_CATEGORIES.reduce((a,k)=>a+t.outputByCategory[k],0):0;
+  const gen=x=>!outSum?'':x.key==='uncategorised'?'–':`${Math.round((t.outputByCategory[x.key]||0)/outSum*100)}%`;
+  const pct=f=>f>0&&f<0.01?'<1%':`${Math.round(f*100)}%`;
+  const head=outSum?`<li class="sb-tok-colhead" aria-hidden="true"><span></span><span></span><span>Tokens</span><span>Share</span><span title="Share of the tokens the model generated (output), without context re-read from cache">Generated</span></li>`:'';
+  const rows=head+tokenMix(t.total,t.byCategory).map(x=>`<li${outSum?' class="sb-tok-gen"':''}><span class="sb-tok-key" data-cat="${x.key}" aria-hidden="true"></span><span>${esc(x.label)}</span><span class="sb-tok-num">${formatTokens(x.value)}</span><span class="sb-tok-pct">${pct(x.frac)}</span>${outSum?`<span class="sb-tok-pct">${gen(x)}</span>`:''}</li>`).join('');
   const out=t.parts?.output,reread=t.parts?.cacheRead;
   const parts=[out!==null&&out!==undefined&&`${formatTokens(out)} generated`,reread&&t.total?`${Math.round(reread/t.total*100)}% re-read from cache`:'',t.turns!==null?plural(t.turns,'model call'):''].filter(Boolean).join(' · ');
   const kids=t.children.length?`<ul class="sb-tok-kids" aria-label="Subagent tokens">${t.children.map(c=>`<li><span class="sb-tok-kid-name" title="${esc([c.name,c.kind].filter(Boolean).join(' · '))}">${esc(c.name)}</span><span class="sb-tok-num">${c.total===null?'unreported':formatTokens(c.total)}</span>${c.total?tokenBar(c.total,c.byCategory,'sb-tok-bar sb-tok-bar-thin'):''}</li>`).join('')}</ul>`:'';
   const kidSum=t.children.reduce((s,c)=>s+(c.total||0),0);
-  return `<div class="sb-tokens"><div class="sb-tok-head"><h4>Tokens</h4><span class="sb-tok-total">${formatTokens(t.total)}</span></div>${tokenBar(t.total,t.byCategory)}<ul class="sb-tok-rows">${rows}</ul>${parts?`<p class="sb-caption">${esc(parts)}</p>`:''}${kids?`<h5 class="sb-tok-sub">Subagents · ${formatTokens(kidSum)} more</h5>${kids}`:''}${from?`<p class="sb-caption">${esc(from)}</p>`:''}</div>`;
+  return `<div class="sb-tokens"><div class="sb-tok-head"><h4>Tokens</h4><span class="sb-tok-total">${formatTokens(t.total)}</span></div>${tokenBar(t.total,t.byCategory)}<ul class="sb-tok-rows">${rows}</ul>${parts?`<p class="sb-caption">${esc(parts)}</p>`:''}${kids?`<h5 class="sb-tok-sub">Subagents · ${formatTokens(kidSum)} more</h5>${kids}`:''}<p class="sb-caption">Each model call gets one category from its tools and text (rule: bridge/token-usage.mjs). Review counts only replies that open with VERDICT, ACCEPT, REJECT or OBJECTION, so it is a lower bound.</p>${from?`<p class="sb-caption">${esc(from)}</p>`:''}</div>`;
 }
 
 export function renderSwarmMarkup(model, ui, capabilities={}) {

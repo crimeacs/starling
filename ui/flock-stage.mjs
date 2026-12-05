@@ -11,7 +11,7 @@
  * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
-import { cardEvidence, normalizeTokens, TOKEN_COLORS, tokenMix, tokenSummary, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
+import { cardEvidence, TOKEN_COLORS, tokenHover, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
 
 const TAU = Math.PI * 2;
 const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
@@ -3620,6 +3620,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
     const tokenLine = tip.tokens?.line ? ellipsizeSingleLine(tip.tokens.line, metaFont, maxInnerW) : '';
     const tokenSegs = tokenLine && Array.isArray(tip.tokens.segs) ? tip.tokens.segs : [];
+    const tokenKey = tokenSegs.length && Array.isArray(tip.tokens.key) ? tip.tokens.key : [];
 
     let innerW = headRowW;
     ctx.font = bodyFont;
@@ -3633,7 +3634,20 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
-    if (tokenLine) innerH += 5 + (tokenSegs.length ? 9 : 0) + 14;
+    // Key: a dot and "Label NN%" for every category in the bar, wrapped to the card width.
+    const keyRows = [];
+    if (tokenKey.length) {
+      ctx.font = metaFont;
+      let row = [], rowW = 0;
+      for (const item of tokenKey) {
+        const w = 10 + ctx.measureText(item.text).width;
+        if (row.length && rowW + 12 + w > innerW) { keyRows.push(row); row = []; rowW = 0; }
+        rowW += (row.length ? 12 : 0) + w;
+        row.push({ ...item, w });
+      }
+      if (row.length) keyRows.push(row);
+    }
+    if (tokenLine) innerH += 5 + (tokenSegs.length ? 9 : 0) + 14 + keyRows.length * 14;
     if (hintLine) innerH += 4 + 13.5;
 
     const w = innerW + padX * 2;
@@ -3757,6 +3771,21 @@ export function mountFlockStage(canvas, callbacks = {}) {
       cy += 7;
       ctx.fillText(tokenLine, x + padX, cy);
       cy += 7;
+      const colors = TOKEN_COLORS[dark ? 'dark' : 'light'];
+      for (const row of keyRows) {
+        cy += 7;
+        let kx = x + padX;
+        for (const item of row) {
+          ctx.beginPath();
+          ctx.arc(kx + 3.5, cy, 3.5, 0, TAU);
+          if (item.key === 'uncategorised') { ctx.strokeStyle = t.ink3; ctx.lineWidth = 1; ctx.stroke(); }
+          else { ctx.fillStyle = colors[item.key]; ctx.fill(); }
+          ctx.fillStyle = t.ink2;
+          ctx.fillText(item.text, kx + 10, cy);
+          kx += item.w + 12;
+        }
+        cy += 7;
+      }
     }
 
     ctx.restore();
@@ -4449,8 +4478,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         if (!replayHold) {
           hoverTooltip.extra = weeklyCapacityLabel(a);
           // Token mix lives only in the hover card and the Inspector, never on the wire.
-          const tokens = normalizeTokens(a.tokens);
-          if (tokens) hoverTooltip.tokens = { line: tokenSummary({ ...a, tokens }), segs: tokens.known ? tokenMix(tokens.total, tokens.byCategory) : [] };
+          const tokens = tokenHover(a);
+          if (tokens) hoverTooltip.tokens = tokens;
         }
       }
     }

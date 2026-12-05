@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { normalizeTokens, tokenMix, tokenSummary, swarmTokens, formatTokens } from './swarm-ui.mjs';
+import { normalizeTokens, tokenMix, tokenSummary, tokenHover, swarmTokens, formatTokens } from './swarm-ui.mjs';
 import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
 import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
@@ -2466,6 +2466,29 @@ test('token mix: unknown stays unknown, partial counts leave a gap, subagents si
   const cy = render(model, { selectedKey: agentKey(normalizeModel(model).agents[2]) });
   assert.doesNotMatch(cy.split('sb-detail')[1], /Tokens/, 'no token field, no section');
   assert.doesNotMatch(render({ title: 'T', agents: [model.agents[2]] }), /tokens/i, 'no token data anywhere: no header total');
+  // The hover key names every drawn category, not just the top two; tiny shares read <1%.
+  const hv = tokenHover({ tokens: { ...tokens, byCategory: { ...tokens.byCategory, planning: 5_000 }, parts: { ...tokens.parts } } });
+  assert.equal(hv.line, '2M tokens · 40k generated');
+  assert.deepEqual(hv.key.map(k => k.text), ['Coding 60%', 'Reading 25%', 'Communication 15%', 'Planning <1%']);
+  assert.deepEqual(tokenHover({ provider: 'Codex', tokens: { unknown: true } }), { line: 'Token use not reported by Codex', segs: [], key: [] });
+  // With output by category, the Inspector shows the generated share beside the share of all tokens.
+  const withOut = render({ title: 'T', agents: [{ ...model.agents[0], tokens: { ...tokens, outputByCategory: { coding: 30_000, reading: 6_000, communication: 4_000 } } }] });
+  assert.match(withOut, /<span>Share<\/span><span[^>]*>Generated<\/span>/);
+  assert.ok(withOut.includes('Coding</span><span class="sb-tok-num">1.2M</span><span class="sb-tok-pct">60%</span><span class="sb-tok-pct">75%</span>'), 'coding: 60% of all tokens, 75% of generated');
+  assert.match(withOut, /Review counts only replies that open with VERDICT/);
+});
+
+test('token mix reaches the Inspector: the cockpit copies stage.agents[i].tokens onto the Inspector model by id', async () => {
+  const snap = swarmSnapshot();
+  const tokens = { total: 1000, byCategory: { coding: 600, reading: 400 }, unknown: false };
+  snap.swarms[0].model.agents.push({ id: 'b', name: 'B' });
+  snap.swarms[0].stage.agents = [{ id: 'a', tokens }, { id: 'b' }];
+  snap.swarms[0].model.agents[0].tokens = null; // the bridge leaves the model field null
+  const page = await loadCockpit({ snapshot: snap });
+  const mounted = page.viewCalls.find(([kind]) => kind === 'mount')[1];
+  assert.deepEqual(mounted.agents.find(a => a.id === 'a').tokens, tokens, 'Inspector model carries the stage tokens');
+  assert.equal(mounted.agents.find(a => a.id === 'b').tokens, undefined, 'a bird with no stage tokens stays without');
+  assert.equal(page.api.latest.model.agents[0].tokens, tokens, 'later Inspector updates read the same scoped model');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');

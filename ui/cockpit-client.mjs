@@ -1231,7 +1231,20 @@ function resolveSwarmId(snap, wanted) {
 // The journal generation travels with the inspector's model. After a journal reset message ids start
 // over, so the inspector must be able to tell #11 of this record from #11 of the one before it.
 const journalGeneration = snap => (Number.isInteger(snap?.gen) ? { generation: snap.gen } : {});
+// Token use is reported on stage.agents (#tokens-contract); the Inspector's model takes it from there by id.
+function withStageTokens(model, stage) {
+  const byId = new Map((stage?.agents || []).filter(a => a && a.tokens).map(a => [a.id, a.tokens]));
+  if (!model || !Array.isArray(model.agents) || !byId.size) return model;
+  return { ...model, agents: model.agents.map(a => (a && !a.tokens && byId.has(a.id) ? { ...a, tokens: byId.get(a.id) } : a)) };
+}
+
 function scopedSnap(snap) {
+  const scoped = scopedSnapRaw(snap);
+  const model = withStageTokens(scoped?.model, scoped?.stage);
+  return model === scoped?.model ? scoped : { ...scoped, model };
+}
+
+function scopedSnapRaw(snap) {
   const list = swarmList(snap);
   if (!list.length) {
     // Single-swarm snapshot: unchanged, except the inspector model learns AMS health reported beside it
