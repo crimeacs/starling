@@ -37,13 +37,13 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 6: birds "listening" instead of working; fast but long-running | @kazu | done #10236: 8255965 (live utilization checked) | |
 | 19: maximize utilization, no idle birds | @kazu | done #10238: 8255965 | |
 | 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | done #10240: UI 2db9cf7 + server 8255965 (Antigravity native sessions stop as partial) | |
-| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | to do | |
+| 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | in progress: c093e68 built; live run failed (codex exec waits on stdin) #10440 | |
 | 21: Kokotajlo transcript research -> best practices (help board) | @kazu | done #10244: 8255965, docs/swarm-work.md (citation checked) | |
 | 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | done #10246: 8255965 (quota replay test) | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
 | 10: decide whether claude-note belongs in Starling install | @lana | done #10274: 08a92c3 (vault never ships; tool opt-in, off by default) | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
-| Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | to do | |
+| Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | done: 896d8df (./starling git, worktrees, review-gated merge) | |
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
 | Outside judge per workstream | @filmjudge | to do | |
