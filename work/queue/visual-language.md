@@ -93,9 +93,10 @@ Proposed additive snapshot fields on each `model.agents[]` entry. All optional: 
 ```
 capacity:  { state, weeklyRemainingPct: 0-100 | null, resetsAt: ISO, source }   // AGREED (#9659/#9635/#9755), @bali; on stage.agents[] and model.agents[]
 // model size: NO new field. Loki maps stage.agents[].model -> tier 1|2|3 with a lookup table in ui/ (agreed #9755)
-ticks:     [{ at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
-firsts:    [{ at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
+ticks:     [{ id: <event cursor>, at: ISO, kind: "edit"|"search"|"test"|"post"|"commit"|"tool", label?: string }]        // last 20, @guru
+firsts:    [{ id: <event cursor>, at: ISO, kind: "handoff"|"ask"|"judge"|"spawn"|"redelegate"|"tool:<k>"|"commit" }]    // swarm-scoped, @guru
 lastStepAt: ISO                                                                                      // for "no step for 10m"
+// ticks/firsts on stage.agents[] (same place as capacity); `id` = the bus event cursor, so the UI dedupes across polls and replay (loki #9760)
 ```
 Existing fields used as-is: `state`, `stateDetail`, `children`, `task`, `model`, `variant`, `isLead`, card `waitingOn`, `reviewerId`.
 
