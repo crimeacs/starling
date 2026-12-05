@@ -5,7 +5,8 @@ harness, on its own git branch. They ask each other for help, hand work over wit
 counts as done until an agent that did not build it accepts it. You watch the whole flock on one live board.
 
 <p align="center">
-  <img src="docs/assets/board.gif" width="820" alt="The Starling board: birds on a wire, one per agent, under a kanban of the swarm's work">
+  <img src="docs/assets/board.gif" width="820" alt="The Starling board: birds on a wire, one per agent, under a kanban of the swarm's work"><br>
+  <em>A recorded swarm, as <code>./starling demo</code> replays it (1.5× speed).</em>
 </p>
 
 ```bash
