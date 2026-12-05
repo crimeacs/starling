@@ -95,6 +95,24 @@ const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
+function cmdBoard(args) {
+  let swarm = 'starling';
+  let urlOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--swarm' && args[i + 1]) swarm = args[++i];
+    else if (args[i] === '--url') urlOnly = true;
+    else throw new Error('Usage: ./starling board [--swarm <id>] [--url]');
+  }
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(swarm)) throw new Error('Invalid swarm id');
+  const url = new URL(BASE_URL);
+  url.searchParams.set('swarm', swarm);
+  console.log(url.href);
+  if (urlOnly) return;
+  if (process.platform === 'darwin') execFileSync('open', [url.href]);
+  else if (process.platform === 'linux') execFileSync('xdg-open', [url.href]);
+  else throw new Error('Open the printed board URL in your browser');
+}
+
 mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
 
 function refreshLsEnvIfPresent() {
@@ -1515,7 +1533,7 @@ async function cmdModels(args) {
 async function cmdSpawn(args) {
   const providerRaw = (args[0] || '').toLowerCase();
   if (!['claude', 'codex', 'antigravity', 'agy'].includes(providerRaw)) {
-    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--ghostty]');
+    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--ghostty]');
   }
   let model = '';
   let effort = '';
@@ -1524,6 +1542,7 @@ async function cmdSpawn(args) {
   let swarmId = '';
   let useGhostty = false;
   const writable = [];
+  let yolo = false;
   for (let i = 1; i < args.length; i++) {
     const f = args[i];
     if (f === '--writable') {
@@ -1532,6 +1551,7 @@ async function cmdSpawn(args) {
       if (!args[i] || !existsSync(dir)) throw new Error('Provide an existing directory after --writable');
       writable.push(dir);
     }
+    else if (f === '--yolo') yolo = true; // Codex: no sandbox, no approvals (founder-authorised; can write .git and skills)
     else if (f === '--model' || f === '-m') model = args[++i] || '';
     else if (f === '--effort') effort = args[++i] || '';
     else if (f === '--task') task = args[++i] || '';
@@ -1584,7 +1604,8 @@ async function cmdSpawn(args) {
     const out = execFileSync(
       HCOM_ENV,
       [
-        'hcom', '1', 'codex', ...modeArgs, ...scopeArgs, '--json', '--go', '-s', 'workspace-write', '-a', 'never',
+        'hcom', '1', 'codex', ...modeArgs, ...scopeArgs, '--json', '--go',
+        ...(yolo ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', 'workspace-write', '-a', 'never']),
         ...writable.flatMap(dir => ['--add-dir', dir]),
         '-m', chosenModel,
         ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
@@ -2166,6 +2187,7 @@ try {
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
+  else if (sub === 'board') cmdBoard(rest);
   else if (sub === 'board-sync') {
     const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
     console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));
@@ -2187,6 +2209,7 @@ try {
       '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
       '  ./starling bench [--json]',
       '  ./starling verify [--json]',
+      '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]',
       '  ./starling reset',
