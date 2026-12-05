@@ -24,15 +24,15 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | Task | Owner | State | Artifact |
 |---|---|---|---|
 | 9: Top 100 Traders finished but shows Stalled | @guru | done: shows 'All work done', then ended by lead on founder's word (100% verified) — evidence work/queue/evidence/item-9-top100-ended.png | |
-| 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | in progress: round 2 #10296 (faces still single words; DONE report shown as Objection) | |
-| 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
-| 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
+| 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | done #10534: 881bcd5 + 7984cbf (lead: faces readable, +N more) | |
+| 14: stalled agents hidden in the sidecar Inspector | @guru | done #10568: 9e5ba19 (stall strip live on mmof) | |
+| 15: cards must be provably real and live (provenance + freshness on every card) | @guru | done #10578: 881bcd5 + ceeae65 (provenance + freshness, source link) | |
 | 16: goal timer says 11h; track real session time per goal | @guru | done #10126: fd62cf7 (lead: pill 6h 10m -> 14m) | |
-| 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | in progress: spec accepted, building | |
+| 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | done #10461: da755af + 89ed17e (sled, poses, ticks) | |
 | 17: tiny idle animations | @movu | done #10111: 7ed1258 (lead frame-diff checked) | |
 | 18: legend (provider pills) to the bottom, expand on hover | @movu | done: 54a2a4c (lead checked live) | |
-| 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | in progress: data done #10242 (Codex 7% live); food seeds UI by @movu | |
-| 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | in review: e626f6f, side-by-side proof requested #10086 | |
+| 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | done #10489: 12b3dd4 (seeds; Codex 6-7% live) | |
+| 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | done #10062: e626f6f (tier proof item-22-tiers.png) | |
 | 4: board opens in the harness sidecar | @kazu | done #10027: 2913caf (live Antigravity sidecar not yet exercised) | |
 | 6: birds "listening" instead of working; fast but long-running | @kazu | done #10236: 8255965 (live utilization checked) | |
 | 19: maximize utilization, no idle birds | @kazu | done #10238: 8255965 | |
@@ -40,13 +40,13 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | in progress: c093e68 built; live run failed (codex exec waits on stdin) #10440 | |
 | 21: Kokotajlo transcript research -> best practices (help board) | @kazu | done #10244: 8255965, docs/swarm-work.md (citation checked) | |
 | 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | done #10246: 8255965 (quota replay test) | |
-| 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
+| 5: blog post: what agentic swarms are, how they work, benefits | @lana | done #10454: 270bf7e (docs/blog/agentic-swarms.md, sources live-checked) | |
 | 10: decide whether claude-note belongs in Starling install | @lana | done #10274: 08a92c3 (vault never ships; tool opt-in, off by default) | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
 | Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | done: 896d8df (./starling git, worktrees, review-gated merge) | |
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
-| Outside judge per workstream | @filmjudge | to do | |
+| Outside judge per workstream | @filmjudge | in progress: A, B, D sent; C after item 13 | |
 
 ## Git rules (every bird, from now)
 Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
