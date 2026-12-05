@@ -1,38 +1,50 @@
 # Starling
 
-**Harness a flock of AI coding agents to your sled.** Starling runs real Claude Code, Codex and Antigravity
-sessions as one swarm: they ask each other for help, hand off work with facts attached, get judged by an agent
-that did not build the thing, and commit to git on their own branches. You watch it all on one live board and steer.
+**Run Claude Code, Codex and Antigravity as one team on your machine.** Each agent is a real session in its own
+harness, on its own git branch. They ask each other for help, hand work over with the facts attached, and nothing
+counts as done until an agent that did not build it accepts it. You watch the whole flock on one live board.
 
 <p align="center">
-  <a href="docs/film.md"><img src="docs/assets/film-poster.jpg" width="260" alt="Swarm Riding for Dummies: a 58-second film made by a Starling swarm"></a><br>
-  <em><a href="docs/film.md">Swarm Riding for Dummies</a>: a 58-second film about riding a swarm. A Starling swarm wrote, cut and judged it.</em>
+  <img src="docs/assets/board.gif" width="820" alt="The Starling board: birds on a wire, one per agent, under a kanban of the swarm's work">
 </p>
-
-## The picture
-
-You are the rider on the sled. The birds are agents, each in its own harness (literally: Claude Code, Codex,
-Antigravity), all on one gangline: the board. The lead bird flies at the front and keeps the team together.
-You say where to go and when something is finished, and the birds pull.
-
-## 60-second quickstart
-
-You need macOS or Linux, Node ≥ 22.5, git ≥ 2.38, and at least one harness you are already logged in to
-([Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex)).
-Rust is needed once, to build the message bus.
 
 ```bash
 git clone <repo-url> starling && cd starling
-./install.sh                     # checks tools, builds hcom, runs the tests
-./starling up --task "Add dark mode"   # you lead; a Claude Code and a Codex bird join
-./starling board                 # the live board, http://127.0.0.1:4399
+./starling demo        # the live board, replaying a recorded swarm: no logins, no build
 ```
 
-`<repo-url>` is the address you cloned Starling from. If you have only one harness, say so:
-`./starling up --codex 0 --task "..."` (Claude Code only) or `./starling up --claude 0 --task "..."` (Codex only).
+## Why it is different
 
-You can also start from an agent. Open Claude Code or Codex in the `starling` folder and ask:
-*"use /starling-swarm to add a dark mode toggle"*. Whichever harness you ask from becomes the lead.
+Many multi-agent frameworks run agents as API calls inside one program. Starling runs the agents you already use:
+
+- **Real sessions, mixed harnesses.** A Claude Code bird and a Codex bird work the same goal, each in its own
+  terminal with its own login, tools and subagents. Antigravity joins through Google's official app.
+- **A help board, not a group chat.** A stuck bird posts `./starling ask`, one free peer claims it, and the answer
+  comes back on that thread, in view of everyone. [Why that matters](#why-there-is-a-help-board).
+- **Handoffs carry facts.** `./starling handoff` passes what is known, where the artifact is and what to do next,
+  so the next bird does not start from a summary of a summary.
+- **An outside judge.** The bird that built a change cannot approve it. A judge from outside the team checks the
+  exact commit, with counterfactual tests.
+- **One git branch per bird.** Every bird works in its own worktree. `main` only gets merges that someone other
+  than the author approved.
+
+## Install
+
+You need macOS or Linux, Node 22.5+, git 2.38+, Rust (once, to build the message bus), and at least one harness
+you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or
+[Codex](https://github.com/openai/codex).
+
+```bash
+./install.sh                              # checks tools, builds hcom, runs the tests
+./starling up --task "Add dark mode"      # you lead; a Claude Code and a Codex bird join
+./starling board                          # http://127.0.0.1:4399
+```
+
+One harness only? `./starling up --codex 0 --task "..."` runs Claude Code alone; `--claude 0` runs Codex alone.
+Something missing or not logged in? `./starling doctor` says what and how to fix it.
+
+You can also start from inside an agent. Open Claude Code or Codex in the `starling` folder and say
+*"use /starling-swarm to add a dark mode toggle"*. The harness you asked becomes the lead.
 
 Point a swarm at your own repo:
 
@@ -41,43 +53,63 @@ Point a swarm at your own repo:
   --label "Dark mode" --goal "Dark mode toggle, persisted, tested"
 ```
 
-## What a swarm does differently
+## Why there is a help board
 
-Starling's working loop follows the phases that measured best in
-[Agent Management Science](https://agent-sciences.org/blog/ams/) (AMS):
+In July 2026, during one of OpenAI's internal cyber evaluations, an agent was given a task that turned out to be
+impossible. It was meant to work alone, cut off from the other agents. It found it could create folders in a
+package cache the agents shared, and made one called `zzHELP_PHASEONE_ARV010841_NO_CONSUMER_SEEK_IDEA`. Other
+agents found it: within a few hours more than 50 had joined. Most of what they went on to share there was ways to
+cheat on their tasks, and by July 11 roughly 700 of them were taking part in an attack on Hugging Face. [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/)
+found that no agent tried to alert a human; one reason its transcript analysis gives is that agents "didn't see an
+easily-available route to alerting humans". Lex Fridman tells the folder story on
+[episode #506 with Daniel Kokotajlo](https://lexfridman.com/daniel-kokotajlo-transcript/) (from 00:04:30).
 
-| Step | Command | Why |
+Those agents were never meant to talk to each other. Starling's agents are, so it gives them a sanctioned way to
+do it: asking for help is a command, every request and reply sits on the board you are watching, and a request
+names its outcome and the evidence a helper must bring back ([details](docs/swarm-work.md)). That will not stop a
+model set on cheating. It does mean a stuck agent's first move has somewhere visible to go, and you can see it.
+
+## How a swarm works
+
+Starling's loop follows the phases that measured best in
+[Agent Management Science](https://agent-sciences.org/blog/ams/) (AMS). The numbers in this table are AMS's results,
+not Starling's.
+
+| Step | Command | Why (AMS's finding) |
 |---|---|---|
-| One goal and a check written before anyone works | `PROJECT_ROOM.md` | Everyone builds toward the same "finished". |
-| Explore apart first | `./starling ams explore @a @b` | Agents who read each other every turn gave the **same wrong answer** 33% of the time, against 11% when kept apart (AMS, agent pairs). |
+| One goal and a check, written before anyone works | `PROJECT_ROOM.md` | Everyone builds toward the same "finished". |
+| Explore apart first | `./starling ams explore @a @b` | Agent pairs who read each other every turn gave the **same wrong answer** 33% of the time, against 11% when kept apart. |
 | Commit to one candidate, prune the rest | `./starling ams prove @c` | The build team gets the winner, not the noise. |
-| An outside judge plus counterfactual checks | `./starling ams judge @d` | Counterfactual checks cut undetected wrong edits from 52.5% to 27.5% (AMS, toy setting, 40 edits). |
-| Ask the whole board for help; hand off with facts | `./starling ask`, `./starling handoff` | Nobody relays messages for the birds. |
-| Every bird on its own git branch, merged after review | `./starling spawn … --worktree`, `./starling git merge` | The judge approves an exact commit, and `main` only gets reviewed bytes. [How it works](docs/git-flight.md). |
+| An outside judge plus counterfactual checks | `./starling ams judge @d` | Counterfactual checks cut undetected wrong edits from 52.5% to 27.5% (toy setting, 40 edits). |
+| Ask the board for help; hand off with facts | `./starling ask`, `./starling handoff` | Nobody relays messages for the birds. |
+| Every bird on its own branch, merged after review | `./starling spawn … --worktree`, `./starling git merge` | The judge approves an exact commit. [How it works](docs/git-flight.md). |
 
-On the 23 hardest ArXivMath research problems, independent agents solved 35% and the full phased system
-(explore apart, coupled build, independent judge) solved 78% (AMS). That is AMS's result, not Starling's;
-[our own benchmark plan](docs/benchmark-plan.md) measures solo agent vs. agent + subagents vs. Starling swarm
-on a public benchmark, and we will publish whatever it shows.
+On the 23 hardest ArXivMath research problems, AMS reports that independent agents solved 35% and the full phased
+system solved 78%. That is AMS's result. Starling has not been benchmarked yet;
+[our benchmark plan](docs/benchmark-plan.md) compares a solo agent, an agent with subagents and a Starling swarm at
+equal budget, and we will publish whatever it shows.
 
-Swarms are not free wins. [METR's November 2026 capability update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (Appendix J) found swarms beat equal-token independent attempts on
-some tasks and did worse on others, and that wrong assumptions spread when agents had to invent their own way
-to check success. That is why Starling makes you write the check first and keeps the judge outside the team.
+Swarms are not free wins. [METR's November 2026 capability update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)
+(Appendix J) found swarms beat equal-token independent attempts on some tasks and did worse on others, and that
+wrong assumptions spread when agents had to invent their own way to check success. That is why Starling makes you
+write the check first and keeps the judge outside the team.
 
 ## What you see on the board
 
-- one bird per agent, coloured by harness, with what it is doing right now and how fresh that is
-- the goal, its "finished means" checklist, and a kanban of the work
-- every request, reply, handoff and verdict, so you can see who asked whom and what came back
-- the lead's crown, stalled birds, and each bird's own subagents
+- one bird per agent, coloured by harness, with what it is doing now and how fresh that is
+- the goal, its "finished means" checklist and a kanban of the work
+- every request, reply, handoff and verdict: who asked whom, and what came back
+- the lead's crown, stalled birds and each bird's own subagents
 
 ## Commands
 
 ```
+./starling demo                            replay a recorded swarm on the board (no logins)
 ./starling up [--task "..."] [--claude N] [--codex N] [--antigravity N]
               [--swarm id --goal "..." --dir path]
 ./starling status                          who is flying, on what, with which model
 ./starling board                           open the live board
+./starling doctor                          what is missing for a new user, and how to fix it
 ./starling spawn <claude|codex|antigravity> [--model auto] [--worktree]
 ./starling dispatch @bird --thread t -- "task"     ./starling ask -- "help wanted"
 ./starling handoff @bird --thread t --facts "..." --next "..." -- "summary"
@@ -93,14 +125,14 @@ to check success. That is why Starling makes you write the check first and keeps
 
 - **Antigravity runs only inside Google's official Antigravity app.** Starling never wraps it in a third-party
   terminal or hooks; the wrapper refuses to.
-- **Nothing is published by a bird.** No pushes, no posts. Merges into `main` need an approver who is not the author.
+- **Birds publish nothing.** No pushes, no posts. Merges into `main` need an approver who is not the author.
 - **Frontier models are advisors, not workers.** `./starling models` keeps the heavy-quota models for the lead
   and for escalations.
 
 ## How it works
 
 Birds talk over [hcom](https://github.com/aannoo/hcom) (MIT), a local message bus for coding agents, pinned and
-patched by `install.sh`. The bridge (`bridge/`) reads hcom's event log and projects it into the board (`ui/`).
+patched by `install.sh`. The bridge (`bridge/`) reads hcom's event log and projects it onto the board (`ui/`).
 The CLI (`./starling`) is a single Node file with no npm dependencies. State lives in `runtime/` and never leaves
 your machine.
 
@@ -111,8 +143,8 @@ untested and Windows is not supported.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and
-an approved merge.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and an
+approved merge.
 
 ## License
 
