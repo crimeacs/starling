@@ -31,15 +31,15 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 7: visual language (ticks) for what each bird is doing | @hone design, @movu build | in progress: spec accepted, building | |
 | 17: tiny idle animations | @movu | done #10111: 7ed1258 (lead frame-diff checked) | |
 | 18: legend (provider pills) to the bottom, expand on hover | @movu | done: 54a2a4c (lead checked live) | |
-| 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | to do | |
+| 20: remaining weekly limit per bird ("food") | @movu UI, @kazu data | in progress: data done #10242 (Codex 7% live); food seeds UI by @movu | |
 | 22: bigger model = bigger/stronger bird (Astra > Sol) | @movu | in review: e626f6f, side-by-side proof requested #10086 | |
 | 4: board opens in the harness sidecar | @kazu | done #10027: 2913caf (live Antigravity sidecar not yet exercised) | |
-| 6: birds "listening" instead of working; fast but long-running | @kazu | to do | |
-| 19: maximize utilization, no idle birds | @kazu | to do | |
-| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | in review: UI 2db9cf7 (lead saw confirm dialog), server 8255965, endpoint auth-gated; awaiting kazu e2e report | |
+| 6: birds "listening" instead of working; fast but long-running | @kazu | done #10236: 8255965 (live utilization checked) | |
+| 19: maximize utilization, no idle birds | @kazu | done #10238: 8255965 | |
+| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | done #10240: UI 2db9cf7 + server 8255965 (Antigravity native sessions stop as partial) | |
 | 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | to do | |
-| 21: Kokotajlo transcript research -> best practices (help board) | @kazu | to do | |
-| 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | to do | |
+| 21: Kokotajlo transcript research -> best practices (help board) | @kazu | done #10244: 8255965, docs/swarm-work.md (citation checked) | |
+| 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | done #10246: 8255965 (quota replay test) | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
 | 10: decide whether claude-note belongs in Starling install | @lana | to do | |
 | 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
