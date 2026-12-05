@@ -12,10 +12,25 @@ function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   mkdirSync(join(fixture, 'bridge'));
-  mkdirSync(join(fixture, 'runtime'));
-  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs']) {
+  mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
+  writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh
+case "$1" in
+  --version) echo 'Claude Code fixture';;
+  auth) echo '{"loggedIn":true}';;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(fixture, 'runtime/bin/codex'), `#!/bin/sh
+case "$1" in
+  --version) echo 'Codex fixture';;
+  login) echo 'Logged in using fixture' >&2;;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
   const callsPath = join(fixture, 'hcom-calls.jsonl');
   writeFileSync(join(fixture, 'runtime/hcom-env.sh'), `#!/usr/bin/env node
 const args = process.argv.slice(2);

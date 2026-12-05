@@ -60,6 +60,11 @@ command -v git >/dev/null || die "git not found."
 GIT_V="$(git --version | awk '{print $3}')"
 ver_ge "$GIT_V" 2.38 || die "git $GIT_V is too old; bird worktree merges need >= 2.38 (merge-tree --write-tree)."
 ok "git $GIT_V"
+if [[ -z "$(git -C "$ROOT" config --get user.email || true)" ]]; then
+  warn 'Git user.email is not set. Before merging bird branches, run:'
+  say 'git config --global user.email "you@example.com"'
+  say 'git config --global user.name "Your Name"'
+fi
 
 CLAUDE="$(command -v claude || true)"
 CODEX="$(command -v codex || true)"
@@ -177,6 +182,7 @@ if [[ $DRY == 0 ]]; then
     ' "$ROOT/runtime/install-verify.json" "$ROOT/runtime/bridge-ipc.token" || die "./starling verify failed (details: runtime/install-verify.json)."
     ok "verify passed"
   fi
+  "$NODE" "$ROOT/starling" doctor || true
 fi
 
 cat <<EOF
@@ -184,5 +190,5 @@ cat <<EOF
 Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
-  ./starling board                                           # open the stage (http://127.0.0.1:4399)
+  ./starling board                                           # open the stage (http://127.0.0.1:${STARLING_PORT:-4399})
 EOF
