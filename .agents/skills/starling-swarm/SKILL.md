@@ -107,3 +107,12 @@ Run from `/Users/anovosel/Documents/starling`:
        ```
 4. **Cross-Harness Verification Gate:**
    - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
+
+## 6. Git-Native Flight (Every Bird on Its Own Branch)
+Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.
+- **Spawn writers into their own worktree:** `./starling spawn <claude|codex> --swarm <id> --name <handle> --worktree` -> branch `bird/<handle>` checked out in `.worktrees/<handle>`. The root checkout stays on `main`; the bridge and stage run from it. Never switch the root off `main`.
+- **Birds commit small and often in their own tree**, only their own paths (`git add <paths>`, never `-A`/`.`), message starting with the item number. Never `git stash`, `reset --hard`, history rewrites or pushes.
+- **Sandboxed Codex birds cannot write `.git`.** They queue the commit instead: `node git/flight.mjs request-commit --paths a,b -m "item N: ..." --harness "Codex Sol"`, and the lead (steward) runs `./starling git apply`, which commits exactly those paths as that bird and leaves a receipt in `.flight/receipts/`.
+- **Review, then merge the reviewed bytes:** `./starling git review @<bird>` prints commits, diffstat, conflicts and the sha. The judge or lead (never the bird) merges with `./starling git merge @<bird> --approved-by @<judge> --sha <reviewed sha>`. A head that moved after review, uncommitted bird work, conflicts, or overlapping root edits are refused.
+- **Conflicts are resolved in the bird's tree, never on main:** the bird runs `git merge main` in `.worktrees/<handle>`, resolves, commits, and asks for review again.
+- **Watch the flight:** `./starling git status` (state per bird: working / ready / conflict / idle). Retire a finished bird with `./starling git drop @<bird>`.

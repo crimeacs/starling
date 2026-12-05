@@ -10,6 +10,7 @@
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling verify [--json]
+ *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
  *   ./starling reset
  */
@@ -1473,6 +1474,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'validation', 'swarm-end.test.mjs'))
       ? [['validation/swarm-end.test.mjs', join(ROOT, 'validation', 'swarm-end.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
+      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'validation', 'v2-acceptance.test.mjs'))
       ? [['validation/v2-acceptance.test.mjs', join(ROOT, 'validation', 'v2-acceptance.test.mjs')]]
       : []),
@@ -1608,7 +1612,7 @@ async function cmdModels(args) {
 async function cmdSpawn(args) {
   const providerRaw = (args[0] || '').toLowerCase();
   if (!['claude', 'codex', 'antigravity', 'agy'].includes(providerRaw)) {
-    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--ghostty]');
+    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--ghostty]');
   }
   let model = '';
   let effort = '';
@@ -1616,6 +1620,7 @@ async function cmdSpawn(args) {
   let name = '';
   let swarmId = '';
   let useGhostty = false;
+  let useWorktree = false;
   const writable = [];
   let yolo = false;
   for (let i = 1; i < args.length; i++) {
@@ -1636,6 +1641,7 @@ async function cmdSpawn(args) {
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error('Provide a swarm id after --swarm');
     }
     else if (f === '--ghostty') useGhostty = true;
+    else if (f === '--worktree') useWorktree = true;
     else throw new Error(`Unknown flag for spawn: ${f}`);
   }
 
@@ -1649,7 +1655,17 @@ async function cmdSpawn(args) {
     swarm = descriptors.find(desc => desc.id === swarmId);
     if (!swarm) throw new Error(`Unknown swarm id: ${swarmId}`);
   }
-  const directory = swarm?.directory || ROOT;
+  const swarmDir = swarm?.directory || ROOT;
+  // --worktree: the bird works on its own branch bird/<handle> in <swarmDir>/.worktrees/<handle> and reaches
+  // main only through `./starling git merge` with an approver (git/flight.mjs). Swarm membership maps the
+  // worktree back to swarmDir (ownerCheckout in git/flight.mjs).
+  let worktree = null;
+  if (useWorktree) {
+    const { ensureBirdWorktree } = await import('./git/flight.mjs');
+    const wtHandle = name || `${swarmId || 'bird'}-${randomUUID().slice(0, 4)}`;
+    worktree = ensureBirdWorktree({ root: swarmDir, handle: wtHandle });
+  }
+  const directory = worktree?.path || swarmDir;
   const tag = swarmId || name;
   const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : [])];
 
@@ -1672,7 +1688,7 @@ async function cmdSpawn(args) {
       ],
       { encoding: 'utf-8', timeout: 25000 },
     );
-    console.log(JSON.stringify({ ok: true, harness: 'Claude Code', model: chosenModel, effort: chosenEffort || null, result: JSON.parse(out) }, null, 2));
+    console.log(JSON.stringify({ ok: true, harness: 'Claude Code', model: chosenModel, effort: chosenEffort || null, worktree, result: JSON.parse(out) }, null, 2));
   } else if (providerRaw === 'codex') {
     const chosenModel = !model || model === 'auto' ? rec.codex.model : model;
     const chosenEffort = effort || (!model || model === 'auto' || task ? rec.codex.effort : '');
@@ -1687,7 +1703,7 @@ async function cmdSpawn(args) {
       ],
       { encoding: 'utf-8', timeout: 25000 },
     );
-    console.log(JSON.stringify({ ok: true, harness: 'Codex', model: chosenModel, effort: chosenEffort || null, result: JSON.parse(out) }, null, 2));
+    console.log(JSON.stringify({ ok: true, harness: 'Codex', model: chosenModel, effort: chosenEffort || null, worktree, result: JSON.parse(out) }, null, 2));
   } else {
     refreshLsEnvIfPresent();
     const chosenModel = !model || model === 'auto' ? rec.antigravity.model : model;
@@ -1697,7 +1713,8 @@ async function cmdSpawn(args) {
       [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel],
       { cwd: directory, encoding: 'utf-8', timeout: 15000 },
     );
-    if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory, handles: [peerName.trim().toLowerCase()] });
+    if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory: swarmDir, handles: [peerName.trim().toLowerCase()] });
+    if (worktree) console.log(JSON.stringify({ worktree }));
     console.log(out.trim());
   }
 }
@@ -2247,6 +2264,10 @@ try {
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
   else if (sub === 'spawn') await cmdSpawn(rest);
+  else if (sub === 'git') {
+    const { runCli } = await import('./git/flight.mjs');
+    process.exitCode = runCli(rest, { root: ROOT });
+  }
   else if (sub === 'lead') await cmdLead(rest);
   else if (sub === 'status') {
     let swArg = '';
@@ -2285,6 +2306,7 @@ try {
       '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
       '  ./starling bench [--json]',
       '  ./starling verify [--json]',
+      '  ./starling git <start|status|review|merge|drop|apply> ...   (bird branches + worktrees, approved merges)',
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
       '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
