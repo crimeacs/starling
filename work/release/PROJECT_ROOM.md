@@ -43,9 +43,9 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | H2 Out-of-budget handoff: a bird whose capacity goes exhausted is asked for a structured HANDOFF (facts/artifact/next) and the work is re-queued to a live peer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/orchestration.mjs |
 | V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | done: merged (@lark ACCEPT #12994 at 7ba95ef); V1b polish + test fixes doing | bridge/demo*, starling |
 | V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica | review: 85564aa judged by @kite (agy relay inactive) | README.md, docs/launch/ |
-| I1 Install without Rust: prebuilt patched hcom from our GitHub releases, checksum, cargo fallback | @hula | review: 7be2945 judged by @wren | .github/workflows/hcom-binaries.yml, install.sh |
+| I1 Install without Rust: prebuilt patched hcom from our GitHub releases, checksum, cargo fallback | @hula | done: merged 90bd4f0 (@wren ACCEPT #13409 at 7be2945) | .github/workflows/hcom-binaries.yml, install.sh |
 | I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | doing: briefed #thread release-global | install.sh, starling |
-| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | doing: briefed #thread release-firstrun | starling, bridge/doctor.mjs |
+| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | review: 54fa0a1 judged by @kite | starling, bridge/doctor.mjs |
 | J Outside judge for H*, V*: counterfactual checks, fresh-clone run | @releaseagy1 / judge | to do | |
 
 ## Git rules
