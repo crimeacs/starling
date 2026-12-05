@@ -683,4 +683,22 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// Token mix: in the hover card only (one line + thin bar), unknown stated as unknown, nothing new on the wire.
+{
+  const birds = [
+    { id: 'tok', name: 'Tok', state: 'active', variant: 'copper', provider: 'Claude Code',
+      tokens: { total: 2_000_000, byCategory: { coding: 1_200_000, reading: 500_000, communication: 300_000 }, unknown: false } },
+    { id: 'unk', name: 'Unk', state: 'active', variant: 'jade', provider: 'Codex', tokens: { total: null, unknown: true, reason: 'no transcript' } },
+  ];
+  const s = mount({ agents: birds, board: [] });
+  const resting = s.texts().join(' ');
+  assert.doesNotMatch(resting, /tokens|Token use/, 'no token text on the wire until hovered');
+  const [tok, unk] = s.drawn.birds.slice(-2);
+  assert.match(s.hoverAt(tok.x, tok.y).join(' '), /2M tokens · 60% coding · 25% reading/);
+  const unkTip = s.hoverAt(unk.x, unk.y).join(' ');
+  assert.match(unkTip, /Token use not reported by Codex/);
+  assert.doesNotMatch(unkTip, /0 tokens/);
+  s.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');

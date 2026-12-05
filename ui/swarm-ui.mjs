@@ -68,6 +68,78 @@ export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.
   return [remaining, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
 }
 
+/** Token categories in stack order. Colours are the dataviz reference categorical slots 1-6, in this
+ * order validated light and dark (adjacent CVD and normal-vision separation pass); 'other' is neutral. */
+export const TOKEN_CATEGORIES = Object.freeze(['coding', 'review', 'reading', 'testing', 'communication', 'planning', 'other']);
+export const TOKEN_LABELS = Object.freeze({ coding: 'Coding', review: 'Review', reading: 'Reading', testing: 'Testing', communication: 'Communication', planning: 'Planning', other: 'Other' });
+export const TOKEN_COLORS = Object.freeze({
+  light: { coding: '#257de0', review: '#f47230', reading: '#00b894', testing: '#f2a600', communication: '#ee7fac', planning: '#6a4ce2', other: '#a7a2b5' },
+  dark: { coding: '#338ced', review: '#e76624', reading: '#00a888', testing: '#d28e05', communication: '#e24d8b', planning: '#9887ef', other: '#6f6981' },
+});
+const tokenCount = v => (Number.isFinite(v) && v >= 0 ? v : null);
+const byCategory = raw => Object.fromEntries(TOKEN_CATEGORIES.map(k => [k, tokenCount(raw?.[k]) ?? 0]));
+
+/** agent.tokens as the bridge reports it, or null when the snapshot has no token field at all.
+ * Unknown stays unknown: total null, never 0. */
+export function normalizeTokens(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  const total = t.unknown === true ? null : tokenCount(t.total);
+  const parts = t.parts && typeof t.parts === 'object' ? Object.fromEntries(['input', 'cacheRead', 'cacheWrite', 'output'].map(k => [k, tokenCount(t.parts[k])])) : null;
+  const children = (Array.isArray(t.children) ? t.children : []).filter(c => c && typeof c === 'object').slice(0, 50).map(c => ({
+    name: text(c.name).slice(0, 80) || 'Subagent', kind: text(c.kind).slice(0, 40), total: tokenCount(c.total), byCategory: byCategory(c.byCategory),
+  }));
+  return {
+    known: total !== null, total, byCategory: byCategory(t.byCategory), parts,
+    outputByCategory: t.outputByCategory && typeof t.outputByCategory === 'object' ? byCategory(t.outputByCategory) : null,
+    children, source: text(t.source), asOf: text(t.asOf), turns: tokenCount(t.turns), reason: text(t.reason).slice(0, 200),
+  };
+}
+
+/** 812 · 12.4k · 3.1M · 1.02B */
+export function formatTokens(n) {
+  if (!Number.isFinite(n)) return '';
+  const unit = [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']].find(([v]) => n >= v * 0.9995); // 999,999 reads 1M, not 1000k
+  if (!unit) return String(Math.round(n));
+  const v = n / unit[0];
+  return `${v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(2).replace(/0$/, '').replace(/\.0?$/, '')}${unit[1]}`;
+}
+
+/** Stacked segments of a total. Whatever byCategory does not cover is 'uncategorised' (drawn as
+ * track), so a partial count never stretches the known bars. Zero parts are dropped. */
+export function tokenMix(total, cats) {
+  if (!Number.isFinite(total) || total <= 0) return [];
+  const segs = TOKEN_CATEGORIES.map(key => ({ key, label: TOKEN_LABELS[key], value: cats?.[key] || 0 })).filter(x => x.value > 0);
+  const sum = segs.reduce((a, x) => a + x.value, 0), scale = sum > total ? total / sum : 1;
+  const out = segs.map(x => ({ ...x, value: x.value * scale, frac: (x.value * scale) / total }));
+  if (sum < total) out.push({ key: 'uncategorised', label: 'Uncategorised', value: total - sum, frac: (total - sum) / total });
+  return out;
+}
+
+const harnessOf = ({ provider, variant }) => text(provider) || ({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' })[variant] || 'the harness';
+
+/** One line for the hover card: total plus the two largest categories, or why it is unknown. */
+export function tokenSummary(agent) {
+  const t = agent?.tokens && 'known' in agent.tokens ? agent.tokens : normalizeTokens(agent?.tokens);
+  if (!t) return '';
+  if (!t.known) return `Token use not reported by ${harnessOf(agent)}`;
+  const top = tokenMix(t.total, t.byCategory).filter(x => x.key !== 'uncategorised').sort((a, b) => b.value - a.value).slice(0, 2)
+    .map(x => `${Math.round(x.frac * 100)}% ${x.label.toLowerCase()}`);
+  return [`${formatTokens(t.total)} tokens`, ...top].join(' · ');
+}
+
+/** Swarm total: known birds and their subagents summed; birds without a record are counted, not guessed. */
+export function swarmTokens(agents) {
+  let total = 0, known = 0, unknown = 0;
+  for (const a of agents || []) {
+    const t = a?.tokens && 'known' in a.tokens ? a.tokens : normalizeTokens(a?.tokens);
+    if (!t) continue;
+    if (!t.known) { unknown++; continue; }
+    known++;
+    total += t.total + t.children.reduce((s, c) => s + (c.total || 0), 0);
+  }
+  return { total, known, unknown };
+}
+
 export function cardEvidence(card, now = Date.now()) {
   const label = text(card?.provenance?.label).trim();
   const href = text(card?.provenance?.href);
@@ -176,6 +248,7 @@ export function normalizeModel(input) {
       variant:a.variant || variantForProvider(text(a.provider)||text(a.name),a.id),state,rawState:text(a.rawState)||text(a.state),stateDetail:text(a.stateDetail),observedAt:text(a.observedAt),
       task:text(a.task),artifact:text(a.artifact),resolution:text(a.resolution),
       capacity:isRecord(a.capacity) ? a.capacity : null,
+      tokens:normalizeTokens(a.tokens),
       children:Array.isArray(a.children)&&a.children.every(isRecord)?a.children.map(normalizeChild):null,
       thread:Array.isArray(a.thread)?a.thread.filter(isRecord).slice(-50).map(normalizeThreadItem):[],
     };
@@ -423,6 +496,7 @@ function renderDetail(selected, ui, capabilities, demo) {
   const taskKey='task:'+key,taskLong=isLong(selected.task),taskOpen=open.has(taskKey);
   const capacity=selected.capacity?`<p class="sb-caption">${esc(weeklyCapacityLabel(selected,now))}</p>`:'';
   const task=`<div class="sb-task"><h4>Current task</h4><p class="sb-task-text${clampClass(taskLong,taskOpen)}">${selected.task?richText(selected.task):'No task reported.'}</p>${taskLong?moreToggle(taskKey,taskOpen):''}${selected.artifact?`<p class="sb-task-out"><span class="sb-caption">Deliverable</span> <code>${esc(selected.artifact)}</code></p>`:''}${selected.resolution?`<p class="sb-task-out"><span class="sb-caption">Resolution</span> ${esc(selected.resolution)}</p>`:''}${capacity}</div>`;
+  const tokens=renderTokens(selected,ui);
   // Fledglings: the agent's reported native children, one scannable card each.
   const kid=c=>{
     const role=c.role||c.kind||'';
@@ -444,7 +518,31 @@ function renderDetail(selected, ui, capabilities, demo) {
   const broadcast=capabilities.broadcast?`<button type="button" data-action="broadcast" data-focus="broadcast" aria-disabled="${pending}">${broadcasting?'Broadcasting…':'Broadcast open request'}</button>`:'';
   const metaFields=`<div class="sb-meta"><label>Thread <input type="text" name="thread" data-focus="thread" maxlength="120" placeholder="optional" value="${esc(meta.thread||'')}" ${pending?'readonly':''}></label><label>Intent <select name="intent" data-focus="intent" ${pending?'disabled':''}><option value="">none</option>${INTENTS.map(i=>`<option value="${i}"${meta.intent===i?' selected':''}>${i}</option>`).join('')}</select></label></div>`;
   const form=`<form class="sb-form" aria-busy="${pending}"><label for="${esc(ui.inputId)}">Message ${esc(selected.name)}</label>${replying}${notice}<textarea id="${esc(ui.inputId)}" data-focus="message" name="message" rows="2" maxlength="4000" ${pending?'readonly':''}>${esc(ui.drafts.get(key)||'')}</textarea><div class="sb-compose">${metaFields}<div class="sb-actions">${broadcast}<button type="submit" data-focus="send" aria-disabled="${pending}" ${!capabilities.send||!hasBinding?'disabled':''}>${pending&&!broadcasting?'Sending…':demo?'Send demo message':'Send message'}</button></div></div><p class="sb-feedback" role="status">${esc(ui.feedback.get(key)||(!hasBinding?'Session binding unavailable.':!capabilities.send?'Message adapter not connected.':''))}</p></form>`;
-  return `<section class="sb-detail" data-variant="${esc(selected.variant)}" aria-label="Selected agent">${hero}${task}${kids}<div class="sb-convo"><h4>Conversation${selected.thread.length?` <span class="sb-count">${selected.thread.length}</span>`:''}</h4>${threadNote}${thread}${form}</div></section>`;
+  return `<section class="sb-detail" data-variant="${esc(selected.variant)}" aria-label="Selected agent">${hero}${task}${tokens}${kids}<div class="sb-convo"><h4>Conversation${selected.thread.length?` <span class="sb-count">${selected.thread.length}</span>`:''}</h4>${threadNote}${thread}${form}</div></section>`;
+}
+
+// Token mix: a thin segmented bar, then one row per category (the table view), then subagents under it.
+function tokenBar(total,cats,cls='sb-tok-bar'){
+  const segs=tokenMix(total,cats);
+  return `<span class="${cls}" role="img" aria-label="${esc(segs.map(x=>`${x.label} ${Math.round(x.frac*100)}%`).join(', ')||'No tokens')}">${segs.map(x=>`<span data-cat="${x.key}" style="flex-grow:${x.frac.toFixed(4)}"></span>`).join('')}</span>`;
+}
+function swarmTokenCaption(agents){
+  const {total,known,unknown}=swarmTokens(agents);
+  if(!known&&!unknown)return '';
+  return ` · <span class="sb-tok-swarm" title="Every model call of these agents and their subagents, cache re-reads included">${known?`${formatTokens(total)} tokens`:'tokens'}${unknown?` (${unknown} not reported)`:''}</span>`;
+}
+function renderTokens(selected,ui){
+  const t=selected.tokens;
+  if(!t)return '';
+  const now=nowOf(ui),at=tsMs(t.asOf),age=at===null?'':formatAge(now-at);
+  const from=[t.source&&`From ${t.source}`,age&&(age==='<1m'?'just now':`${age} ago`)].filter(Boolean).join(' · ');
+  if(!t.known)return `<div class="sb-tokens"><h4>Tokens</h4><p class="sb-caption">Token use not reported by ${esc(harnessOf(selected))}${t.reason?`: ${esc(t.reason)}`:''}.</p></div>`;
+  const rows=tokenMix(t.total,t.byCategory).map(x=>`<li><span class="sb-tok-key" data-cat="${x.key}" aria-hidden="true"></span><span>${esc(x.label)}</span><span class="sb-tok-num">${formatTokens(x.value)}</span><span class="sb-tok-pct">${Math.round(x.frac*100)}%</span></li>`).join('');
+  const out=t.parts?.output,reread=t.parts?.cacheRead;
+  const parts=[out!==null&&out!==undefined&&`${formatTokens(out)} generated`,reread&&t.total?`${Math.round(reread/t.total*100)}% re-read from cache`:'',t.turns!==null?plural(t.turns,'model call'):''].filter(Boolean).join(' · ');
+  const kids=t.children.length?`<ul class="sb-tok-kids" aria-label="Subagent tokens">${t.children.map(c=>`<li><span class="sb-tok-kid-name" title="${esc([c.name,c.kind].filter(Boolean).join(' · '))}">${esc(c.name)}</span><span class="sb-tok-num">${c.total===null?'unreported':formatTokens(c.total)}</span>${c.total?tokenBar(c.total,c.byCategory,'sb-tok-bar sb-tok-bar-thin'):''}</li>`).join('')}</ul>`:'';
+  const kidSum=t.children.reduce((s,c)=>s+(c.total||0),0);
+  return `<div class="sb-tokens"><div class="sb-tok-head"><h4>Tokens</h4><span class="sb-tok-total">${formatTokens(t.total)}</span></div>${tokenBar(t.total,t.byCategory)}<ul class="sb-tok-rows">${rows}</ul>${parts?`<p class="sb-caption">${esc(parts)}</p>`:''}${kids?`<h5 class="sb-tok-sub">Subagents · ${formatTokens(kidSum)} more</h5>${kids}`:''}${from?`<p class="sb-caption">${esc(from)}</p>`:''}</div>`;
 }
 
 export function renderSwarmMarkup(model, ui, capabilities={}) {
@@ -477,7 +575,7 @@ export function renderSwarmMarkup(model, ui, capabilities={}) {
   // Every panel is in the markup; CSS shows the one named by data-view. Room comes first in source
   // order only so that nothing drawn (a bird avatar) precedes the room text; tabs name the visual order.
   const panel=(name,body)=>`<div class="sb-panel" data-panel="${name}" role="tabpanel" id="${id}-panel-${name}" aria-labelledby="${id}-tab-${name}"${name===view?'':' hidden'}>${body}</div>`;
-  return `<header class="sb-head"><strong>${esc(model.title)}</strong><span class="sb-caption">${model.demo?'DEMO · ':''}${model.agents.length} outer agents${model.demo?' · simulated data':''}</span>${badges?`<span class="sb-badges" aria-label="Agents by state">${badges}</span>`:''}</header>${renderFocus(ui.focus||null,model,nowOf(ui))}${renderNext(model.room,ui)}${renderTabs(model,ui,view)}<div class="sb-views" data-view="${view}">${panel('room',roomBody)}${panel('agents',agentsBody)}${panel('activity',renderActivity(model,ui,capabilities,view))}</div>`;
+  return `<header class="sb-head"><strong>${esc(model.title)}</strong><span class="sb-caption">${model.demo?'DEMO · ':''}${model.agents.length} outer agents${model.demo?' · simulated data':''}${swarmTokenCaption(model.agents)}</span>${badges?`<span class="sb-badges" aria-label="Agents by state">${badges}</span>`:''}</header>${renderFocus(ui.focus||null,model,nowOf(ui))}${renderNext(model.room,ui)}${renderTabs(model,ui,view)}<div class="sb-views" data-view="${view}">${panel('room',roomBody)}${panel('agents',agentsBody)}${panel('activity',renderActivity(model,ui,capabilities,view))}</div>`;
 }
 
 /** Handlers receive captured identity; the adapter must revalidate before acting. */

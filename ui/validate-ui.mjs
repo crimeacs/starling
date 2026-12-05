@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { normalizeTokens, tokenMix, tokenSummary, swarmTokens, formatTokens } from './swarm-ui.mjs';
 import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
 import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
@@ -2428,6 +2429,43 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   await loadCockpit({ snapshot: activeSnap, elements: { 'time-pill': livePillEl } });
   assert.equal(livePillEl.dataset.stalled, 'false');
   assert.match(livePillEl.innerHTML, /Live · 1 active/, `active timePill: ${livePillEl.innerHTML}`);
+});
+
+test('token mix: unknown stays unknown, partial counts leave a gap, subagents sit under the parent, swarm total adds them', () => {
+  // Unknown is never shown as zero.
+  const unknown = normalizeTokens({ total: 0, unknown: true, reason: 'no transcript', byCategory: {} });
+  assert.equal(unknown.known, false); assert.equal(unknown.total, null);
+  assert.equal(tokenSummary({ provider: 'Codex', tokens: unknown }), 'Token use not reported by Codex');
+  assert.equal(normalizeTokens(undefined), null, 'no field at all: nothing rendered, not "unknown"');
+  // A partial breakdown does not stretch the known bars; an over-full one is scaled to the total.
+  const mix = tokenMix(1000, { coding: 500, reading: 200 });
+  assert.deepEqual(mix.map(x => [x.key, Math.round(x.frac * 100)]), [['coding', 50], ['reading', 20], ['uncategorised', 30]]);
+  assert.equal(Math.round(tokenMix(100, { coding: 150, review: 50 }).reduce((s, x) => s + x.frac, 0) * 100), 100);
+  assert.deepEqual(tokenMix(0, { coding: 5 }), []);
+  assert.deepEqual([812, 12400, 3100000, 1020000000, 999999].map(formatTokens), ['812', '12.4k', '3.1M', '1.02B', '1M']);
+  const tokens = { total: 2_000_000, byCategory: { coding: 1_200_000, communication: 300_000, reading: 500_000 }, parts: { input: 10, cacheRead: 1_800_000, cacheWrite: 0, output: 40_000 },
+    children: [{ name: 'Explore repo', kind: 'Explore', total: 250_000, byCategory: { reading: 250_000 } }], source: 'claude-transcript', asOf: new Date().toISOString(), turns: 41, unknown: false };
+  assert.equal(tokenSummary({ tokens }), '2M tokens · 60% coding · 25% reading');
+  const model = { title: 'T', agents: [
+    { id: 'a', name: 'Ana', provider: 'Claude Code', state: 'active', incarnation: 1, sessionId: 's1', tokens },
+    { id: 'b', name: 'Bo', provider: 'Antigravity', state: 'active', incarnation: 1, sessionId: 's2', tokens: { total: null, unknown: true, reason: 'no readable usage' } },
+    { id: 'c', name: 'Cy', provider: 'Codex', state: 'active', incarnation: 1, sessionId: 's3' },
+  ] };
+  assert.deepEqual(swarmTokens(normalizeModel(model).agents), { total: 2_250_000, known: 1, unknown: 1 });
+  const html = render(model);
+  assert.match(html, /2\.25M tokens \(1 not reported\)/, 'swarm total in the header counts subagents and names the unknown');
+  assert.match(html, /<h4>Tokens<\/h4><span class="sb-tok-total">2M<\/span>/);
+  for (const row of ['Coding</span><span class="sb-tok-num">1.2M</span><span class="sb-tok-pct">60%', 'Communication</span><span class="sb-tok-num">300k', 'Reading</span><span class="sb-tok-num">500k'])
+    assert.ok(html.includes(row), `category row: ${row}`);
+  assert.doesNotMatch(html, /data-cat="testing"/, 'a zero category draws nothing');
+  assert.match(html, /40k generated · 90% re-read from cache · 41 model calls/);
+  assert.match(html, /Subagents · 250k more<\/h5><ul class="sb-tok-kids"[^>]*><li><span class="sb-tok-kid-name"[^>]*>Explore repo<\/span><span class="sb-tok-num">250k/);
+  const bo = render(model, { selectedKey: agentKey(normalizeModel(model).agents[1]) });
+  assert.match(bo, /Token use not reported by Antigravity: no readable usage\./);
+  assert.doesNotMatch(bo.split('sb-detail')[1], /sb-tok-bar/, 'no bar for an unknown bird');
+  const cy = render(model, { selectedKey: agentKey(normalizeModel(model).agents[2]) });
+  assert.doesNotMatch(cy.split('sb-detail')[1], /Tokens/, 'no token field, no section');
+  assert.doesNotMatch(render({ title: 'T', agents: [model.agents[2]] }), /tokens/i, 'no token data anywhere: no header total');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');

@@ -11,7 +11,7 @@
  * - Each bird has one state mark. The board retains card progress and acceptance.
  */
 import { VARIANTS, STARLING_GRID, STARLING_PERCH, STARLING_ART, starlingShapes, starlingDetail, setStarlingPlumage, paintStarling, starlingPalette } from './starling.mjs';
-import { cardEvidence, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
+import { cardEvidence, normalizeTokens, TOKEN_COLORS, tokenMix, tokenSummary, weeklyCapacity, weeklyCapacityLabel } from './swarm-ui.mjs';
 
 const TAU = Math.PI * 2;
 const FONT_NUM = '"DIN Alternate", "Avenir Next Condensed", "SF Pro Display", system-ui, sans-serif';
@@ -3618,12 +3618,14 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : [ellipsizeSingleLine(tip.meta, metaFont, maxInnerW)].filter(Boolean);
     const extraLines = tip.extra ? wrapTextLines(tip.extra, metaFont, maxInnerW, 3) : [];
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
+    const tokenLine = tip.tokens?.line ? ellipsizeSingleLine(tip.tokens.line, metaFont, maxInnerW) : '';
+    const tokenSegs = tokenLine && Array.isArray(tip.tokens.segs) ? tip.tokens.segs : [];
 
     let innerW = headRowW;
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of [...metaLines, ...extraLines]) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [...metaLines, ...extraLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
@@ -3631,6 +3633,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
+    if (tokenLine) innerH += 5 + (tokenSegs.length ? 9 : 0) + 14;
     if (hintLine) innerH += 4 + 13.5;
 
     const w = innerW + padX * 2;
@@ -3725,6 +3728,35 @@ export function mountFlockStage(canvas, callbacks = {}) {
         ctx.fillText(line, x + padX, cy);
         cy += 7;
       }
+    }
+    if (tokenLine) {
+      cy += 5;
+      if (tokenSegs.length) {
+        // Thin segmented bar: 5px, 2px surface gaps, rounded ends; uncategorised stays track.
+        const colors = TOKEN_COLORS[dark ? 'dark' : 'light'];
+        const gaps = 2 * (tokenSegs.length - 1);
+        let sx = x + padX;
+        ctx.save();
+        roundRect(ctx, sx, cy, innerW, 5, 2.5);
+        ctx.fillStyle = t.track;
+        ctx.fill();
+        ctx.clip();
+        for (const seg of tokenSegs) {
+          const sw = Math.max(1, seg.frac * (innerW - gaps));
+          if (seg.key !== 'uncategorised') {
+            ctx.fillStyle = colors[seg.key];
+            ctx.fillRect(sx, cy, sw, 5);
+          }
+          sx += sw + 2;
+        }
+        ctx.restore();
+        cy += 9;
+      }
+      ctx.font = metaFont;
+      ctx.fillStyle = t.ink2;
+      cy += 7;
+      ctx.fillText(tokenLine, x + padX, cy);
+      cy += 7;
     }
 
     ctx.restore();
@@ -4414,7 +4446,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
           hoverTooltip.meta = [`Model: ${model}`, hoverTooltip.meta].filter(Boolean).join(' · ');
           hoverTooltip.metaLines = Math.max(hoverTooltip.metaLines || 0, 3);
         }
-        if (!replayHold) hoverTooltip.extra = weeklyCapacityLabel(a);
+        if (!replayHold) {
+          hoverTooltip.extra = weeklyCapacityLabel(a);
+          // Token mix lives only in the hover card and the Inspector, never on the wire.
+          const tokens = normalizeTokens(a.tokens);
+          if (tokens) hoverTooltip.tokens = { line: tokenSummary({ ...a, tokens }), segs: tokens.known ? tokenMix(tokens.total, tokens.byCategory) : [] };
+        }
       }
     }
 
