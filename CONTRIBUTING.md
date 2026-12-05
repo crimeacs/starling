@@ -7,7 +7,7 @@ agents ("birds") in a swarm.
 ## Set up
 
 ```bash
-git clone <repo-url> starling && cd starling
+git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./install.sh          # checks Node, git and your harnesses, installs hcom, runs the tests
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
