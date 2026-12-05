@@ -24,7 +24,7 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | Task | Owner | State | Artifact |
 |---|---|---|---|
 | 9: Top 100 Traders finished but shows Stalled | @guru | done: shows 'All work done', then ended by lead on founder's word (100% verified) — evidence work/queue/evidence/item-9-top100-ended.png | |
-| 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | to do | |
+| 11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31 candidate ready") | @guru | in progress: round 2 #10296 (faces still single words; DONE report shown as Objection) | |
 | 14: stalled agents hidden in the sidecar Inspector | @guru | to do | |
 | 15: cards must be provably real and live (provenance + freshness on every card) | @guru | to do | |
 | 16: goal timer says 11h; track real session time per goal | @guru | done #10126: fd62cf7 (lead: pill 6h 10m -> 14m) | |
