@@ -27,6 +27,40 @@
 }
 
 .goal-pop-foot > .stop-goal { margin-inline-start: auto; }
+.stage-state-key {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  width: 244px;
+  padding-bottom: 6px;
+}
+#flock-badges:is(:hover, :focus-within) .stage-state-key { display: block; }
+.stage-state-key ul {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 12px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  list-style: none;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 11px;
+}
+.stage-state-key li { display: flex; align-items: center; gap: 6px; }
+.stage-state-key li span { min-width: 22px; color: var(--ink2); text-align: center; }
+.stage-state-key .asks-you { color: var(--amber); }
+.beat-bar[data-first='true']::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--ink);
+}
 button.stop-goal { color: var(--bad); }
 .stop-dialog {
   width: min(420px, calc(100vw - 28px));

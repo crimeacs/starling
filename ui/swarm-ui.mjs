@@ -25,6 +25,25 @@ export function formatAge(ageMs) {
   const m=Math.floor(ageMs/60000);
   return m<1?'<1m':m<60?`${m}m`:m<48*60?`${Math.floor(m/60)}h`:`${Math.floor(m/1440)}d`;
 }
+function formatGoalDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalMinutes = Math.floor(ms / 60000);
+  const minutes = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+  const format = (whole, rest) => rest ? `${whole} ${rest}` : whole;
+  if (hours === 0) return `${minutes}m`;
+  if (hours < 24) return format(`${hours}h`, minutes ? `${minutes}m` : '');
+  return format(`${Math.floor(hours / 24)}d`, hours % 24 ? `${hours % 24}h` : '');
+}
+
+export function goalWorkedLabel(goal, now = Date.now()) {
+  if (!Number.isFinite(goal?.activeMs) || goal.activeMs < 0) return '';
+  const asOf = Date.parse(goal.activeAsOf);
+  const since = goal.activeNow && Number.isFinite(asOf) ? Math.max(0, Math.min(now - asOf, 600000)) : 0;
+  return `${goal.activeFrom ? '≥' : ''}${formatGoalDuration(goal.activeMs + since)} worked`;
+}
+
+// What a working bird's badge says, by the tool inferToolGlyph reads from its activity.
 /** Honest age of an unresolved item: shown, toned stale after 30m, never auto-closed or hidden. */
 export function ageBadge(ts, now) {
   const label=ts===null?null:formatAge(now-ts);

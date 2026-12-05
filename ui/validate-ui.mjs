@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
+import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
 import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
 
@@ -677,9 +677,9 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const mountSwarm = (_root, model) => { viewCalls.push(['mount', model]); if (mount) return mount(model); return { update(m) { viewCalls.push(['update', m]); }, select() {}, focusCard(o) { viewCalls.push(['focusCard', o]); } }; };
   const fetch = async () => ({ ok: true, json: async () => snapshot });
   const AsyncFunction = (async () => {}).constructor;
-  const names = ['mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
+  const names = ['mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
     'fetch', 'EventSource', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame'];
-  const api = await new AsyncFunction(...names, source)(mountSwarm, () => '', mountFlockStage, document, mk(), { getItem: () => null, setItem() {} },
+  const api = await new AsyncFunction(...names, source)(mountSwarm, () => '', mountFlockStage, goalWorkedLabel, document, mk(), { getItem: () => null, setItem() {} },
     sessionStorage, location, history, fetch, EventSource, setTimeout, clearTimeout, () => 0, () => {}, () => 0);
   const send = (type, data) => listeners[type]({ data: JSON.stringify(data) });
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); };

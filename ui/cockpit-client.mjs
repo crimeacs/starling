@@ -1,4 +1,4 @@
-import { mountSwarm } from '/ui/swarm-ui.mjs';
+import { mountSwarm, goalWorkedLabel } from '/ui/swarm-ui.mjs';
 import { renderStarlingSvg } from '/ui/starling.mjs';
 import { mountFlockStage } from '/ui/flock-stage.mjs';
 
@@ -109,6 +109,15 @@ function initBrandBirdIcons() {
     badge.append(icon, label);
     original.replaceWith(badge);
   }
+  const key = document.createElement('div');
+  key.className = 'stage-state-key';
+  key.innerHTML = `<ul aria-label="Bird states">
+    <li><span>— —</span>Working</li><li><span class="asks-you">○</span>Asks you</li>
+    <li><span>···</span>Reviewing</li><li><span>↺</span>Needs rework</li>
+    <li><span>⌁</span>Listening</li><li><span>✓</span>Done</li><li><span>×</span>Grounded</li>
+    <li><span>✦</span>First action</li>
+  </ul>`;
+  flockBadges.append(key);
 }
 initBrandBirdIcons();
 
@@ -287,6 +296,17 @@ function formatHorizon(isoTs) {
   return rh > 0 ? `${d}d ${rh}h` : `${d}d`;
 }
 
+function renderGoalClock(snap, rawGoal) {
+  const elapsed = formatHorizon(activeStartedAt);
+  const worked = goalWorkedLabel(snap.goal);
+  const horizon = worked || elapsed;
+  const details = worked || (elapsed ? `${elapsed} elapsed` : '');
+  const setAgo = worked && elapsed ? ` · set ${elapsed} ago` : '';
+  if (goalPill) goalPill.title = rawGoal ? [rawGoal, details].filter(Boolean).join(' · ') + setAgo : 'Click to set swarm goal';
+  if (goalHorizonEl) goalHorizonEl.textContent = horizon;
+  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', details].filter(Boolean).join(' · ');
+}
+
 function renderGoalBanner(snap) {
   const g = snap.goal || {};
   const rawGoal = g.full || snap.model?.room?.goal || '';
@@ -294,13 +314,9 @@ function renderGoalBanner(snap) {
   // With multiple swarms the elapsed time belongs to the active swarm's goal only: never carry
   // another swarm's start over. A legacy snapshot may omit startedAt between frames, so keep it there.
   activeStartedAt = g.startedAt || (snap.activeSwarmId ? null : activeStartedAt);
-  const horizonStr = formatHorizon(activeStartedAt);
-
+  renderGoalClock(snap, rawGoal);
   if (goalHeadlineEl) goalHeadlineEl.textContent = headline;
-  if (goalPill) goalPill.title = rawGoal ? `${rawGoal}${horizonStr ? ` (${horizonStr} elapsed)` : ''}` : 'Click to set swarm goal';
   stopGoalBtn.hidden = !snap.activeSwarmId || !rawGoal || snap.stage?.lifecycle?.state === 'ended';
-  if (goalHorizonEl) goalHorizonEl.textContent = horizonStr;
-  if (goalPopMeta) goalPopMeta.textContent = horizonStr ? `Swarm Goal · ${horizonStr} elapsed` : 'Swarm Goal';
   if (goalEditor && document.activeElement !== goalEditor) {
     goalEditor.value = rawGoal;
   }
@@ -317,11 +333,8 @@ function renderGoalBanner(snap) {
 }
 
 setInterval(() => {
-  if (activeStartedAt && goalHorizonEl) {
-    const h = formatHorizon(activeStartedAt);
-    goalHorizonEl.textContent = h;
-    if (goalPopMeta) goalPopMeta.textContent = h ? `Swarm Goal · ${h} elapsed` : 'Swarm Goal';
-  }
+  if (!latestSnap) return;
+  renderGoalClock(latestSnap, latestSnap.goal?.full || latestSnap.model?.room?.goal || '');
 }, 30000);
 
 function renderTopHud(snap) {
@@ -356,6 +369,14 @@ function renderTimelineScrubber(snap, activeIdx) {
   }
 
   const agentNameById = new Map((stg.agents || snap.model?.agents || []).map(a => [a.id, a.name || a.provider || a.id]));
+  const firsts = new Map();
+  for (const agent of stg.agents || []) {
+    if (!Array.isArray(agent.firsts)) continue;
+    for (const event of agent.firsts) {
+      if (typeof event?.kind !== 'string' || !Number.isFinite(Number(event.id))) continue;
+      firsts.set(Number(event.id), event.kind.replace(/^tool:/, 'tool · '));
+    }
+  }
   beatTrack.innerHTML = items
     .map((ev, i) => {
       const idx = offset + i;
@@ -372,10 +393,13 @@ function renderTimelineScrubber(snap, activeIdx) {
         : '';
       const whoStr = fromName && toNames ? `${fromName} → ${toNames}` : fromName;
       const doneFrac = Number.isFinite(Number(frameSum.total)) && frameSum.total > 0 ? ` (${frameSum.done || 0}/${frameSum.total} ✓)` : '';
+      const previous = Number(tl[idx - 1]?.seq ?? -1);
+      const firstLabels = [...firsts].filter(([id]) => id > previous && id <= Number(ev.seq)).map(([, kind]) => `First ${kind}`);
       const title = [
         `Beat ${padStep}/${tl.length} · ${pct}%${doneFrac}`,
         whoStr,
         ev.label || ev.beatKind || '',
+        ...firstLabels,
       ].filter(Boolean).join(' · ')
         .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       return (
@@ -385,6 +409,8 @@ function renderTimelineScrubber(snap, activeIdx) {
         String(isPast) +
         '" aria-current="' +
         String(isCurrent) +
+        '" data-first="' +
+        String(firstLabels.length > 0) +
         '" data-tone="' +
         tone +
         '" title="' +
@@ -608,7 +634,7 @@ function syncStageLive(snap, isInitial = false) {
     lastSeenLiveSeq = newestSeq;
     replayIdx = Math.max(0, tl.length - 1);
     displayedFrameAgents = null;
-    stage.update(snap.stage || snap.model, { resetEdges: true, replay: false });
+    stage.update(snap.stage || snap.model, { goal: snap.goal, resetEdges: true, replay: false });
     renderTimelineScrubber(snap, replayIdx);
     syncPlayButtons();
     return;
@@ -628,7 +654,7 @@ function syncStageLive(snap, isInitial = false) {
     displayedFrameAgents = null;
     // Keep authoritative live board (`snap.stage.board`), not beat.boardAt override, when live!
     const livePulseOnly = liveEvent ? { ...liveEvent, boardAt: undefined, summary: undefined } : null;
-    stage.update(snap.stage || snap.model, { timelineEvent: livePulseOnly, replay: false });
+    stage.update(snap.stage || snap.model, { goal: snap.goal, timelineEvent: livePulseOnly, replay: false });
     renderTimelineScrubber(snap, replayIdx);
     updatePeekCard();
   }
@@ -650,7 +676,7 @@ function stopReplayAndReturnLive() {
   if (latestSnap) {
     const tl = latestSnap.stage?.timeline || [];
     replayIdx = Math.max(0, tl.length - 1);
-    stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
+    stage.update(latestSnap.stage || latestSnap.model, { goal: latestSnap.goal, resetEdges: true, replay: false });
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
   }
@@ -678,7 +704,7 @@ function stepReplayTo(index, resetFirst = false) {
     ams,
   };
   stage.update(replayStageModel, {
-    timelineEvent: { ...ev, boardAt, summary, ams },
+    timelineEvent: { ...ev, previousSeq: tl[clamped - 1]?.seq, boardAt, summary, ams },
     resetEdges: resetFirst,
     replay: true,
   });
@@ -1350,6 +1376,7 @@ function bindLiveStream() {
     // Every card change, including "done", waits for the next snapshot's board.
     const liveModel = latestSnap.stage || latestSnap.model;
     stage.update(liveModel, {
+      goal: latestSnap.goal,
       timelineEvent: { ...beat, targetLane: undefined, text: beat.text ?? beat.label, boardAt: undefined, summary: undefined },
       replay: false,
     });
