@@ -23,3 +23,5 @@ research/top100-traders/
 # stray empty files from shell redirects
 /0
 /10
+# Bird worktrees (git/flight.mjs, docs/git-flight.md)
+/.worktrees/
