@@ -880,6 +880,7 @@ stopDialog.innerHTML = `
   <p class="stop-goal-result" role="status" hidden></p>
   <div class="stop-goal-actions">
     <button type="button" class="chip-btn plain" data-stop-close autofocus>Cancel</button>
+    <button type="button" class="chip-btn plain" data-stop-hide hidden>Hide tab</button>
     <button type="button" class="chip-btn plain stop-goal" data-stop-confirm>Stop goal</button>
   </div>`;
 document.body.append(stopDialog);
@@ -888,18 +889,29 @@ const stopCaption = stopDialog.querySelector('#stop-goal-caption');
 const stopResult = stopDialog.querySelector('.stop-goal-result');
 const stopClose = stopDialog.querySelector('[data-stop-close]');
 const stopConfirm = stopDialog.querySelector('[data-stop-confirm]');
+const stopHide = stopDialog.querySelector('[data-stop-hide]');
 let stopTarget = null;
 let stopPending = false;
 
-stopGoalBtn.addEventListener('click', () => {
-  const id = latestSnap?.activeSwarmId;
-  if (!id || stopGoalBtn.hidden || stopPending) return;
-  stopTarget = { id, goalStartedAt: latestSnap.goal?.startedAt ?? null };
-  stopCaption.textContent = `This ends the goal for ${id}, stops its worker sessions, and sends a report to the thread that started it. The lead stays available to receive the report.`;
+function openStopDialog(target) {
+  if (stopPending || stopDialog.open) return;
+  stopTarget = target;
+  stopDialog.querySelector('h2').textContent = target.fromTab ? `Close ${target.label}?` : 'Stop goal?';
+  stopCaption.textContent = target.fromTab
+    ? 'Hide tab keeps workers running. End swarm stops its workers and reports back to the calling thread.'
+    : `This ends the goal for ${target.id}, stops its worker sessions, and sends a report to the thread that started it. The lead stays available to receive the report.`;
   stopResult.hidden = true;
+  stopHide.hidden = !target.fromTab;
   stopConfirm.hidden = false;
+  stopConfirm.textContent = target.fromTab ? 'End swarm' : 'Stop goal';
   stopClose.textContent = 'Cancel';
   stopDialog.showModal();
+}
+
+stopGoalBtn.addEventListener('click', () => {
+  const id = latestSnap?.activeSwarmId;
+  if (!id || stopGoalBtn.hidden) return;
+  openStopDialog({ id, goalStartedAt: latestSnap.goal?.startedAt ?? null });
 });
 
 stopClose.addEventListener('click', () => stopDialog.close());
@@ -907,13 +919,34 @@ stopDialog.addEventListener('cancel', event => {
   if (stopPending) event.preventDefault();
 });
 
+stopHide.addEventListener('click', async () => {
+  if (!stopTarget?.fromTab || stopPending) return;
+  const { id, label } = stopTarget;
+  stopPending = true;
+  stopConfirm.disabled = stopHide.disabled = stopClose.disabled = true;
+  try {
+    await hideSwarmTab(id, label, 'Tab hidden · workers keep running');
+    stopDialog.close();
+    focusVisibleTab();
+  } catch (error) {
+    stopResult.hidden = false;
+    stopResult.textContent = error.message;
+  } finally {
+    stopPending = false;
+    stopConfirm.disabled = stopHide.disabled = stopClose.disabled = false;
+  }
+});
+
 stopConfirm.addEventListener('click', async () => {
   if (!stopTarget || stopPending) return;
-  const { id, goalStartedAt } = stopTarget;
+  const { id, goalStartedAt, fromTab, label } = stopTarget;
   stopResult.hidden = false;
-  stopConfirm.hidden = true;
+  stopConfirm.hidden = stopHide.hidden = true;
   stopClose.textContent = 'Close';
-  if (latestSnap?.activeSwarmId !== id || (latestSnap.goal?.startedAt ?? null) !== goalStartedAt || stopGoalBtn.hidden) {
+  const current = swarmList(latestRawSnap).find(sw => sw.id === id);
+  const stale = fromTab ? !current || isEndedSwarm(current) || (current.goal?.startedAt ?? null) !== goalStartedAt
+    : latestSnap?.activeSwarmId !== id || (latestSnap.goal?.startedAt ?? null) !== goalStartedAt || stopGoalBtn.hidden;
+  if (stale) {
     stopResult.textContent = 'The goal changed. Close this dialog and review the current goal.';
     stopClose.focus();
     return;
@@ -929,20 +962,29 @@ stopConfirm.addEventListener('click', async () => {
       body: JSON.stringify({ confirm: true, goalStartedAt }),
     });
     const result = await response.json();
-    const details = [];
-    if (!response.ok || result.ok !== true) details.push(result.error || `Stop failed (HTTP ${response.status}).`);
-    else details.push(`Goal stopped for ${id}.`);
+    const stopped = response.ok && result.ok === true && !result.remaining?.length;
+    const details = [stopped ? `Goal stopped for ${id}.` : result.error || `Stop failed (HTTP ${response.status}).`];
     if (result.stopped?.length) details.push(`Stopped ${result.stopped.join(', ')}.`);
     for (const remaining of result.remaining ?? []) details.push(`${remaining.handle} remains active (${remaining.reason}).`);
     if (result.report?.delivered === true) details.push('Report sent to the origin thread.');
     if (result.report?.delivered === false) details.push(`Report delivery failed${result.report.error ? ` (${result.report.error})` : ''}.`);
     stopResult.textContent = details.join(' ');
+    if (fromTab && stopped) {
+      try {
+        const report = result.report?.delivered === false ? 'Ended and archived · report delivery failed' : 'Ended and archived';
+        await hideSwarmTab(id, label, report, { endedGoalStartedAt: goalStartedAt });
+        stopDialog.close();
+        focusVisibleTab();
+      } catch (error) {
+        stopResult.textContent += ` Could not archive the tab (${error.message}).`;
+      }
+    }
   } catch (error) {
     stopResult.textContent = `Could not confirm the stop (${error.message}). Check the live swarm before trying again.`;
   } finally {
     stopPending = false;
     stopClose.disabled = false;
-    stopClose.focus();
+    if (stopDialog.open) stopClose.focus();
   }
 });
 
@@ -1151,6 +1193,27 @@ let activeSwarmId = null;
 const backgroundPulseSwarms = new Map(); // swarmId -> expiry timer
 const escHtml = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const swarmList = snap => (Array.isArray(snap?.swarms) ? snap.swarms : []).filter(sw => sw && typeof sw.id === 'string' && sw.id);
+const isEndedSwarm = sw => Boolean(sw.ended || sw.stage?.lifecycle?.state === 'ended');
+const hasTabManagement = snap => Number.isSafeInteger(snap?.swarmTabs?.revision);
+const hiddenTabs = snap => new Set(snap?.swarmTabs?.hidden ?? []);
+function openTabs(snap) {
+  const hidden = hiddenTabs(snap);
+  const order = new Map((snap?.swarmTabs?.order ?? []).map((id, index) => [id, index]));
+  return swarmList(snap).filter(sw => !hidden.has(sw.id))
+    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+}
+function visibleTabs(snap) {
+  const list = openTabs(snap);
+  if (!hasTabManagement(snap)) return list;
+  const width = swarmTabsEl?.parentElement?.clientWidth;
+  const count = width ? Math.max(1, Math.floor((Math.min(width, 1120) - 160) / 174)) : list.length;
+  if (list.length <= count) return list;
+  const selected = list.find(sw => sw.id === activeSwarmId);
+  const priority = list.filter(sw => sw !== selected);
+  const fitting = new Set([...(selected ? [selected] : []),
+    ...priority.filter(sw => !isEndedSwarm(sw)), ...priority.filter(isEndedSwarm)].slice(0, count));
+  return list.filter(sw => fitting.has(sw));
+}
 
 function readRequestedSwarm() {
   try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
@@ -1158,7 +1221,7 @@ function readRequestedSwarm() {
 }
 /** The selected swarm if it is present, else the bridge default, else the first one. */
 function resolveSwarmId(snap, wanted) {
-  const list = swarmList(snap);
+  const list = openTabs(snap);
   if (!list.length) return null;
   if (wanted && list.some(sw => sw.id === wanted)) return wanted;
   return list.some(sw => sw.id === snap.defaultSwarmId) ? snap.defaultSwarmId : list[0].id;
@@ -1178,6 +1241,8 @@ function scopedSnap(snap) {
     return snap?.model && Object.keys(extra).length ? { ...snap, model: { ...snap.model, ...extra } } : snap;
   }
   const sw = list.find(x => x.id === resolveSwarmId(snap, activeSwarmId));
+  if (!sw) return { ...snap, activeSwarmId: null, goal: { headline: 'All swarm tabs are hidden' }, lead: null, ams: null,
+    model: { agents: [] }, stage: { agents: [], board: [], timeline: [] }, subagentCount: 0 };
   // AMS health belongs to this swarm only: never the top-level snapshot's or another tab's.
   const ams = sw.model?.ams ?? sw.ams ?? sw.stage?.ams ?? null;
   const stg = sw.stage || { agents: [], board: [], timeline: [] };
@@ -1198,22 +1263,170 @@ function swarmTabMeta(sw) {
 }
 function renderSwarmTabs(snap = latestRawSnap) {
   if (!swarmTabsEl) return;
-  const list = swarmList(snap);
-  swarmTabsEl.hidden = list.length < 1;
-  const hadFocus = typeof document.activeElement?.closest === 'function' && document.activeElement.closest('#swarm-tabs')
-    ? document.activeElement.dataset?.swarmId : null;
-  swarmTabsEl.innerHTML = list.map(sw => {
+  const list = visibleTabs(snap);
+  const manage = hasTabManagement(snap);
+  const archived = hiddenTabs(snap).size;
+  const overflow = openTabs(snap).length - list.length;
+  swarmTabsEl.hidden = !list.length && !archived;
+  const focused = document.activeElement?.closest?.('#swarm-tabs') && document.activeElement.dataset;
+  const tabs = list.map(sw => {
     const active = sw.id === activeSwarmId;
-    const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
+    const ended = isEndedSwarm(sw);
+    const label = sw.label || sw.id;
     const dot = ['swarm-tab-dot', !ended && Number(sw.activeCount) > 0 && 'is-working',
       !ended && sw.hasAttention && 'is-attention', !ended && !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
-    const title = sw.goal?.headline || sw.label || sw.id;
-    return `<button type="button" role="tab" class="swarm-tab${active ? ' is-active' : ''}" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-swarm-id="${escHtml(sw.id)}" title="${escHtml(title)}">`
-      + `<span class="${dot}" aria-hidden="true"></span><span class="swarm-tab-label">${escHtml(sw.label || sw.id)}</span>`
+    const title = sw.goal?.headline || label;
+    const tab = `<button type="button" role="tab" class="swarm-tab${active ? ' is-active' : ''}" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-swarm-id="${escHtml(sw.id)}" title="${escHtml(title)}">`
+      + `<span class="${dot}" aria-hidden="true"></span><span class="swarm-tab-label">${escHtml(label)}</span>`
       + `<span class="swarm-tab-meta">${escHtml(swarmTabMeta(sw))}</span></button>`;
+    if (!manage) return tab;
+    return `<div class="swarm-tab-slot" role="presentation">${tab}`
+      + `<button type="button" class="swarm-tab-close" data-close-swarm="${escHtml(sw.id)}" aria-label="Close ${escHtml(label)} tab" title="Close tab">×</button></div>`;
   }).join('');
-  if (hadFocus) [...swarmTabsEl.querySelectorAll('.swarm-tab')].find(b => b.dataset.swarmId === hadFocus)?.focus?.();
+  const markup = swarmTabsEl.hidden ? '' : !manage ? tabs : `<div role="tablist" aria-label="Open swarms" class="swarm-tab-list">${tabs}</div>`
+    + '<div class="swarm-tab-tools">'
+    + `<button type="button" data-tab-menu="open" class="swarm-tab-tool" aria-label="Find and reorder swarms" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
+    + `<button type="button" data-tab-menu="archived" class="swarm-tab-tool" aria-haspopup="dialog">Archived (${archived})</button></div>`;
+  if (swarmTabsEl.innerHTML !== markup) {
+    swarmTabsEl.innerHTML = markup;
+    if (focused) {
+      const key = ['swarmId', 'closeSwarm', 'tabMenu'].find(attr => focused[attr]);
+      if (key) [...swarmTabsEl.querySelectorAll('button')].find(b => b.dataset[key] === focused[key])?.focus?.();
+    }
+  }
+  if (tabMenu.open === true) renderTabMenu();
 }
+
+const tabMenu = document.createElement('dialog');
+tabMenu.className = 'hud-panel stop-dialog swarm-tab-menu';
+tabMenu.setAttribute('aria-labelledby', 'swarm-tab-menu-title');
+tabMenu.innerHTML = `<header><h2 id="swarm-tab-menu-title">Find swarms</h2>
+  <button type="button" class="icon-btn" aria-label="Close swarm menu" data-close-tab-menu>×</button></header>
+  <input type="search" aria-label="Search swarms" placeholder="Search swarms" autofocus>
+  <ul></ul><p class="swarm-menu-status" role="status" hidden></p>`;
+document.body.append(tabMenu);
+const tabSearch = tabMenu.querySelector('input');
+const tabMenuList = tabMenu.querySelector('ul');
+const tabMenuStatus = tabMenu.querySelector('.swarm-menu-status');
+let tabMenuMode = 'open';
+
+function renderTabMenu() {
+  const query = tabSearch.value.trim().toLowerCase();
+  const all = swarmList(latestRawSnap);
+  const list = tabMenuMode === 'archived'
+    ? [...hiddenTabs(latestRawSnap)].map(id => all.find(sw => sw.id === id) || { id }) : openTabs(latestRawSnap);
+  const openIds = new Set(visibleTabs(latestRawSnap).map(sw => sw.id));
+  const markup = list.map((sw, index) => {
+    const label = sw.label || sw.id;
+    if (!label.toLowerCase().includes(query) && !sw.id.includes(query)) return '';
+    const id = escHtml(sw.id);
+    const availability = tabMenuMode === 'archived' && !all.includes(sw) ? 'Unavailable' : swarmTabMeta(sw);
+    return `<li><button type="button" data-tab-action="${tabMenuMode === 'archived' ? 'show' : 'select'}" data-tab-target="${id}">`
+      + `<span>${escHtml(label)}</span><small>${escHtml(availability)}${tabMenuMode === 'open' && !openIds.has(sw.id) ? ' · In overflow' : ''}</small></button>`
+      + (tabMenuMode === 'archived' ? `<button type="button" data-tab-action="show" data-tab-target="${id}" aria-label="Restore ${escHtml(label)} tab">Restore</button>`
+        : `<button type="button" data-tab-action="earlier" data-tab-target="${id}" aria-label="Move ${escHtml(label)} earlier"${index === 0 ? ' disabled' : ''}>↑</button>`
+        + `<button type="button" data-tab-action="later" data-tab-target="${id}" aria-label="Move ${escHtml(label)} later"${index === list.length - 1 ? ' disabled' : ''}>↓</button>`)
+      + '</li>';
+  }).join('') || `<li class="swarm-tab-empty">${query ? 'No matching swarms' : tabMenuMode === 'archived' ? 'No archived tabs' : 'No open swarms'}</li>`;
+  if (tabMenuList.innerHTML === markup) return;
+  const previous = document.activeElement?.dataset;
+  tabMenuList.innerHTML = markup;
+  if (previous?.tabTarget) {
+    const buttons = [...tabMenuList.querySelectorAll('button')];
+    (buttons.find(el => el.dataset.tabTarget === previous.tabTarget && el.dataset.tabAction === previous.tabAction && !el.disabled)
+      || buttons.find(el => el.dataset.tabTarget === previous.tabTarget && !el.disabled) || tabSearch).focus();
+  }
+}
+
+function openTabMenu(mode) {
+  tabMenuMode = mode;
+  tabMenu.querySelector('h2').textContent = mode === 'archived' ? 'Archived tabs' : 'Find swarms';
+  tabSearch.value = '';
+  tabMenuStatus.hidden = true;
+  renderTabMenu();
+  tabMenu.showModal();
+}
+
+tabSearch.addEventListener('input', renderTabMenu);
+tabMenu.addEventListener('click', async ev => {
+  if (ev.target.closest('[data-close-tab-menu]')) return tabMenu.close();
+  const control = ev.target.closest('[data-tab-action]');
+  if (!control || control.disabled) return;
+  const { tabAction, tabTarget } = control.dataset;
+  if (tabAction === 'select') {
+    tabMenu.close();
+    switchSwarm(tabTarget);
+    focusVisibleTab();
+    return;
+  }
+  control.disabled = true;
+  try {
+    await changeSwarmTabs(tabAction === 'show'
+      ? { action: 'show', id: tabTarget } : { action: 'move', id: tabTarget, direction: tabAction });
+    if (tabAction === 'show') {
+      tabMenu.close();
+      switchSwarm(tabTarget);
+      focusVisibleTab();
+    }
+  } catch (error) {
+    tabMenuStatus.textContent = error.message;
+    tabMenuStatus.hidden = false;
+  } finally {
+    control.disabled = false;
+  }
+});
+
+const tabToast = document.createElement('div');
+tabToast.className = 'hud-panel swarm-tab-toast';
+tabToast.hidden = true;
+tabToast.innerHTML = '<span role="status"></span><button type="button" class="chip-btn plain" data-tab-undo>Undo</button>'
+  + '<button type="button" class="icon-btn" data-toast-dismiss aria-label="Dismiss tab notice">×</button>';
+document.body.append(tabToast);
+let toastTimer;
+let undoSwarmId;
+function showTabToast(message, id = null) {
+  clearTimeout(toastTimer);
+  undoSwarmId = id;
+  tabToast.hidden = false;
+  tabToast.querySelector('[role="status"]').textContent = message;
+  tabToast.querySelector('[data-tab-undo]').hidden = !id;
+  toastTimer = setTimeout(() => {
+    if (!tabToast.contains(document.activeElement)) tabToast.hidden = true;
+  }, 10000);
+}
+tabToast.addEventListener('click', async ev => {
+  if (ev.target.closest('[data-toast-dismiss]')) tabToast.hidden = true;
+  const control = ev.target.closest('[data-tab-undo]');
+  if (!control || !undoSwarmId) return;
+  const id = undoSwarmId;
+  control.disabled = true;
+  try {
+    await changeSwarmTabs({ action: 'show', id });
+    tabToast.hidden = true;
+    switchSwarm(id);
+    focusVisibleTab();
+  } catch (error) {
+    showTabToast(error.message, id);
+  } finally {
+    control.disabled = false;
+  }
+});
+
+async function changeSwarmTabs(body) {
+  const result = await apiPost('/api/swarm-tabs', body);
+  if (result.swarmTabs?.revision >= (latestRawSnap?.swarmTabs?.revision ?? 0)) {
+    applySnapshot({ ...latestRawSnap, swarmTabs: result.swarmTabs });
+  }
+}
+async function hideSwarmTab(id, label, message, extra = {}) {
+  await changeSwarmTabs({ action: 'hide', id, ...extra });
+  showTabToast(`${label} · ${message}`, id);
+}
+function focusVisibleTab() {
+  const tab = [...swarmTabsEl.querySelectorAll('.swarm-tab')].find(el => el.dataset.swarmId === activeSwarmId);
+  (tab || swarmTabsEl.querySelector?.('[data-tab-menu="archived"]'))?.focus();
+}
+
 /** Leave everything that belonged to the previous swarm: frozen replay, card focus, selected bird. */
 function resetForSwarmChange() {
   if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
@@ -1236,11 +1449,17 @@ function resetForSwarmChange() {
 }
 /** Paint the active swarm from a raw snapshot. A swarm change re-renders from scratch with no pulse. */
 function applySnapshot(raw, { initial = false } = {}) {
+  if ((latestRawSnap?.swarmTabs?.revision ?? 0) > (raw.swarmTabs?.revision ?? 0)) {
+    raw = { ...raw, swarmTabs: latestRawSnap.swarmTabs };
+  }
   latestRawSnap = raw;
   const before = activeSwarmId;
   activeSwarmId = resolveSwarmId(raw, activeSwarmId);
-  const changed = Boolean(before && activeSwarmId && before !== activeSwarmId);
-  if (changed) resetForSwarmChange();
+  const changed = before !== activeSwarmId;
+  if (changed) {
+    resetForSwarmChange();
+    if (hiddenTabs(raw).has(before)) rememberActiveSwarm(activeSwarmId);
+  }
   const scoped = scopedSnap(raw);
   renderSwarmTabs(raw);
   renderTopHud(scoped);
@@ -1251,10 +1470,17 @@ function applySnapshot(raw, { initial = false } = {}) {
   if (changed) updatePeekCard();
   refreshFocusedCard();
 }
+function rememberActiveSwarm(id) {
+  try { if (id) sessionStorage.setItem(SWARM_KEY, id); else sessionStorage.removeItem(SWARM_KEY); } catch {}
+  try {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('swarm', id); else url.searchParams.delete('swarm');
+    history.replaceState(history.state, '', url);
+  } catch {}
+}
 function switchSwarm(id) {
-  if (!latestRawSnap || id === activeSwarmId || !swarmList(latestRawSnap).some(sw => sw.id === id)) return;
-  try { sessionStorage.setItem(SWARM_KEY, id); } catch {}
-  try { const url = new URL(location.href); url.searchParams.set('swarm', id); history.replaceState(history.state, '', url); } catch {}
+  if (!latestRawSnap || id === activeSwarmId || !openTabs(latestRawSnap).some(sw => sw.id === id)) return;
+  rememberActiveSwarm(id);
   clearTimeout(backgroundPulseSwarms.get(id));
   backgroundPulseSwarms.delete(id);
   const before = activeSwarmId;
@@ -1277,25 +1503,56 @@ function pulseBackgroundSwarm(id) {
   backgroundPulseSwarms.set(id, setTimeout(() => { backgroundPulseSwarms.delete(id); renderSwarmTabs(); }, SWARM_PULSE_MS));
   renderSwarmTabs();
 }
+async function closeSwarmTab(id) {
+  const sw = openTabs(latestRawSnap).find(item => item.id === id);
+  if (!sw) return;
+  const label = sw.label || sw.id;
+  const goalStartedAt = sw.goal?.startedAt ?? null;
+  if (!isEndedSwarm(sw)) {
+    openStopDialog({ id, label, goalStartedAt, fromTab: true });
+    return;
+  }
+  try {
+    await hideSwarmTab(id, label, 'Archived', { endedGoalStartedAt: goalStartedAt });
+    focusVisibleTab();
+  } catch (error) {
+    showTabToast(error.message);
+  }
+}
 swarmTabsEl?.addEventListener?.('click', ev => {
+  const close = ev.target?.closest?.('[data-close-swarm]')?.dataset.closeSwarm;
+  if (close) return closeSwarmTab(close);
+  const menu = ev.target?.closest?.('[data-tab-menu]')?.dataset.tabMenu;
+  if (menu) return openTabMenu(menu);
   const tab = ev.target?.closest?.('.swarm-tab');
   if (tab?.dataset?.swarmId) switchSwarm(tab.dataset.swarmId);
 });
 swarmTabsEl?.addEventListener?.('keydown', ev => {
+  if (ev.target && !ev.target.closest('.swarm-tab')) return;
+  if (ev.key === 'Delete' && hasTabManagement(latestRawSnap) && ev.target?.dataset.swarmId) {
+    ev.preventDefault();
+    closeSwarmTab(ev.target.dataset.swarmId);
+    return;
+  }
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
-  const ids = swarmList(latestRawSnap).map(sw => sw.id);
+  const ids = visibleTabs(latestRawSnap).map(sw => sw.id);
   if (ids.length < 2) return;
   const at = Math.max(0, ids.indexOf(activeSwarmId));
   const next = ev.key === 'Home' ? 0 : ev.key === 'End' ? ids.length - 1 : (at + (ev.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length;
   ev.preventDefault?.();
   switchSwarm(ids[next]);
-  [...swarmTabsEl.querySelectorAll('.swarm-tab')].find(b => b.dataset.swarmId === ids[next])?.focus?.();
+  focusVisibleTab();
 });
+if (swarmTabsEl?.parentElement && typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => renderSwarmTabs()).observe(swarmTabsEl.parentElement);
+}
 
 const first = await fetch('/api/snapshot').then(r => r.json());
 activeSwarmId = readRequestedSwarm();
 latestRawSnap = first;
+const requestedSwarm = activeSwarmId;
 activeSwarmId = resolveSwarmId(first, activeSwarmId);
+if (hiddenTabs(first).has(requestedSwarm)) rememberActiveSwarm(activeSwarmId);
 const firstScoped = scopedSnap(first);
 renderSwarmTabs(first);
 renderTopHud(firstScoped);

@@ -370,3 +370,22 @@ button.stop-goal { color: var(--bad); }
 .swarm-ui [data-cat='other'] { background: light-dark(#a7a2b5, #6f6981); }
 .swarm-ui [data-cat='uncategorised'] { background: transparent; }
 .swarm-ui .sb-tok-key[data-cat='uncategorised'] { box-shadow: inset 0 0 0 1px var(--sb-faint); }
+
+/* Tab management sits above the stage but uses its existing HUD palette. */
+.stop-goal-actions { flex-wrap: wrap; }
+.swarm-tab-menu { width: min(430px, calc(100% - 32px)); box-sizing: border-box; }
+.swarm-tab-menu header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.swarm-tab-menu input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--raised); color: var(--ink); font: 13px var(--font-ui); }
+.swarm-tab-menu ul { display: grid; gap: 4px; padding: 0; margin: 10px 0 0; max-height: min(58vh, 420px); overflow: auto; }
+.swarm-tab-menu li { display: flex; align-items: center; gap: 3px; padding: 3px; border-radius: 8px; }
+.swarm-tab-menu li:is(:hover, :focus-within) { background: var(--track); }
+.swarm-tab-menu li > button { background: transparent; color: var(--ink); border: 0; border-radius: 6px; min-height: 32px; padding: 0 8px; font: 600 12px var(--font-ui); cursor: pointer; }
+.swarm-tab-menu li > button:first-child { display: grid; flex: 1; min-width: 0; justify-items: start; text-align: left; gap: 4px; padding-block: 6px; }
+.swarm-tab-menu li > button span { overflow-wrap: anywhere; }
+.swarm-tab-menu li > button small, .swarm-tab-empty { color: var(--ink2); }
+.swarm-tab-menu li > button:disabled { opacity: .32; cursor: default; }
+.swarm-tab-menu li > button:hover:not(:disabled) { background: var(--raised); }
+.swarm-tab-menu .swarm-tab-empty { padding: 8px; }
+.swarm-tab-toast { position: fixed; bottom: 66px; right: 14px; z-index: 15; max-width: calc(100vw - 28px); box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; color: var(--ink); font: 600 12px var(--font-ui); }
+.swarm-tab-toast[hidden], .swarm-tab-toast [hidden] { display: none; }
+.swarm-tab-toast [role="status"] { min-width: 0; overflow-wrap: anywhere; }

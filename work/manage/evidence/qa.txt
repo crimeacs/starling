@@ -1,0 +1,20 @@
+Swarm tab management acceptance
+
+Chrome 390px and 1100px fixtures loaded with waitUntil: 'load', then waited for the selected tab.
+The browser used the real bridge, tab routes, Stop route and a temporary hcom fixture.
+01-tab-strip.png: selected live tab and hover close, with ended tabs moved into More.
+02-live-close.png: live close asks before offering Hide tab or End swarm.
+03-hide-undo.png: hiding leaves the goal live and shows Undo.
+04-archived-restore.png: archived tab remains discoverable after reload.
+05-narrow-overflow.png: the strip fits at 390 px; searchable overflow exposes every open tab.
+
+Counterfactuals: hiding a tracked live fixture worker leaves that process alive and
+makes no Stop POST. End sends exactly one Stop POST and terminates only the selected
+fixture worker. Undo restores the ended tab. An independently scoped fixture goal
+remains live. Missing authentication and stale archive goal epochs are rejected.
+
+CLI hide/list/show, restart persistence, keyboard Delete, search, and reordering
+were also exercised. Browser test: STARLING_PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs
+node validation/swarm-tabs.test.mjs
+
+Final verification: ./starling verify passed all 24 suites. The explicit Chrome run passed all three tab tests.

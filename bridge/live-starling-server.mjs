@@ -85,6 +85,7 @@ import {
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -115,6 +116,13 @@ const AGY_RELAYED_FILE = join(RUNTIME_DIR, 'agy-relayed-ids.json');
 const AGY_LS_ENV_FILE = join(RUNTIME_DIR, 'agy-ls-env.json');
 const SWARM_LEAD_FILE = join(RUNTIME_DIR, 'swarm-lead.json');
 const GOAL_EPOCHS_FILE = join(RUNTIME_DIR, 'goal-epochs.json');
+const SWARM_TABS_FILE = join(RUNTIME_DIR, 'swarm-tabs.json');
+let lastSwarmTabs = { hidden: [], order: [], revision: 0 };
+function swarmTabPreferences() {
+  try { lastSwarmTabs = loadSwarmTabs(SWARM_TABS_FILE); }
+  catch (err) { console.error('[swarm-tabs]', err.message); }
+  return lastSwarmTabs;
+}
 const PID_FILE = join(RUNTIME_DIR, 'live-starling-bridge.pid');
 const IPC_TOKEN_FILE = join(RUNTIME_DIR, 'bridge-ipc.token');
 const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
@@ -2294,6 +2302,7 @@ async function runSerializedBroadcast() {
       if (!sseClients.size) continue;
       const payload = {
         uiVersion: UI_VERSION,
+        swarmTabs: swarmTabPreferences(),
         defaultSwarmId: snap.defaultSwarmId,
         swarms: snap.swarms,
         goal: snap.goal,
@@ -2313,6 +2322,7 @@ async function runSerializedBroadcast() {
         g: snap.gen,
         c: snap.cursor,
         v: snap.verification?.at,
+        tabs: payload.swarmTabs.revision,
         sw: (snap.swarms || []).map(s => [
           s.id,
           s.label,
@@ -2515,17 +2525,27 @@ const CLIENT_HTML = `<!doctype html>
   .goal-horizon { font: 700 12px/1 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink2); padding-left: 9px; border-left: 1px solid var(--edge); white-space: nowrap; flex: none; }
   .goal-horizon:empty { display: none; }
   .hud-actions { justify-self: end; display: flex; gap: 8px; }
-  .swarm-tabs { grid-column: 1 / -1; justify-self: center; display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 12px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-  .swarm-tabs::-webkit-scrollbar { display: none; }
-  .swarm-tab { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px 0 8px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink2); font: 600 12px/1 var(--font-ui); cursor: pointer; white-space: nowrap; transition: background-color .14s ease, color .14s ease, border-color .14s ease; }
-  .swarm-tab:hover { color: var(--ink); background: var(--track); }
+  .swarm-tabs { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 12px; max-width: min(100%, 1120px); min-width: 0; }
+  .swarm-tab-list { display: flex; gap: 4px; min-width: 0; }
+  .swarm-tab-slot { position: relative; display: flex; flex: 0 1 170px; width: 170px; min-width: 0; border-radius: 8px; }
+  .swarm-tab { display: inline-flex; align-items: center; width: 100%; min-width: 0; gap: 5px; height: 28px; padding: 0 26px 0 7px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink2); font: 600 12px/1 var(--font-ui); cursor: pointer; white-space: nowrap; transition: background-color .14s ease, color .14s ease, border-color .14s ease; }
+  .swarm-tab:hover, .swarm-tab-slot:hover .swarm-tab { color: var(--ink); background: var(--track); }
   .swarm-tab.is-active, .swarm-tab[aria-selected="true"] { color: var(--ink); background: var(--raised); border-color: var(--edge); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .swarm-tab-close { position: absolute; right: 2px; top: 3px; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--ink2); font: 16px/1 var(--font-ui); cursor: pointer; opacity: 0; }
+  .swarm-tab-slot:is(:hover, :focus-within) .swarm-tab-close { opacity: 1; }
+  .swarm-tab-close:hover { color: var(--ink); background: var(--track); }
+  .swarm-tab-tools { display: flex; flex: none; gap: 3px; margin-left: 2px; padding-left: 4px; border-left: 1px solid var(--edge); }
+  .swarm-tab-tool { background: transparent; color: var(--ink2); border: 0; border-radius: 7px; padding: 0 7px; min-height: 28px; font: 600 12px/1 var(--font-ui); cursor: pointer; white-space: nowrap; }
+  .swarm-tab-tool:hover { color: var(--ink); background: var(--track); }
+  .swarm-tabs button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+  @media (hover: none) { .swarm-tab-close { opacity: 1; } }
+  @media (max-width: 390px) { .swarm-tab-meta { display: none; } }
   .swarm-tab-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--ink3); flex: none; transition: transform .18s ease, background-color .18s ease, box-shadow .18s ease; }
   .swarm-tab-dot.is-working { background: #3ecf8e; box-shadow: 0 0 0 2.5px rgba(62,207,142,.22); }
   .swarm-tab-dot.is-attention { background: var(--amber); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--amber) 26%, transparent); }
   .swarm-tab-dot.is-pulse { transform: scale(1.35); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ink) 26%, transparent); }
-  .swarm-tab-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-  .swarm-tab-meta { font: 700 11px/1 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink2); padding-left: 6px; border-left: 1px solid var(--edge); }
+  .swarm-tab-label { min-width: 0; flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .swarm-tab-meta { flex: none; font: 700 11px/1 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink2); padding-left: 6px; border-left: 1px solid var(--edge); }
   .goal-popover { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); width: min(520px, calc(100vw - 24px)); padding: 14px 16px; z-index: 25; display: flex; flex-direction: column; gap: 10px; }
   .goal-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--ink2); }
   .goal-editor { width: 100%; min-height: 66px; max-height: 160px; resize: vertical; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--edge); background: var(--raised); color: var(--ink); font: 500 13px/1.45 var(--font-ui); }
@@ -2641,7 +2661,7 @@ const CLIENT_HTML = `<!doctype html>
       <button type="button" class="hud-panel hud-btn" id="run-verify" title="Run verification suites" aria-label="Run verification suites"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7 13 3.6v3.8c0 3.1-2 5.4-5 6.9-3-1.5-5-3.8-5-6.9V3.6Z"/><path d="m5.7 7.9 1.7 1.7 3-3.3"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="open-inspector" title="Inspector" aria-label="Open inspector"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4"/><path d="M10 2.6v10.8"/></svg></button>
     </div>
-    <nav class="hud-panel swarm-tabs" id="swarm-tabs" role="tablist" aria-label="Active swarms" hidden></nav>
+    <nav class="hud-panel swarm-tabs" id="swarm-tabs" aria-label="Swarm tabs" hidden></nav>
   </header>
 
   <section class="hud-panel goal-popover" id="goal-popover" aria-label="Swarm goal details" hidden>
@@ -2790,6 +2810,30 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (await orchestration.route(req, res, url, readJsonBody)) return;
 
+    if (url.pathname === '/api/swarm-tabs' && ['GET', 'POST'].includes(req.method)) {
+      const reply = (status, body) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === 'GET') {
+        const snap = await buildSnapshot(false);
+        return reply(200, { ok: true, swarmTabs: swarmTabPreferences(), swarms: snap.swarms.map(sw => ({
+          id: sw.id, label: sw.label, ended: sw.stage?.lifecycle?.state === 'ended',
+        })) });
+      }
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { ok: false, error: 'Invalid tab request' });
+      const snap = await buildSnapshot(Object.hasOwn(body, 'endedGoalStartedAt'));
+      const entry = snap.swarms.find(sw => sw.id === body.id);
+      if (Object.hasOwn(body, 'endedGoalStartedAt') && (body.action !== 'hide'
+        || entry?.stage?.lifecycle?.state !== 'ended' || (entry.goal?.startedAt ?? null) !== body.endedGoalStartedAt)) {
+        return reply(409, { ok: false, error: 'The goal changed. Review the current swarm before archiving it.' });
+      }
+      const swarmTabs = updateSwarmTabs(SWARM_TABS_FILE, body, snap.swarms.map(sw => sw.id));
+      scheduleBroadcast(true);
+      return reply(200, { ok: true, swarmTabs });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, root: ROOT, pid: process.pid, cursor: acc.cursor }));
@@ -2827,13 +2871,15 @@ const server = createServer(async (req, res) => {
         }
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      const cacheKey = !requestedSwarm ? `${UI_VERSION}:${snap.verification?.at || ''}` : '';
+      const swarmTabs = swarmTabPreferences();
+      const cacheKey = !requestedSwarm ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
       if (cacheKey && snap._defaultSnapKey === cacheKey && typeof snap._defaultSnapJson === 'string') {
         res.end(snap._defaultSnapJson);
         return;
       }
       const bodyJson = JSON.stringify({
         uiVersion: UI_VERSION,
+        swarmTabs,
         defaultSwarmId: snap.defaultSwarmId,
         swarms: snap.swarms,
         goal: chosen ? chosen.goal : snap.goal,
@@ -3513,6 +3559,7 @@ const server = createServer(async (req, res) => {
       const snap = await buildSnapshot(false);
       writeSseFrame(res, 'snapshot', {
         uiVersion: UI_VERSION,
+        swarmTabs: swarmTabPreferences(),
         defaultSwarmId: snap.defaultSwarmId,
         swarms: snap.swarms,
         goal: snap.goal,

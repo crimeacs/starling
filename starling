@@ -1062,6 +1062,28 @@ async function workRequest(swarm, body) {
   console.log(JSON.stringify(payload));
 }
 
+async function cmdSwarm(args) {
+  const usage = 'Usage: ./starling swarm list | ./starling swarm <hide|show> <id>';
+  if (args[0] === '--help' || args[0] === '-h') return console.log(usage);
+  const [action, id] = args;
+  const list = action === 'list' && args.length === 1;
+  if (!list && (!['hide', 'show'].includes(action) || args.length !== 2 || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id))) {
+    throw new Error(usage);
+  }
+  const token = list ? null : readLocalIpcToken();
+  if (!list && !token) throw new Error('The local Starling bridge must be running');
+  const response = await fetch(`${BASE_URL}/api/swarm-tabs`, {
+    ...(list ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-starling-token': token },
+      body: JSON.stringify({ action, id }),
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error(result.error || `Swarm tabs request failed (HTTP ${response.status})`);
+  console.log(JSON.stringify(result, null, 2));
+}
+
 async function cmdWork(args) {
   const usage = 'Usage: ./starling work <list|add|done|reopen> [<id>] --swarm <id> [--as <handle>] [--thread <t>] [-- "<assignment>"]';
   const [action, ...rest] = args;
@@ -1497,6 +1519,7 @@ async function cmdVerify(args) {
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
+    ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
@@ -2331,6 +2354,7 @@ try {
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask') await cmdAsk(rest);
   else if (sub === 'work') await cmdWork(rest);
+  else if (sub === 'swarm') await cmdSwarm(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
@@ -2361,6 +2385,7 @@ try {
       '  ./starling git <start|status|review|merge|drop|apply> ...   (bird branches + worktrees, approved merges)',
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
+      '  ./starling swarm list | ./starling swarm <hide|show> <id>',
       '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
       '  ./starling retro --swarm <id>',
