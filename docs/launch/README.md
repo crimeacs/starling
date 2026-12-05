@@ -1,6 +1,6 @@
 # Launch kit (drafts)
 
-**Nothing here has been posted.** These are drafts for the founder to edit and post by hand, if and when they
+**Nothing here has been posted.** These are drafts for a maintainer to edit and post by hand, if and when they
 choose. A bird never posts them.
 
 | File | What |
