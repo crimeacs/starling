@@ -1,0 +1,35 @@
+{
+  "binary": "/workspace/scratch/e83d83d94354/hcom_tools/release/hcom-x86_64-unknown-linux-gnu/hcom",
+  "tests_run": 6,
+  "successful": false,
+  "scope": "Actual hcom CLI, disposable SQLite state, no agent/model processes. Not a Mac benchmark.",
+  "checks": [
+    {
+      "name": "test_broken_output_keeps_messages_unread",
+      "status": "passed"
+    },
+    {
+      "name": "test_capped_batch_does_not_skip_other_senders",
+      "status": "passed"
+    },
+    {
+      "name": "test_delayed_output_cannot_ack_replacement_incarnation",
+      "status": "failed"
+    },
+    {
+      "name": "test_delayed_output_never_rewinds_newer_reader",
+      "status": "passed"
+    },
+    {
+      "name": "test_json_send_does_not_consume_inbox_before_explicit_receive",
+      "status": "passed"
+    },
+    {
+      "name": "test_remote_reply_uses_origin_device_not_colliding_local_id",
+      "status": "passed"
+    }
+  ],
+  "failures": {
+    "__main__.MessagingTests.test_delayed_output_cannot_ack_replacement_incarnation": "Traceback (most recent call last):\n  File \"/workspace/scratch/e83d83d94354/hcom_checks/messaging/check_messaging.py\", line 136, in test_delayed_output_cannot_ack_replacement_incarnation\n    self.assertEqual(h.cursor(), before, \"old output silently acknowledged the resumed participant's inbox\")\nAssertionError: 52 != 1 : old output silently acknowledged the resumed participant's inbox\n"
+  }
+}

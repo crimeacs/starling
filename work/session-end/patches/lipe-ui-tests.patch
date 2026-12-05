@@ -1,0 +1,966 @@
+--- a/ui/cockpit-client.mjs
++++ b/ui/cockpit-client.mjs
+@@ -166,9 +166,9 @@
+   for (let i = clampedIdx; i >= 0; i--) {
+     if (Array.isArray(tl[i]?.boardAt)) { frameBeat = tl[i]; break; }
+   }
+-  // With no historical board yet, the live board stands in for lanes only: its AMS verdicts
+-  // (judge or verifier, ✓, archive, counterfactuals, idea-basin risk) happened later and are not shown.
+-  const boardAt = frameBeat ? frameBeat.boardAt : (stg.board || []).map(withoutAmsEvidence);
++  // With no adapter frame yet, the open board can supply lanes without its later AMS evidence.
++  // An ended board's closure belongs to the present, so it cannot supply a historical frame.
++  const boardAt = frameBeat?.boardAt ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
+   const summary = (frameBeat && frameBeat.summary) || summarizeCards(boardAt);
+   // AMS health as of this frame: the latest beat at or before it that carried one. Today's health
+   // is never painted onto the past (same rule as native children); no beat with AMS shows none.
+@@ -380,6 +380,7 @@
+     // Where "now" is (Live · N active / ⚠️ Stalled · age / Done / Replay) | overall % | done/total.
+     const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
+     const replaying = replayMode && tl.length > 0;
++    const ended = !replaying && stg.lifecycle?.state === 'ended';
+     const stepFrac = String(activeIdx + 1).padStart(2, '0') + '/' + String(tl.length).padStart(2, '0');
+     const parseUtcBeatMs = raw => {
+       if (typeof raw === 'number' && Number.isFinite(raw)) return raw > 1e12 ? raw : raw * 1000;
+@@ -400,9 +401,11 @@
+     const shortAge = ms => (ms === null ? '' : ms < 60000 ? 'now' : ms < 3600000 ? Math.floor(ms / 60000) + 'm' : Math.floor(ms / 3600000) + 'h');
+     const ageLabel = shortAge(beatAgeMs);
+     const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
+-    const isStalled = !replaying && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
++    const isStalled = !replaying && !ended && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
++    const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : 'Live';
+     const where = replaying
+-      ? (replayTimer ? 'Replay ' + stepFrac : 'Paused ' + stepFrac + ' · Live ↩')
++      ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
++      : ended ? 'Ended'
+       : isStalled
+         ? '⚠️ Stalled · ' + ageLabel
+         : activeCount > 0
+@@ -410,20 +413,25 @@
+           : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
+     timePill.dataset.live = String(!replaying);
+     timePill.dataset.stalled = String(isStalled);
++    const finalResult = num(shownTotal) > 0
++      ? `${num(shownDone)} of ${num(shownTotal)} verified (${num(shownPct)}%) · ${num(liveSum.unverified)} closed unverified · ${num(liveSum.notStarted)} closed unstarted`
++      : 'No board cards';
+     timePill.title = replaying
+-      ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) — Click to return to Live`
++      ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
++      : ended ? `Ended · ${finalResult}`
+       : isStalled
+         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
+         : `Live stream — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+     timePill.setAttribute('aria-label', replaying
+-      ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Back to live`
++      ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
++      : ended ? `Ended · ${finalResult}`
+       : isStalled
+         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
+         : `Live: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
+-    timePill.innerHTML =
+-      '<span class="tp-step">' + where + '</span>' +
+-      '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
+-      '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
++    const stats = ended && num(shownTotal) === 0 ? ''
++      : '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
++        '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
++    timePill.innerHTML = '<span class="tp-step">' + where + '</span>' + stats;
+   }
+ }
+ 
+@@ -636,6 +644,7 @@
+     board: boardAt,
+     summary,
+     room: ev?.room ?? null,
++    lifecycle: null,
+     edges: [],
+     ams,
+   };
+@@ -984,7 +993,7 @@
+   try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
+   try { return sessionStorage.getItem(SWARM_KEY) || null; } catch { return null; }
+ }
+-/** The wanted swarm if it is still running, else the bridge default, else the first one. */
++/** The selected swarm if it is present, else the bridge default, else the first one. */
+ function resolveSwarmId(snap, wanted) {
+   const list = swarmList(snap);
+   if (!list.length) return null;
+@@ -1018,6 +1027,8 @@
+ }
+ function swarmTabMeta(sw) {
+   const sum = sw.stage?.summary;
++  const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
++  if (ended) return Number(sum?.total) > 0 ? `Ended · ${Number(sum.done) || 0}/${Number(sum.total)}` : 'Ended';
+   if (Number(sum?.total) > 0) return `${Number(sum.done) || 0}/${Number(sum.total)}`;
+   const n = (sw.model?.agents || sw.stage?.agents || []).length;
+   return `${n} agent${n === 1 ? '' : 's'}`;
+@@ -1030,8 +1041,9 @@
+     ? document.activeElement.dataset?.swarmId : null;
+   swarmTabsEl.innerHTML = list.map(sw => {
+     const active = sw.id === activeSwarmId;
+-    const dot = ['swarm-tab-dot', Number(sw.activeCount) > 0 && 'is-working', sw.hasAttention && 'is-attention',
+-      !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
++    const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
++    const dot = ['swarm-tab-dot', !ended && Number(sw.activeCount) > 0 && 'is-working',
++      !ended && sw.hasAttention && 'is-attention', !ended && !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
+     const title = sw.goal?.headline || sw.label || sw.id;
+     return `<button type="button" role="tab" class="swarm-tab${active ? ' is-active' : ''}" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-swarm-id="${escHtml(sw.id)}" title="${escHtml(title)}">`
+       + `<span class="${dot}" aria-hidden="true"></span><span class="swarm-tab-label">${escHtml(sw.label || sw.id)}</span>`
+@@ -1217,7 +1229,7 @@
+       pulseBackgroundSwarm(beat.swarmId);
+       return;
+     }
+-    if (replayMode || !latestSnap || beat.seq <= lastSeenLiveSeq) return;
++    if (replayMode || !latestSnap || latestSnap.stage?.lifecycle?.state === 'ended' || beat.seq <= lastSeenLiveSeq) return;
+     // Require at least one known stage endpoint (sender OR recipient); if neither is on stage yet,
+     // leave lastSeenLiveSeq untouched so the upcoming snapshot pulses once the new bird appears.
+     const known = (latestSnap.stage?.agents || latestSnap.model?.agents || []);
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -43,6 +43,9 @@
+   { id: 'review', label: 'Review', tone: 0.58, desc: 'Submitted work awaiting independent peer verification' },
+   { id: 'done', label: 'Done', tone: 1, desc: 'Tasks independently verified complete' },
+ ];
++const CLOSED_LANE = { id: 'closed', label: 'Closed', tone: 0, desc: 'Tasks closed without verification when the swarm ended' };
++const SETTLED_LANES = [CLOSED_LANE, LANES.at(-1)];
++const closedLabel = card => card.closedAs === 'not-started' ? 'Closed · not started' : 'Closed · unverified';
+ 
+ // tone: who = the sender's harness hue, amber = needs attention, ink = neutral.
+ const BEAT_STYLE = {
+@@ -182,7 +185,7 @@
+  * 'review', or null. Reads the card's `waitingOn`; boards without it are read from the badge.
+  */
+ function cardWait(card) {
+-  if (!card || card.lane === 'done') return null;
++  if (!card || card.lane === 'done' || card.lane === 'closed') return null;
+   if (card.waitingOn === 'input' || card.badge === '?') return 'input';
+   if (card.waitingOn === 'rework' || card.badge === '!') return 'rework';
+   return card.waitingOn === 'review' ? 'review' : null;
+@@ -301,22 +304,25 @@
+   return card?.ownerId ? 10 : 0;
+ }
+ 
+-function computeSummaryFromCards(cardsList) {
++function computeSummaryFromCards(cardsList, settled = false) {
+   // A cancelled card is retired: it is not on the board and not in the totals.
+   const live = cardsList.filter(c => c && c.lane !== 'cancelled');
+   const total = live.length;
+-  let todo = 0, doing = 0, review = 0, done = 0, blocked = 0, sumPct = 0;
++  let todo = 0, doing = 0, review = 0, done = 0, blocked = 0, sumPct = 0, closed = 0, notStarted = 0;
+   for (const c of live) {
+     const lane = c.lane || 'todo';
+     if (lane === 'done') done++;
+     else if (lane === 'review') review++;
+     else if (lane === 'doing') doing++;
+-    else todo++;
++    else if (lane === 'closed') {
++      closed++;
++      if (c.closedAs === 'not-started') notStarted++;
++    } else todo++;
+     if (cardNeedsAttention(c)) blocked++;
+     sumPct += inferCardProgress(c);
+   }
+-  const pct = total ? Math.round(sumPct / total) : 0;
+-  return { total, todo, doing, review, done, blocked, pct };
++  const pct = total ? Math.round((settled ? 100 * done : sumPct) / total) : 0;
++  return { total, todo, doing, review, done, blocked, pct, closed, notStarted, unverified: closed - notStarted };
+ }
+ 
+ function synthesizeFallbackBoard(agents, room) {
+@@ -1234,6 +1240,8 @@
+ 
+   let agents = [];
+   let rawBoardCards = [];
++  let stageEnded = false;
++  let boardLanes = LANES;
+   let explicitSummary = null;
+   let explicitAms = null;   // the room's AMS record (phase, topology, risks) when the snapshot has one
+   let animatedMasterPct = null;
+@@ -1333,7 +1341,7 @@
+     const wellH = br.h - HEAD_H - 2 - pad;
+     return {
+       br, narrow, gap, pad, wellY, wellH,
+-      inner: br.w - pad * 2 - gap * (LANES.length - 1), // width the four wells share
++      inner: br.w - pad * 2 - gap * (boardLanes.length - 1),
+       inset: narrow ? 4 : 7,                             // card edge to well edge
+       cardTop: wellY + LANE_H,
+       cardAvail: wellH - LANE_H - 6,
+@@ -1349,19 +1357,20 @@
+    */
+   function planLanes(g, shown) {
+     const rowsFit = Math.max(1, Math.floor((g.cardAvail + CARD_STEP - CARD_H) / CARD_STEP));
+-    const need = LANES.map(l => (shown[l.id] > 0 ? Math.ceil(shown[l.id] / rowsFit) : 0));
++    const need = boardLanes.map(l => (shown[l.id] > 0 ? Math.ceil(shown[l.id] / rowsFit) : 0));
+     const empties = need.filter(n => !n).length;
+     const rail = g.narrow ? 34 : RAIL_W;
+     const units = () => need.reduce((a, n) => a + n, 0);
+-    let unit = g.inner / LANES.length;
+-    if (empties < LANES.length) {
++    let unit = g.inner / boardLanes.length;
++    if (empties < boardLanes.length) {
+       // More columns than the board has room for: the fullest lane gives one up and stacks tighter.
+       while ((g.inner - empties * rail) / units() < COL_MIN_W && Math.max(...need) > 1) need[need.indexOf(Math.max(...need))]--;
+-      unit = Math.min(LANE_MAX_W, (g.inner - empties * rail) / units());
+-    }
+-    const spare = empties && empties < LANES.length ? (g.inner - units() * unit) / empties : unit;
++      const availableUnit = (g.inner - empties * rail) / units();
++      unit = stageEnded ? availableUnit : Math.min(LANE_MAX_W, availableUnit);
++    }
++    const spare = empties && empties < boardLanes.length ? (g.inner - units() * unit) / empties : unit;
+     let x = g.br.x + g.pad;
+-    return LANES.map((l, i) => {
++    return boardLanes.map((l, i) => {
+       const cols = Math.max(1, need[i]);
+       const w = need[i] ? need[i] * unit : spare;
+       const lane = { x, w, cols, cardW: Math.max(24, (w - g.inset * 2 - COL_GAP * (cols - 1)) / cols) };
+@@ -1525,11 +1534,8 @@
+   function layoutBoardCards(now = performance.now(), animateMove = true) {
+     const g = boardGeometry();
+     const snap = !animateMove || reducedMotion?.matches;
+-    const byLane = new Map(LANES.map(l => [l.id, []]));
+-    for (const cs of cardStates.values()) {
+-      const laneKey = byLane.has(cs.lane) ? cs.lane : 'todo';
+-      byLane.get(laneKey).push(cs);
+-    }
++    const byLane = new Map(boardLanes.map(l => [l.id, []]));
++    for (const cs of cardStates.values()) byLane.get(cs.lane)?.push(cs);
+     // Inside a lane: a reply owed first, then what was sent back, then the latest touched. Boards
+     // without a seq keep their own order, and Done its latest arrivals on top.
+     const rank = cs => { const wait = cardWait(cs); return wait === 'input' ? 0 : wait === 'rework' ? 1 : 2; };
+@@ -1544,8 +1550,9 @@
+     const rowsWithPill = Math.max(1, Math.floor((g.cardAvail - PILL_H - 4 + CARD_STEP - CARD_H) / CARD_STEP));
+     const doneTotal = Math.max(doneList.length, Number(explicitSummary?.done) || 0); // the board may hold fewer cards than the room has finished
+     const doneShown = doneTotal > DONE_SHOWN ? Math.min(DONE_SHOWN, rowsWithPill, doneList.length) : doneList.length;
+-    const plan = planLanes(g, { todo: byLane.get('todo').length, doing: byLane.get('doing').length, review: byLane.get('review').length, done: doneShown });
+-    if (!lanesTo || snap) {
++    const shownByLane = Object.fromEntries([...byLane].map(([lane, list]) => [lane, list.length]));
++    const plan = planLanes(g, { ...shownByLane, done: doneShown });
++    if (!lanesTo || snap || lanesTo.length !== plan.length) {
+       lanesFrom = plan;
+       lanesAt = 0;
+     } else if (plan.some((l, i) => Math.abs(l.x - lanesTo[i].x) > 0.5 || Math.abs(l.w - lanesTo[i].w) > 0.5)) {
+@@ -1554,7 +1561,7 @@
+     }
+     lanesTo = plan;
+ 
+-    LANES.forEach((lane, laneIdx) => {
++    boardLanes.forEach((lane, laneIdx) => {
+       const list = byLane.get(lane.id) || [];
+       const at = plan[laneIdx];
+       const shown = lane.id === 'done' ? doneShown : list.length;
+@@ -1591,8 +1598,8 @@
+     // A counter's focus ends when nothing is left to show for it.
+     if ((focus?.kind === 'stuck' || focus?.kind === 'lane') && ![...cardStates.values()].some(cardInFocus)) setFocus(null);
+ 
+-    const sum = explicitSummary || computeSummaryFromCards([...cardStates.values()]);
+-    if (animatedMasterPct === null || !animateMove || reducedMotion?.matches) {
++    const sum = explicitSummary || computeSummaryFromCards([...cardStates.values()], stageEnded);
++    if (stageEnded || animatedMasterPct === null || !animateMove || reducedMotion?.matches) {
+       animatedMasterPct = sum.pct;
+       masterPctFrom = sum.pct;
+       masterPctTarget = sum.pct;
+@@ -1604,19 +1611,19 @@
+     }
+ 
+     // One master-bar cell per card, sorted furthest-along first so the bar fills from the left.
+-    const order = { done: 0, review: 1, doing: 2, todo: 3 };
++    const order = { done: 0, review: 1, doing: 2, todo: 3, closed: 4 };
+     const stuckFirst = c => (cardNeedsAttention(c) ? 0 : 1);
+     const sorted = [...cardStates.values()].sort((a, b) =>
+       (order[a.lane] ?? 3) - (order[b.lane] ?? 3) || stuckFirst(a) - stuckFirst(b));
+     cells.length = sorted.length;
+     sorted.forEach((cs, i) => {
+-      const tone = LANES.find(l => l.id === cs.lane)?.tone ?? 0;
++      const tone = boardLanes.find(l => l.id === cs.lane)?.tone ?? 0;
+       const amber = cardNeedsAttention(cs) ? 1 : 0;
+       const cell = cells[i] || (cells[i] = { tone, amber });
+       cell.cardId = cs.id;
+       cell.toTone = tone;
+       cell.toAmber = amber;
+-      if (!animateMove || reducedMotion?.matches) { cell.tone = tone; cell.amber = amber; }
++      if (stageEnded || !animateMove || reducedMotion?.matches) { cell.tone = tone; cell.amber = amber; }
+     });
+   }
+ 
+@@ -1897,17 +1904,18 @@
+     held.forEach((c, idx) => {
+       const cid = String(c.id || c.title || idx);
+       liveCardIds.add(cid);
+-      const lane = LANES.some(l => l.id === c.lane) ? c.lane : 'todo';
++      const lane = boardLanes.some(l => l.id === c.lane) ? c.lane : stageEnded ? 'closed' : 'todo';
+       // A board that says nothing about badges has its Done cards read as accepted. One that says
+       // `badge: null` means it: the card sits in Done with no acceptance on record (a replay frame
+       // from before the verdict), so no ✓ is drawn, shown on hover or handed to the host.
+-      const badge = c.badge !== undefined ? (c.badge || null) : (lane === 'done' ? '✓' : null);
++      const badge = lane === 'closed' ? null : c.badge !== undefined ? (c.badge || null) : (lane === 'done' ? '✓' : null);
+       const prog = inferCardProgress({ ...c, lane, badge });
+       const title = titles[idx];
+       const tag = tags[idx];
+       // The shared card contract. Every field may be missing: the card is then read from its badge.
+       const contract = {
+         thread: c.thread ? String(c.thread) : '',
++        closedAs: lane === 'closed' ? c.closedAs : null,
+         waitingOn: c.waitingOn === 'input' || c.waitingOn === 'review' || c.waitingOn === 'rework' ? c.waitingOn : null,
+         awaitingId: c.awaitingId || null,
+         reworkCount: wholeCount(c.reworkCount),
+@@ -1976,9 +1984,12 @@
+   function setSnapshot(model, { timelineEvent = null, resetEdges = false, replay = false } = {}) {
+     const now = performance.now();
+     agents = Array.isArray(model?.agents) ? model.agents : [];
++    const wasEnded = stageEnded;
++    stageEnded = !replay && model?.lifecycle?.state === 'ended';
++    boardLanes = stageEnded ? SETTLED_LANES : LANES;
+ 
+     const effectiveRoom = replay ? timelineEvent?.room : (timelineEvent?.room ?? model?.room);
+-    openQuestions = readOpenQuestions(effectiveRoom);
++    openQuestions = stageEnded ? [] : readOpenQuestions(effectiveRoom);
+     currentGoalKey = isRecord(effectiveRoom)
+       ? plainText(effectiveRoom.goal).trim().split(/\r?\n/)[0].trim().replace(/^[-*#>\s]+/, '').replace(/\s+/g, ' ').toLowerCase()
+       : '';
+@@ -1990,19 +2001,19 @@
+       ? timelineEvent.boardAt
+       : Array.isArray(model?.board)
+         ? model.board
+-        : synthesizeFallbackBoard(agents, effectiveRoom);
++        : stageEnded ? [] : synthesizeFallbackBoard(agents, effectiveRoom);
+ 
+     explicitSummary = timelineEvent?.summary || model?.summary || null;
+-    explicitAms = timelineEvent?.ams ?? model?.ams ?? null;
+-
+-    if (resetEdges) {
++    explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
++
++    if (resetEdges || stageEnded) {
+       pulses.length = 0;
+       ripples.length = 0;
+       bubbles.clear();
+       seenTimelineSeq = -1;
+     }
+ 
+-    syncBoardCards(rawBoardCards, !resetEdges, now);
++    syncBoardCards(rawBoardCards, !resetEdges && wasEnded === stageEnded, now);
+ 
+     const liveIds = new Set(agents.map(a => a.id));
+     for (const id of [...nodes.keys()]) if (!liveIds.has(id)) nodes.delete(id);
+@@ -2010,7 +2021,7 @@
+     for (const ck of [...childNodes.keys()]) if (!liveChildKeys.has(ck)) childNodes.delete(ck);
+     if (focus?.kind === 'agent' && !nodes.has(focus.key)) setFocus(null); // the bird it followed has left
+ 
+-    if (timelineEvent && timelineEvent.seq !== seenTimelineSeq) {
++    if (!stageEnded && timelineEvent && timelineEvent.seq !== seenTimelineSeq) {
+       seenTimelineSeq = timelineEvent.seq;
+       const sender = timelineEvent.fromId
+         ? agents.find(a => a.id === timelineEvent.fromId || a.name === timelineEvent.fromName)
+@@ -2029,7 +2040,7 @@
+       }
+     }
+ 
+-    syncMurmuration({ replay: replay === true, resetEdges: Boolean(resetEdges) });
++    syncMurmuration({ replay: replay === true || stageEnded, resetEdges: Boolean(resetEdges) });
+     initialLoadDone = true;
+     requestPaint();
+   }
+@@ -2190,7 +2201,7 @@
+     if (!zone && my >= g.wellY && my <= g.wellY + LANE_H) {
+       const lanes = lanesNow(now);
+       const li = lanes.findIndex(l => mx >= l.x && mx <= l.x + l.w);
+-      if (li >= 0) zone = `lane:${LANES[li].id}`;
++      if (li >= 0) zone = `lane:${boardLanes[li].id}`;
+     }
+     return { agentId: null, cardId: null, childKey: null, x: mx, y: my, zone };
+   }
+@@ -2203,7 +2214,7 @@
+     if (!what || typeof what !== 'object') return null;
+     if (what.cardId != null && cardStates.has(String(what.cardId))) return { kind: 'card', key: String(what.cardId) };
+     if (what.agentId != null && nodes.has(what.agentId)) return { kind: 'agent', key: what.agentId };
+-    if (LANES.some(l => l.id === what.lane)) return { kind: 'lane', key: what.lane };
++    if (boardLanes.some(l => l.id === what.lane)) return { kind: 'lane', key: what.lane };
+     if (VARIANTS.includes(what.variant)) return { kind: 'variant', key: what.variant };
+     if (what.stuck) return { kind: 'stuck', key: true };
+     return null;
+@@ -2399,6 +2410,7 @@
+   }
+ 
+   function findActiveCardForBird(agentId, agentObj) {
++    if (stageEnded) return null;
+     if (agentObj?.activeCardId && cardStates.has(agentObj.activeCardId)) {
+       return cardStates.get(agentObj.activeCardId);
+     }
+@@ -2731,7 +2743,7 @@
+       for (const cid of ams.basin) riskKeys.add(`basin:${cid}`);
+       for (const l of ams.loops) riskKeys.add(`loop:${l.thread}:${l.stalledExecutor}`);
+     }
+-    const sum = explicitSummary || computeSummaryFromCards([...cardStates.values()]);
++    const sum = explicitSummary || computeSummaryFromCards([...cardStates.values()], stageEnded);
+     const liveCards = [...cardStates.values()].filter(cs => cs && cs.lane !== 'cancelled');
+     const allCardsVerified = liveCards.length > 0 && liveCards.every(cs => cs.lane === 'done' && cs.badge === '✓');
+     const allDone = Boolean(sum.total > 0 && sum.done === sum.total && allCardsVerified);
+@@ -2995,14 +3007,30 @@
+     const baseY = br.y + 35;
+     ctx.textBaseline = 'alphabetic';
+     ctx.fillStyle = t.ink;
+-    ctx.font = `700 31px ${FONT_NUM}`;
+-    const numW = drawFigures(ctx, String(dispPct), br.x + padX, baseY);
+-    ctx.font = `700 15px ${FONT_NUM}`;
+-    ctx.fillStyle = t.ink2;
+-    ctx.textAlign = 'left';
+-    ctx.fillText('%', br.x + padX + numW + 3, baseY);
+-    const pctSymW = ctx.measureText('%').width;
+-    pctZone = { x0: br.x + padX - 4, x1: br.x + padX + numW + pctSymW + 8, y0: baseY - 28, y1: baseY + 6 };
++    const headerX = br.x + padX;
++    let headerWidth;
++    if (stageEnded) {
++      ctx.font = `700 24px ${FONT_UI}`;
++      ctx.textAlign = 'left';
++      ctx.fillText('Ended', headerX, baseY);
++      headerWidth = ctx.measureText('Ended').width;
++      if (sum.total > 0) {
++        const share = `${dispPct}% verified`;
++        ctx.font = `600 12px ${FONT_UI}`;
++        ctx.fillStyle = t.ink2;
++        ctx.fillText(share, headerX + headerWidth + 10, baseY - 1);
++        headerWidth += 10 + ctx.measureText(share).width;
++      }
++    } else {
++      ctx.font = `700 31px ${FONT_NUM}`;
++      const numW = drawFigures(ctx, String(dispPct), headerX, baseY);
++      ctx.font = `700 15px ${FONT_NUM}`;
++      ctx.fillStyle = t.ink2;
++      ctx.textAlign = 'left';
++      ctx.fillText('%', headerX + numW + 3, baseY);
++      headerWidth = numW + ctx.measureText('%').width;
++    }
++    pctZone = { x0: headerX - 4, x1: headerX + headerWidth + 8, y0: baseY - 28, y1: baseY + 6 };
+ 
+     let rx = br.x + br.w - padX;
+     const doneRightEdge = rx;
+@@ -3015,7 +3043,7 @@
+     doneFracZone = { x0: rx - 10, x1: doneRightEdge + 4, y0: baseY - 19, y1: baseY + 5 };
+     rx -= 22;
+     stuckZone = null;
+-    if (sum.blocked > 0) {
++    if (!stageEnded && sum.blocked > 0) {
+       // Attention counter + filter: a calm studio disc ('💬' when all waiting on reply, else '⚠️') + figure.
+       const attnCards = [...cardStates.values()].filter(cardNeedsAttention);
+       const allAsking = attnCards.length > 0
+@@ -3111,16 +3139,15 @@
+     }
+ 
+     // Lanes: recessed wells, each headed by its stage disc, quiet label (when wide enough), and count.
+-    const counts = { todo: sum.todo, doing: sum.doing, review: sum.review, done: sum.done };
+     const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => cs.lane));
+     lanes.forEach((at, i) => {
+-      const lane = LANES[i];
++      const lane = boardLanes[i];
+       const zone = `lane:${lane.id}`;
+       const inForce = focus?.kind === 'lane' && focus.key === lane.id;
+       ctx.fillStyle = t.well;
+       roundRect(ctx, at.x, g.wellY, at.w, g.wellH, 11);
+       ctx.fill();
+-      const cnt = counts[lane.id] || 0;
++      const cnt = sum[lane.id] || 0;
+       const hy = g.wellY + LANE_H / 2 + 1;
+       const hx = at.x + Math.min(narrow ? 12 : 16, at.w / 2 - 4);
+       const showLaneLabel = at.w >= 96;
+@@ -3159,7 +3186,7 @@
+     doneMoreZone = null;
+     donePill.alpha += ((donePill.n > 0 ? 1 : 0) - donePill.alpha) * (reducedMotion?.matches ? 1 : 0.2);
+     if (donePill.alpha > 0.02 && donePill.n > 0) {
+-      const at = lanes[LANES.length - 1];
++      const at = lanes.at(-1);
+       const dimmed = focus && focus.kind !== 'lane' ? DIM : focus && focus.key !== 'done' ? DIM : 1;
+       const label = `+${donePill.n}`;
+       ctx.save();
+@@ -3388,7 +3415,7 @@
+     }
+     if (wait === 'rework' && slot !== 'sender') pip(chipX, pt.y, chipR, 1);
+     // Times it bounced back from review: a tally of up to three ink ticks in the corner under the slot.
+-    const bounces = done ? 0 : Math.min(3, cs.reworkCount || 0);
++    const bounces = done || cs.lane === 'closed' ? 0 : Math.min(3, cs.reworkCount || 0);
+     if (bounces) {
+       ctx.strokeStyle = t.ink2;
+       ctx.lineWidth = 1.3;
+@@ -3417,7 +3444,16 @@
+       if (ctx.measureText(tag).width <= textW) break;
+     }
+     while (tag.length > 1 && ctx.measureText(tag).width > textW) tag = tag.slice(0, -1);
+-    if (tag) ctx.fillText(tag, textX, hairline ? pt.y - 5.5 : pt.y + 0.5);
++    const closed = cs.lane === 'closed';
++    if (tag) ctx.fillText(tag, textX, hairline || closed ? pt.y - 6 : pt.y + 0.5);
++    if (closed) {
++      ctx.font = `500 9px ${FONT_UI}`;
++      ctx.fillStyle = t.ink2;
++      const label = closedLabel(cs);
++      // The lane heading supplies the prefix on narrow cards. The tooltip keeps the full label.
++      const compactLabel = cs.closedAs === 'not-started' ? 'Not started' : 'Unverified';
++      ctx.fillText(ctx.measureText(label).width <= textW ? label : compactLabel, textX, pt.y + 7, textW);
++    }
+ 
+     if (hairline) {
+       // Doing: the bar alone, in the hue of whoever is doing it. No figure.
+@@ -3566,8 +3602,9 @@
+     const reviewer = cs.reviewerId ? nodes.get(cs.reviewerId) : null;
+     const awaited = cs.awaitingId ? nodes.get(cs.awaitingId) : null;
+     const hue = cardNeedsAttention(cs) ? THEMES.dark.amber : (owner ? hues[owner.agent?.variant] : null);
+-    const laneDef = LANES.find(l => l.id === cs.lane) || LANES[0];
+-    const pill = cs.lane === 'done' ? (cs.badge === '✓' ? 'Done ✓' : 'Done') : laneDef.label;
++    const laneDef = boardLanes.find(l => l.id === cs.lane) || LANES[0];
++    const pill = cs.lane === 'done' ? (cs.badge === '✓' ? 'Done ✓' : 'Done')
++      : cs.lane === 'closed' ? closedLabel(cs) : laneDef.label;
+     const pillTone = cardNeedsAttention(cs) ? 'amber' : 'neutral';
+ 
+     const rawFullTitle = String(cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task').replace(/\s+/g, ' ').trim();
+@@ -3614,16 +3651,16 @@
+       hintTone = 'amber';
+     } else if (cs.lane === 'review') {
+       hint = `Awaiting independent verification${reviewerLabel ? ` by ${reviewerLabel}` : ''} · Click to inspect`;
+-    } else if (cs.reworkCount > 0 && cs.lane !== 'done') {
++    } else if (cs.reworkCount > 0 && cs.lane !== 'done' && cs.lane !== 'closed') {
+       hint = `Rework #${cs.reworkCount} in progress · Click to inspect`;
+     }
+     // AMS: a card rejected again on the same candidate asks for a new one. Otherwise the latest
+     // objection to that candidate says why it is where it is (an open question still comes first).
+     // Only objections to the current candidate count: an objection answered by a newer CANDIDATE
+     // is history, and stays in the archive the Inspector shows.
+-    const objections = currentObjections(cs);
++    const objections = cs.lane === 'closed' ? [] : currentObjections(cs);
+     const lastObjection = objections.at(-1);
+-    if (cs.ideaBasinRisk && cs.lane !== 'done') {
++    if (cs.ideaBasinRisk && cs.lane !== 'done' && cs.lane !== 'closed') {
+       hint = `Idea-basin risk${objections.length >= 2 ? ` (${objections.length} rejections)` : ''} · Propose a fresh CANDIDATE`;
+       hintTone = 'amber';
+     } else if (lastObjection && cs.lane !== 'done' && waitKind !== 'input') {
+@@ -4051,12 +4088,11 @@
+         }
+       } else if (hoveredZone.startsWith('lane:')) {
+         const lid = hoveredZone.slice(5);
+-        const li = LANES.findIndex(l => l.id === lid);
+-        const lane = LANES[li];
++        const li = boardLanes.findIndex(l => l.id === lid);
++        const lane = boardLanes[li];
+         const at = curLanes[li];
+         if (lane && at) {
+-          const counts = { todo: sum.todo, doing: sum.doing, review: sum.review, done: sum.done };
+-          const cnt = counts[lid] || 0;
++          const cnt = sum[lid] || 0;
+           const inForce = focus?.kind === 'lane' && focus.key === lid;
+           hoverTooltip = {
+             x: at.x + at.w / 2,
+@@ -4073,10 +4109,12 @@
+           x: (pctZone.x0 + pctZone.x1) / 2,
+           aboveY: pctZone.y0 - 6,
+           belowY: pctZone.y1 + 10,
+-          title: 'Overall Swarm Progress',
+-          pill: `${Math.round(currentMasterPct(now))}%`,
+-          body: 'Aggregate progress across all active tasks on this board.',
+-          meta: `${sum.done} done · ${sum.review} review · ${sum.doing} doing · ${sum.todo} queued`,
++          title: stageEnded ? 'Final Verification' : 'Overall Swarm Progress',
++          pill: sum.total > 0 || !stageEnded ? `${Math.round(currentMasterPct(now))}%` : '',
++          body: stageEnded ? 'Share of board cards independently verified at closure.' : 'Aggregate progress across all active tasks on this board.',
++          meta: stageEnded
++            ? `${sum.done} verified · ${sum.unverified || 0} closed unverified · ${sum.notStarted || 0} closed unstarted`
++            : `${sum.done} done · ${sum.review} review · ${sum.doing} doing · ${sum.todo} queued`,
+         };
+       } else if (hoveredZone === 'done-frac' && doneFracZone) {
+         hoverTooltip = {
+--- a/ui/swarm-ui.mjs
++++ b/ui/swarm-ui.mjs
+@@ -77,8 +77,8 @@
+   return out;
+ }
+ 
+-export const AMS_PHASES = Object.freeze(['explore','prove','judge','backtrack']);
+-const AMS_PHASE_LABELS = { explore:'Explore',prove:'Prove',judge:'Judge',backtrack:'Backtrack' };
++export const AMS_PHASES = Object.freeze(['explore','prove','judge','backtrack','ended']);
++const AMS_PHASE_LABELS = { explore:'Explore',prove:'Prove',judge:'Judge',backtrack:'Backtrack',ended:'Ended' };
+ /** AMS health as the adapter measured it; null unless a known phase was reported. Counts stay null
+  * when not reported (unknown), never 0. Risk is shown only on an explicit true. */
+ export function normalizeAms(ams) {
+@@ -92,11 +92,13 @@
+ }
+ const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
+ function renderAms(ams) {
+-  const loops=ams.redelegations||[];
+-  const risk=ams.groupthinkRisk?'groupthink':ams.ideaBasinCards.length?'basin':loops.length?'loop':'none';
++  const ended=ams.phase==='ended';
++  const loops=ended?[]:ams.redelegations||[];
++  const groupthink=!ended&&ams.groupthinkRisk,basins=ended?0:ams.ideaBasinCards.length;
++  const risk=groupthink?'groupthink':basins?'basin':loops.length?'loop':'none';
+   const facts=[ams.topology&&esc(ams.topology[0].toUpperCase()+ams.topology.slice(1)),ams.candidateCount!==null&&plural(ams.candidateCount,'candidate'),ams.independentJudges!==null&&`${ams.independentJudges} outside-judged`,ams.counterfactualCount!==null&&plural(ams.counterfactualCount,'counterfactual'),ams.couplingRatio!==null&&`coupling ${Math.round(ams.couplingRatio*100)}%`].filter(Boolean);
+   const loopWarns=loops.slice(0,2).map(r=>`Executor loop on #${esc(r.thread)} (${r.rejectStreak} rejects on @${esc(r.stalledExecutor)}): delegate to ${r.suggestedAssignee?`@${esc(r.suggestedAssignee)}${r.suggestedTool?` (${esc(r.suggestedTool)})`:''}`:r.suggestedTool?`a fresh ${esc(r.suggestedTool)} peer`:'another agent'}.`);
+-  const warns=[ams.groupthinkRisk&&'Groupthink risk: agents are reading each other while exploring. Keep candidates independent before judging.',ams.ideaBasinCards.length&&`Idea basin on ${plural(ams.ideaBasinCards.length,'card')}: archive the objections, backtrack and propose a new candidate.`,...loopWarns].filter(Boolean);
++  const warns=[groupthink&&'Groupthink risk: agents are reading each other while exploring. Keep candidates independent before judging.',basins&&`Idea basin on ${plural(basins,'card')}: archive the objections, backtrack and propose a new candidate.`,...loopWarns].filter(Boolean);
+   return `<div class="sb-ams" data-phase="${ams.phase}" data-risk="${risk}"><strong>AMS · ${AMS_PHASE_LABELS[ams.phase]}</strong>${facts.length?` <span class="sb-caption">${facts.join(' · ')}</span>`:''}${warns.map(w=>`<p class="sb-ams-warn">${w}</p>`).join('')}</div>`;
+ }
+ 
+@@ -231,11 +233,13 @@
+ function normalizeFocus(opts) {
+   const c=isRecord(opts.card)?opts.card:{};
+   const id=text(opts.cardId)||text(c.id);if(!id)return null;
+-  const lane=CARD_LANES.includes(c.lane)?c.lane:null;
+-  const progress=Number.isFinite(c.progress)?Math.max(0,Math.min(100,Math.round(c.progress))):null;
+-  return {cardId:id,title:text(c.title).slice(0,120)||id,lane,badge:Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,progress,
+-    thread:threadName(opts.thread)||threadName(c.thread),ownerId:text(c.ownerId),reviewerId:text(c.reviewerId),artifact:text(c.artifact),waitingOn:text(c.waitingOn),awaitingId:text(c.awaitingId),verifiedBy:text(c.verifiedBy),cancelled:c.lane==='cancelled',
+-    judgedBy:text(c.judgedBy),counterfactuals:count(c.counterfactuals),ideaBasinRisk:c.ideaBasinRisk===true,
++  const closed=c.lane==='closed';
++  const lane=closed||CARD_LANES.includes(c.lane)?c.lane:null;
++  const progress=!closed&&Number.isFinite(c.progress)?Math.max(0,Math.min(100,Math.round(c.progress))):null;
++  return {cardId:id,title:text(c.title).slice(0,120)||id,lane,badge:!closed&&Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,progress,
++    closedAs:closed?(c.closedAs==='not-started'?'not-started':'unverified'):null,
++    thread:threadName(opts.thread)||threadName(c.thread),ownerId:text(c.ownerId),reviewerId:text(c.reviewerId),artifact:text(c.artifact),waitingOn:closed?'':text(c.waitingOn),awaitingId:closed?'':text(c.awaitingId),verifiedBy:closed?'':text(c.verifiedBy),cancelled:c.lane==='cancelled',
++    judgedBy:text(c.judgedBy),counterfactuals:count(c.counterfactuals),ideaBasinRisk:!closed&&c.ideaBasinRisk===true,
+     ...archived('candidates',c.candidates,x=>({by:text(x.by),summary:text(x.summary).slice(0,240)}),x=>x.summary),
+     ...archived('objections',c.objections,x=>({by:text(x.by),reason:text(x.reason).slice(0,240)}),x=>x.reason)};
+ }
+@@ -243,6 +247,7 @@
+   if(!f)return '';
+   const nameOf=id=>model.agents.find(a=>a.id===id)?.name||id;
+   const at=CARD_LANES.indexOf(f.lane);
++  const closed=f.lane==='closed';
+   const discs=CARD_LANES.map((l,i)=>`<li data-stage="${at<0?'unknown':i<at?'past':i===at?'current':'future'}"${i===at?' aria-current="step"':''}><span class="sb-cf-disc" aria-hidden="true"></span>${LANE_LABELS[l]}</li>`).join('');
+   const WAIT={input:'input',review:'review',rework:'rework'};
+   const who=id=>esc(id==='room'?'room record':nameOf(id)||'unknown');
+@@ -250,7 +255,7 @@
+   if(!status.length&&f.ownerId)status.push(`Owner ${esc(nameOf(f.ownerId))}`);
+   // Archive: newest last, the latest 5 shown; older entries are counted, never dropped silently.
+   const archive=(label,list,body,total=list.length)=>list.length?`<div class="sb-cf-archive"><span class="sb-caption">${label} (${total})${total>5?` · latest 5`:''}</span><ul>${list.slice(-5).map(x=>`<li><strong>${who(x.by)}:</strong> ${esc(body(x))}</li>`).join('')}</ul></div>`:'';
+-  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(BADGE_LABELS[f.badge])}">${esc(BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div><ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
++  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(BADGE_LABELS[f.badge])}">${esc(BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div>${closed?`<p class="sb-caption">Closed · ${f.closedAs==='not-started'?'not started':'unverified'}</p>`:`<ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}`}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
+ }
+ 
+ // One stream over every agent's thread. A message held by several agents appears once (by id, or
+--- a/ui/flock-stage.test.mjs
++++ b/ui/flock-stage.test.mjs
+@@ -566,4 +566,50 @@
+   }
+ }
+ 
++// Closing changes the visible outcome, while replay keeps its historical board and phase.
++{
++  const model = {
++    agents: [{ id: 'room/owner', state: 'listening' }],
++    lifecycle: { state: 'live' },
++    ams: { phase: 'backtrack' },
++    board: [
++      card({ id: 'verified', title: 'Parser Check', lane: 'done', badge: '✓', progress: 100 }),
++      card({ id: 'review', title: 'Budget Plan', lane: 'review', badge: '!', progress: 75, ideaBasinRisk: true }),
++      card({ id: 'todo', title: 'Market Scan', lane: 'todo', progress: 10 }),
++    ],
++  };
++  const s = mount(model);
++  assert.ok(s.texts().includes('Backtrack'));
++  const ended = {
++    ...model,
++    lifecycle: { state: 'ended', source: 'operator' },
++    board: [model.board[0],
++      { ...model.board[1], lane: 'closed', closedAs: 'unverified', closedFrom: 'review' },
++      { ...model.board[2], lane: 'closed', closedAs: 'not-started', closedFrom: 'todo' }],
++    summary: { total: 3, done: 1, closed: 2, unverified: 1, notStarted: 1, blocked: 0, settled: true, pct: 33 },
++  };
++  s.update(ended);
++  for (const label of ['Ended', '33% verified', 'Closed', 'Closed · unverified', 'Closed · not started']) {
++    assert.ok(s.texts().includes(label), `${label} is visible on the settled board`);
++  }
++  assert.ok(!s.texts().includes('Backtrack') && !s.texts().includes('⚠️'));
++  const tip = s.hover('Budget');
++  assert.ok(tip.includes('Closed · unverified'));
++  assert.ok(!tip.some(t => /Backtrack|Idea-basin risk|Awaiting independent|Done ✓/.test(t)));
++  assert.equal(s.click('Budget').card.closedAs, 'unverified');
++  s.leave();
++
++  s.update(ended, { replay: true, resetEdges: true,
++    timelineEvent: { seq: 4, boardAt: model.board, ams: model.ams, summary: { total: 3, done: 1, review: 1, todo: 1, doing: 0, blocked: 1, pct: 62 } } });
++  assert.ok(s.texts().includes('Backtrack') && !s.texts().includes('Ended'));
++  assert.ok(!s.texts().includes('Closed · unverified'));
++
++  const empty = { agents: [], lifecycle: ended.lifecycle, board: [] };
++  const reopened = mount(empty);
++  assert.ok(reopened.texts().includes('Ended'));
++  assert.ok(!reopened.texts().some(t => t.includes('%')));
++  reopened.stage.destroy();
++  s.stage.destroy();
++}
++
+ console.log('FLOCK_STAGE_OK');
+--- a/ui/validate-ui.mjs
++++ b/ui/validate-ui.mjs
+@@ -739,6 +739,54 @@
+   assert.equal((await loadCockpit({ snapshot: one })).tabs.hidden, false, 'a single swarm still shows its tab');
+ });
+ 
++test('ended stage and tab stay selected, and replay displays the earlier board without closure', async () => {
++  const snap = swarmSnapshot();
++  const selected = snap.swarms[1];
++  const review = { id: 'pending', title: 'Pending review', lane: 'review', ownerId: 'm1', badge: '!', progress: 75 };
++  selected.stage = {
++    ...selected.stage, lifecycle: { state: 'live' }, lastBeatAt: '2020-01-01T00:00:00Z',
++    ams: { phase: 'backtrack' }, board: [review], summary: { total: 1, done: 0, review: 1, pct: 75 },
++    timeline: [{ seq: 1, beatKind: 'sync' }, { seq: 2, beatKind: 'finding', fromId: 'm1', boardAt: [review], ams: { phase: 'backtrack' } }],
++  };
++  const pill = { dataset: {}, addEventListener() {}, setAttribute() {} };
++  const root = new MockRoot();
++  let inspector;
++  const page = await loadCockpit({ snapshot: snap, search: '?swarm=mmof', elements: { 'time-pill': pill },
++    mount: model => (inspector = mountSwarm(root, model)) });
++  assert.equal(pill.dataset.stalled, 'true');
++
++  const next = structuredClone(snap);
++  const ended = next.swarms[1];
++  ended.ended = { source: 'operator', endedAt: '2020-01-02T00:00:00Z' };
++  ended.stage.lifecycle = { state: 'ended', ...ended.ended };
++  ended.stage.ams = { phase: 'ended', ideaBasinCards: ['pending'] };
++  ended.stage.board = [{ ...review, lane: 'closed', closedAs: 'unverified', closedFrom: 'review', ideaBasinRisk: true,
++    objections: [{ by: 'reviewer', reason: 'Check retry handling' }] }];
++  ended.stage.summary = { total: 1, done: 0, closed: 1, unverified: 1, notStarted: 0, settled: true, pct: 0 };
++  page.send('snapshot', next);
++  assert.equal(page.api.active, 'mmof');
++  assert.equal(pill.dataset.stalled, 'false');
++  assert.match(pill.innerHTML, /Ended/);
++  assert.match(pill.title, /0 of 1 verified.*1 closed unverified/);
++  assert.match(page.tabs.innerHTML, /Ended · 0\/1/);
++  assert.doesNotMatch(page.tabs.innerHTML, /is-attention/);
++  page.select('m1', { cardId: 'pending' });
++  assert.match(root.innerHTML, /Closed · unverified/);
++  assert.match(root.innerHTML, /Check retry handling/);
++  assert.doesNotMatch(root.innerHTML, /Backtrack|Idea-basin risk|75%|Lane not reported/);
++
++  page.api.enterReplay(0);
++  assert.deepEqual(page.stageUpdates.at(-1).model.board, []);
++  assert.equal(page.stageUpdates.at(-1).model.lifecycle, null);
++  page.api.enterReplay(1);
++  assert.equal(page.stageUpdates.at(-1).model.board[0].lane, 'review');
++  assert.equal(page.stageUpdates.at(-1).model.ams.phase, 'backtrack');
++  page.api.exitReplay();
++  assert.equal(page.stageUpdates.at(-1).model.lifecycle.state, 'ended');
++  assert.match(root.innerHTML, /Closed · unverified/);
++  inspector.destroy();
++});
++
+ test('swarm tabs: switching persists, rewrites the URL, leaves replay/focus/selection and re-renders without a fetch', async () => {
+   const page = await loadCockpit({ snapshot: swarmSnapshot() });
+   page.select('a', { cardId: 'c1' });
+--- /dev/null
++++ b/validation/swarm-end.test.mjs
+@@ -0,0 +1,223 @@
++import assert from 'node:assert/strict';
++import { execFile, spawn } from 'node:child_process';
++import { once } from 'node:events';
++import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { createServer } from 'node:net';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { createInterface } from 'node:readline';
++import { test } from 'node:test';
++import { fileURLToPath } from 'node:url';
++import { promisify } from 'node:util';
++
++const source = fileURLToPath(new URL('..', import.meta.url));
++const exec = promisify(execFile);
++const swarm = 'fixture-end';
++
++// The bridge and CLI run unchanged in a temporary checkout. This double owns only
++// transport and the roster; the real adapters and board projection decide outcomes.
++function hcomFixture() {
++  const { appendFileSync, readFileSync } = require('node:fs');
++  const { join } = require('node:path');
++  const [command, ...args] = process.argv.slice(2);
++  const json = value => console.log(JSON.stringify(value));
++  const file = join(process.env.HCOM_DIR, 'fixture-events.jsonl');
++  const events = () => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
++  const value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
++  if (command === 'list') {
++    process.stdout.write(readFileSync(join(process.env.HCOM_DIR, 'fixture-roster.json'), 'utf8'));
++  } else if (command === 'events') {
++    if (args.includes('--follow')) {
++      let cursor = Number(value('--after-id')) || 0;
++      const publish = () => {
++        for (const event of events().filter(event => event.id > cursor)) {
++          json(event);
++          cursor = event.id;
++        }
++      };
++      publish();
++      setInterval(publish, 40);
++    } else {
++      const id = Number(/^id\s*=\s*(\d+)$/i.exec(value('--sql') || '')?.[1]);
++      events().filter(event => !id || event.id === id).slice(-(Number(value('--last')) || 300)).forEach(json);
++    }
++  } else if (command === 'send') {
++    const separator = args.indexOf('--');
++    const from = value('--name') || value('--from') || 'operator';
++    const delivered = args.slice(0, separator).filter(arg => arg.startsWith('@')).map(arg => arg.slice(1));
++    const event = {
++      id: (events().at(-1)?.id || 0) + 1, type: 'message', instance: from, ts: new Date().toISOString(),
++      data: { from, sender_kind: value('--name') ? 'instance' : 'external', scope: 'mentions',
++        text: args[separator + 1], thread: value('--thread'), intent: value('--intent'), delivered_to: delivered },
++    };
++    appendFileSync(file, JSON.stringify(event) + '\n');
++    json({ ok: true, event_id: event.id, delivered_to: delivered });
++  } else {
++    process.stderr.write(`Unexpected HCOM command in closure fixture: ${command}\n`);
++    process.exitCode = 2;
++  }
++}
++
++async function freePort() {
++  const handle = createServer();
++  handle.listen(0, '127.0.0.1');
++  await once(handle, 'listening');
++  const port = handle.address().port;
++  await new Promise((resolve, reject) => handle.close(err => err ? reject(err) : resolve()));
++  return port;
++}
++
++async function startBridge(root, env) {
++  const child = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
++  let errorLog = '';
++  child.stderr.setEncoding('utf8').on('data', chunk => { errorLog += chunk; });
++  const lines = createInterface({ input: child.stdout });
++  const startupTimer = setTimeout(() => child.kill('SIGTERM'), 5000);
++  try {
++    for await (const line of lines) {
++      if (line.includes('"listening":')) return child;
++    }
++  } finally {
++    clearTimeout(startupTimer);
++    lines.close();
++    child.stdout.resume();
++  }
++  throw new Error(`Fixture bridge failed to start: ${errorLog}`);
++}
++
++async function stopBridge(child) {
++  if (!child || child.exitCode !== null || child.signalCode !== null) return;
++  const exited = once(child, 'exit');
++  child.kill('SIGTERM');
++  await exited;
++}
++
++test('a listening member keeps an mmof-shaped board live; explicit closure survives restart and roster loss', { timeout: 20000 }, async t => {
++  const root = mkdtempSync(join(tmpdir(), 'starling-swarm-end-'));
++  let bridge;
++  t.after(async () => { await stopBridge(bridge); rmSync(root, { recursive: true, force: true }); });
++  for (const file of ['starling', 'adapter', 'bridge', 'ui']) cpSync(join(source, file), join(root, file), { recursive: true });
++  const runtime = join(root, 'runtime');
++  const hcomDir = join(runtime, 'hcom-state');
++  const rosterFile = join(hcomDir, 'fixture-roster.json');
++  const eventsFile = join(hcomDir, 'fixture-events.jsonl');
++  const directory = join(root, swarm);
++  mkdirSync(directory);
++  mkdirSync(hcomDir, { recursive: true });
++  mkdirSync(join(runtime, 'bin'), { recursive: true });
++  writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node\n(${hcomFixture})();\n`, { mode: 0o755 });
++  writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
++    id: swarm, directory, roomFile: join(directory, 'PROJECT_ROOM.md'), label: 'Closure fixture',
++    goal: 'Validate the research board', handles: ['moth', 'rook', 'tern'],
++  } } }));
++  const room = [
++    '# Closure fixture', '## Goal', 'Validate the research board', '## Work',
++    '| Task | Owner | State | Artifact |', '|---|---|---|---|',
++    '| Parser slice | @moth | Verified #1 | parser.mjs |',
++    '| Receipt slice | @rook | Verified #2 | receipts.mjs |',
++    '| Budget slice | @moth | Blocked | budget.mjs |',
++    '| Rules slice | @moth | Blocked | rules.mjs |',
++    '| Network slice | @rook | Blocked | network.mjs |',
++    '| Market slice | @rook | Blocked | market.mjs |',
++    '| Catalog slice | @tern | Review | catalog.mjs |',
++    '| Export slice | @tern | Review | export.mjs |',
++    '| Queued report | @tern | To do | report.mjs |',
++    '| Queued index | @tern | To do | index.mjs |',
++  ].join('\n');
++  writeFileSync(join(directory, 'PROJECT_ROOM.md'), room);
++  const roster = ['moth', 'rook', 'tern'].map((name, index) => ({
++    name: `${swarm}-${name}`, base_name: name, directory, tag: swarm, tool: index === 0 ? 'claude' : 'codex',
++    created_at: 100 + index, status: 'listening', session_id: `session-${name}`, status_age_seconds: 0,
++  }));
++  writeFileSync(rosterFile, JSON.stringify(roster));
++  const journal = [
++    { id: 1, type: 'message', instance: 'rook', data: { from: 'rook', intent: 'inform', text: 'Independent parser receipt', delivered_to: ['moth'] } },
++    { id: 2, type: 'message', instance: 'moth', data: { from: 'moth', intent: 'inform', text: 'Independent receipt validation', delivered_to: ['rook'] } },
++    ...roster.map((member, i) => ({ id: i + 3, type: 'life', instance: member.base_name,
++      data: { action: 'stopped', snapshot: { created_at: i === 2 ? 99 : member.created_at, session_id: member.session_id } } })),
++  ].map(event => ({ ...event, ts: `2026-12-01T00:00:0${event.id}Z` }));
++  const journalText = journal.map(event => JSON.stringify(event)).join('\n') + '\n';
++  writeFileSync(eventsFile, journalText);
++  writeFileSync(join(runtime, 'journal-stream.jsonl'), journalText);
++
++  const port = String(await freePort());
++  const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json') };
++  const get = path => fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(5000) });
++  const snapshot = async () => {
++    const res = await get(`/api/snapshot?swarm=${swarm}&refresh=1`);
++    assert.equal(res.status, 200);
++    return res.json();
++  };
++  const run = async (...args) => JSON.parse((await exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: 8000 })).stdout);
++  bridge = await startBridge(root, env);
++  const before = await snapshot();
++  assert.equal(before.stage.lifecycle?.state, 'live');
++  assert.deepEqual(before.stage.agents.map(a => a.state).sort(), ['disconnected', 'disconnected', 'listening']);
++  const summary = before.stage.summary;
++  assert.deepEqual([summary.total, summary.done, summary.review, summary.todo, summary.pct], [10, 2, 6, 2, 69]);
++
++  const receipt = await run('end', '--swarm', swarm, '--reason', 'Research session ended');
++  assert.equal(receipt.ended, true);
++  assert.ok(Number(receipt.journal.eventId) > 5);
++  assert.ok(receipt.stillRunning.some(member => member.handle === 'tern' && member.state === 'listening'));
++  const after = await snapshot();
++  assert.equal(after.stage.lifecycle.state, 'ended');
++  assert.equal(after.stage.ams.phase, 'ended');
++  const final = after.stage.summary;
++  assert.deepEqual([final.total, final.done, final.closed, final.unverified, final.notStarted, final.pct], [10, 2, 8, 6, 2, 20]);
++  assert.equal(final.settled, true);
++  const settled = new Map(after.stage.board.map(card => [card.id, card]));
++  for (const card of before.stage.board) {
++    const result = settled.get(card.id);
++    if (card.lane === 'done') {
++      assert.equal(result.lane, 'done');
++      assert.equal(result.verifiedBy, card.verifiedBy);
++    } else {
++      assert.equal(result.lane, 'closed');
++      assert.equal(result.closedAs, card.lane === 'todo' ? 'not-started' : 'unverified');
++      assert.equal(result.closedFrom, card.lane);
++      assert.equal(result.verifiedBy, null);
++    }
++  }
++  assert.ok(after.stage.timeline.every(beat => (beat.boardAt || []).every(card => card.lane !== 'closed')));
++  const duplicate = await run('end', '--swarm', swarm, '--reason', 'Duplicate close');
++  assert.equal(duplicate.alreadyEnded, true);
++  assert.equal(readFileSync(eventsFile, 'utf8').split('SWARM-END:').length - 1, 1);
++
++  await stopBridge(bridge);
++  writeFileSync(rosterFile, '[]');
++  const offline = await run('status', '--swarm', swarm, '--json');
++  assert.deepEqual(offline.board, after.stage.board);
++  bridge = await startBridge(root, env);
++  const restarted = await snapshot();
++  assert.deepEqual(restarted.stage.agents, []);
++  assert.equal(restarted.stage.lifecycle.state, 'ended');
++  assert.deepEqual(restarted.stage.summary, after.stage.summary);
++  assert.deepEqual(restarted.stage.board, after.stage.board);
++
++  // The initial stream snapshot must serialize the same archived state as HTTP and offline status.
++  const stream = await get('/api/stream');
++  assert.equal(stream.status, 200);
++  const reader = stream.body.getReader();
++  const decoder = new TextDecoder();
++  try {
++    let buffer = '';
++    let payload;
++    while (!payload) {
++      const chunk = await reader.read();
++      assert.equal(chunk.done, false);
++      buffer += decoder.decode(chunk.value, { stream: true });
++      const frames = buffer.split('\n\n');
++      buffer = frames.pop();
++      for (const frame of frames) {
++        if (frame.startsWith('event: snapshot\n')) payload = /^data: (.*)$/m.exec(frame)?.[1];
++      }
++    }
++    const frame = JSON.parse(payload);
++    const streamed = frame.swarms.find(entry => entry.id === swarm).stage;
++    assert.equal(streamed.lifecycle.state, 'ended');
++    assert.deepEqual(streamed.board, after.stage.board);
++  } finally {
++    await reader.cancel();
++  }
++});

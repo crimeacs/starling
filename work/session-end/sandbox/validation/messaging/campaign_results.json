@@ -1,0 +1,21 @@
+{
+  "successful": true,
+  "binary": "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom",
+  "registered_adhoc_identities": 50,
+  "coding_agent_processes": 0,
+  "native_descendants": 0,
+  "messages_sent": 150,
+  "distinct_durable_event_ids": 150,
+  "inboxes_with_exact_recipient_thread_and_reply_id_match": 50,
+  "max_concurrent_cli_commands": 8,
+  "scope": "Real Linux hcom CLI and SQLite routing; no provider runtime, model calls, throughput result, or Mac capacity claim.",
+  "checks": [
+    "concurrent unique registration",
+    "exact recipient receipt",
+    "unique durable event IDs",
+    "exact inbox ownership",
+    "thread association",
+    "reply ID association",
+    "cursor at last received event"
+  ]
+}

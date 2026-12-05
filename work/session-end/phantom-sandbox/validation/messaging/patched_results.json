@@ -1,0 +1,35 @@
+{
+  "binary": "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom",
+  "binary_sha256": "d8a74b8d87727c4fc5ba5c495ba770a12983e79323cc2a949917676cad119394",
+  "binary_unchanged_during_run": true,
+  "tests_run": 6,
+  "successful": true,
+  "scope": "Actual hcom CLI, disposable SQLite state, no agent/model processes. Not a Mac benchmark.",
+  "checks": [
+    {
+      "name": "test_broken_output_keeps_messages_unread",
+      "status": "passed"
+    },
+    {
+      "name": "test_capped_batch_does_not_skip_other_senders",
+      "status": "passed"
+    },
+    {
+      "name": "test_delayed_output_cannot_ack_replacement_incarnation",
+      "status": "passed"
+    },
+    {
+      "name": "test_delayed_output_never_rewinds_newer_reader",
+      "status": "passed"
+    },
+    {
+      "name": "test_json_send_does_not_consume_inbox_before_explicit_receive",
+      "status": "passed"
+    },
+    {
+      "name": "test_remote_reply_uses_origin_device_not_colliding_local_id",
+      "status": "passed"
+    }
+  ],
+  "failures": {}
+}

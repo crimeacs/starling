@@ -1,0 +1,46 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-03T22:06:10.543791+00:00",
+  "platform": "Linux",
+  "tests": [
+    {
+      "name": "missing-four-tools-without-mutation",
+      "passed": true
+    },
+    {
+      "name": "fake-agents-and-renderer-never-executed",
+      "passed": true
+    },
+    {
+      "name": "config-credentials-not-printed-and-no-fixture-mutation",
+      "passed": true
+    },
+    {
+      "name": "same-version-and-wrapper-hash-do-not-prove-fixed-build",
+      "passed": true
+    },
+    {
+      "name": "protected-state-and-profile-override-detected",
+      "passed": true
+    },
+    {
+      "name": "renderer-assets-do-not-imply-mixed-projection",
+      "passed": true
+    },
+    {
+      "name": "omp-protected-component-and-prefix-control",
+      "passed": true
+    },
+    {
+      "name": "mismatched-and-invalid-fingerprints-reported",
+      "passed": true
+    }
+  ],
+  "sourceCommitReviewed": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "limitations": [
+    "Tests executed on Linux with fake agent binaries.",
+    "macOS-specific sysctl and sw_vers branches were not executed.",
+    "Static metadata cannot prove login, quota, native-child correctness, or message delivery.",
+    "Preflight itself creates no files; this fixture runner writes this evidence file."
+  ]
+}

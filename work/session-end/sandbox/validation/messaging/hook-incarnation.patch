@@ -1,0 +1,99 @@
+diff --git a/src/hooks/common.rs b/src/hooks/common.rs
+index e112b79..0765a13 100644
+--- a/src/hooks/common.rs
++++ b/src/hooks/common.rs
+@@ -306,8 +306,16 @@ pub(crate) fn format_hook_messages_for_instance(
+ /// Returns formatted text + ack token. Caller must call `commit_delivery_ack`
+ /// after the output is successfully written (e.g. stdout flush).
+ pub fn prepare_pending_messages(db: &HcomDb, instance_name: &str) -> Option<PreparedDelivery> {
++    // The acknowledgement must carry the incarnation observed before the
++    // inbox read. Recapturing it while formatting could bind an old batch to
++    // a row recreated by stop + resume.
++    let created_at = db
++        .get_instance_full(instance_name)
++        .ok()
++        .flatten()?
++        .created_at;
+     let raw_messages = db.get_unread_messages(instance_name);
+-    prepare_raw_messages(db, instance_name, raw_messages)
++    prepare_raw_messages(db, instance_name, raw_messages, created_at)
+ }
+ 
+ /// Commit a deferred delivery ack — advance cursor and set status.
+@@ -352,6 +360,7 @@ fn prepare_raw_messages(
+     db: &HcomDb,
+     instance_name: &str,
+     raw_messages: Vec<Message>,
++    created_at: f64,
+ ) -> Option<PreparedDelivery> {
+     if raw_messages.is_empty() {
+         return None;
+@@ -381,11 +390,7 @@ fn prepare_raw_messages(
+         formatted,
+         ack: super::DeliveryAck {
+             instance_name: instance_name.to_string(),
+-            created_at: db
+-                .get_instance_full(instance_name)
+-                .ok()
+-                .flatten()
+-                .map(|row| row.created_at),
++            created_at: Some(created_at),
+             last_event_id: last_id,
+             status_context: format!("deliver:{}", sender_display),
+             msg_ts,
+@@ -400,8 +405,7 @@ fn prepare_raw_messages(
+ /// Callers that need additional formatting can use the returned messages vec.
+ ///
+ pub fn deliver_pending_messages(db: &HcomDb, instance_name: &str) -> (Vec<Value>, Option<String>) {
+-    let raw_messages = db.get_unread_messages(instance_name);
+-    let Some(prepared) = prepare_raw_messages(db, instance_name, raw_messages) else {
++    let Some(prepared) = prepare_pending_messages(db, instance_name) else {
+         return (vec![], None);
+     };
+     commit_delivery_ack(db, &prepared.ack);
+@@ -561,7 +565,9 @@ fn poll_loop(
+                 return Ok(empty());
+             }
+ 
+-            if let Some(prepared) = prepare_raw_messages(db, instance_name, raw_messages) {
++            if let Some(prepared) =
++                prepare_raw_messages(db, instance_name, raw_messages, created_at)
++            {
+                 // Do NOT commit the ack here — the caller must only advance
+                 // the cursor after `output` is actually flushed to stdout.
+                 // Claude discards stdout JSON on exit 2, so this must be
+@@ -1848,6 +1854,34 @@ mod tests {
+         assert!(db.get_unread_messages("nova").is_empty());
+     }
+ 
++    #[test]
++    fn read_before_resume_cannot_bind_old_messages_to_new_hook_ack() {
++        let (_dir, db) = make_test_db();
++        insert_test_instance(&db, "nova");
++        db.send_message_as("bigboss", "external", "@nova hi")
++            .unwrap();
++        let created_at = db.get_instance_full("nova").unwrap().unwrap().created_at;
++        let raw_messages = db.get_unread_messages("nova");
++        assert_eq!(raw_messages.len(), 1);
++
++        // Deterministic interleaving inside prepare_pending_messages: the
++        // inbox was read, then stop + resume replaced the row before formatting.
++        db.conn()
++            .execute(
++                "UPDATE instances SET created_at = 1 WHERE name = 'nova'",
++                [],
++            )
++            .unwrap();
++        let prepared = prepare_raw_messages(&db, "nova", raw_messages, created_at).unwrap();
++        assert_eq!(prepared.ack.created_at, Some(created_at));
++        commit_delivery_ack(&db, &prepared.ack);
++        assert_eq!(
++            db.get_unread_messages("nova").len(),
++            1,
++            "a hook batch selected before resume must not consume the resumed inbox"
++        );
++    }
++
+     #[test]
+     fn waiting_poll_does_not_deliver_to_a_resumed_row() {
+         let (dir, db) = make_test_db();

@@ -1,0 +1,14 @@
+{
+  "checked_at_utc": "2026-12-03T22:09:12.182472+00:00",
+  "binary_sha256": "d8a74b8d87727c4fc5ba5c495ba770a12983e79323cc2a949917676cad119394",
+  "command": [
+    "python",
+    "/workspace/scratch/e83d83d94354/hcom_checks/native_children/check_native_hooks.py",
+    "--binary",
+    "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom",
+    "--probe-antigravity"
+  ],
+  "returncode": 0,
+  "stdout": "{\n  \"probe\": \"antigravity_same_process_alternate_conversation\",\n  \"binary\": \"/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom\",\n  \"fixture_only\": true,\n  \"native_child_hook_inheritance_verified\": false,\n  \"session_before\": \"session-agy_root\",\n  \"session_after\": \"synthetic-alternate-conversation\",\n  \"same_process_rebind_observed\": true,\n  \"interpretation\": \"Potential child identity ambiguity; legitimate native session switches may require this behavior. Capture real root/child hook payloads before choosing a fix.\"\n}\n",
+  "stderr": ""
+}

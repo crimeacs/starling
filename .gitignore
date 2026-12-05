@@ -1,0 +1,25 @@
+# Live state, tokens and caches: never committed
+runtime/
+.ruff_cache/
+.DS_Store
+node_modules/
+*.token
+*.env
+.env*
+# hcom-swarm is its own git repository
+hcom-swarm/
+# Heavy media and generated outputs (scripts, tools and docs are tracked)
+*.mp4
+*.mov
+*.mp3
+*.wav
+*.m4a
+*.webm
+film/**/out/
+film/**/gen/
+film/**/captures/
+work/**/evidence/
+research/top100-traders/
+# stray empty files from shell redirects
+/0
+/10

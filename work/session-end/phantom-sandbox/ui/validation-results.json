@@ -1,0 +1,33 @@
+{
+  "recorded_at_utc": "2026-12-03T23:04:48.287799+00:00",
+  "command": "node ui/validate-ui.mjs",
+  "node_version": "v24.22.3",
+  "result": "passed",
+  "passed_groups": 8,
+  "groups": [
+    "malformed records stay unknown or raise a deliberate identity error",
+    "untrusted text and SVG labels cannot introduce markup",
+    "edge gaze and intermediate blink keep pupils inside eyes; Canvas state restores",
+    "mock host: snapshot updates preserve selected identity, order, draft, focus and scroll",
+    "mock host: pending send stays bound to its old session and cannot clear a new draft",
+    "mock host: deferred native open is cancelled by destroy or identity replacement",
+    "mock host: an unverified result retains the draft; a routed receipt is not an acknowledgement",
+    "mock host: a receipt after destruction cannot recreate the renderer"
+  ],
+  "scope": "Actual presentation/renderer functions executed under Node; explicit minimal DOM and Canvas mocks for lifecycle assertions.",
+  "not_verified": [
+    "Actual browser rendering and layout",
+    "Screen-reader or accessibility-device behavior",
+    "Native Canvas pixels",
+    "Antigravity pane integration",
+    "Live provider execution",
+    "macOS or M1 capacity"
+  ],
+  "files": {
+    "starling.mjs": "ecf7c217c50f457adb03c2873cd99cfde1658ec56d9471b40c0328b6f6fef143",
+    "swarm-ui.mjs": "f14b6c73cf10474631de326fbba53135d08de887d88882ae777f22055a793b09",
+    "swarm-ui.css": "d2f66d9aac653b8d5908da571cd373092a62769ee5a77f35540e3893bb31eeef",
+    "validate-ui.mjs": "608d754e3785c99cbf3ef2a3f087600880bd36010f3ce67f0fda51dfbf8d09e7"
+  },
+  "stdout": "Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.\nPASS malformed records stay unknown or raise a deliberate identity error\nPASS untrusted text and SVG labels cannot introduce markup\nPASS edge gaze and intermediate blink keep pupils inside eyes; Canvas state restores\nPASS mock host: snapshot updates preserve selected identity, order, draft, focus and scroll\nPASS mock host: pending send stays bound to its old session and cannot clear a new draft\nPASS mock host: deferred native open is cancelled by destroy or identity replacement\nPASS mock host: an unverified result retains the draft; a routed receipt is not an acknowledgement\nPASS mock host: a receipt after destruction cannot recreate the renderer\n8/8 focused validation groups passed.\n"
+}

@@ -1,0 +1,81 @@
+--- a/validation/swarm-end.test.mjs
++++ b/validation/swarm-end.test.mjs
+@@ -10,6 +10,7 @@
+ import { fileURLToPath } from 'node:url';
+ import { promisify } from 'node:util';
+ import { partitionSwarmSessions, rememberThreadOrigin, swarmsForMessageEvent } from '../bridge/multi-swarm.mjs';
++import { distillBoardCards, distillVisualBeats } from '../adapter/visual-beats.mjs';
+ 
+ const source = fileURLToPath(new URL('..', import.meta.url));
+ const exec = promisify(execFile);
+@@ -272,3 +273,70 @@
+   const known = new Set(['starling', 'work', 'work-beta']);
+   assert.deepEqual(swarmsForMessageEvent(message(12, 'lead', ['judge'], 'work-beta-proof'), result.handleToSwarm, known), ['work-beta']);
+ });
++
++
++test('a committed script round archives candidates without reassigning a CLI Work row or closing a later revision', () => {
++  const thread = 'film-script-v2';
++  const idByHandle = new Map(['lead', 'hone', 'riko', 'judge'].map(name => [name, `film/${name}`]));
++  const message = (id, from, to, text, meta = {}) => ({
++    id, instance: from, type: 'message', data: { from, delivered_to: to, text, thread, intent: 'inform', ...meta },
++  });
++  const work = [
++    { task: 'Fix Starling: lead identity, sender, labels and card owners', owner: 'lead', state: 'done', artifact: 'starling, bridge/live-starling-server.mjs' },
++    { task: 'Script v2: practical how-to, drafted apart', owner: '@hone, @riko', state: 'done #6', artifact: 'script/v2-candidate-hone.md, script/v2-candidate-riko.md' },
++    { task: 'Script v2 outside judge', owner: '@judge', state: 'done #6', artifact: 'review/judge-script-v2.md' },
++  ];
++  const events = [
++    message(1, 'lead', ['hone'], '[phase: explore] DECOUPLED EXPLORATION. Draft the practical script.', { intent: 'request' }),
++    message(2, 'lead', ['riko'], '[phase: explore] DECOUPLED EXPLORATION. Draft the film script with examples such as ./starling up --task and ./starling ask.', { intent: 'request' }),
++    message(3, 'hone', ['lead'], 'CANDIDATE: Explain each step with a real example. Draft: film/swarm-riding/script/v2-candidate-hone.md.'),
++    message(4, 'riko', ['lead'], 'CANDIDATE: Match every command to its Flock Stage result. Draft: film/swarm-riding/script/v2-candidate-riko.md.', { intent: 'ack', reply_to: '2' }),
++    message(5, 'lead', ['judge'], '[phase: judge] INDEPENDENT JUDGE REVIEW\n[artifact: film/swarm-riding/script/final-v2.md]\nRead the merged script and check the examples.', { intent: 'request' }),
++    message(6, 'judge', ['lead'], '[artifact: film/swarm-riding/script/final-v2.md]\nVERDICT: ACCEPT — verified both drafts were integrated and the commands parse.', { reply_to: '5' }),
++    message(7, 'lead', ['hone', 'riko'], '[phase: prove] COUPLED EXECUTION\nCommitted Candidate: script/final-v2.md (r2, judge ACCEPT #6)', { intent: 'request' }),
++  ];
++  const project = (journal, rows = work) => distillBoardCards({ events: journal, idByHandle, room: { work: rows }, maxCards: Number.MAX_SAFE_INTEGER });
++  const current = project(events);
++  const bridge = current.find(card => card.title === 'Live Bridge');
++  assert.ok(bridge);
++  assert.equal(bridge.lane, 'review', 'the unrelated CLI row still lacks a receipt');
++  assert.equal(bridge.ownerId, 'film/lead', 'the candidate cannot replace ownership of the CLI row');
++  assert.deepEqual(bridge.candidates, [], 'command examples cannot put film candidates on the CLI work');
++
++  const script = current.find(card => card.lane === 'done' && card.ownerId === 'film/hone');
++  assert.ok(script, 'the accepted script has one verified Work row');
++  for (const seq of [3, 4]) {
++    const candidate = current.find(card => card.candidates?.some(item => item.seq === seq));
++    assert.ok(candidate, `preserve candidate #${seq}`);
++    assert.ok(candidate.id === script.id || (candidate.lane === 'cancelled' && candidate.mergedInto === script.id),
++      `candidate #${seq} belongs to the accepted script or a card merged into it`);
++  }
++  const past = distillVisualBeats(events, { idByHandle, boardCards: JSON.parse(JSON.stringify(current)), maxBeats: 30 });
++  for (const seq of [3, 4]) {
++    const frame = past.find(beat => beat.seq === seq);
++    assert.ok(frame?.boardAt.some(card => card.candidates?.some(item => item.seq === seq) && card.lane === 'review'),
++      `the pre-acceptance replay still shows candidate #${seq} in review`);
++  }
++
++  const next = [message(8, 'lead', ['riko'], '[phase: explore] [task: Mobile tutorial] [artifact: film/swarm-riding/script/mobile.md] Draft a separate tutorial.', { intent: 'request' }),
++    message(9, 'riko', ['lead'], 'CANDIDATE: A mobile-first sequence. Draft: film/swarm-riding/script/mobile.md.', { reply_to: '8' })];
++  const twoRounds = project([...events, ...next]);
++  assert.ok(twoRounds.some(card => card.lane === 'review' && card.candidates?.some(item => item.seq === 9)),
++    'the closed desktop round cannot retire a candidate from a newer round');
++});
++
++test('an accepted deliverable cannot close a different AMS slice that shares its thread', () => {
++  const idByHandle = new Map(['lead', 'writer', 'editor', 'judge'].map(name => [name, `film/${name}`]));
++  const event = (id, from, to, text, extra = {}) => ({ id, type: 'message', instance: from,
++    data: { from, delivered_to: [to], text, thread: 'film-build', intent: 'request', ...extra } });
++  const events = [
++    event(31, 'lead', 'writer', '[phase: prove] [task: Write shot outline] [artifact: script/outline.md]\nCommitted Candidate: outline.md'),
++    event(32, 'lead', 'editor', '[phase: prove] [task: Remove captions] [artifact: out/clip.mp4]\nCommitted Candidate: clip.mp4'),
++    event(33, 'lead', 'judge', '[phase: judge] INDEPENDENT JUDGE REVIEW\n[artifact: out/clip.mp4]\nCheck caption removal.'),
++    event(34, 'judge', 'lead', '[artifact: out/clip.mp4]\nVERDICT: ACCEPT — the delivered clip has no captions.', { intent: 'inform', reply_to: '33' }),
++  ];
++  const current = distillBoardCards({ events, idByHandle, maxCards: Number.MAX_SAFE_INTEGER });
++  const outline = current.find(card => card.id.startsWith('post-31.'));
++  assert.ok(['todo', 'doing', 'review'].includes(outline?.lane), 'the outline still awaits its own evidence');
++  assert.ok(current.some(card => card.lane === 'done' && card.verifiedBy === 'film/judge'), 'the independently reviewed clip still reaches Done');
++});

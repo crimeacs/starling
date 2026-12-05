@@ -1,0 +1,74 @@
+[
+ {
+  "id": "b01",
+  "start": 0.08,
+  "end": 2.24,
+  "whisper_ratio": 1.0,
+  "audio": "6693f2830047",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b02",
+  "start": 2.4200000000000004,
+  "end": 9.86,
+  "whisper_ratio": 1.0,
+  "audio": "5bedf0a84f3b",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b03",
+  "start": 10.226999999999999,
+  "end": 16.759999999999998,
+  "whisper_ratio": 1.0,
+  "audio": "b22f9c931c85",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b04",
+  "start": 16.939999999999998,
+  "end": 25.5,
+  "whisper_ratio": 1.0,
+  "audio": "6b7870f7b739",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b05",
+  "start": 25.76,
+  "end": 31.6,
+  "whisper_ratio": 1.0,
+  "audio": "de89f0fd1811",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b06",
+  "start": 31.78,
+  "end": 39.38,
+  "whisper_ratio": 1.0,
+  "audio": "a6d8e872fba7",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b07",
+  "start": 39.61300000000001,
+  "end": 47.24,
+  "whisper_ratio": 0.975609756097561,
+  "audio": "65498287a022",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b08",
+  "start": 47.620000000000005,
+  "end": 52.38,
+  "whisper_ratio": 1.0,
+  "audio": "4a22cfc49091",
+  "gap_after_s": 0.1
+ },
+ {
+  "id": "b09",
+  "start": 52.56,
+  "end": 57.36000000000001,
+  "whisper_ratio": 1.0,
+  "audio": "647c8c00ed24",
+  "gap_after_s": 0.1
+ }
+]

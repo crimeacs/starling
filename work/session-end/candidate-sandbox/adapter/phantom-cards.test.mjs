@@ -1,0 +1,248 @@
+// Phantom message cards (founder report, swarmfilm 2026-12-04): each class below once
+// kept a delivered swarm at 80% with To do 2 / Review 2. Run: node adapter/phantom-cards.test.mjs
+import assert from 'node:assert/strict';
+import { boardCompletion, distillBoardCards, distillVisualBeats, summarizeBoardProgress } from './visual-beats.mjs';
+import { optionOnlyHelp } from './project-hcom.mjs';
+import { parseProjectRoom, summarizeCollaboration } from './room-brief.mjs';
+
+const ids = new Map(['lead', 'hone', 'riko', 'judge', 'kiri', 'titan', 'sora'].map(h => [h, `film/${h}`]));
+function message(id, from, text, to, fields = {}) {
+  return { id, type: 'message', instance: from,
+    data: { from, text, thread: 'film', intent: 'inform', delivered_to: Array.isArray(to) ? to : [to], ...fields } };
+}
+const board = (events, work = [], extra = {}) => distillBoardCards({ events, idByHandle: ids, room: { work, ...extra }, maxCards: 20 });
+const lanes = cards => cards.map(c => [c.id.replace(/\..*/, ''), c.lane]);
+const open = cards => cards.filter(c => /^post-/.test(c.id) && ['todo', 'doing', 'review'].includes(c.lane));
+// A replay of the JSON-published board reaches the same final lanes as the live projection.
+function sameReplay(events, cards) {
+  const last = distillVisualBeats(events, { idByHandle: ids, boardCards: JSON.parse(JSON.stringify(cards)) }).at(-1);
+  const final = new Map(last.boardAt.map(c => [c.id, c.lane]));
+  for (const c of cards) if (final.has(c.id)) assert.equal(final.get(c.id), c.lane, `replay lane of ${c.id}`);
+}
+
+// 1. A dispatch tagged with a Work row's task is that row, whatever path it names (#8588).
+{
+  const work = [{ task: 'Pick best sky take per shot', owner: '@hone', state: 'done #8706', artifact: 'gen/chosen.json' }];
+  const events = [
+    message(8588, 'lead', '[task: Pick best sky take per shot] [artifact: film/swarm-riding/gen/chosen.json] Pick the takes.', 'hone',
+      { intent: 'request', thread: 'film-gfx-v3' }),
+    message(8706, 'lead', 'VERDICT: ACCEPT for the sky picks.', 'hone', { thread: 'film-gfx-v3' }),
+  ];
+  const cards = board(events, work);
+  assert.deepEqual(open(cards), [], 'no second card for the tagged row');
+  assert.equal(cards.filter(c => c.lane === 'done').length, 1);
+  // Control: a different task on the same thread keeps its own card.
+  const other = board([...events, message(8710, 'lead', '[task: Re-grade shot 4] Grade it.', 'hone', { intent: 'request', thread: 'film-gfx-v3' })], work);
+  assert.equal(open(other).length, 1, 'an untagged-row task is still open work');
+}
+
+// 1b. An agent context that only lists its Work rows is not a second card (filmjudge, 2026-12-04).
+{
+  const work = [{ task: 'Script cold read', owner: '@judge', state: 'done #1' }, { task: 'Outside judge: blind A/B', owner: '@judge', state: 'done #2' }];
+  const agents = [{ id: 'film/judge', task: 'Script cold read · Outside judge: blind A/B', artifact: 'film/swarm-riding/out/final.mp4' }];
+  const cards = distillBoardCards({ events: [], agents, idByHandle: ids, room: { work }, maxCards: 20 });
+  assert.deepEqual(cards.filter(c => c.id.startsWith('agent-')), []);
+  // Control: an agent working on something the table does not list keeps its card.
+  const own = distillBoardCards({ events: [], agents: [{ ...agents[0], task: 'Grade the trailer' }], idByHandle: ids, room: { work }, maxCards: 20 });
+  assert.equal(own.filter(c => c.id.startsWith('agent-')).length, 1);
+}
+
+// 2. An answered request merges into the Work row whose State cites the answer (#8703 -> #8841).
+{
+  const work = [
+    { task: 'Outside judge: blind A/B', owner: '@judge', state: 'done #8841: planted 87% caught', artifact: '' },
+    { task: 'Final assembly', owner: 'lead', state: 'done #8841', artifact: 'out/final.mp4' },
+  ];
+  const request = message(8703, 'lead', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: review/judge-cut/] Watch both cuts.', 'judge',
+    { intent: 'request', thread: 'film-cut-v2' });
+  const reply = message(8710, 'judge', 'COUNTERFACTUAL: cut A, 45.07 s shows 87%.', 'lead', { thread: 'film-cut-v2', reply_to: '8703' });
+  const accept = message(8841, 'judge', '[artifact: out/final.mp4] VERDICT: ACCEPT — re-verified frame by frame.', 'lead', { thread: 'film-cut-v2' });
+  const events = [request, reply, accept];
+  const cards = board(events, work);
+  const post = cards.find(c => c.id.startsWith('post-8703'));
+  assert.equal(post.lane, 'cancelled');
+  assert.equal(post.retiredAs, 'merged');
+  assert.equal(post.mergedInto, cards.find(c => c.title === 'Outside Judge').id, 'the row owned by the request recipient');
+  assert.deepEqual(open(cards), []);
+  sameReplay(events, cards);
+  // Before the answer the request is open review work.
+  assert.equal(open(board([request], work)).length, 1);
+}
+
+// 3. Without a row, only an independent VERDICT: ACCEPT closes a review request as Done.
+{
+  const request = message(9136, 'lead', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: work/report.md] Check it.', 'judge',
+    { intent: 'request', thread: 'session-end' });
+  const verdict = (id, from, text, fields = {}) => message(id, from, text, 'lead', { thread: 'session-end', reply_to: '9136', ...fields });
+  const accepted = board([request, verdict(9140, 'judge', 'VERDICT: ACCEPT — 12/12 verified.')]);
+  const card = accepted.find(c => c.id.startsWith('post-9136'));
+  assert.deepEqual([card.lane, card.badge, card.verifiedBy], ['done', '✓', 'film/judge']);
+  sameReplay([request, verdict(9140, 'judge', 'VERDICT: ACCEPT — 12/12 verified.')], accepted);
+  // A REJECT, an interim reply or the requester's own ACCEPT leave it open.
+  assert.equal(open(board([request, verdict(9140, 'judge', 'VERDICT: REJECT — the report is missing the demo.')])).length, 1);
+  assert.equal(open(board([request, verdict(9140, 'judge', 'Running ./starling verify now.')])).length, 1);
+  const interim = verdict(9139, 'judge', 'Running ./starling verify now.');
+  assert.equal(open(board([request, interim, message(9140, 'lead', 'VERDICT: ACCEPT — looks fine to me.', 'judge',
+    { thread: 'session-end', reply_to: '9139' })])).length, 1, 'the requester cannot accept its own review request');
+  // A stale ACCEPT on another thread, without a reply link, is not an answer.
+  assert.equal(open(board([request, message(9140, 'judge', 'VERDICT: ACCEPT — other work.', 'lead', { thread: 'film-cut-v2' })])).length, 1);
+}
+
+// 3b. A verdict the replay placed on another card does not close this request (ams.test fixture shape).
+{
+  const work = [{ task: 'Roughcut Hone', owner: 'hone', state: 'In review #7987', artifact: 'review/roughcut-hone.md' }];
+  const film = (id, from, text, to, fields) => message(id, from, text, to, { thread: 'film-cut', ...fields });
+  const events = [
+    film(7987, 'hone', 'Rough-cut review done: review/roughcut-hone.md.\nPASS: audio levels.', 'riko'),
+    film(8008, 'lead', '[task: info only] FYI only, no action.', 'hone', { intent: 'request' }),
+    film(8011, 'hone', 'Rough-cut review done: review/roughcut-hone.md.\nPASS: audio levels.', 'lead', { intent: 'ack', reply_to: '8008' }),
+    film(8116, 'lead', 'VERDICT: ACCEPT', 'hone', { reply_to: '8011' }),
+  ];
+  const cards = board(events, work);
+  assert.equal(cards.find(c => c.title === 'Roughcut Hone').lane, 'done');
+  assert.notEqual(cards.find(c => c.id.startsWith('post-8008')).lane, 'done', 'the ACCEPT belongs to the rough-cut card');
+}
+
+// 4. A plain request is retired (not Done) once every recipient answered without delivering work.
+{
+  const ask = message(7820, 'lead', '[task: Founder change: no subtitles] No captions in this film.', ['hone', 'riko'], { intent: 'request', thread: 'film-build' });
+  const ack = (id, from, text) => message(id, from, text, 'lead', { intent: 'ack', thread: 'film-build', reply_to: '7820' });
+  const both = board([ask, ack(7825, 'hone', 'Noted; the shot list keeps the sky graphics.'), ack(7832, 'riko', 'Noted; capture framing leaves room for graphics.')]);
+  const card = both.find(c => c.id.startsWith('post-7820'));
+  assert.deepEqual([card.lane, card.retiredAs, card.verifiedBy], ['cancelled', 'answered', null]);
+  assert.equal(summarizeBoardProgress(both).done, 0, 'a retired request verifies nothing');
+  // One recipient still silent, an objection, or delivered work (a fix) keeps it open.
+  assert.equal(open(board([ask, ack(7825, 'hone', 'Noted.')])).length, 1);
+  assert.equal(open(board([ask, ack(7825, 'hone', 'Noted.'), ack(7832, 'riko', 'Found a regression: captions are still burned into shot 3.')])).length, 1);
+  assert.equal(open(board([ask, ack(7825, 'hone', 'Noted.'), ack(7832, 'riko', 'Fixed shots.md for no subtitles.')])).length, 1,
+    'delivered work waits for a verdict');
+}
+
+// 5. A help request whose body is only CLI flags is a misparse, not a card (#8090).
+{
+  assert.equal(optionOnlyHelp('OPEN HELP REQUEST: --help'), true);
+  assert.equal(optionOnlyHelp('OPEN HELP REQUEST: --json -v'), true);
+  assert.equal(optionOnlyHelp('OPEN HELP REQUEST: how do I pass --help to the bridge?'), false);
+  const junk = message(8090, 'hone', 'OPEN HELP REQUEST: --help', ['riko', 'judge'], { intent: 'request', thread: '' });
+  assert.deepEqual(board([junk]), []);
+  assert.deepEqual(summarizeCollaboration({ events: [junk] }).openRequests, []);
+  // An older room summary that still lists it cannot bring the card back.
+  assert.deepEqual(board([], [], { openRequests: [{ eventId: '8090', from: 'hone', body: 'OPEN HELP REQUEST: --help', status: 'open' }] }), []);
+  const real = message(8091, 'hone', 'OPEN HELP REQUEST: how do I pass --help to the bridge?', 'riko', { intent: 'request', thread: '' });
+  assert.equal(board([real]).length, 1, 'a genuine question is still a card');
+}
+
+// 6. Root cause 6: a status report's zero counts are neither a finding nor verification.
+{
+  const report = text => distillVisualBeats([message(4303, 'lead', text, 'kiri', { thread: 'mmof-wave6' })], { idByHandle: ids }).at(-1)?.beatKind;
+  assert.equal(report('Wave 6 is LIVE on kalshi-trading (18 active / 0 failed).'), 'sync');
+  assert.equal(report('Post-release telemetry: 0 losses, 0 HALTs, both snipers failed closed cleanly.'), 'sync');
+  assert.equal(report('Full suite: 363 passed, 2 failed.'), 'finding', 'a real failure count is still a finding');
+}
+
+// 7. Completion is offered when every Work row is finished and nothing is open; never otherwise.
+{
+  const done = [{ task: 'Cut', state: 'done #1' }, { task: 'Old cut', state: 'superseded' }];
+  assert.equal(boardCompletion({ room: { work: done }, board: [] }).complete, true);
+  assert.equal(boardCompletion({ room: { work: [] }, board: [] }).complete, false, 'no Work table, no completion');
+  const blocked = boardCompletion({ room: { work: [...done, { task: 'Final captures b09', state: 'blocked: waits for judge' }] } });
+  assert.deepEqual([blocked.complete, blocked.unfinished], [false, ['Final captures b09']]);
+  const help = { eventId: '1', body: 'OPEN HELP REQUEST: which take?', status: 'open' };
+  assert.equal(boardCompletion({ room: { work: done, openRequests: [help] } }).complete, false);
+  assert.equal(boardCompletion({ room: { work: done, openRequests: [{ ...help, body: 'OPEN HELP REQUEST: --help' }] } }).complete, true);
+  assert.equal(boardCompletion({ room: { work: done }, board: [{ id: 'post-5', lane: 'review' }] }).complete, false);
+  // An open message card past the visible cap still counts.
+  const many = Array.from({ length: 4 }, (_, i) => message(100 + i, 'lead', `[task: Item ${i}] Do item ${i}.`, 'hone',
+    { intent: 'request', thread: `t${i}` }));
+  const capped = distillBoardCards({ events: many, idByHandle: ids, room: {}, maxCards: 2 });
+  assert.ok(open(capped).length < 4, 'the cap hides some open cards');
+  assert.equal(open(capped).length + capped.openBeyondCap, 4);
+  const offer = boardCompletion({ room: { work: done }, board: capped });
+  assert.deepEqual([offer.complete, offer.openCards], [false, 4]);
+}
+
+// 8. Markdown tables: a row without its trailing Artifact cell is still a row (GFM).
+{
+  const room = parseProjectRoom('## Work\n| Task | Owner | State | Artifact |\n|---|---|---|---|\n| Cut | lead | done #1 | out/a.mp4 |\n| Judge | @judge | done #2 |\n');
+  assert.deepEqual(room.work.map(r => [r.task, r.state, r.artifact]), [['Cut', 'done #1', 'out/a.mp4'], ['Judge', 'done #2', '']]);
+}
+
+// 9. Class 5: an explore request or candidate that only mentions a CLI path (./starling)
+// is not work on the Work row whose artifact is that file (#8083/#8139 -> "Live Bridge").
+{
+  const work = [{ task: 'Fix Starling: lead identity', owner: 'lead', state: 'done', artifact: 'starling, bridge/live-starling-server.mjs' }];
+  const explore = message(8083, 'lead', '[phase: explore] DECOUPLED EXPLORATION. Show how ./starling dispatch and ./starling judge look on stage.', 'riko',
+    { intent: 'request', thread: 'film-script-v2' });
+  const candidate = message(8139, 'riko', 'CANDIDATE: Pair each ./starling command with the stage state it produces.', [],
+    { intent: 'ack', thread: 'film-script-v2', reply_to: '8083' });
+  const cards = board([explore, candidate], work);
+  const row = cards.find(c => c.id.startsWith('work-'));
+  assert.equal(row.updatedSeq, 0, 'the row is not moved by a proposal that names ./starling');
+  assert.ok(cards.some(c => c.id.startsWith('post-8083')), 'the exploration has its own card');
+}
+
+// 10. Class 5: an independent ACCEPT closes its AMS round. Round cards on that round
+// (prove dispatches, candidates, superseded review requests) merge into the accepted card.
+{
+  const prove = message(4720, 'titan', '[phase: prove] [task: Close BRTI cancel checks] Two tweaks. [artifact: brti.py]', 'kiri',
+    { intent: 'request', thread: 'wave7b-prove' });
+  const report = message(4757, 'kiri', 'RE-FROZEN for review. Found a regression in the old hash; fixed. [artifact: brti.py]', 'titan', { thread: 'wave7b-prove', reply_to: '4720' });
+  const judge = message(4760, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: review/wave7b.md] Review wave 7B.', 'sora',
+    { intent: 'request', thread: 'wave7b-judge' });
+  const accept = message(4773, 'sora', 'VERDICT: ACCEPT — Wave 7B passes independent review.', 'titan', { thread: 'wave7b-judge', reply_to: '4760' });
+  const note = message(4740, 'titan', '[task: Market note] Market opens at 13:30Z.', 'kiri', { intent: 'request', thread: 'wave7b-prove' });
+  const events = [prove, note, report, judge, accept];
+  const cards = board(events);
+  const proveCard = cards.find(c => c.id.startsWith('post-4720'));
+  const judgeCard = cards.find(c => c.id.startsWith('post-4760'));
+  assert.equal(judgeCard.lane, 'done');
+  assert.deepEqual([proveCard.lane, proveCard.retiredAs, proveCard.mergedInto, proveCard.verifiedBy], ['cancelled', 'merged', judgeCard.id, null]);
+  sameReplay(events, cards);
+  assert.notEqual(cards.find(c => c.id.startsWith('post-4740')).lane, 'cancelled', 'an ordinary request is not part of the round');
+  // Before the ACCEPT the prove card is open; work after the ACCEPT keeps it open.
+  assert.equal(board([prove, report, judge]).find(c => c.id.startsWith('post-4720')).lane !== 'cancelled', true);
+  const later = message(4780, 'kiri', 'Found a regression after the review: cancel retries still refund. [artifact: brti.py]', 'titan', { thread: 'wave7b-prove' });
+  assert.notEqual(board([...events, later]).find(c => c.id.startsWith('post-4720')).lane, 'cancelled', 'activity after the ACCEPT keeps the card open');
+  // A REJECT closes nothing, and another round's ACCEPT does not reach this one.
+  const reject = message(4773, 'sora', 'VERDICT: REJECT — refunds without a terminal GET.', 'titan', { thread: 'wave7b-judge', reply_to: '4760' });
+  assert.notEqual(board([prove, report, judge, reject]).find(c => c.id.startsWith('post-4720')).lane, 'cancelled');
+  // Lipe's counterfactual: two slices of one round. A second review invitation on another
+  // artifact, and a work slice with another [task:], are not covered by this ACCEPT.
+  const judgeB = message(4765, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: review/weather.md] Review the weather slice.', 'sora',
+    { intent: 'request', thread: 'wave7b-judge' });
+  const sliceB = message(4722, 'titan', '[phase: prove] [task: EU weather tail] Build it. [artifact: weather.py]', 'kiri', { intent: 'request', thread: 'wave7b-prove' });
+  const judgeA = message(4760, 'titan', '[phase: judge] [task: Close BRTI cancel checks] INDEPENDENT JUDGE REVIEW [artifact: review/wave7b.md] Review.', 'sora',
+    { intent: 'request', thread: 'wave7b-judge' });
+  const slices = board([prove, sliceB, report, judgeA, judgeB, accept]);
+  assert.equal(slices.find(c => c.id.startsWith('post-4720')).lane, 'cancelled', 'the accepted slice closes');
+  assert.notEqual(slices.find(c => c.id.startsWith('post-4722')).lane, 'cancelled', 'another task is another slice');
+  assert.notEqual(slices.find(c => c.id.startsWith('post-4765')).lane, 'cancelled', 'another review invitation on another artifact');
+  const otherRound = [prove, report, { ...judge, data: { ...judge.data, thread: 'wave8-judge' } }, { ...accept, data: { ...accept.data, thread: 'wave8-judge' } }];
+  assert.notEqual(board(otherRound).find(c => c.id.startsWith('post-4720')).lane, 'cancelled');
+}
+
+// 11. Class 5: a superseded review request closes with the round whose reissue was merged (#7850 -> #7868 -> #7881).
+{
+  const work = [{ task: 'Script cold read (outside judge)', owner: '@judge', state: 'done #7881: ACCEPT 9/8' }];
+  const review = (id, v) => message(id, 'lead', `[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: script/narration-${v}.txt] Cold read.`, 'judge',
+    { intent: 'request', thread: 'film-script' });
+  const events = [review(7850, 'v2'), message(7862, 'judge', 'Cold read notes: the retell drifts at line 3.', 'lead', { intent: 'ack', thread: 'film-script', reply_to: '7850' }),
+    review(7868, 'v3'), message(7881, 'judge', 'Cold read of v3: 9/8, approved.', 'lead', { thread: 'film-script', reply_to: '7868' })];
+  const cards = board(events, work);
+  assert.deepEqual(open(cards), []);
+  assert.ok(cards.filter(c => c.id.startsWith('post-')).every(c => c.mergedInto === cards.find(r => r.id.startsWith('work-')).id));
+  // The requester reissued the review on the same card (#7879) and the judge answered that reissue.
+  const reissued = [...events.slice(0, 3), review(7879, 'v3'), message(7881, 'judge', 'Cold read of v3: 9/8, approved.', 'lead', { thread: 'film-script', reply_to: '7879' })];
+  assert.deepEqual(open(board(reissued, work)), []);
+}
+
+// 12. A HANDOFF is accepted by its reviewer (the recipient), not by a bystander.
+{
+  const handoff = message(2294, 'titan', 'HANDOFF: Review the AAA tape discovery. [artifact: aaa.md]', 'kiri', { intent: 'request', thread: 'wave2-exec' });
+  const byReviewer = board([handoff, message(2307, 'kiri', 'VERDICT: ACCEPT — tape replayed, 0 blockers.', 'titan', { thread: 'wave2-exec', reply_to: '2294' })]);
+  assert.equal(byReviewer.find(c => c.id.startsWith('post-2294')).lane, 'done');
+  const byBystander = board([handoff, message(2307, 'sora', 'VERDICT: ACCEPT — looks fine.', 'titan', { thread: 'wave2-exec', reply_to: '2294' })]);
+  assert.notEqual(byBystander.find(c => c.id.startsWith('post-2294')).lane, 'done', 'a bystander cannot accept a handoff');
+}
+
+console.log('PHANTOM_CARDS_OK');

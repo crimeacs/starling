@@ -1,0 +1,32 @@
+{
+  "sourceCommitReviewed": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "platform": "Linux",
+  "observedDateUtc": "2026-12-03",
+  "testBinary": "hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+  "localBuildContainsPatches": true,
+  "groups": [
+    {
+      "filter": "pty::screen::tests::antigravity",
+      "passed": 17,
+      "failed": 0,
+      "ignored": 0,
+      "filteredOut": 2707,
+      "scope": "Unmodified upstream Antigravity screen tests from the reviewed pin."
+    },
+    {
+      "filter": "terminal::tests::test_substitute_cmux",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filteredOut": 2722,
+      "scope": "New local substitution-boundary and actual-shell-argument-parsing regressions."
+    }
+  ],
+  "limitations": [
+    "The baseline cmux quoting failure is source-derived; the old binary was not exercised through cmux.",
+    "No live provider session or paid inference was launched.",
+    "No cmux UI or macOS terminal behavior was exercised.",
+    "The release v0.7.31 parser was compared as source, not executed as an old binary.",
+    "This report records observed selected-test output; it does not certify the entire suite."
+  ]
+}

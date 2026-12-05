@@ -1,0 +1,11 @@
+{
+  "command": "cargo test --locked --test send_delivery",
+  "source_base": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "source_patch": "inline-incarnation.patch",
+  "tests_run": 23,
+  "passed": 23,
+  "failed": 0,
+  "ignored": 0,
+  "exit_code": 0,
+  "scope": "Upstream Rust integration test target against the patched local checkout. Includes delivery cases and fixture helper tests; no real model calls."
+}

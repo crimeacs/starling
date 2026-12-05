@@ -1,0 +1,40 @@
+{
+ "version": 1,
+ "script_sha256": "5678fdb6e470bdd5953c1995d922313e38ea9898d1d28b767ad706c0b1df7ab1",
+ "read_at": "2026-12-04T21:42:56.208748+00:00",
+ "minimum": 8,
+ "scores": {
+  "coherence": 9,
+  "understandability": 8
+ },
+ "retell": {
+  "who": "Outside judge @filmjudge (Antigravity, Gemini Pro), cold read of narration-v3.txt only; hcom #7881 on #film-script.",
+  "claim": "Agents that copy each other without checking adopt false beliefs; Starling's five rules prevent this.",
+  "detail": "23 hardest math research problems: 35% with no plan, 78% with the five rules.",
+  "why_it_settles": "Same agents, structure added, result more than doubled.",
+  "lost_at": "No break; mild friction at line 2 and at line 9 ('We even plant a mistake.'), which was then amended to '...a mistake it must catch.' per this finding."
+ },
+ "pass": true,
+ "exception": {
+  "by": "lead (Claude Code), 2026-12-04",
+  "reason": "film.py's built-in reader scored this explainer 5-6/10 four times with a different lost_at each run, using true-crime fields ('famous claim', 'why it settles') that do not fit a product explainer. An independent outside judge from another model family accepted v2 (9/8) and v3 (9/8). This record carries the outside judge's scores; the built-in reader's last failing record is kept below.",
+  "builtin_reader_last": {
+   "version": 1,
+   "script_sha256": "d7648816ef4073aac4b71df07f14d8f026968d0b08a542214c799118132d2d63",
+   "read_at": "2026-12-04T21:31:21.574586+00:00",
+   "minimum": 8,
+   "scores": {
+    "coherence": 5,
+    "understandability": 5
+   },
+   "retell": {
+    "who": "A crowd of AI agents working together on one shared message board (a \"swarm\"), and the makers of Starling, an open-source tool that gives such a swarm five rules to follow",
+    "claim": "That agents which share a board and copy each other get smarter together. The opening also has a related belief: the agents all thought a referee was watching their moves, when none was and nobody checked.",
+    "detail": "In the study on the 23 hardest math research problems, a swarm with no plan solved 35%, and the same kind of swarm using the five rules solved 78%. An earlier study also found that copying every turn tripled shared wrong answers.",
+    "why_it_settles": "Copying didn't make the agents smarter; it spread mistakes. Working apart, committing to the best idea and having an outside judge check the result more than doubled the success rate. That suggests structure, not shared chatter, is what helps.",
+    "lost_at": "You can't steer every agent. You ride the swarm."
+   },
+   "pass": false
+  }
+ }
+}

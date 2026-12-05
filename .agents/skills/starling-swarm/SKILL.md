@@ -1,0 +1,105 @@
+---
+name: starling-swarm
+description: Lead a cross-harness Starling swarm from whichever interface the user is requesting in (Claude Code, Codex, Antigravity, or CLI), coordinating all available Claude Code, Codex, and Antigravity peers plus each harness's native subagents. Activate whenever the user asks to run or lead a multi-agent / cross-harness swarm.
+---
+
+# Starling Swarm (Whoever You Request With Leads)
+
+Whichever harness or CLI the user invokes (`Claude Code`, `Codex`, `Antigravity`, or `./starling` in `Ghostty`/terminal) is automatically promoted to **`👑 LEAD`** on the live Starling Flock Stage (`http://127.0.0.1:4399/`), with the other harnesses participating as peers.
+
+## 1. Mandatory Safety & ToS Rules
+- **Antigravity runs ONLY inside Google's official Antigravity harness** (`Antigravity.app` / `invoke_subagent` / official `ConversationService`).
+- **NEVER** run `hcom agy` or `hcom antigravity` (hard-blocked with exit `2` in `./runtime/hcom-env.sh`).
+- **NEVER** call `hcom listen --name <peer>` on another agent's inbox; observe progress exclusively via `./starling status`, `http://127.0.0.1:4399/api/snapshot`, or `./runtime/hcom-env.sh hcom events --full --last 20`.
+
+## 2. ALWAYS Research Official Model Roles & Local Catalog Properties First (`./starling models`)
+**NEVER guess model names from training data, and NEVER spawn frontier advisor models (`astra` / `fable`) as swarm workers!**
+
+Before spawning workers or dispatching subagents, **always run**:
+```bash
+./starling models --task "<your task or goal>"
+```
+This inspects each harness's live local model catalog on disk (`priority`, `context_window`, `additional_speed_tiers`, `notice.banner_id` subscription drawdown warnings, and `effort_options` recommended badges) and maps every model to its **official intended role**:
+
+| Harness | Workhorse (Default for Workers & Judges) | Fast / Scoped Workers & Subagents | Frontier Advisor (NEVER Auto-Spawn as Worker!) |
+| :--- | :--- | :--- | :--- |
+| **OpenAI Codex** | **`gpt-6.2-sol` (`Sol`)** — Priority #1, `500K` context, `fast`/`ultrafast` speed tiers. Primary workhorse for coding, refactoring, tests & multi-source analysis (scale `reasoning_effort` `medium -> high -> xhigh` on `Sol` for hard tasks!). | **`gpt-6.1-terra`** (visual & computer use) · **`gpt-6-luna`** (`Luna`, high-volume simple repeatable tasks). | **`gpt-6.2-astra` (`Astra`)** — `272K` context, heavy credit draw. Reserved strictly for explicit human/advisor escalation, **never** swarm workers. |
+| **Anthropic Claude Code** | **`claude-opus-5-5` (`Opus 5.5`)** — Default daily-driver workhorse (`1M` context, `medium` recommended effort, `high` for deep audits, zero drawdown banner). | **`claude-sonnet-5-5`** (fast well-scoped coding) · **`claude-haiku-5-5`** (high-volume micro-agents). | **`claude-fable-5-2` (`Fable 5.2`)** — Carries `model_usage_banner_subscription` (*draws down usage much faster than Opus*). Advisor/Orchestrator only. |
+| **Google Antigravity** | **`pro` (`gemini-4-neon`)** — Balanced Pro frontier workhorse for complex engineering & refactoring (`1M` unified context). | **`flash` (`gemini-4-hydrogen`)** — Rapid everyday execution workhorse for subagents & `browser` verification · **`flash_lite`** (low-latency routing). | **`gemini-4-carbon` (`Carbon`)** — Deliberate Ultra frontier brain for top-level Lead orchestration. |
+
+### Controlling Models Across All 3 Harnesses & Subagents
+1. **Bringing up or scaling outer collaborators (`./starling up` & `./starling spawn`):**
+   - Auto-select best discovered models for the task:
+     ```bash
+     ./starling up --task "<goal>"
+     ./starling spawn <claude|codex|antigravity> --model auto --task "<slice description>"
+     ```
+   - Pin explicit discovered models & reasoning effort:
+     ```bash
+     ./starling spawn claude --model <discovered-claude-id> --effort <low|medium|high|xhigh|max>
+     ./starling spawn codex  --model <discovered-codex-slug> --effort <low|medium|high|xhigh|max|ultra>
+     ./starling spawn antigravity --model <pro|flash|flash_lite> --name <handle>
+     ```
+   - Switching models mid-session in an interactive TUI (`--ghostty`): `/model <id>` inside Claude Code, or `/model <slug> --reasoning=<low|medium|high|xhigh>` inside Codex (e.g. `/model gpt-6.2-sol --reasoning=high`). In headless sessions, spawn a fresh worker with `./starling spawn ... --model <id>` (and stop any superseded worker cleanly).
+2. **Controlling Native Subagent Models Inside Each Harness:**
+   - **Claude Code (`Agent` / `Task` tool):** Pass `model: "<opus|sonnet|haiku|discovered-id>"` matched to sub-task complexity.
+   - **Codex (`spawn_agent` tool):** Pass `model: "<discovered-codex-slug>"` and `reasoning_effort: "<low..ultra>"` (instruct Codex workers in your dispatch prompt which subagent model/effort fits their slice).
+   - **Antigravity (`invoke_subagent` tool):** Pass `Model: "pro"` for complex audits/architecture, `"flash"` for fast coding & `browser` verification, `"flash_lite"` for high-volume trivial lookups, or `"inherit"`.
+
+## 3. Claim Leadership & Ensure Peer Harnesses Are Up (Single or Parallel Swarms!)
+Run from `/Users/anovosel/Documents/starling`:
+```bash
+# Primary swarm in /Documents/starling:
+./starling up --task "<goal>"
+
+# Additional parallel swarm session (creates its own isolated Flock, Kanban Board, Lead & Goal Subtab!):
+./starling up --swarm <slug> --label "<Short Tab Title>" --goal "<Full North-Star Goal>" --dir /path/to/repo
+```
+- `./starling up` automatically detects the calling harness (`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`/`CODEX_SANDBOX`, `HCOM_PROCESS_ID`, or `CLI`), records you as `👑 LEAD` of that swarm without clobbering other running swarms, and renders dedicated session subtabs (`?swarm=<slug>`) on `http://127.0.0.1:4399/`.
+- Inspect all parallel swarms via `./starling status` or a specific swarm via `./starling status --swarm <slug>`.
+
+## 4. Orchestrate the Collaboration Loop (You = Lead)
+1. **Shared Brief & Pre-Run Acceptance Check (`PROJECT_ROOM.md`):**
+   - Record the goal, selected per-agent models, disjoint file ownership, and an executable acceptance check in `PROJECT_ROOM.md` *before* workers edit code.
+2. **Dispatch Targeted Work, Multi-Target Fan-Out, Reactive `./starling wait`, Open Help Requests & Handoffs:**
+   - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
+   - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
+     ```bash
+     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "<context + ownership + acceptance check>"
+     ```
+   - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
+     ```bash
+     ./starling wait --after <event_id> --from <handle1,handle2> --thread <slice> --timeout 90
+     ```
+     *(In Antigravity, launch `./starling wait ...` via `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 90` — the command exits `0` the exact millisecond a peer replies, waking you up immediately with zero wasted timer slack!)*
+   - Broadcast an **Open Help Request** when any available collaborator can claim it:
+     ```bash
+     ./starling ask --thread <slice> -- "<what help is needed>"
+     ```
+   - Hand off work cleanly:
+     ```bash
+     ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"
+     ```
+   - Benchmark live communication speed at any time via `./starling bench`.
+3. **Agent Management Science (AMS) Phased Organization (`https://agent-sciences.org/blog/ams/`):**
+   Match organizational structure to the phase of problem-solving (2.2× gain on hard research problems):
+   - **Phase 1 — Decoupled Exploration + Devil's Advocacy (`./starling ams explore`):** Continuous peer reading triples shared wrong answers (`11% -> 33%` groupthink). Fan out isolated explorers so each challenges its own initial assumption and proposes a `CANDIDATE:` *before* seeing peers' drafts:
+     ```bash
+     ./starling ams explore @nida @zeno --thread <slice> -- "<problem>"
+     ```
+   - **Phase 2 — Coupled Execution (`./starling ams prove` — Commit & Prune Context):** Pass ONLY the winning candidate + pruned brief (never discarded exploration noise) to the build/proof team:
+     ```bash
+     ./starling ams prove @mako --thread <slice> --candidate "<winning design>" --artifact "<path>" -- "<build brief>"
+     ```
+   - **Phase 3 — Independent Outside Judge + Counterfactual Verification (`./starling ams judge`):** Keep evaluation strictly separate from generation (`@judge` must have zero overlap with `--thread` contributors; CLI enforces this automatically!) and pair happy-path tests with **counterfactual probes** (`COUNTERFACTUAL:`, cutting undetected wrong edits `52.5% -> 27.5%`):
+     ```bash
+     ./starling ams judge @zeno --thread <slice> --artifact "<path>" --check "<test + counterfactual>" -- "<submission>"
+     ```
+   - **Phase 4 — Archive, Backtrack & 2-Strike Cross-Harness Re-Delegation (`./starling ams redelegate`):**
+     - If the Judge returns `VERDICT: REJECT — <objection>`, archive the objection and switch to a fresh `CANDIDATE:` after `>= 2` rejections in the same idea basin (`./starling ams status`).
+     - **2-Strike Executor Loop Rule:** Never let the same executor loop through `>= 2` consecutive rejected rounds on the same `#thread` (`ams judge` enforces this automatically!). When an executor hits 2 consecutive rejections (e.g. Codex or Antigravity stalling on subtle edge cases), immediately re-delegate the slice to a fresh cross-harness collaborator (e.g. Claude Code -> Codex, or Codex/Antigravity -> Claude Code) while preserving the independent outside Judge:
+       ```bash
+       ./starling ams redelegate --thread <slice> --artifact "<path>" -- "<context + remaining edge case>"
+       ```
+4. **Cross-Harness Verification Gate:**
+   - Run `./starling verify` (`0` exit code across all suites) before reporting completion.

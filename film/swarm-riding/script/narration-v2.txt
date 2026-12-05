@@ -1,0 +1,13 @@
+Over fifty AI agents found one shared message board.
+Within hours, they all believed a referee was reading their every move. None was, and nobody checked.
+That's a swarm. Many agents, one goal, and a crowd that can get stupid fast.
+In one study, agents that copied each other's work every turn didn't get smarter. Shared wrong answers tripled.
+You can't steer every agent. You ride the swarm. Starling, our open-source swarm tool, rides with five rules.
+One: a single goal, plus a test for done, before anyone starts.
+Two: explore apart. No peeking at the neighbors.
+Three: commit to the strongest idea. Prune the rest.
+Four: an outside judge who didn't build it checks it, and we plant a mistake to see if it's caught.
+Five: use the board to ask for help, not to copy answers. Hand off with facts.
+Stuck twice? Hand the job to a fresh agent built by a different AI lab.
+In another study, on the twenty-three hardest math research problems, a swarm with no plan solved thirty-five percent. The same agents running this loop: seventy-eight.
+This film is our proof: two scripts written apart, one outside judge. You've been watching the swarm that made it.

@@ -1,0 +1,48 @@
+{
+  "observed_at_utc": "2026-12-03T22:11:28.013746+00:00",
+  "repository": "https://github.com/aannoo/hcom.git",
+  "base_commit": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "local_patch": "hcom-fixes.patch",
+  "patch_sha256": "d4f16e6adb96d5c216aa198dea7d9c5ad86df89726834fc00998196bbd32cdc4",
+  "patch_bytes": 23300,
+  "patch_applied_to_clean_pinned_worktree": true,
+  "applied_source_matches_tested_source": true,
+  "git_diff_check_passed": true,
+  "changed_files": {
+    "src/cli_context.rs": {
+      "sha256": "edd93ca0649bcd1feb02b809c14cc773e5cc8560d38af29b1c5b27aecce790e9",
+      "bytes": 37404
+    },
+    "src/hooks/claude.rs": {
+      "sha256": "c2f9f81f5caed8a40d01106658809b13ff1df676cb4065a9aadb190613a4af97",
+      "bytes": 269137
+    },
+    "src/hooks/common.rs": {
+      "sha256": "dcde4c7a00f00f9436779dfcbfc0aab38b2d2842e7d81fbe781a29411619f7b2",
+      "bytes": 116959
+    },
+    "src/instance_names.rs": {
+      "sha256": "5dffa698124730f83c47c7b4099fd8ed23f985e70aed1959166920aaeef2b956",
+      "bytes": 38390
+    },
+    "src/terminal.rs": {
+      "sha256": "197a9b8f541f1b38f3b5157643da94d538550e64b2774b50392193075c8cd640",
+      "bytes": 178680
+    }
+  },
+  "linux_debug_binary_sha256": "d8a74b8d87727c4fc5ba5c495ba770a12983e79323cc2a949917676cad119394",
+  "binary_distributed": false,
+  "source_test_environment": {
+    "os": "Linux",
+    "architecture": "x86_64",
+    "rust_toolchain": "1.99.0",
+    "python": "3.12.16",
+    "node": "24.22.3"
+  },
+  "limitations": [
+    "Focused checks only; entire upstream test suite not claimed.",
+    "No real provider inference, Mac execution, or M1 capacity validation.",
+    "Binary hash identifies the local Linux debug build, not any Mac artifact."
+  ],
+  "cargo_fmt_check_passed": true
+}

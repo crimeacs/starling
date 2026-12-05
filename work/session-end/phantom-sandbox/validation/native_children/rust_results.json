@@ -1,0 +1,62 @@
+{
+  "checked_at_utc": "2026-12-03T22:09:19.008192+00:00",
+  "source_commit": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "test_binary_sha256": "54e2ea2eb523f5ef1a96fb7e19ba68cd3de8bb7708e95a2d0f528c40e4d56c76",
+  "scope": "Actual hcom Rust implementation tests with isolated fixtures; no native model CLI execution",
+  "passed_total": 110,
+  "runs": [
+    {
+      "command": [
+        "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+        "hooks::claude::tests",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "stdout": "\nrunning 96 tests\ntest hooks::claude::tests::compact_reinjects_bootstrap_and_unlaunched_sessionstart_is_silent ... ok\ntest hooks::claude::tests::each_claude_launch_pins_its_own_supervisor_environment ... ok\ntest hooks::claude::tests::fresh_fork_placeholder_may_use_env_file_session_id ... ok\ntest hooks::claude::tests::fresh_hcom_fork_placeholder_does_not_adopt_parent_ancestry ... ok\ntest hooks::claude::tests::fresh_standard_launch_bootstraps_and_validates_placeholder ... ok\ntest hooks::claude::tests::hcom_fork_skips_copied_transcript_lineage ... ok\ntest hooks::claude::tests::historical_subagent_completion_revokes_actor_capability ... ok\ntest hooks::claude::tests::inherited_fork_flag_cannot_override_native_switch_session_id ... ok\ntest hooks::claude::tests::inherited_hcom_fork_env_native_switch_uses_validated_ancestry ... ok\ntest hooks::claude::tests::inherited_hcom_fork_flag_does_not_skip_native_switch_lineage ... ok\ntest hooks::claude::tests::launch_blocked_placeholder_binds_on_sessionstart ... ok\ntest hooks::claude::tests::native_switch_or_unbound_session_scans_lineage ... ok\ntest hooks::claude::tests::passive_markers_cannot_adopt_pending_identity ... ok\ntest hooks::claude::tests::per_run_cleanup_resolves_relative_config_dir_from_launch_cwd ... ok\ntest hooks::claude::tests::per_run_cleanup_uses_effective_claude_dir ... ok\ntest hooks::claude::tests::per_run_settings_merge_preserves_caller_values ... ok\ntest hooks::claude::tests::per_run_settings_rejects_invalid_caller_shapes ... ok\ntest hooks::claude::tests::per_run_uses_last_settings_value_before_separator ... ok\ntest hooks::claude::tests::resumed_generation_with_fresh_process_binding_is_fresh ... ok\ntest hooks::claude::tests::sessionend_defers_until_current_launch_is_ready ... ok\ntest hooks::claude::tests::sessionstart_print_launch_signals_current_batch_ready_once ... ok\ntest hooks::claude::tests::settled_matching_session_skips_lineage_scan ... ok\ntest hooks::claude::tests::switched_lineage_removes_process_only_stale_binding_without_blocking_unrelated_status ... ok\ntest hooks::claude::tests::test_agent_pretooluse_updates_status_without_creating_child_state ... ok\ntest hooks::claude::tests::test_ambiguous_userpromptsubmit_does_not_consume_messages ... ok\ntest hooks::claude::tests::test_blocked_bare_wake_mid_turn_keeps_the_turn_active ... ok\ntest hooks::claude::tests::test_blocked_bare_wake_stays_idle_so_the_next_message_wakes_it ... ok\ntest hooks::claude::tests::test_build_all_claude_permission_patterns ... ok\ntest hooks::claude::tests::test_build_claude_permissions ... ok\ntest hooks::claude::tests::test_build_hook_entry_uses_exec_form ... ok\ntest hooks::claude::tests::test_claim_subagent_stop_collapses_duplicate_invocation ... ok\ntest hooks::claude::tests::test_claude_hook_configs_count ... ok\ntest hooks::claude::tests::test_claude_legacy_remove_roundtrip ... ok\ntest hooks::claude::tests::test_combine_posttooluse_multiple ... ok\ntest hooks::claude::tests::test_combine_posttooluse_single ... ok\ntest hooks::claude::tests::test_concurrent_duplicate_subagent_stop_produces_one_teardown ... ok\ntest hooks::claude::tests::test_concurrent_resumed_subagent_start_resolves_to_same_owner ... ok\ntest hooks::claude::tests::test_first_resumed_pty_wake_combines_bootstrap_and_pending_delivery ... ok\ntest hooks::claude::tests::test_foreign_root_cannot_route_or_stop_same_id_child ... ok\ntest hooks::claude::tests::test_format_claude_permission ... ok\ntest hooks::claude::tests::test_format_claude_powershell_permission ... ok\ntest hooks::claude::tests::test_get_real_session_id_fork ... ok\ntest hooks::claude::tests::test_get_real_session_id_non_fork_ignores_env ... ok\ntest hooks::claude::tests::test_get_real_session_id_normal ... ok\ntest hooks::claude::tests::test_hcom_command_detection_biases_toward_instrumentation ... ok\ntest hooks::claude::tests::test_historical_root_hooks_are_rejected_before_dispatch ... ok\ntest hooks::claude::tests::test_historical_sessionend_preserves_current_primary_generation ... ok\ntest hooks::claude::tests::test_is_hcom_hook_command ... ok\ntest hooks::claude::tests::test_is_hcom_hook_command_legacy ... ok\ntest hooks::claude::tests::test_leftover_wake_in_the_prompt_is_submitted_with_enter_alone ... ok\ntest hooks::claude::tests::test_nonparticipant_child_hcom_is_denied_but_other_shell_is_silent ... ok\ntest hooks::claude::tests::test_only_agent_free_background_tasks_prove_children_finished ... ok\ntest hooks::claude::tests::test_parallel_siblings_survive_interleaved_sibling_completion ... ok\ntest hooks::claude::tests::test_post_claim_read_error_blocks_subagent_stop_for_retry ... ok\ntest hooks::claude::tests::test_posttooluse_delivery_commits_after_output_write ... ok\ntest hooks::claude::tests::test_posttooluse_delivery_write_failure_keeps_message_unread ... ok\ntest hooks::claude::tests::test_powershell_pretooluse_injects_and_revokes_actor_capability ... ok\ntest hooks::claude::tests::test_remove_claude_only_removes_hcom ... ok\ntest hooks::claude::tests::test_remove_hcom_hooks_empty ... ok\ntest hooks::claude::tests::test_remove_hcom_hooks_no_hooks_section ... ok\ntest hooks::claude::tests::test_remove_hcom_hooks_preserves_non_hcom ... ok\ntest hooks::claude::tests::test_remove_hcom_hooks_with_hcom ... ok\ntest hooks::claude::tests::test_remove_hcom_permissions ... ok\ntest hooks::claude::tests::test_remove_hooks_from_file ... ok\ntest hooks::claude::tests::test_remove_hooks_from_nonexistent ... ok\ntest hooks::claude::tests::test_remove_leaves_malformed_settings_untouched ... ok\ntest hooks::claude::tests::test_remove_tolerates_odd_hooks_shapes_and_skips_noop_writes ... ok\ntest hooks::claude::tests::test_resumed_agent_id_reattaches_to_root_after_original_stopped ... ok\ntest hooks::claude::tests::test_resumed_agent_posttooluse_resolves_actor_not_unknown ... ok\ntest hooks::claude::tests::test_root_bash_pretooluse_does_not_inject_actor_capability ... ok\ntest hooks::claude::tests::test_root_stop_reaps_children_only_when_none_can_run ... ok\ntest hooks::claude::tests::test_sessionend_cleans_stop_inflight_keys ... ok\ntest hooks::claude::tests::test_stale_child_remains_addressable_and_subagent_start_revives_same_row ... ok\ntest hooks::claude::tests::test_stop_claim_atomically_replaces_dead_owner ... ok\ntest hooks::claude::tests::test_stop_claim_drop_deletes_only_its_own_token ... ok\ntest hooks::claude::tests::test_stop_claim_error_blocks_subagent_stop_for_retry ... ok\ntest hooks::claude::tests::test_stop_claim_released_lets_later_identical_stop_reclaim ... ok\ntest hooks::claude::tests::test_stop_finalization_error_keeps_child_row_retryable ... ok\ntest hooks::claude::tests::test_stop_nested_parent_cascades_to_children ... ok\ntest hooks::claude::tests::test_subagent_bash_post_routes_verified_actor_not_command_name ... ok\ntest hooks::claude::tests::test_subagent_bash_pretooluse_injects_stable_actor_capability_and_failure_revokes_it ... ok\ntest hooks::claude::tests::test_subagent_hook_unrelated_tool_stays_silent ... ok\ntest hooks::claude::tests::test_subagent_non_hcom_shell_command_is_not_modified ... ok\ntest hooks::claude::tests::test_subagent_start_empty_agent_id ... ok\ntest hooks::claude::tests::test_subagent_start_no_agent_id ... ok\ntest hooks::claude::tests::test_subagent_start_nonparticipant_root_stays_silent ... ok\ntest hooks::claude::tests::test_subagent_start_with_agent_id ... ok\ntest hooks::claude::tests::test_subagent_start_without_prompt_id_uses_legacy_root_attribution ... ok\ntest hooks::claude::tests::test_subagent_stop_inflight_key_semantics ... ok\ntest hooks::claude::tests::test_subagent_stop_releases_its_claim_on_completion ... ok\ntest hooks::claude::tests::test_subagent_stop_skips_all_processing_when_already_claimed ... ok\ntest hooks::claude::tests::test_task_posttooluse_async_launch_skips_delivery ... ok\ntest hooks::claude::tests::test_task_posttooluse_foreground_completed_delivers ... ok\ntest hooks::claude::tests::test_unknown_child_hcom_is_denied_instead_of_acting_as_root ... ok\ntest hooks::claude::tests::test_userpromptsubmit_only_blocks_an_exact_bare_wake_when_nothing_is_pending ... ok\ntest hooks::claude::tests::unknown_native_startup_without_process_row_is_rejected ... ok\n\ntest result: ok. 96 passed; 0 failed; 0 ignored; 0 measured; 2628 filtered out; finished in 0.67s\n\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+        "instance_names::subagent_alloc_tests",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "stdout": "\nrunning 11 tests\ntest instance_names::subagent_alloc_tests::allocate_assigns_sequential_suffixes_per_parent_and_type ... ok\ntest instance_names::subagent_alloc_tests::allocate_concurrent_siblings_all_get_rows ... ok\ntest instance_names::subagent_alloc_tests::allocate_is_idempotent_on_agent_id ... ok\ntest instance_names::subagent_alloc_tests::allocate_live_child_allows_parent_name_rebind_in_same_session ... ok\ntest instance_names::subagent_alloc_tests::allocate_rejects_live_agent_id_owned_by_another_root_session ... ok\ntest instance_names::subagent_alloc_tests::allocate_resume_reuses_stopped_identity_and_announcement_state ... ok\ntest instance_names::subagent_alloc_tests::allocate_resume_survives_root_name_rebind ... ok\ntest instance_names::subagent_alloc_tests::allocate_retries_on_name_collision ... ok\ntest instance_names::subagent_alloc_tests::allocate_writes_status_and_context_columns ... ok\ntest instance_names::subagent_alloc_tests::sanitize_lowercases_and_substitutes ... ok\ntest instance_names::subagent_alloc_tests::sanitize_trims_underscore_runs ... ok\n\ntest result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 2713 filtered out; finished in 0.13s\n\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+        "hooks::codex::tests::internal_thread_hooks_leave_main_thread_alone",
+        "--exact",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "stdout": "\nrunning 1 test\ntest hooks::codex::tests::internal_thread_hooks_leave_main_thread_alone ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2723 filtered out; finished in 0.01s\n\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+        "hooks::codex::tests::per_run_merges_caller_hooks_in_flag_order",
+        "--exact",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "stdout": "\nrunning 1 test\ntest hooks::codex::tests::per_run_merges_caller_hooks_in_flag_order ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2723 filtered out; finished in 0.00s\n\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+        "hooks::antigravity::tests::test_setup_preserves_other_groups",
+        "--exact",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "stdout": "\nrunning 1 test\ntest hooks::antigravity::tests::test_setup_preserves_other_groups ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2723 filtered out; finished in 0.00s\n\n",
+      "stderr": ""
+    }
+  ]
+}

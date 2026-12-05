@@ -1,0 +1,8 @@
+{
+  "binary": "/workspace/scratch/e83d83d94354/hcom_work/target/debug/deps/hcom-7a1dae16903ef405",
+  "filter": "cli_context::tests::inline_batch_",
+  "exit_code": 0,
+  "output": "\nrunning 2 tests\ntest cli_context::tests::inline_batch_cannot_acknowledge_a_replacement_instance ... old delivery\nnew delivery\nok\ntest cli_context::tests::inline_batch_still_cannot_rewind_a_concurrent_acknowledgement ... first and second\nfirst (late duplicate)\nok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2716 filtered out; finished in 0.02s\n\n",
+  "stderr": "",
+  "scope": "Actual Rust unit tests against patched source; temporary databases, no agents."
+}

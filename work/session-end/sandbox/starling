@@ -1,0 +1,2181 @@
+#!/usr/bin/env node
+/**
+ * Unified Starling v2 CLI (`./starling`).
+ *
+ * Commands:
+ *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge]
+ *   ./starling lead [claude|codex|antigravity|cli|@handle]
+ *   ./starling status [--json]
+ *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
+ *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
+ *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
+ *   ./starling verify [--json]
+ *   ./starling board-sync
+ *   ./starling reset
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import {
+  claimLeadInbox,
+  loadSwarmsRegistry,
+  partitionSwarmSessions,
+  sendWithLeadInbox,
+  upsertSwarmSession,
+} from './bridge/multi-swarm.mjs';
+import {
+  execHcomFastSync,
+  HCOM_STATE_DIR,
+  initFastSqliteTailer,
+  readSqliteEventsFromPathSync,
+} from './bridge/hcom-fast.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
+
+// Machine-readable identity of the submitted bytes (#7348/#7365): for every `--artifact` path that is a
+// readable regular file, its SHA-256. AMS uses this tag ahead of any digest written in prose.
+function artifactDigestTag(spec) {
+  // The value is first one path (quoted paths may contain spaces, #7426); only if it is not a file is it
+  // read as a comma-separated list, and a list item is split on whitespace only when every piece is a file.
+  const fileDigest = raw => {
+    const p = String(raw || '').trim().replace(/^[`'"]|[`'"]$/g, '').trim();
+    if (!p) return null;
+    try {
+      const full = resolve(process.cwd(), p);
+      const st = statSync(full);
+      if (!st.isFile() || st.size > 512 * 1024 * 1024) return null;
+      return createHash('sha256').update(readFileSync(full)).digest('hex');
+    } catch {
+      return null;
+    }
+  };
+  const whole = fileDigest(spec);
+  const digests = [];
+  if (whole) digests.push(whole);
+  else {
+    for (const item of String(spec || '').split(',')) {
+      const one = fileDigest(item);
+      if (one) {
+        digests.push(one);
+        continue;
+      }
+      const pieces = item.trim().split(/\s+/).filter(Boolean);
+      const each = pieces.length > 1 ? pieces.map(fileDigest) : [];
+      if (each.length && each.every(Boolean)) digests.push(...each);
+    }
+  }
+  return digests.length ? `[artifact-sha256: ${digests.join(', ')}]` : '';
+}
+const RUNTIME_DIR = join(ROOT, 'runtime');
+const HCOM_ENV = join(RUNTIME_DIR, 'hcom-env.sh');
+const JOURNAL_FILE = join(RUNTIME_DIR, 'journal-stream.jsonl');
+const RECEIPTS_FILE = join(RUNTIME_DIR, 'send-receipts.jsonl');
+const AGY_SESSIONS_FILE = join(RUNTIME_DIR, 'antigravity-sessions.json');
+const AGY_LS_ENV_FILE = join(RUNTIME_DIR, 'agy-ls-env.json');
+const SWARM_LEAD_FILE = join(RUNTIME_DIR, 'swarm-lead.json');
+const PID_FILE = join(RUNTIME_DIR, 'live-starling-bridge.pid');
+const IPC_TOKEN_FILE = join(RUNTIME_DIR, 'bridge-ipc.token');
+const BRIDGE_LOG = join(RUNTIME_DIR, 'live-starling-bridge.log');
+const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
+const PORT = Number(process.env.STARLING_PORT || 4399);
+const BASE_URL = `http://127.0.0.1:${PORT}`;
+
+mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+
+function refreshLsEnvIfPresent() {
+  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    if (existsSync(AGY_LS_ENV_FILE)) {
+      try {
+        const cur = JSON.parse(readFileSync(AGY_LS_ENV_FILE, 'utf-8'));
+        if (cur?.lsAddress === process.env.ANTIGRAVITY_LS_ADDRESS && cur?.csrfToken === process.env.ANTIGRAVITY_CSRF_TOKEN) {
+          return;
+        }
+      } catch {}
+    }
+    const creds = {
+      lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
+      csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
+      projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
+      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
+      updatedAt: new Date().toISOString(),
+    };
+    writeFileSync(AGY_LS_ENV_FILE, JSON.stringify(creds, null, 2) + '\n', { mode: 0o600 });
+    try { chmodSync(AGY_LS_ENV_FILE, 0o600); } catch {}
+  }
+}
+
+function readRosterSafe() {
+  try {
+    return JSON.parse(execHcomFastSync(['list', '--json']))
+      .filter(r => r.tool !== 'antigravity');
+  } catch {
+    return [];
+  }
+}
+
+function loadSwarmLead() {
+  if (!existsSync(SWARM_LEAD_FILE)) return null;
+  try { return JSON.parse(readFileSync(SWARM_LEAD_FILE, 'utf-8')); } catch { return null; }
+}
+
+function saveSwarmLead(lead) {
+  const rec = {
+    provider: lead.provider || 'CLI',
+    handle: lead.handle || null,
+    conversationId: lead.conversationId || null,
+    source: lead.source || 'auto',
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(SWARM_LEAD_FILE, JSON.stringify(rec, null, 2) + '\n');
+  return rec;
+}
+
+/**
+ * Detect which interface (Antigravity, Claude Code, Codex, or CLI) invoked `./starling`,
+ * or honor an explicit `--lead <target>` override ("whoever I am requesting with is a lead").
+ * Lazily queries roster only when needed so Antigravity & CLI calls pay zero subprocess cost.
+ */
+function detectCallerLead(explicitLead = '', roster = null) {
+  let cachedRows = roster;
+  const getRows = () => cachedRows || (cachedRows = readRosterSafe());
+  const sessions = existsSync(AGY_SESSIONS_FILE)
+    ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
+    : {};
+
+  const norm = String(explicitLead || '').trim().replace(/^@/, '').toLowerCase();
+  if (norm && norm !== 'auto') {
+    if (norm === 'cli' || norm === 'operator' || norm === 'terminal') {
+      return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+    }
+    if (norm === 'claude' || norm === 'claude-code' || norm === 'claudecode') {
+      const r = getRows().find(x => x.tool === 'claude' && !x.parent_name);
+      return { provider: 'Claude Code', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
+    }
+    if (norm === 'codex') {
+      const r = getRows().find(x => x.tool === 'codex' && !x.parent_name);
+      return { provider: 'Codex', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
+    }
+    if (norm === 'antigravity' || norm === 'agy') {
+      const [h, b] = Object.entries(sessions)[0] || [];
+      return { provider: 'Antigravity', handle: h || null, conversationId: b?.conversationId || null, source: 'explicit' };
+    }
+    // Match specific @handle
+    if (sessions[norm]) {
+      return { provider: 'Antigravity', handle: norm, conversationId: sessions[norm].conversationId, source: 'explicit-handle' };
+    }
+    const byHandle = getRows().find(x => (x.base_name || x.name).toLowerCase() === norm);
+    if (byHandle) {
+      const provider = byHandle.tool === 'claude' ? 'Claude Code' : byHandle.tool === 'codex' ? 'Codex' : 'CLI';
+      return { provider, handle: byHandle.base_name || byHandle.name, source: 'explicit-handle' };
+    }
+  }
+
+  // 1. Official Antigravity harness environment (zero subprocess!)
+  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
+    for (const [handle, b] of Object.entries(sessions)) {
+      if (b?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID) {
+        return { provider: 'Antigravity', handle, conversationId: b.conversationId, source: 'antigravity-env' };
+      }
+    }
+    return { provider: 'Antigravity', handle: 'orion', conversationId: process.env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
+  }
+
+  // 2. Bound hcom process ID (Claude Code or Codex running inside hcom hooks/PTY)
+  if (process.env.HCOM_PROCESS_ID) {
+    if (process.env.HCOM_INSTANCE_NAME) {
+      return { provider: 'Claude Code', handle: process.env.HCOM_INSTANCE_NAME, source: 'hcom-process-env' };
+    }
+    const bound = getRows().find(x => x.launch_context?.process_id === process.env.HCOM_PROCESS_ID);
+    if (bound) {
+      const provider = bound.tool === 'claude' ? 'Claude Code' : bound.tool === 'codex' ? 'Codex' : 'CLI';
+      return { provider, handle: bound.base_name || bound.name, source: 'hcom-process-env' };
+    }
+  }
+
+  // 3. Native Claude Code environment
+  if (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT || process.env.CLAUDE_SESSION_ID) {
+    const sid = process.env.CLAUDE_SESSION_ID || '';
+    const rows = getRows();
+    // Only this session's own row identifies it. Falling back to "any Claude row" made an interactive
+    // lead impersonate its first headless worker (messages to that worker bounced as "that's you").
+    const match = sid && rows.find(x => x.session_id === sid);
+    return { provider: 'Claude Code', handle: match ? (match.base_name || match.name) : 'claudelead', source: 'claude-env' };
+  }
+
+  // 4. Native Codex environment (Codex CLI or ChatGPT app)
+  if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX || process.env.CODEX_CI) {
+    const tid = process.env.CODEX_THREAD_ID || '';
+    const rows = getRows();
+    const match = tid && rows.find(x => x.session_id === tid);  // never borrow another Codex worker's handle
+    return { provider: 'Codex', handle: match ? (match.base_name || match.name) : 'codexlead', source: 'codex-env' };
+  }
+
+  // 5. Direct CLI invocation (Ghostty / zsh)
+  return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+}
+
+function resolveSenderIdentity(explicitAs = '') {
+  if (explicitAs) return explicitAs.replace(/^@/, '');
+  const detected = detectCallerLead('');
+  if (detected.handle && detected.handle !== 'bigboss') return detected.handle;
+  return null; // falls back to `-b` (CLI Operator)
+}
+
+async function checkBridgeHealth() {
+  try {
+    const res = await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.ok && data?.root === ROOT) return data;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isNodeBridgeCommand(cmd, bridgePath) {
+  const tokens = String(cmd || '').trim().split(/\s+/);
+  if (tokens.length < 2) return false;
+  const exe = tokens[0].split('/').pop() || '';
+  if (!/^node(?:\d+(?:\.\d+)*)?$/.test(exe)) return false;
+  return tokens.slice(1).some(tok => tok === bridgePath);
+}
+
+function isOwnedLegacyFollowerCommand(cmd, hcomEnvPath) {
+  const tokens = String(cmd || '').trim().split(/\s+/);
+  if (tokens.length < 4) return false;
+  return (
+    (tokens[0] === hcomEnvPath || (tokens[0].endsWith('/bash') && tokens[1] === hcomEnvPath)) &&
+    cmd.includes('hcom events --follow --full')
+  );
+}
+
+async function stopOwnedBridgeAndLegacyFollowers() {
+  const killedPids = new Set();
+  const bridgePath = join(ROOT, 'bridge', 'live-starling-server.mjs');
+  const hcomEnvPath = join(ROOT, 'runtime', 'hcom-env.sh');
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+
+  if (existsSync(PID_FILE)) {
+    try {
+      const rawPid = readFileSync(PID_FILE, 'utf-8').trim();
+      const parsed = rawPid.startsWith('{') ? JSON.parse(rawPid) : { pid: Number(rawPid), lstart: '' };
+      const pid = Number(parsed?.pid);
+      const expectedLstart = typeof parsed?.lstart === 'string' ? parsed.lstart.trim() : '';
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+        const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
+          encoding: 'utf-8',
+          timeout: 3000,
+        }).trim();
+        const actualLstart = expectedLstart
+          ? execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 3000 }).trim()
+          : '';
+        const m = /^(\d+)\s+(.*)$/.exec(uidCmd);
+        const lstartOk = !expectedLstart || actualLstart === expectedLstart;
+        if (
+          m &&
+          lstartOk &&
+          (currentUid === null || Number(m[1]) === currentUid) &&
+          isNodeBridgeCommand(m[2], bridgePath)
+        ) {
+          try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
+        }
+      }
+    } catch {}
+    rmSync(PID_FILE, { force: true });
+  }
+  // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
+  try {
+    const psOut = execFileSync('ps', ['-axo', 'uid=,pid=,command='], { encoding: 'utf-8', timeout: 4000 });
+    for (const line of psOut.split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (!m) continue;
+      const uid = Number(m[1]);
+      const pid = Number(m[2]);
+      const cmd = m[3];
+      if (currentUid !== null && uid !== currentUid) continue;
+      if (pid === process.pid || pid <= 1) continue;
+      if (isNodeBridgeCommand(cmd, bridgePath) || isOwnedLegacyFollowerCommand(cmd, hcomEnvPath)) {
+        try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
+      }
+    }
+  } catch {}
+  if (killedPids.size) {
+    for (let i = 0; i < 12; i++) {
+      const alive = [...killedPids].filter(p => {
+        try { process.kill(p, 0); return true; } catch { return false; }
+      });
+      if (!alive.length) break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+  }
+}
+
+async function ensureBridgeRunning({ restart = false } = {}) {
+  refreshLsEnvIfPresent();
+  if (!restart) {
+    const health = await checkBridgeHealth();
+    if (health) return health;
+  }
+  await stopOwnedBridgeAndLegacyFollowers();
+  const logFd = openSync(BRIDGE_LOG, 'a');
+  const child = spawn(process.execPath, [join(ROOT, 'bridge', 'live-starling-server.mjs')], {
+    cwd: ROOT,
+    env: { ...process.env, STARLING_PORT: String(PORT) },
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+  });
+  child.unref();
+
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 150));
+    const health = await checkBridgeHealth();
+    if (health) return health;
+  }
+  throw new Error(`Starling Live Bridge failed to start on ${BASE_URL} (inspect ${BRIDGE_LOG})`);
+}
+
+async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
+  refreshLsEnvIfPresent();
+  try {
+    const params = new URLSearchParams();
+    if (forceRefresh) params.set('refresh', '1');
+    if (swarmFilter) params.set('swarm', swarmFilter);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${BASE_URL}/api/snapshot${qs}`, { signal: AbortSignal.timeout(2500) });
+    if (res.ok) {
+      const snap = await res.json();
+      let pid = null;
+      if (existsSync(PID_FILE)) {
+        try { pid = JSON.parse(readFileSync(PID_FILE, 'utf-8'))?.pid || null; } catch {}
+      }
+      return {
+        ok: true,
+        serverUp: true,
+        url: `${BASE_URL}/`,
+        pid,
+        defaultSwarmId: snap.defaultSwarmId || 'starling',
+        swarms: Array.isArray(snap.swarms)
+          ? snap.swarms.map(s => ({
+              id: s.id,
+              label: s.label,
+              goal: s.goal?.headline || '',
+              lead: s.lead,
+              agentCount: s.model?.agents?.length || 0,
+              subagentCount: s.subagentCount || 0,
+              activeCount: s.activeCount || 0,
+              summary: s.stage?.summary || null,
+              ams: s.ams ?? s.stage?.ams ?? s.model?.ams ?? null,
+              lifecycle: s.stage?.lifecycle || null,
+            }))
+          : [],
+        swarmId: swarmFilter || snap.defaultSwarmId || 'starling',
+        lifecycle: snap.stage?.lifecycle || null,
+        summary: snap.stage?.summary || null,
+        goal: snap.goal || null,
+        lead: snap.lead || loadSwarmLead(),
+        ams: snap.ams ?? snap.stage?.ams ?? snap.model?.ams ?? null,
+        board: snap.stage?.board || [],
+        cursor: snap.cursor,
+        subagentCount: snap.subagentCount || 0,
+        rssMb: snap.rssMb || null,
+        commStats: snap.commStats || null,
+        room: snap.model?.room || null,
+        agents: snap.model?.agents || [],
+      };
+    }
+    if (res.status === 404 && swarmFilter) {
+      throw new Error(`Unknown swarm id: ${swarmFilter}`);
+    }
+  } catch (err) {
+    if (String(err?.message || '').startsWith('Unknown swarm id:')) throw err;
+  }
+
+  // Offline fallback projection directly from hcom + journal (scoped per swarm!)
+  const [
+    { JournalAccumulator, projectHcomState },
+    { normalizeModel },
+    { readCodexNativeChildren },
+    { partitionSwarmSessions },
+  ] = await Promise.all([
+    import('./adapter/project-hcom.mjs'),
+    import('./ui/swarm-ui.mjs'),
+    import('./bridge/codex-children.mjs'),
+    import('./bridge/multi-swarm.mjs'),
+  ]);
+  const roster = readRosterSafe();
+  const acc = new JournalAccumulator({ maxEvents: 4000 });
+  if (existsSync(JOURNAL_FILE)) {
+    for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) {
+      if (line.trim()) acc.ingestLine(line);
+    }
+  }
+  try {
+    const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+    if (existsSync(dbPath)) {
+      await initFastSqliteTailer();
+      const tailRes = readSqliteEventsFromPathSync(dbPath, Math.max(0, acc.cursor - 500), 5000);
+      const tailEvents = Array.isArray(tailRes?.events) ? tailRes.events : Array.isArray(tailRes) ? tailRes : [];
+      for (const ev of tailEvents) acc.ingest(ev);
+    }
+  } catch {}
+  const sessions = existsSync(AGY_SESSIONS_FILE)
+    ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
+    : {};
+  const partitioned = partitionSwarmSessions({
+    rootDir: ROOT,
+    runtimeDir: RUNTIME_DIR,
+    roster,
+    sessions,
+    events: acc.events,
+    defaultLead: loadSwarmLead(),
+  });
+  const wantedId = swarmFilter ? swarmFilter.trim().toLowerCase() : (partitioned.defaultSwarmId || 'starling');
+  const desc = partitioned.descriptors.find(d => d.id === wantedId) || (!swarmFilter ? partitioned.descriptors[0] : null);
+  if (swarmFilter && !desc) throw new Error(`Unknown swarm id: ${swarmFilter}`);
+  const scopedRoster = desc ? desc.roster : roster;
+  const scopedEvents = desc ? desc.events : acc.events;
+  const roomMd = desc?.roomMd ?? (existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+
+  let projected = projectHcomState({
+    room: desc?.id && desc.id !== 'starling' ? `starling-${desc.id}` : 'starling-room',
+    title: 'Starling Swarm (Offline Snapshot)',
+    roster: scopedRoster,
+    events: scopedEvents,
+    observedAt: new Date().toISOString(),
+  });
+  let brief = null;
+  try {
+    const rb = await import('./adapter/room-brief.mjs');
+    brief = rb.parseProjectRoom(roomMd);
+    const collab = rb.summarizeCollaboration({ events: scopedEvents, roster: scopedRoster, roomBrief: brief });
+    projected = rb.enrichProjectedWithRoom(projected, { roomBrief: brief, collaboration: collab });
+  } catch {}
+  for (const a of projected.agents) {
+    const base = String(a.id).split('/').pop();
+    const row = scopedRoster.find(r => (r.base_name || r.name) === base && r.tool === 'codex');
+    if (row?.transcript_path && a.children === null) {
+      a.children = readCodexNativeChildren(row.transcript_path);
+    }
+  }
+  const model = normalizeModel(projected);
+  let board = [];
+  let ams = null;
+  try {
+    const vb = await import('./adapter/visual-beats.mjs');
+    const idByHandle = new Map(model.agents.map(a => [String(a.id).split('/').pop(), a.id]));
+    board = vb.distillBoardCards({ room: brief, events: scopedEvents, agents: model.agents, idByHandle });
+    if (existsSync(join(ROOT, 'adapter', 'ams.mjs'))) {
+      const amsMod = await import('./adapter/ams.mjs');
+      const rawScopedHandles = new Set(
+        scopedRoster
+          .filter(r => r && (!r.parent_name || r.parent_name === (r.base_name || r.name)))
+          .map(r => String(r.base_name || r.name || '').toLowerCase()),
+      );
+      const mergedRoster = [
+        ...scopedRoster,
+        ...model.agents
+          .filter(a => !rawScopedHandles.has(String(a.id || '').split('/').pop().toLowerCase()))
+          .map(a => ({
+            base_name: String(a.id || '').split('/').pop(),
+            name: String(a.id || '').split('/').pop(),
+            tool: a.variant || a.provider || '',
+            status: a.state || 'listening',
+          })),
+      ];
+      ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: mergedRoster, board });
+    }
+  } catch {}
+  // Same lifecycle rules as the bridge (bridge/swarm-end.mjs), read-only here: an ended swarm
+  // shows its frozen final board offline too.
+  let lifecycle = null;
+  let summary = null;
+  try {
+    const vb = await import('./adapter/visual-beats.mjs');
+    const { resolveSwarmLifecycle } = await import('./bridge/swarm-end.mjs');
+    const { normalizeGoalKey } = await import('./bridge/goal-epoch.mjs');
+    const sid = desc?.id || 'starling';
+    const epoch = readGoalEpoch(sid);
+    const goal = desc?.explicitGoal || brief?.goal || desc?.inferredGoal?.full || '';
+    const res = resolveSwarmLifecycle({
+      runtimeDir: RUNTIME_DIR,
+      swarmId: sid,
+      isDefault: sid === 'starling',
+      goal,
+      epoch: epoch && (!epoch.goalKey || epoch.goalKey === normalizeGoalKey(goal)) ? epoch : {},
+      events: scopedEvents,
+      agents: model.agents,
+      board,
+      settleBoard: vb.settleBoard,
+      persist: false,
+    });
+    lifecycle = res.lifecycle;
+    if (res.ended) {
+      board = res.board;
+      const amsMod = await import('./adapter/ams.mjs');
+      ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: scopedRoster, board, ended: true }) || { phase: 'ended', ideaBasinCards: [], redelegations: [] };
+    }
+    summary = vb.summarizeBoardProgress(board);
+  } catch {}
+  return {
+    ok: true,
+    serverUp: false,
+    swarmId: desc?.id || 'starling',
+    lifecycle,
+    summary,
+    goal: { full: desc?.explicitGoal || brief?.goal || desc?.inferredGoal?.full || '' },
+    url: `${BASE_URL}/`,
+    pid: null,
+    defaultSwarmId: partitioned.defaultSwarmId || 'starling',
+    ams,
+    board,
+    cursor: acc.cursor,
+    subagentCount: model.agents.reduce((s, a) => s + (Array.isArray(a.children) ? a.children.length : 0), 0),
+    rssMb: null,
+    room: model.room || null,
+    agents: model.agents,
+  };
+}
+
+function printHumanStatus(snap) {
+  const leadLabel = snap.lead?.provider
+    ? `👑 Lead: ${snap.lead.provider}${snap.lead.displayName && snap.lead.displayName !== snap.lead.provider ? ` (${snap.lead.displayName})` : ''}`
+    : '👑 Lead: Auto';
+  console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
+  if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
+    const tabs = snap.swarms
+      .map(s => `[${s.id}] ${s.label} (${s.agentCount} birds${s.summary?.total ? `, ${s.summary.done}/${s.summary.total} ✓` : ''})`)
+      .join('  ·  ');
+    console.log(`Parallel swarms:   ${tabs}`);
+  }
+  console.log(
+    `Journal cursor:    #${snap.cursor} · ${snap.agents.length} outer collaborators · ${snap.subagentCount} native subagents${snap.rssMb ? ` · ${snap.rssMb} MB RSS` : ''}`,
+  );
+  if (snap.room?.goal) {
+    console.log(`Shared room goal:  ${snap.room.goal.replace(/\s+/g, ' ').slice(0, 110)}`);
+  }
+  if (snap.lifecycle?.state === 'ended') {
+    const sm = snap.summary || {};
+    const still = (snap.lifecycle.stillRunning || []).map(id => String(id).split('/').pop());
+    console.log(
+      `Swarm ENDED:       ${snap.lifecycle.endedAt} (${snap.lifecycle.source}${snap.lifecycle.endedBy ? ` by ${snap.lifecycle.endedBy}` : ''})` +
+        `${snap.lifecycle.reason ? ` · ${snap.lifecycle.reason}` : ''} · ${sm.pct ?? 0}% verified (${sm.done ?? 0}/${sm.total ?? 0})` +
+        ` · ${sm.unverified ?? 0} closed unverified · ${sm.notStarted ?? 0} not started` +
+        `${still.length ? ` · still running: ${still.join(', ')}` : ''}`,
+    );
+  }
+  for (const a of snap.agents) {
+    const kids = Array.isArray(a.children) ? `${a.children.length} subagents` : 'children:unknown';
+    const mod = a.modelBadge ? ` | model=${a.modelBadge}` : (a.model ? ` | model=${a.model}` : '');
+    const task = a.task ? ` | task: ${a.task.slice(0, 46)}` : '';
+    console.log(
+      `  - ${a.name.padEnd(22)} | state=${a.state.padEnd(9)} | ${a.variant.padEnd(6)} | ${kids.padEnd(15)}${mod}${task}`,
+    );
+  }
+  const openReqs = (snap.room?.openRequests || []).filter(q => q.status === 'open');
+  if (openReqs.length) {
+    console.log(`Open Help Requests (${openReqs.length} unclaimed):`);
+    for (const q of openReqs.slice(0, 4)) {
+      console.log(`  ! [#${q.eventId}] from ${q.from}: ${q.body.replace(/\s+/g, ' ').slice(0, 95)}`);
+    }
+  }
+  const threads = snap.room?.threads || [];
+  if (threads.length) {
+    console.log(
+      `Active #threads:   ${threads.slice(0, 6).map(t => `#${t.name}(${t.messageCount})`).join('  ')}`,
+    );
+  }
+}
+
+async function cmdUp(args) {
+  let wantClaude = 1;
+  let wantCodex = 1;
+  let wantAgy = null; // defaults to 1 if Lead is NOT Antigravity and no Antigravity peer exists yet
+  let claudeModel = '';
+  let codexModel = '';
+  let agyModel = '';
+  let effortFlag = '';
+  let taskHint = '';
+  let swarmId = '';
+  let swarmGoal = '';
+  let swarmLabel = '';
+  let targetDir = ROOT;
+  let explicitLead = 'auto';
+  let useGhostty = false;
+  let restartBridge = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--claude') wantClaude = Number(args[++i]);
+    else if (flag === '--codex') wantCodex = Number(args[++i]);
+    else if (flag === '--antigravity') wantAgy = Number(args[++i]);
+    else if (flag === '--claude-model') claudeModel = args[++i] || '';
+    else if (flag === '--codex-model') codexModel = args[++i] || '';
+    else if (flag === '--agy-model') agyModel = args[++i] || '';
+    else if (flag === '--effort') effortFlag = args[++i] || '';
+    else if (flag === '--task') taskHint = args[++i] || '';
+    else if (flag === '--swarm') swarmId = (args[++i] || '').trim();
+    else if (flag === '--goal') swarmGoal = (args[++i] || '').trim();
+    else if (flag === '--label') swarmLabel = (args[++i] || '').trim();
+    else if (flag === '--dir') targetDir = resolve(args[++i] || ROOT);
+    else if (flag === '--lead') explicitLead = args[++i] || 'auto';
+    else if (flag === '--ghostty') useGhostty = true;
+    else if (flag === '--restart-bridge') restartBridge = true;
+    else throw new Error(`Unknown flag for up: ${flag}`);
+  }
+
+  const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');
+  const { slugifySwarmId } = await import('./bridge/multi-swarm.mjs');
+  const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
+  const effectiveSwarmId = swarmId
+    ? slugifySwarmId(swarmId)
+    : targetDir !== ROOT
+      ? slugifySwarmId(targetDir.split('/').pop() || 'swarm')
+      : 'starling';
+  const isSecondarySwarm = effectiveSwarmId !== 'starling';
+  const effectiveTaskHint = taskHint || swarmGoal;
+  const catalog = discoverAllHarnessModels();
+  const autoRec = recommendModelsForTask(effectiveTaskHint, catalog).recommendations;
+
+  refreshLsEnvIfPresent();
+
+  const sessions = existsSync(AGY_SESSIONS_FILE)
+    ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
+    : {};
+
+  // Auto-bind active Antigravity conversation if running inside Antigravity
+  let boundMyHandle = '';
+  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
+    let myHandle = Object.keys(sessions).find(
+      k => sessions[k]?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID,
+    );
+    if (!myHandle) {
+      myHandle = !isSecondarySwarm && !sessions.orion
+        ? 'orion'
+        : `${isSecondarySwarm ? effectiveSwarmId.slice(0, 6) : 'agy'}${process.env.ANTIGRAVITY_CONVERSATION_ID.slice(0, 4)}`;
+      try { execFileSync(HCOM_ENV, ['hcom', 'start', '--as', myHandle], { stdio: 'ignore' }); } catch {}
+    }
+    boundMyHandle = myHandle;
+    if (!isSecondarySwarm) {
+      for (const k of Object.keys(sessions)) {
+        if (k !== myHandle && (!sessions[k]?.swarm || sessions[k]?.swarm === 'starling') && sessions[k]?.role === 'lead') {
+          sessions[k].role = 'peer';
+        }
+      }
+    }
+    sessions[myHandle] = {
+      ...(sessions[myHandle] || {}),
+      conversationId: process.env.ANTIGRAVITY_CONVERSATION_ID,
+      label: 'Antigravity',
+      role: 'lead',
+      swarm: effectiveSwarmId,
+      directory: targetDir,
+      relayIncoming: false,
+      task: swarmGoal || sessions[myHandle]?.task || 'Swarm lead & coordinator',
+      artifact: sessions[myHandle]?.artifact || (targetDir !== ROOT ? targetDir : 'PROJECT_ROOM.md'),
+    };
+    writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
+  }
+
+  let roster = readRosterSafe();
+  const matchesSwarmRow = r => {
+    if (r.parent_name) return false;
+    if (isSecondarySwarm) {
+      return r.tag === effectiveSwarmId || (r.directory && resolve(r.directory) === targetDir);
+    }
+    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(r.directory) === ROOT);
+  };
+  const haveClaude = roster.filter(r => r.tool === 'claude' && matchesSwarmRow(r)).length;
+  const haveCodex = roster.filter(r => r.tool === 'codex' && matchesSwarmRow(r)).length;
+
+  const modeArgs = useGhostty ? ['--terminal', 'ghostty'] : ['--headless'];
+  const tagArgs = isSecondarySwarm ? ['--tag', effectiveSwarmId] : [];
+  if (useGhostty) {
+    execFileSync(HCOM_ENV, ['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
+  }
+
+  const addClaude = wantClaude - haveClaude;
+  if (addClaude > 0) {
+    const chosenClaude = !claudeModel || claudeModel === 'auto' ? autoRec.claude.model : claudeModel;
+    const chosenEffort = effortFlag || (!claudeModel || claudeModel === 'auto' ? autoRec.claude.effort : '');
+    const modelFlags = [
+      ...(chosenClaude ? ['--model', chosenClaude] : []),
+      ...(chosenEffort ? ['--effort', chosenEffort] : []),
+    ];
+    console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
+    execFileSync(
+      HCOM_ENV,
+      [
+        'hcom', String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go',
+        ...modelFlags,
+        '--allowedTools',
+        'Read Edit Write Glob Grep Agent Task Bash(node *) Bash(/opt/homebrew/bin/node *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)',
+      ],
+      { stdio: 'ignore' },
+    );
+  }
+
+  const addCodex = wantCodex - haveCodex;
+  if (addCodex > 0) {
+    const chosenCodex = !codexModel || codexModel === 'auto' ? autoRec.codex.model : codexModel;
+    const chosenEffort = effortFlag || (!codexModel || codexModel === 'auto' ? autoRec.codex.effort : '');
+    const modelFlags = [
+      ...(chosenCodex ? ['-m', chosenCodex] : []),
+      ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
+    ];
+    console.log(`Launching ${addCodex} Codex worker(s) [swarm=${effectiveSwarmId}${chosenCodex ? `, model=${chosenCodex}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
+    execFileSync(
+      HCOM_ENV,
+      ['hcom', String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', ...modelFlags],
+      { stdio: 'ignore' },
+    );
+  }
+
+  // Re-read roster after launching workers so Lead resolution sees freshly spawned handles
+  roster = readRosterSafe();
+  const detectedLead = detectCallerLead(explicitLead, roster);
+
+  // If Claude Code or Codex is leading from an interactive session not yet registered in hcom, bind its adhoc handle
+  if ((detectedLead.handle === 'claudelead' || detectedLead.handle === 'codexlead') && !roster.some(r => (r.base_name || r.name) === detectedLead.handle)) {
+    try { claimLeadInbox(RUNTIME_DIR, detectedLead.handle); } catch {}
+  }
+
+  // If Lead is NOT Antigravity on primary swarm, demote any stale `role: 'lead'` in antigravity-sessions.json
+  if (!isSecondarySwarm && detectedLead.provider !== 'Antigravity') {
+    let changed = false;
+    for (const k of Object.keys(sessions)) {
+      if ((!sessions[k]?.swarm || sessions[k]?.swarm === 'starling') && sessions[k]?.role === 'lead') {
+        sessions[k].role = 'peer';
+        changed = true;
+      }
+    }
+    if (changed) writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
+  }
+
+  const haveRelayedAgyPeer = Object.values(sessions).some(
+    s => s?.conversationId && s?.relayIncoming === true && (s?.swarm || 'starling') === effectiveSwarmId,
+  );
+  const effectiveWantAgy = wantAgy !== null
+    ? wantAgy
+    : (detectedLead.provider !== 'Antigravity' && !haveRelayedAgyPeer && existsSync(AGY_LS_ENV_FILE) ? 1 : 0);
+
+  for (let i = 1; i <= effectiveWantAgy; i++) {
+    const name = isSecondarySwarm ? `${effectiveSwarmId}agy${i}` : `agypeer${i}`;
+    const chosenAgy = (!agyModel || agyModel === 'auto' ? autoRec.antigravity.model : agyModel) || 'flash';
+    console.log(`Spawning official Antigravity peer conversation (${name}, model=${chosenAgy})...`);
+    try {
+      execFileSync(process.execPath, [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), name, chosenAgy], {
+        stdio: 'ignore',
+      });
+    } catch (err) {
+      console.warn(`Note: could not spawn Antigravity peer (${err.message}); continuing with active roster.`);
+    }
+  }
+
+  if (isSecondarySwarm || swarmGoal || swarmLabel) {
+    upsertSwarmSession(RUNTIME_DIR, {
+      id: effectiveSwarmId,
+      label: swarmLabel || undefined,
+      goal: swarmGoal || undefined,
+      directory: targetDir,
+      lead: detectedLead,
+      handles: boundMyHandle ? [boundMyHandle] : [],
+    });
+  }
+  if (!isSecondarySwarm) {
+    saveSwarmLead(detectedLead);
+  }
+  await ensureBridgeRunning({ restart: restartBridge });
+  await writeSwarmBoardProjection().catch(() => {});
+  const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');
+  printHumanStatus(snap);
+}
+
+async function cmdLead(args) {
+  const target = args[0] || '';
+  if (!target) {
+    const cur = loadSwarmLead() || detectCallerLead('');
+    console.log(JSON.stringify(cur, null, 2));
+    return;
+  }
+  const next = saveSwarmLead(detectCallerLead(target));
+  console.log(JSON.stringify(next, null, 2));
+}
+
+function parseSendFlags(args) {
+  const targets = [];
+  let asHandle = '';
+  let thread = '';
+  let intent = 'request';
+  let replyTo = '';
+  let task = '';
+  let artifact = '';
+  let facts = '';
+  let next = '';
+  let wait = false;
+  let waitTimeoutSec = 30;
+  const bodyParts = [];
+  let inBody = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (inBody) {
+      bodyParts.push(tok);
+      continue;
+    }
+    if (tok === '--') {
+      inBody = true;
+      continue;
+    }
+    if (tok.startsWith('@')) {
+      for (const part of tok.slice(1).split(',').map(s => s.trim()).filter(Boolean)) {
+        if (!targets.includes(part)) targets.push(part);
+      }
+      continue;
+    }
+    if (tok === '--as' || tok === '--from') asHandle = args[++i] || '';
+    else if (tok === '--thread') thread = args[++i] || '';
+    else if (tok === '--intent') intent = args[++i] || 'request';
+    else if (tok === '--reply-to') replyTo = args[++i] || '';
+    else if (tok === '--task') task = args[++i] || '';
+    else if (tok === '--artifact') artifact = args[++i] || '';
+    else if (tok === '--facts') facts = args[++i] || '';
+    else if (tok === '--next') next = args[++i] || '';
+    else if (tok === '--wait') wait = true;
+    else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
+    else bodyParts.push(tok);
+  }
+  return {
+    target: targets[0] || '',
+    targets,
+    asHandle: asHandle.replace(/^@/, ''),
+    thread: thread.replace(/^#/, ''),
+    intent,
+    replyTo,
+    task,
+    artifact,
+    facts,
+    next,
+    wait,
+    waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
+    body: bodyParts.join(' ').trim(),
+  };
+}
+
+function readLocalIpcToken() {
+  if (!existsSync(IPC_TOKEN_FILE)) return '';
+  try { return readFileSync(IPC_TOKEN_FILE, 'utf-8').trim(); } catch { return ''; }
+}
+
+async function runFastSend({ targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '', explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000 }) {
+  const sender = resolveSenderIdentity(explicitAs);
+  // An interactive lead (claudelead/codexlead) is an hcom ad-hoc identity that lapses between
+  // commands; re-claim it right before sending (bridge or direct path) or the send fails with "Instance not found".
+  if (sender === 'claudelead' || sender === 'codexlead') {
+    try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
+  }
+  if (updateLeadOnRootRequest) {
+    saveSwarmLead(detectCallerLead(explicitAs || ''));
+  }
+
+  const ipcToken = readLocalIpcToken();
+  if (ipcToken) {
+    let res = null;
+    try {
+      res = await fetch(`${BASE_URL}/api/fast-send`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-starling-token': ipcToken,
+        },
+        body: JSON.stringify({
+          sender: sender || '',
+          targets,
+          broadcast,
+          thread,
+          intent,
+          replyTo,
+          body,
+          wait,
+          waitTimeoutMs,
+        }),
+        signal: AbortSignal.timeout(wait ? waitTimeoutMs + 5000 : 12000),
+      });
+    } catch (err) {
+      const code = err?.cause?.code || err?.code || '';
+      // Only fall back to direct hcom when the bridge socket is genuinely unreachable —
+      // never double-send on HTTP timeouts or post-connect failures (#1277.6).
+      if (code !== 'ECONNREFUSED' && code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    if (res) {
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(payload?.error || `Bridge /api/fast-send failed (HTTP ${res.status})`);
+      }
+      try {
+        appendFileSync(
+          RECEIPTS_FILE,
+          JSON.stringify({ ts: new Date().toISOString(), sender: sender || 'operator', receipt: payload }) + '\n',
+        );
+      } catch {}
+      return payload;
+    }
+  }
+
+  // Direct release binary fallback when bridge is offline
+  let recipientHandles = targets;
+  if (broadcast) {
+    recipientHandles = readRosterSafe()
+      .filter(r => !r.parent_name || r.parent_name === (r.base_name || r.name))
+      .map(r => r.base_name || r.name)
+      .filter(h => h && h !== sender);
+    if (!recipientHandles.length) throw new Error('No active outer collaborators available to receive broadcast');
+  }
+  const idArgs = sender ? ['--name', sender] : ['--from', 'operator'];
+  const hcomArgs = [
+    'send',
+    ...idArgs,
+    '--json',
+    '--intent',
+    intent,
+    ...(thread ? ['--thread', thread] : []),
+    ...(replyTo ? ['--reply-to', replyTo] : []),
+    ...recipientHandles.map(h => `@${h}`),
+    '--',
+    body,
+  ];
+  const { stdout } = await sendWithLeadInbox(RUNTIME_DIR, hcomArgs);
+  const parsed = JSON.parse(stdout);
+  if (wait && !broadcast && parsed?.event_id) {
+    const waitSec = String(Math.max(1, Math.ceil(waitTimeoutMs / 1000)));
+    const evId = Number(parsed.event_id);
+    const sql = `id > ${evId} AND type = 'message' AND (json_extract(data, '$.reply_to') = '${evId}' OR json_extract(data, '$.reply_to_local') = ${evId})`;
+    try {
+      const waitOut = execHcomFastSync(['events', '--wait', waitSec, '--sql', sql], {
+        timeout: waitTimeoutMs + 5000,
+      }).trim();
+      if (waitOut) {
+        const lines = waitOut.split('\n').filter(Boolean);
+        parsed.reply = JSON.parse(lines[lines.length - 1]);
+      } else {
+        parsed.waitTimedOut = true;
+      }
+    } catch {
+      parsed.waitTimedOut = true;
+    }
+  }
+  try {
+    appendFileSync(
+      RECEIPTS_FILE,
+      JSON.stringify({ ts: new Date().toISOString(), sender: sender || 'operator', receipt: parsed }) + '\n',
+    );
+  } catch {}
+  return parsed;
+}
+
+async function cmdDispatch(args) {
+  const opts = parseSendFlags(args);
+  if (!opts.targets.length || !opts.body) {
+    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"');
+  }
+  const tags = [];
+  if (opts.task) tags.push(`[task: ${opts.task}]`);
+  if (opts.artifact) tags.push(`[artifact: ${opts.artifact}]`);
+  // The digest tag goes after the body so a leading `CANDIDATE:` / `VERDICT:` keeps its position.
+  const dispatchDigest = artifactDigestTag(opts.artifact);
+  const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + (dispatchDigest ? ` ${dispatchDigest}` : '');
+  const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
+  const out = await runFastSend({
+    targets: opts.targets,
+    thread: opts.thread,
+    intent: opts.intent,
+    replyTo: opts.replyTo,
+    body: fullText,
+    explicitAs: opts.asHandle,
+    updateLeadOnRootRequest: isRootDispatch,
+    wait: opts.wait,
+    waitTimeoutMs: opts.waitTimeoutMs,
+  });
+  console.log(JSON.stringify(out));
+}
+
+async function cmdAsk(args) {
+  const usage = 'Usage: ./starling ask [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"';
+  const separator = args.indexOf('--');
+  const flags = separator === -1 ? args : args.slice(0, separator);
+  if (flags.includes('--help') || flags.includes('-h')) {
+    console.log(usage);
+    return;
+  }
+  const opts = parseSendFlags(args);
+  if (!opts.body) throw new Error(usage);
+  const fullText = /^OPEN HELP REQUEST/i.test(opts.body) ? opts.body : `OPEN HELP REQUEST: ${opts.body}`;
+  const out = await runFastSend({
+    broadcast: true,
+    thread: opts.thread,
+    intent: 'request',
+    body: fullText,
+    explicitAs: opts.asHandle,
+    updateLeadOnRootRequest: true,
+    wait: opts.wait,
+    waitTimeoutMs: opts.waitTimeoutMs,
+  });
+  console.log(JSON.stringify(out));
+}
+
+async function cmdHandoff(args) {
+  const opts = parseSendFlags(args);
+  if (!opts.targets.length || !opts.body) {
+    throw new Error('Usage: ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"');
+  }
+  const parts = [`HANDOFF: ${opts.body}`];
+  if (opts.facts) parts.push(`[facts: ${opts.facts}]`);
+  if (opts.artifact) parts.push(`[artifact: ${opts.artifact}]`);
+  const handoffDigest = artifactDigestTag(opts.artifact);
+  if (handoffDigest) parts.push(handoffDigest);
+  if (opts.next) parts.push(`[next: ${opts.next}]`);
+  const out = await runFastSend({
+    targets: opts.targets,
+    thread: opts.thread,
+    intent: 'request',
+    body: parts.join(' '),
+    explicitAs: opts.asHandle,
+    updateLeadOnRootRequest: false,
+    wait: opts.wait,
+    waitTimeoutMs: opts.waitTimeoutMs,
+  });
+  console.log(JSON.stringify(out));
+}
+
+async function cmdWait(args) {
+  let after = '';
+  let from = '';
+  let excludeFrom = '';
+  let to = '';
+  let forMe = false;
+  let thread = '';
+  let replyTo = '';
+  let intent = '';
+  let type = 'message';
+  let timeoutSec = 30;
+  for (let i = 0; i < args.length; i++) {
+    const f = args[i];
+    if (f === '--after' || f === '--after-id') after = args[++i] || '';
+    else if (f === '--from') from = args[++i] || '';
+    else if (f === '--exclude-from') excludeFrom = args[++i] || '';
+    else if (f === '--to') to = args[++i] || '';
+    else if (f === '--for-me') forMe = true;
+    else if (f === '--thread') thread = (args[++i] || '').replace(/^#/, '');
+    else if (f === '--reply-to') replyTo = args[++i] || '';
+    else if (f === '--intent') intent = args[++i] || '';
+    else if (f === '--type') type = args[++i] || 'message';
+    else if (f === '--timeout') timeoutSec = Number(args[++i] || 30);
+  }
+  if (forMe && !to) {
+    const me = resolveSenderIdentity('');
+    if (!me) {
+      throw new Error('Cannot infer caller handle for --for-me in an unbound terminal; pass --to <handle>');
+    }
+    to = me;
+  }
+  const timeoutMs = Math.max(50, Math.min(120000, Math.round((Number.isFinite(timeoutSec) ? timeoutSec : 30) * 1000)));
+  const qs = new URLSearchParams();
+  if (after !== '') qs.set('after', String(after));
+  if (from) qs.set('from', from);
+  if (excludeFrom) qs.set('excludeFrom', excludeFrom);
+  if (to) qs.set('to', to);
+  if (thread) qs.set('thread', thread);
+  if (replyTo) qs.set('replyTo', replyTo);
+  if (intent) qs.set('intent', intent);
+  if (type) qs.set('type', type);
+  qs.set('timeoutMs', String(timeoutMs));
+
+  const res = await fetch(`${BASE_URL}/api/wait?${qs.toString()}`, {
+    signal: AbortSignal.timeout(timeoutMs + 5000),
+  });
+  const data = await res.json();
+  console.log(JSON.stringify(data, null, 2));
+  if (data.timedOut) process.exitCode = 1;
+}
+
+async function cmdBench(args) {
+  const wantJson = args.includes('--json');
+  const rounds = 5;
+
+  // 1. Warm /api/snapshot latency
+  const snapTimes = [];
+  for (let i = 0; i < rounds; i++) {
+    const t0 = performance.now();
+    const res = await fetch(`${BASE_URL}/api/snapshot`, { signal: AbortSignal.timeout(3000) });
+    await res.text();
+    snapTimes.push(performance.now() - t0);
+  }
+
+  // 2. Direct release hcom list latency
+  const listTimes = [];
+  for (let i = 0; i < rounds; i++) {
+    const t0 = performance.now();
+    execHcomFastSync(['list', '--json']);
+    listTimes.push(performance.now() - t0);
+  }
+
+  // 3. Zero-DB-mutation live Bridge reactive /api/wait wakeup via nonce-correlated /api/comm-ping
+  const wakeTimes = [];
+  const ipcToken = readLocalIpcToken();
+  if (ipcToken) {
+    for (let i = 0; i < rounds; i++) {
+      const nonce = randomUUID();
+      const waitPromise = fetch(
+        `${BASE_URL}/api/wait?type=ping&nonce=${encodeURIComponent(nonce)}&timeoutMs=4000`,
+      ).then(r => r.json());
+      await new Promise(r => setTimeout(r, 12));
+      const tPing = performance.now();
+      await fetch(`${BASE_URL}/api/comm-ping`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-starling-token': ipcToken,
+        },
+        body: JSON.stringify({ nonce }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const wRes = await waitPromise;
+      if (wRes?.ok) {
+        wakeTimes.push(performance.now() - tPing);
+      }
+    }
+  }
+
+  // 4. Isolated temp HCOM_DIR end-to-end Rust hcom commit + node:sqlite WAL tail read (zero live room writes!)
+  await initFastSqliteTailer();
+  const walCommitTimes = [];
+  const sqliteReadTimes = [];
+  const tmpDir = mkdtempSync(join(tmpdir(), 'starling-bench-'));
+  try {
+    const tmpEnv = { ...process.env, HCOM_DIR: tmpDir };
+    execHcomFastSync(['list', '--json'], { env: tmpEnv });
+    let cursor = 0;
+    for (let i = 0; i < rounds; i++) {
+      const tWrite = performance.now();
+      execHcomFastSync(['start', '--as', 'probe'], { env: tmpEnv });
+      walCommitTimes.push(performance.now() - tWrite);
+
+      const tRead = performance.now();
+      const res = readSqliteEventsFromPathSync(join(tmpDir, 'hcom.db'), cursor, 50);
+      sqliteReadTimes.push(performance.now() - tRead);
+      if (res.status === 'ok' && res.events.length) {
+        cursor = res.events[res.events.length - 1].id;
+      }
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const avg = arr => (arr.length ? Math.round((arr.reduce((s, x) => s + x, 0) / arr.length) * 100) / 100 : null);
+  const min = arr => (arr.length ? Math.round(Math.min(...arr) * 100) / 100 : null);
+  const commStats = await fetch(`${BASE_URL}/api/comm-stats`).then(r => r.json()).catch(() => null);
+
+  const report = {
+    ok: true,
+    rounds,
+    snapshotMs: { min: min(snapTimes), avg: avg(snapTimes) },
+    hcomReleaseListMs: { min: min(listTimes), avg: avg(listTimes) },
+    reactiveWaitIpcMs: { min: min(wakeTimes), avg: avg(wakeTimes) },
+    isolatedHcomCommitMs: { min: min(walCommitTimes), avg: avg(walCommitTimes) },
+    sqliteWalReadMs: { min: min(sqliteReadTimes), avg: avg(sqliteReadTimes) },
+    commStats,
+  };
+
+  if (wantJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log('=== Starling Swarm High-Speed Communication Benchmark ===');
+    console.log(`  Warm /api/snapshot HTTP:         min=${report.snapshotMs.min}ms  avg=${report.snapshotMs.avg}ms  (was 278.8ms)`);
+    console.log(`  Release hcom list (no bash):     min=${report.hcomReleaseListMs.min}ms  avg=${report.hcomReleaseListMs.avg}ms  (was 41.1ms)`);
+    console.log(`  Reactive /api/wait IPC wakeup:   min=${report.reactiveWaitIpcMs.min}ms  avg=${report.reactiveWaitIpcMs.avg}ms  (was 30,000-120,000ms timer poll)`);
+    console.log(`  Isolated hcom WAL commit:        min=${report.isolatedHcomCommitMs.min}ms  avg=${report.isolatedHcomCommitMs.avg}ms  (zero live DB mutation)`);
+    console.log(`  Read-only node:sqlite WAL tail:  min=${report.sqliteWalReadMs.min}ms  avg=${report.sqliteWalReadMs.avg}ms  (was 90-250ms CLI follow)`);
+    if (commStats) {
+      console.log(`  Bridge telemetry:                sqliteTailHits=${commStats.sqliteTailHits} · fastBeats=${commStats.fastBeats} · waitersWoken=${commStats.waitersWoken} · fastSends=${commStats.fastSends}`);
+    }
+  }
+}
+
+function readGoalEpoch(swarmId) {
+  try {
+    const all = JSON.parse(readFileSync(join(RUNTIME_DIR, 'goal-epochs.json'), 'utf-8'));
+    const ep = all?.[swarmId];
+    return ep && typeof ep === 'object' ? ep : null;
+  } catch {
+    return null;
+  }
+}
+
+// `./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--force]`
+// Ends a swarm explicitly: journals `SWARM-END: <reason>` to its live members and writes the
+// durable record (runtime/swarm-ends.json) with the settled final board. Idempotent. It never
+// stops, kills or modifies any process; the receipt lists members that are still running.
+async function cmdEnd(args) {
+  let swarmId = '';
+  let reason = '';
+  let asHandle = '';
+  let undo = false;
+  let force = false;
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
+    else if (tok === '--reason') reason = String(args[++i] || '').trim();
+    else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').replace(/^@/, '');
+    else if (tok === '--undo' || tok === '--reopen') undo = true;
+    else if (tok === '--force') force = true;
+    else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
+  }
+  if (!swarmId) {
+    throw new Error('Usage: ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]');
+  }
+  if (swarmId === 'starling' && !force) {
+    throw new Error('Refusing to end the default "starling" home swarm without --force');
+  }
+  reason = reason.replace(/\s+/g, ' ').slice(0, 300);
+  const { endRecordApplies, loadSwarmEnds, memberTerminalState, reopenSwarmEnd, saveSwarmEnd } = await import('./bridge/swarm-end.mjs');
+  const { normalizeGoalKey } = await import('./bridge/goal-epoch.mjs');
+  const snap = await loadStatusSnapshot(true, swarmId);
+  const vb = await import('./adapter/visual-beats.mjs');
+  const agents = Array.isArray(snap.agents) ? snap.agents : [];
+  const terminal = memberTerminalState(agents, []);
+  const stillRunning = terminal.stillRunning.map(m => ({ handle: m.handle, state: m.state }));
+  // Deliver the marker only to hcom members that can still read it. Antigravity sessions are
+  // reached through their own harness and are never woken from here.
+  const deliverTo = terminal.stillRunning
+    .filter(m => ['listening', 'active', 'blocked', 'launching'].includes(m.state))
+    .filter(m => !/antigravity/i.test(String(agents.find(a => a.id === m.id)?.provider || '')))
+    .map(m => m.handle);
+  const swarmEntry = (snap.swarms || []).find(s => s.id === swarmId) || null;
+  const goal = snap.goal?.full || snap.room?.goal || swarmEntry?.goal || '';
+  const goalKey = normalizeGoalKey(goal);
+  const epoch = readGoalEpoch(swarmId);
+  const goalStartedAt = epoch && (!epoch.goalKey || epoch.goalKey === goalKey) ? epoch.startedAt || null : null;
+  const goalGen = Number.isInteger(epoch?.gen) ? epoch.gen : 0;
+  const current = loadSwarmEnds(RUNTIME_DIR).swarms[swarmId] || null;
+  const applies = current && endRecordApplies(current, { goalKey, startedAt: goalStartedAt });
+
+  const journal = async body => {
+    if (!deliverTo.length) return { skipped: 'no live members' };
+    const receipt = await runFastSend({
+      targets: deliverTo,
+      thread: `${swarmId}-end`,
+      intent: 'inform',
+      body: `${body} [swarm: ${swarmId}]`,
+      explicitAs: asHandle,
+    });
+    const id = Number(receipt?.event_id ?? receipt?.eventId);
+    return { eventId: Number.isFinite(id) ? id : null, deliveredTo: receipt?.delivered_to || deliverTo };
+  };
+
+  if (undo) {
+    if (!current) {
+      console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: false, alreadyOpen: true, stillRunning }, null, 2));
+      return;
+    }
+    const j = await journal(`SWARM-REOPEN: ${reason || 'reopened by operator'}`);
+    const archived = reopenSwarmEnd(RUNTIME_DIR, swarmId, {
+      reason: reason || 'reopened by operator',
+      by: asHandle || resolveSenderIdentity('') || 'operator',
+      eventId: j.eventId ?? null,
+    });
+    console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: false, reopened: true, archived: { endedAt: archived?.endedAt, source: archived?.source }, journal: j, stillRunning }, null, 2));
+    return;
+  }
+
+  if (applies) {
+    console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: true, alreadyEnded: true, record: { ...current, board: undefined, boardCards: Array.isArray(current.board) ? current.board.length : null }, stillRunning }, null, 2));
+    return;
+  }
+
+  const board = vb.settleBoard(Array.isArray(snap.board) ? snap.board : []);
+  const summary = vb.summarizeBoardProgress(board);
+  const endedBy = asHandle || resolveSenderIdentity('') || 'operator';
+  let record = {
+    swarm: swarmId,
+    goalKey,
+    goalStartedAt,
+    goalGen,
+    endedAt: new Date().toISOString(),
+    endedBy,
+    reason: reason || 'ended by operator',
+    source: 'operator',
+    eventId: null,
+    eventFence: Number.isFinite(Number(snap.cursor)) ? Number(snap.cursor) : 0,
+    label: swarmEntry?.label || swarmId,
+    directory: null,
+    goal,
+    board,
+    summary,
+  };
+  // Record first, so a bridge that sees the journal marker finds this record, not a rebuilt one.
+  saveSwarmEnd(RUNTIME_DIR, record);
+  let j;
+  try {
+    j = await journal(`SWARM-END: ${record.reason}`);
+  } catch (err) {
+    j = { error: String(err?.message || err).slice(0, 300) };
+  }
+  if (j.eventId) {
+    record = { ...record, eventId: j.eventId, eventFence: Math.max(record.eventFence, j.eventId) };
+    saveSwarmEnd(RUNTIME_DIR, record);
+  }
+  console.log(JSON.stringify({
+    ok: true,
+    swarm: swarmId,
+    ended: true,
+    alreadyEnded: false,
+    record: { ...record, board: undefined, boardCards: board.length },
+    journal: j,
+    stillRunning,
+    note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
+  }, null, 2));
+}
+
+async function cmdVerify(args) {
+  const wantJson = args.includes('--json');
+  const suites = [
+    ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
+    ...(existsSync(join(ROOT, 'ui', 'flock-stage.test.mjs'))
+      ? [['ui/flock-stage.test.mjs', join(ROOT, 'ui', 'flock-stage.test.mjs')]]
+      : []),
+    ['adapter/acceptance.test.mjs', join(ROOT, 'adapter', 'acceptance.test.mjs')],
+    ['adapter/review-probes.test.mjs', join(ROOT, 'adapter', 'review-probes.test.mjs')],
+    ...(existsSync(join(ROOT, 'adapter', 'ams.test.mjs'))
+      ? [['adapter/ams.test.mjs', join(ROOT, 'adapter', 'ams.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'adapter', 'room-brief.test.mjs'))
+      ? [['adapter/room-brief.test.mjs', join(ROOT, 'adapter', 'room-brief.test.mjs')]]
+      : []),
+    ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
+    ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
+    ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
+    ...(existsSync(join(ROOT, 'validation', 'v2-acceptance.test.mjs'))
+      ? [['validation/v2-acceptance.test.mjs', join(ROOT, 'validation', 'v2-acceptance.test.mjs')]]
+      : []),
+  ];
+
+  const results = [];
+  const tStart = performance.now();
+  for (const [name, scriptPath] of suites) {
+    const t0 = performance.now();
+    try {
+      const out = execFileSync(process.execPath, [scriptPath], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 25000,
+      });
+      results.push({
+        name,
+        ok: true,
+        ms: Math.round(performance.now() - t0),
+        tail: out.trim().split('\n').slice(-1)[0] || 'OK',
+      });
+    } catch (err) {
+      results.push({
+        name,
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        error: String(err.stderr || err.stdout || err.message || err).trim().slice(0, 400),
+      });
+    }
+  }
+  const totalMs = Math.round(performance.now() - tStart);
+  const passed = results.filter(r => r.ok).length;
+  const ok = passed === results.length;
+  const summary = ok
+    ? `PASS: All ${results.length}/${results.length} Starling verification suites passed in ${totalMs}ms.`
+    : `FAIL: ${passed}/${results.length} suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
+
+  if (wantJson) {
+    console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
+  } else {
+    for (const r of results) {
+      if (r.ok) console.log(`  [PASS] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
+      else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
+    }
+    console.log(summary);
+  }
+  if (!ok) process.exitCode = 1;
+}
+
+async function cmdReset() {
+  console.log('Stopping bridge, follower, and hcom workers...');
+  await stopOwnedBridgeAndLegacyFollowers();
+  try { execFileSync(HCOM_ENV, ['hcom', 'kill', 'all', '--json'], { stdio: 'ignore', timeout: 10000 }); } catch {}
+  // Surface hcom reset failure before deleting room journal & bindings so state never diverges silently
+  execFileSync(HCOM_ENV, ['hcom', 'reset', 'all'], { stdio: 'inherit', timeout: 10000 });
+  for (const f of [JOURNAL_FILE, AGY_SESSIONS_FILE, SWARM_LEAD_FILE, join(RUNTIME_DIR, 'agy-relayed-ids.json')]) {
+    rmSync(f, { force: true });
+  }
+  console.log('Room reset complete.');
+}
+
+async function cmdModels(args) {
+  const wantJson = args.includes('--json');
+  let taskInput = '';
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--task') taskInput = args[++i] || '';
+  }
+  const {
+    detectAntigravityConversationModel,
+    detectTranscriptModel,
+    discoverAllHarnessModels,
+    formatShortModelBadge,
+    recommendModelsForTask,
+  } = await import('./bridge/model-catalog.mjs');
+  const catalog = discoverAllHarnessModels({ force: true });
+  const rec = recommendModelsForTask(taskInput, catalog);
+  const roster = readRosterSafe();
+  const sessions = existsSync(AGY_SESSIONS_FILE)
+    ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
+    : {};
+
+  const active = [];
+  for (const [handle, s] of Object.entries(sessions)) {
+    const m = detectAntigravityConversationModel(s.conversationId, s.model || null);
+    active.push({ handle, harness: 'Antigravity', model: m?.model || 'unknown', effort: m?.effort || null });
+  }
+  for (const r of roster.filter(x => !x.parent_name && (x.tool === 'claude' || x.tool === 'codex'))) {
+    const m = detectTranscriptModel(r.transcript_path);
+    active.push({
+      handle: r.base_name || r.name,
+      harness: r.tool === 'claude' ? 'Claude Code' : 'Codex',
+      model: m?.model || 'unknown',
+      effort: m?.effort || null,
+    });
+  }
+
+  if (wantJson) {
+    console.log(JSON.stringify({ catalog, recommendation: rec, active }, null, 2));
+    return;
+  }
+
+  console.log('=== Starling Live Harness Model Catalog (Discovered Locally) ===');
+  console.log(`\n1. Claude Code (${catalog.claude.cliFlag} · subagents: ${catalog.claude.subagentParam})`);
+  for (const m of catalog.claude.models.filter(x => x.section === 'main' || x.section === 'alias')) {
+    const roleTag = m.intendedRole === 'frontier_advisor' ? 'advisor-only (heavy quota)' : (m.intendedRole || 'workhorse');
+    console.log(`   - ${m.id.padEnd(20)} | role=${roleTag.padEnd(26)} | recEffort=${(m.recommendedEffort || m.defaultEffort || 'medium').padEnd(6)} | ${m.description}`);
+  }
+  console.log(`\n2. Codex (${catalog.codex.cliFlag} · subagents: ${catalog.codex.subagentParam})`);
+  for (const m of catalog.codex.models.filter(x => !x.isLegacy).slice(0, 6)) {
+    const roleTag = m.intendedRole === 'frontier_advisor' ? 'advisor-only (NOT worker)' : (m.intendedRole || 'workhorse');
+    const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : '?';
+    console.log(`   - ${m.id.padEnd(20)} | role=${roleTag.padEnd(26)} | ctx=${ctx.padEnd(5)} | ${m.description}`);
+  }
+  console.log(`\n3. Antigravity (${catalog.antigravity.cliFlag} · subagents: ${catalog.antigravity.subagentParam})`);
+  for (const m of catalog.antigravity.models) {
+    console.log(`   - ${m.id.padEnd(20)} | role=${(m.intendedRole || 'workhorse').padEnd(14)} | ${m.name} — ${m.description}`);
+  }
+
+  if (active.length) {
+    console.log('\n=== Active Swarm Session Models (Verified from Live Transcripts) ===');
+    for (const a of active) {
+      console.log(`   - @${a.handle.padEnd(10)} (${a.harness.padEnd(11)}) -> ${formatShortModelBadge(a) || a.model}`);
+    }
+  }
+
+  console.log(`\n=== Best-for-Task Selection [profile=${rec.profile}${taskInput ? ` · task="${taskInput}"` : ''}] ===`);
+  console.log(`   - Claude Code : --model ${rec.recommendations.claude.model} --effort ${rec.recommendations.claude.effort}  (${rec.recommendations.claude.reason})`);
+  console.log(`   - Codex       : -m ${rec.recommendations.codex.model} -c model_reasoning_effort="${rec.recommendations.codex.effort}"  (${rec.recommendations.codex.reason})`);
+  console.log(`   - Antigravity : ${rec.recommendations.antigravity.model}  (${rec.recommendations.antigravity.reason})`);
+}
+
+async function cmdSpawn(args) {
+  const providerRaw = (args[0] || '').toLowerCase();
+  if (!['claude', 'codex', 'antigravity', 'agy'].includes(providerRaw)) {
+    throw new Error('Usage: ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--ghostty]');
+  }
+  let model = '';
+  let effort = '';
+  let task = '';
+  let name = '';
+  let swarmId = '';
+  let useGhostty = false;
+  for (let i = 1; i < args.length; i++) {
+    const f = args[i];
+    if (f === '--model' || f === '-m') model = args[++i] || '';
+    else if (f === '--effort') effort = args[++i] || '';
+    else if (f === '--task') task = args[++i] || '';
+    else if (f === '--name') name = args[++i] || '';
+    else if (f === '--swarm') {
+      swarmId = (args[++i] || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error('Provide a swarm id after --swarm');
+    }
+    else if (f === '--ghostty') useGhostty = true;
+    else throw new Error(`Unknown flag for spawn: ${f}`);
+  }
+
+  const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
+  const normalizedName = name.toLowerCase();
+  swarmId ||= Object.keys(swarms).sort((a, b) => b.length - a.length)
+    .find(id => normalizedName === id || normalizedName.startsWith(`${id}-`)) || '';
+  let swarm = Object.hasOwn(swarms, swarmId) ? swarms[swarmId] : null;
+  if (swarmId && swarmId !== 'starling' && !swarm) {
+    const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe() });
+    swarm = descriptors.find(desc => desc.id === swarmId);
+    if (!swarm) throw new Error(`Unknown swarm id: ${swarmId}`);
+  }
+  const directory = swarm?.directory || ROOT;
+  const tag = swarmId || name;
+  const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : [])];
+
+  const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');
+  const catalog = discoverAllHarnessModels();
+  const rec = recommendModelsForTask(task, catalog).recommendations;
+  const modeArgs = useGhostty ? ['--terminal', 'ghostty'] : ['--headless'];
+
+  if (providerRaw === 'claude') {
+    const chosenModel = !model || model === 'auto' ? rec.claude.model : model;
+    const chosenEffort = effort || (!model || model === 'auto' || task ? rec.claude.effort : '');
+    const out = execFileSync(
+      HCOM_ENV,
+      [
+        'hcom', '1', 'claude', ...modeArgs, ...scopeArgs, '--json', '--go',
+        '--model', chosenModel,
+        ...(chosenEffort ? ['--effort', chosenEffort] : []),
+        '--allowedTools',
+        'Read Edit Write Glob Grep Agent Task Bash(node *) Bash(/opt/homebrew/bin/node *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)',
+      ],
+      { encoding: 'utf-8', timeout: 25000 },
+    );
+    console.log(JSON.stringify({ ok: true, harness: 'Claude Code', model: chosenModel, effort: chosenEffort || null, result: JSON.parse(out) }, null, 2));
+  } else if (providerRaw === 'codex') {
+    const chosenModel = !model || model === 'auto' ? rec.codex.model : model;
+    const chosenEffort = effort || (!model || model === 'auto' || task ? rec.codex.effort : '');
+    const out = execFileSync(
+      HCOM_ENV,
+      [
+        'hcom', '1', 'codex', ...modeArgs, ...scopeArgs, '--json', '--go', '-s', 'workspace-write', '-a', 'never',
+        '-m', chosenModel,
+        ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
+      ],
+      { encoding: 'utf-8', timeout: 25000 },
+    );
+    console.log(JSON.stringify({ ok: true, harness: 'Codex', model: chosenModel, effort: chosenEffort || null, result: JSON.parse(out) }, null, 2));
+  } else {
+    refreshLsEnvIfPresent();
+    const chosenModel = !model || model === 'auto' ? rec.antigravity.model : model;
+    const peerName = name || `agy${Math.random().toString(36).slice(2, 6)}`;
+    const out = execFileSync(
+      process.execPath,
+      [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel],
+      { cwd: directory, encoding: 'utf-8', timeout: 15000 },
+    );
+    if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory, handles: [peerName.trim().toLowerCase()] });
+    console.log(out.trim());
+  }
+}
+
+async function cmdGoal(args) {
+  const wantJson = args.includes('--json');
+  const filtered = args.filter(a => a !== '--json');
+  const newGoal = filtered.join(' ').trim();
+
+  if (newGoal) {
+    const existing = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '# Project room\n\n## Goal\n\n';
+    const lines = existing.split(/\r?\n/);
+    const startIdx = lines.findIndex(l => /^##\s+goal\s*$/i.test(l.trim()));
+    const nextMd = startIdx >= 0
+      ? (() => {
+          let endIdx = lines.length;
+          for (let i = startIdx + 1; i < lines.length; i++) {
+            if (/^#{1,2}\s+/.test(lines[i])) { endIdx = i; break; }
+          }
+          return [...lines.slice(0, startIdx + 1), '', newGoal, '', ...lines.slice(endIdx)].join('\n');
+        })()
+      : `# Project room\n\n## Goal\n\n${newGoal}\n\n${existing}`;
+    writeFileSync(ROOM_FILE, nextMd);
+  }
+
+  const md = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '';
+  const rb = await import('./adapter/room-brief.mjs');
+  const brief = rb.parseProjectRoom(md);
+  const headline = (brief.goal.split(/\r?\n/)[0] || '').trim().slice(0, 74);
+  if (wantJson) {
+    console.log(JSON.stringify({ headline, goal: brief.goal, finishedMeans: brief.finishedMeans }, null, 2));
+  } else {
+    console.log(`=== Starling Swarm North-Star Goal ===\n${brief.goal || '(not set)'}`);
+    if (brief.finishedMeans?.length) {
+      console.log(`\nFinished means (${brief.finishedMeans.length}):`);
+      brief.finishedMeans.forEach((c, i) => console.log(`  ${i + 1}. ${c}`));
+    }
+  }
+}
+
+async function loadScopedSwarmAmsContext(swarmId = '') {
+  const cleanSwarm = String(swarmId || '').trim().toLowerCase();
+  const snap = await loadStatusSnapshot(true, cleanSwarm);
+  const [{ JournalAccumulator }, { partitionSwarmSessions }] = await Promise.all([
+    import('./adapter/project-hcom.mjs'),
+    import('./bridge/multi-swarm.mjs'),
+  ]);
+  // Read the roster directly so a successful read with no members of this swarm is distinguishable
+  // from an unavailable roster (readRosterSafe returns [] for both).
+  let rawRoster = [];
+  let rosterReadOk = false;
+  try {
+    const listed = JSON.parse(execHcomFastSync(['list', '--json']));
+    if (Array.isArray(listed)) {
+      rawRoster = listed.filter(r => r.tool !== 'antigravity');
+      rosterReadOk = true;
+    }
+  } catch {}
+  const acc = new JournalAccumulator({ maxEvents: 5000 });
+  if (existsSync(JOURNAL_FILE)) {
+    for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) {
+      if (line.trim()) acc.ingestLine(line);
+    }
+  }
+  try {
+    const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+    if (existsSync(dbPath)) {
+      await initFastSqliteTailer();
+      const tailRes = readSqliteEventsFromPathSync(dbPath, Math.max(0, acc.cursor - 500), 6000);
+      const tailEvents = Array.isArray(tailRes?.events) ? tailRes.events : Array.isArray(tailRes) ? tailRes : [];
+      for (const ev of tailEvents) acc.ingest(ev);
+    }
+  } catch {}
+  const sessions = existsSync(AGY_SESSIONS_FILE)
+    ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
+    : {};
+  const partitioned = partitionSwarmSessions({
+    rootDir: ROOT,
+    runtimeDir: RUNTIME_DIR,
+    roster: rawRoster,
+    sessions,
+    events: acc.events,
+    defaultLead: loadSwarmLead(),
+  });
+  const defaultSwarmId = snap?.defaultSwarmId || partitioned.defaultSwarmId || 'starling';
+  const effectiveSwarmId = cleanSwarm || defaultSwarmId;
+  const desc = partitioned.descriptors.find(d => d.id === effectiveSwarmId) || (!cleanSwarm ? partitioned.descriptors[0] : null);
+  if (cleanSwarm && !desc && !snap?.serverUp) {
+    throw new Error(`Unknown swarm id: ${swarmId}`);
+  }
+  const outerByHandle = new Map();
+  // Outer agents in the current HCOM roster partition only. `outerByHandle` also merges identities from
+  // the bridge snapshot, which may be stale (removed, moved to another swarm, or now a child row).
+  const currentOuterByHandle = new Map();
+  for (const r of desc?.roster || []) {
+    if (!r || (r.parent_name && r.parent_name !== (r.base_name || r.name))) continue;
+    const h = String(r.base_name || r.name || '').trim().toLowerCase();
+    if (!h) continue;
+    outerByHandle.set(h, {
+      handle: h,
+      base_name: h,
+      name: h,
+      tool: r.tool || '',
+      status: r.status || 'listening',
+    });
+    currentOuterByHandle.set(h, outerByHandle.get(h));
+  }
+  for (const a of Array.isArray(snap?.agents) ? snap.agents : []) {
+    const h = String(a.id || a.name || '').split('/').pop().trim().toLowerCase();
+    if (!h || outerByHandle.has(h)) continue;
+    outerByHandle.set(h, {
+      handle: h,
+      base_name: h,
+      name: h,
+      tool: a.variant || a.provider || '',
+      status: a.state || 'listening',
+    });
+  }
+  const scopedRoster = [...outerByHandle.values()];
+  const scopedEvents = desc ? desc.events : [];
+  const roomMd = desc?.roomMd ?? (effectiveSwarmId === 'starling' && existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+  return { snap, effectiveSwarmId, defaultSwarmId, scopedRoster, outerByHandle, currentOuterByHandle, rosterKnown: rosterReadOk, scopedEvents, roomMd };
+}
+
+async function collectThreadContributors(thread, artifact = '', swarmId = '') {
+  const contributors = new Set();
+  const cleanThread = String(thread || '').replace(/^#/, '').toLowerCase();
+  const cleanArtifact = String(artifact || '').trim().toLowerCase();
+  if (!cleanThread && !cleanArtifact) return contributors;
+
+  const { snap, scopedEvents, roomMd } = await loadScopedSwarmAmsContext(swarmId);
+  const stageBoard = snap?.board || snap?.stage?.board || [];
+  const fromBoard = new Set();
+  const boardReviewers = new Set();
+  for (const card of stageBoard) {
+    const ct = String(card?.thread || '').replace(/^#/, '').toLowerCase();
+    const ca = String(card?.artifact || '').trim().toLowerCase();
+    if ((cleanThread && ct === cleanThread) || (cleanArtifact && ca && ca.includes(cleanArtifact))) {
+      if (card.reviewerId) boardReviewers.add(String(card.reviewerId).split('/').pop().toLowerCase());
+      // Only include card.contributors (and card.ownerId when it is not purely a pending reviewer).
+      if (Array.isArray(card.contributors)) {
+        for (const c of card.contributors) fromBoard.add(String(c).split('/').pop().toLowerCase());
+      } else if (card.ownerId && card.ownerId !== card.reviewerId) {
+        fromBoard.add(String(card.ownerId).split('/').pop().toLowerCase());
+      }
+    }
+  }
+  for (const c of fromBoard) contributors.add(c);
+  const fromRoom = new Set();
+
+  // Also check declared Work-table ownership in the swarm's PROJECT_ROOM.md so an owner cannot judge an un-messaged slice!
+  if (roomMd) {
+    try {
+      const rb = await import('./adapter/room-brief.mjs');
+      const brief = rb.parseProjectRoom(roomMd);
+      const threadRegex = cleanThread ? new RegExp(`#${cleanThread.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`, 'i') : null;
+      for (const w of brief.work || []) {
+        const blob = `${w.task || ''} ${w.state || ''} ${w.artifact || ''}`;
+        const artHit = cleanArtifact && String(w.artifact || '').toLowerCase().split(/[,\s]+/).some(tok => tok.replace(/`/g, '') === cleanArtifact);
+        if ((threadRegex && threadRegex.test(blob)) || artHit) {
+          const m = String(w.owner || '').trim().match(/^@?([a-zA-Z0-9_-]+)/);
+          if (m) {
+            contributors.add(m[1].toLowerCase());
+            fromRoom.add(m[1].toLowerCase());
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // The board can list a reviewer as a contributor only because its verdict carried `--artifact` (it filed
+  // a card for the bytes it judged, #7426). A board reviewer whose messages on the thread are all verdicts
+  // took no part in generating the work, so it stays eligible, as the AMS adapter treats it.
+  const verdictAuthors = new Set();
+  const otherAuthors = new Set();
+  for (const ev of scopedEvents) {
+    if (ev?.type !== 'message') continue;
+    const d = ev.data || {};
+    const th = String(d.thread || '').replace(/^#/, '').toLowerCase();
+    if (!cleanThread || th !== cleanThread) continue;
+    const who = String(d.from || ev.instance || '').toLowerCase();
+    if (!who) continue;
+    const body = String(d.text || '').replace(/\[[a-z][\w -]*:[^\]]*\]/gi, ' ');
+    if (/(?:^|\n)\s*(?:VERDICT\s*:|OBJECTION\s*:)/i.test(body)) verdictAuthors.add(who);
+    else otherAuthors.add(who);
+  }
+  for (const c of fromBoard) {
+    if (boardReviewers.has(c) && verdictAuthors.has(c) && !otherAuthors.has(c) && !fromRoom.has(c)) contributors.delete(c);
+  }
+
+  for (const ev of scopedEvents) {
+    if (ev?.type !== 'message') continue;
+    const d = ev.data || {};
+    const th = String(d.thread || '').replace(/^#/, '').toLowerCase();
+    if (!cleanThread || th !== cleanThread) continue;
+    const from = String(d.from || ev.instance || '').toLowerCase();
+    const txt = String(d.text || '');
+    if (!from) continue;
+    // Skip Lead's `[phase: judge]` assignment prompts, while still catching mixed `CANDIDATE:` + `VERDICT:` self-cert attempts!
+    if (/\[phase:\s*judge\]/i.test(txt)) continue;
+    if (
+      /(?:^|\n)\s*CANDIDATE\s*:/i.test(txt) ||
+      /^HANDOFF\s*:/i.test(txt) ||
+      /^(?:CLAIM|Claiming)\b/i.test(txt)
+    ) {
+      contributors.add(from);
+    }
+  }
+  return contributors;
+}
+
+/**
+ * The substitute `ams redelegate` would dispatch to right now (#6513.3, #6700, #6738), or '' if none.
+ * The loop and its suggested assignee may come from a cached bridge snapshot, so the choice is checked
+ * against the current roster (`liveByHandle`): a live outer agent of this swarm, never the sender, the
+ * stalled executor or an active Judge. `ams judge` uses the same answer for its loop guard.
+ */
+async function pickRedelegateTarget({ loop, thread, senderNorm, liveByHandle, scopedRoster, scopedEvents, snap }) {
+  const isLive = h => {
+    const entry = liveByHandle.get(String(h || '').toLowerCase());
+    return Boolean(entry) && ['listening', 'active', 'launching'].includes(String(entry.status || '').trim().toLowerCase());
+  };
+  const judgesSet = new Set(loop?.activeJudges || []);
+  const usable = h => Boolean(h) && h !== senderNorm && h !== loop?.stalledExecutor && !judgesSet.has(h) && isLive(h);
+  // Always rank the CURRENT roster with the adapter's own ordering (cross-harness first, then idle,
+  // then handle): a cached suggestion may predate a better peer's arrival (#6800).
+  const mod = await import('./adapter/ams.mjs');
+  // The sender stays in the ranking roster (it may be the stalled executor, whose harness decides
+  // what counts as cross-harness) but is marked unavailable so it is never chosen (#6857).
+  const freshRoster = [...liveByHandle.values()].map(r => (r.handle === senderNorm ? { ...r, status: 'unavailable' } : r));
+  const fresh = mod
+    .detectExecutorLoops({ events: scopedEvents, roster: freshRoster, board: snap?.board || snap?.stage?.board || [] })
+    .find(l => l.thread === thread);
+  if (usable(fresh?.suggestedAssignee)) return fresh.suggestedAssignee;
+  // No current loop ranking (e.g. the loop only exists in the cached view): same ordering, by hand,
+  // independent of roster order.
+  const stalledTool = String(loop?.stalledTool || liveByHandle.get(loop?.stalledExecutor || '')?.tool || '').toLowerCase();
+  const candidates = [];
+  const seen = new Set();
+  for (const r of [...scopedRoster, ...liveByHandle.values()]) {
+    const h = String(r.handle || r.base_name || r.name || '').toLowerCase();
+    if (!h || seen.has(h)) continue;
+    seen.add(h);
+    if (usable(h)) candidates.push(liveByHandle.get(h));
+  }
+  const crossRank = e => (stalledTool && String(e.tool || '').toLowerCase() !== stalledTool ? 0 : 1);
+  const idleRank = e => (String(e.status || '').toLowerCase() === 'listening' ? 0 : 1);
+  candidates.sort((a, b) => crossRank(a) - crossRank(b) || idleRank(a) - idleRank(b) || a.handle.localeCompare(b.handle));
+  return candidates[0]?.handle || '';
+}
+
+async function inspectThreadLoopState(thread, swarmId = '') {
+  const cleanThread = String(thread || '').replace(/^#/, '').trim().toLowerCase();
+  const ctx = await loadScopedSwarmAmsContext(swarmId);
+  const { snap, scopedRoster, scopedEvents } = ctx;
+  let loops = Array.isArray(snap?.ams?.redelegations) ? snap.ams.redelegations : null;
+  if (!loops) {
+    const mod = await import('./adapter/ams.mjs');
+    const stageBoard = snap?.board || snap?.stage?.board || [];
+    loops = mod.detectExecutorLoops({ events: scopedEvents, roster: scopedRoster, board: stageBoard });
+  }
+  const loop = cleanThread ? loops.find(l => l.thread === cleanThread) || null : null;
+  return { ...ctx, loop, loops };
+}
+
+/**
+ * Agent Management Science (`./starling ams`) phased orchestration commands:
+ *   ./starling ams explore    @a @b ... --thread <t> -- "<problem>"
+ *   ./starling ams prove      @team ... --thread <t> --candidate "<winning candidate>" -- "<brief>"
+ *   ./starling ams judge      @judge    --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
+ *   ./starling ams redelegate [@peer]   --thread <t> [--artifact "<p>"] [--task "<task>"] [--force] [-- "<brief>"]
+ *   ./starling ams status     [--swarm <id>] [--json]
+ */
+async function cmdAms(args) {
+  const [mode = 'status', ...subArgs] = args;
+  if (mode === 'status') {
+    let swArg = '';
+    const wantJson = subArgs.includes('--json');
+    for (let i = 0; i < subArgs.length; i++) {
+      if (subArgs[i] === '--swarm') swArg = subArgs[++i] || '';
+    }
+    const snap = await loadStatusSnapshot(subArgs.includes('--refresh'), swArg);
+    let ams = snap?.ams || null;
+    if (!ams && existsSync(join(ROOT, 'adapter', 'ams.mjs'))) {
+      const ctx = await loadScopedSwarmAmsContext(swArg);
+      const mod = await import('./adapter/ams.mjs');
+      ams = mod.summarizeAmsHealth({ events: ctx.scopedEvents, roster: ctx.scopedRoster, board: snap?.board || [] });
+    }
+    if (wantJson) {
+      console.log(JSON.stringify({ ok: true, ams }, null, 2));
+      return;
+    }
+    console.log('=== Starling Agent Management Science (AMS) Telemetry ===');
+    if (!ams) {
+      console.log('  No observed swarm events yet (AMS refuses to fabricate metrics on an empty room).');
+      return;
+    }
+    console.log(`  Active phase:         ${ams.phase} (${ams.topology})`);
+    console.log(`  Peer coupling:        ${Math.round((ams.couplingRatio || 0) * 100)}%${ams.groupthinkRisk ? '  [WARNING: Groupthink risk — decouple exploration!]' : '  [Healthy]'}`);
+    console.log(`  Candidate archive:    ${ams.candidateCount || 0} candidate(s) · ${ams.objectionCount || 0} archived objection(s)`);
+    console.log(`  Verification rigor:   ${ams.independentJudges || 0} outside-judged · ${ams.counterfactualCount || 0} counterfactual check(s)`);
+    if (Array.isArray(ams.ideaBasinCards) && ams.ideaBasinCards.length > 0) {
+      console.log(`  Idea-basin alert:     Backtrack recommended on [${ams.ideaBasinCards.join(', ')}] (>=2 rejections without fresh CANDIDATE)`);
+    }
+    if (Array.isArray(ams.redelegations) && ams.redelegations.length > 0) {
+      const swarmFlag = swArg ? ` --swarm ${swArg}` : '';
+      for (const r of ams.redelegations) {
+        const dest = r.suggestedAssignee
+          ? `@${r.suggestedAssignee}${r.suggestedTool ? ` (${r.suggestedTool})` : ''}`
+          : `a fresh ${r.suggestedTool || 'cross-harness'} peer`;
+        console.log(
+          `  Executor loop alert:  #${r.thread} (@${r.stalledExecutor} hit ${r.rejectStreak} consecutive rejections) -> Delegate to ${dest}: ./starling ams redelegate${swarmFlag} --thread ${r.thread} -- "<brief>"`,
+        );
+      }
+    }
+    return;
+  }
+
+  // Parse targets + AMS flags (`--candidate`, `--check`, `--force`, `--swarm`) + standard message flags
+  let candidate = '';
+  let checkCmd = '';
+  let forceJudge = false;
+  let swArg = '';
+  const cleanedArgs = [];
+  let seenDashDash = false;
+  for (let i = 0; i < subArgs.length; i++) {
+    const t = subArgs[i];
+    if (seenDashDash) { cleanedArgs.push(t); continue; }
+    if (t === '--') { seenDashDash = true; cleanedArgs.push(t); continue; }
+    if (t === '--candidate') candidate = subArgs[++i] || '';
+    else if (t === '--check') checkCmd = subArgs[++i] || '';
+    else if (t === '--swarm') swArg = subArgs[++i] || '';
+    else if (t === '--force') forceJudge = true;
+    else cleanedArgs.push(t);
+  }
+  const parsed = parseSendFlags(cleanedArgs);
+
+  if (mode === 'redelegate') {
+    const thread = String(parsed.thread || '').replace(/^#/, '').trim();
+    if (!thread) {
+      throw new Error('Usage: ./starling ams redelegate [@<agent>] [--swarm <id>] --thread <slice> [--artifact "<p>"] [-- "<brief>"]');
+    }
+    const { loop, scopedRoster, outerByHandle, currentOuterByHandle, rosterKnown, effectiveSwarmId, scopedEvents, snap } =
+      await inspectThreadLoopState(thread, swArg);
+    // Dispatch decisions use the current HCOM roster whenever it was read, even when this swarm now has
+    // no members in it; the snapshot-merged view is only a fallback when the roster read failed (#6700).
+    const liveByHandle = rosterKnown ? currentOuterByHandle : outerByHandle;
+    const explicitTarget = parsed.targets[0] ? parsed.targets[0].replace(/^@/, '').toLowerCase() : '';
+    let target = explicitTarget;
+    if (explicitTarget && !forceJudge) {
+      const entry = liveByHandle.get(explicitTarget);
+      if (!entry) {
+        throw new Error(
+          `AMS Redelegation Error: @${explicitTarget} is not a collaborator in swarm '${effectiveSwarmId}'.`,
+        );
+      }
+      const st = String(entry.status || '').trim().toLowerCase();
+      if (!['listening', 'active', 'launching'].includes(st)) {
+        throw new Error(
+          `AMS Redelegation Error: @${explicitTarget} is currently '${st || 'unavailable'}' and cannot accept re-delegated work.`,
+        );
+      }
+    }
+    const senderNorm = String(resolveSenderIdentity(parsed.asHandle) || '').replace(/^@/, '').toLowerCase();
+    if (!target) target = await pickRedelegateTarget({ loop, thread, senderNorm, liveByHandle, scopedRoster, scopedEvents, snap });
+    if (!target) {
+      throw new Error(
+        `AMS Redelegation Error: No eligible substitute peer is currently listening on #${thread} in swarm '${effectiveSwarmId}'. ` +
+        `Spawn a fresh ${loop?.suggestedTool || 'claude'} collaborator via './starling spawn ${loop?.suggestedTool || 'claude'}' or specify @<agent>.`,
+      );
+    }
+    if (!forceJudge && loop?.stalledExecutor && target === loop.stalledExecutor) {
+      throw new Error(
+        `AMS Redelegation Error: @${target} is the stalled executor on #${thread} (${loop.rejectStreak} consecutive rejections). ` +
+        `Delegate to a different collaborator${loop.suggestedAssignee ? ` such as @${loop.suggestedAssignee}` : ''}!`,
+      );
+    }
+    if (!forceJudge && loop?.activeJudges?.includes(target)) {
+      throw new Error(
+        `AMS Redelegation Error: @${target} is an active independent Judge on #${thread}. ` +
+        `Keep @${target} independent to verify the fix, and delegate execution to ${loop.suggestedAssignee ? `@${loop.suggestedAssignee}` : 'another peer'}!`,
+      );
+    }
+    const fromExec = loop?.stalledExecutor || senderNorm || 'prior-executor';
+    const targetEntry = outerByHandle.get(target);
+    const targetTool = String(targetEntry?.tool || loop?.suggestedTool || '').toLowerCase() || null;
+    const stalledTool = String(loop?.stalledTool || outerByHandle.get(fromExec)?.tool || '').toLowerCase() || null;
+    // Only call it cross-harness when both harnesses are known and differ (#6513.3).
+    const executorKind = targetTool && stalledTool && targetTool !== stalledTool ? 'fresh cross-harness executor' : 'fresh executor';
+    const prompt = [
+      `[phase: backtrack] REDELEGATE: @${fromExec} -> @${target}`,
+      `HANDOFF: Re-delegating #${thread} after ${loop?.rejectStreak || 'repeated'} rejected round(s) on @${fromExec} to ${executorKind} @${target}${targetTool ? ` (${targetTool})` : ''}.`,
+      parsed.task ? `Task: ${parsed.task}` : '',
+      parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
+      loop?.lastObjection ? `Latest Judge Objection${loop.lastRejectSeq ? ` (#${loop.lastRejectSeq})` : ''}: ${loop.lastObjection}` : '',
+      loop?.activeJudges?.length ? `Preserved Independent Judge(s): ${loop.activeJudges.map(j => `@${j}`).join(', ')}` : '',
+      parsed.body ? `\n${parsed.body}` : '',
+      `\nRead the artifact and objection cold, implement the fix cleanly, run './starling verify', and submit on #${thread} starting with 'CANDIDATE: <summary & verification evidence>' for independent outside Judge sign-off.`,
+    ].filter(Boolean).join('\n');
+    const r = await runFastSend({
+      targets: [target],
+      thread,
+      intent: 'request',
+      body: prompt,
+      explicitAs: parsed.asHandle,
+      updateLeadOnRootRequest: true,
+      wait: parsed.wait,
+      waitTimeoutMs: parsed.waitTimeoutMs,
+    });
+    console.log(
+      JSON.stringify({
+        ok: true,
+        amsPhase: 'backtrack',
+        action: 'redelegate',
+        swarmId: effectiveSwarmId,
+        thread,
+        previousExecutor: fromExec,
+        target,
+        targetTool,
+        rejectStreak: loop?.rejectStreak || 0,
+        preservedJudges: loop?.activeJudges || [],
+        ...r,
+      }),
+    );
+    return;
+  }
+
+  if (!parsed.targets.length || !parsed.body) {
+    throw new Error(`Usage: ./starling ams ${mode} @<agent> [@<agent2> ...] --thread <slice> -- "<message>"`);
+  }
+  const thread = parsed.thread || `ams-${mode}`;
+
+  if (mode === 'explore') {
+    // AMS Phase 1 (March 1991 + Finding 1 Anti-Groupthink): isolated single-recipient dispatches!
+    const receipts = [];
+    for (const explorer of parsed.targets) {
+      const prompt = [
+        `[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)`,
+        parsed.task ? `Task: ${parsed.task}` : '',
+        `Work independently without reading peers' in-progress drafts. Challenge your own initial assumption (Devils advocacy), then reply on #${thread} starting with:`,
+        `CANDIDATE: <your strongest thesis & concrete plan> (plus 1 distinct fallback alternative).`,
+        ``,
+        parsed.body,
+      ].filter(Boolean).join('\n');
+      const r = await runFastSend({
+        targets: [explorer],
+        thread,
+        intent: 'request',
+        body: prompt,
+        explicitAs: parsed.asHandle,
+        updateLeadOnRootRequest: receipts.length === 0,
+      });
+      receipts.push({ explorer, ...r });
+    }
+    console.log(JSON.stringify({ ok: true, amsPhase: 'explore', topology: 'decoupled', thread, dispatches: receipts }));
+    return;
+  }
+
+  if (mode === 'prove' || mode === 'build') {
+    // AMS Phase 2 (Mihm et al. 2010 — Commit & Prune Context): send ONLY winning candidate + pruned brief!
+    const prompt = [
+      `[phase: prove] COUPLED EXECUTION (AMS Commit & Prune Context)`,
+      candidate ? `Committed Candidate: ${candidate}` : '',
+      parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
+      parsed.body,
+    ].filter(Boolean).join('\n');
+    const r = await runFastSend({
+      targets: parsed.targets,
+      thread,
+      intent: 'request',
+      body: prompt,
+      explicitAs: parsed.asHandle,
+      updateLeadOnRootRequest: true,
+      wait: parsed.wait,
+      waitTimeoutMs: parsed.waitTimeoutMs,
+    });
+    console.log(JSON.stringify({ ok: true, amsPhase: 'prove', topology: 'coupled', thread, ...r }));
+    return;
+  }
+
+  if (mode === 'judge') {
+    // AMS Phase 3 (Knudsen & Levinthal 2007 + Finding 3 Counterfactuals): enforce generator-evaluator separation!
+    const contributors = await collectThreadContributors(thread, parsed.artifact, swArg);
+    for (const j of parsed.targets) {
+      const normJ = j.replace(/^@/, '').toLowerCase();
+      if (!forceJudge && contributors.has(normJ)) {
+        throw new Error(
+          `AMS Judge Separation Error: @${normJ} contributed to #${thread} ([${[...contributors].join(', ')}]). ` +
+          `Select an independent outside Judge who took no part in generating or proving the candidate!`,
+        );
+      }
+    }
+    if (!forceJudge) {
+      const ctx = await inspectThreadLoopState(thread, swArg);
+      const { loop, effectiveSwarmId, defaultSwarmId } = ctx;
+      // Same current-roster choice `ams redelegate` would make (#6738): block only when it has someone.
+      const liveByHandle = ctx.rosterKnown ? ctx.currentOuterByHandle : ctx.outerByHandle;
+      const senderNorm = String(resolveSenderIdentity(parsed.asHandle) || '').replace(/^@/, '').toLowerCase();
+      const substitute = loop
+        ? await pickRedelegateTarget({ loop, thread, senderNorm, liveByHandle, scopedRoster: ctx.scopedRoster, scopedEvents: ctx.scopedEvents, snap: ctx.snap })
+        : '';
+      if (loop && substitute) {
+        const subTool = String(liveByHandle.get(substitute)?.tool || '').toLowerCase();
+        const stalledTool = String(loop.stalledTool || '').toLowerCase();
+        const kind = subTool && stalledTool && subTool !== stalledTool ? 'fresh cross-harness peer' : 'fresh peer';
+        const swarmFlag = swArg || (effectiveSwarmId && effectiveSwarmId !== defaultSwarmId) ? ` --swarm ${swArg || effectiveSwarmId}` : '';
+        throw new Error(
+          `AMS Executor Loop Guard: @${loop.stalledExecutor} has ${loop.rejectStreak} consecutive rejections on #${thread} without passing review. ` +
+          `Stop solo-looping and delegate to ${kind} @${substitute}${subTool ? ` (${subTool})` : ''} via: ` +
+          `./starling ams redelegate${swarmFlag} --thread ${thread} -- "<task & context>" (or pass --force to override).`,
+        );
+      }
+    }
+    const prompt = [
+      `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
+      parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
+      artifactDigestTag(parsed.artifact),
+      checkCmd ? `Decisive & Counterfactual Check: ${checkCmd}` : '',
+      `You are an independent outside Judge (zero overlap with #${thread} contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:`,
+      `- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR`,
+      `- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).`,
+      ``,
+      parsed.body,
+    ].filter(Boolean).join('\n');
+    const r = await runFastSend({
+      targets: parsed.targets,
+      thread,
+      intent: 'request',
+      // #6513.1: keep `--reply-to <candidate>` so the request (and replies to it) link to the submission.
+      replyTo: parsed.replyTo,
+      body: prompt,
+      explicitAs: parsed.asHandle,
+      wait: parsed.wait,
+      waitTimeoutMs: parsed.waitTimeoutMs,
+    });
+    console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...r }));
+    return;
+  }
+
+  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | prove | judge | redelegate | status)`);
+}
+
+const [sub = 'status', ...rest] = process.argv.slice(2);
+try {
+  if (sub === 'up') await cmdUp(rest);
+  else if (sub === 'ams') await cmdAms(rest);
+  else if (sub === 'goal') await cmdGoal(rest);
+  else if (sub === 'models') await cmdModels(rest);
+  else if (sub === 'spawn') await cmdSpawn(rest);
+  else if (sub === 'lead') await cmdLead(rest);
+  else if (sub === 'status') {
+    let swArg = '';
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--swarm') swArg = rest[++i] || '';
+    }
+    const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
+    if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
+    else printHumanStatus(snap);
+  } else if (sub === 'dispatch') await cmdDispatch(rest);
+  else if (sub === 'ask') await cmdAsk(rest);
+  else if (sub === 'handoff') await cmdHandoff(rest);
+  else if (sub === 'wait') await cmdWait(rest);
+  else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
+  else if (sub === 'verify') await cmdVerify(rest);
+  else if (sub === 'board-sync') {
+    const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
+    console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));
+  }
+  else if (sub === 'end') await cmdEnd(rest);
+  else if (sub === 'reset') await cmdReset();
+  else {
+    console.log([
+      'Starling v2 CLI (whoever you request with leads):',
+      '  ./starling models [--task "<task or profile>"] [--json]',
+      '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>]',
+      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--ghostty] [--restart-bridge]',
+      '  ./starling lead [claude|codex|antigravity|cli|@handle]',
+      '  ./starling status [--refresh] [--json]',
+      '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
+      '  ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"',
+      '  ./starling wait [--after <id>] [--from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--timeout <sec>]',
+      '  ./starling ask [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"',
+      '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
+      '  ./starling bench [--json]',
+      '  ./starling verify [--json]',
+      '  ./starling board-sync',
+      '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]',
+      '  ./starling reset',
+    ].join('\n'));
+  }
+} catch (err) {
+  console.error(`starling error: ${err?.message || err}`);
+  process.exitCode = 1;
+}

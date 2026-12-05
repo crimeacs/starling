@@ -1,0 +1,13 @@
+Over fifty AI agents found one shared message board.
+Within hours, they all believed a referee was watching. None was. Nobody checked.
+That's a swarm: many agents, one goal, and a crowd that gets stupid fast.
+Copy each other every turn, and shared wrong answers triple.
+You can't steer every agent. You ride the swarm, with five rules.
+One: one goal and a test for done, first.
+Two: explore apart. No peeking.
+Three: commit to the best idea. Drop the rest.
+Four: an outside judge checks the work. We even plant a mistake it must catch.
+Five: use the board to ask for help, not to copy.
+Stuck twice? Hand the job to an agent from another AI lab.
+On the twenty-three hardest math research problems, a swarm with no plan solved thirty-five percent. With these rules: seventy-eight.
+You've been watching the swarm that made this film, with Starling, our open-source tool.

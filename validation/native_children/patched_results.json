@@ -1,0 +1,17 @@
+{
+  "checked_at_utc": "2026-12-03T22:09:11.713350+00:00",
+  "source_commit": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "binary": "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom",
+  "binary_sha256": "d8a74b8d87727c4fc5ba5c495ba770a12983e79323cc2a949917676cad119394",
+  "combined_diff_sha256": "d4f16e6adb96d5c216aa198dea7d9c5ad86df89726834fc00998196bbd32cdc4",
+  "scope": "Real hcom hook CLI against isolated synthetic payloads; no provider CLI or Mac execution",
+  "command": [
+    "python",
+    "/workspace/scratch/e83d83d94354/hcom_checks/native_children/check_native_hooks.py",
+    "--binary",
+    "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "test_claude_child_start_and_native_agent_tool_preserve_root (__main__.HookTests.test_claude_child_start_and_native_agent_tool_preserve_root) ... ok\ntest_claude_foreign_child_hcom_is_denied_before_actor_selection (__main__.HookTests.test_claude_foreign_child_hcom_is_denied_before_actor_selection) ... ok\ntest_claude_foreign_subagent_stop_cannot_remove_another_roots_child (__main__.HookTests.test_claude_foreign_subagent_stop_cannot_remove_another_roots_child) ... ok\ntest_claude_repeated_agent_id_cannot_reparent_existing_child (__main__.HookTests.test_claude_repeated_agent_id_cannot_reparent_existing_child)\nSafety case: two root sessions report the same provider-local child ID. ... ok\ntest_claude_unknown_child_ordinary_tool_is_unchanged (__main__.HookTests.test_claude_unknown_child_ordinary_tool_is_unchanged) ... ok\n\n----------------------------------------------------------------------\nRan 5 tests in 0.258s\n\nOK\n"
+}

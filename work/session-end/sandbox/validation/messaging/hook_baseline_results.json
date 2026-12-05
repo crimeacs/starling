@@ -1,0 +1,10 @@
+{
+  "source_base": "47e6d9f94618e695f2e6125c2fe1553149dd62eb",
+  "command": "cargo test --locked --bin hcom read_before_resume_cannot_bind_old_messages_to_new_hook_ack -- --test-threads=1",
+  "expected_failure": true,
+  "chunk_id": "bcd48f",
+  "wall_time_seconds": 0.000027682,
+  "exit_code": 101,
+  "original_token_count": 242,
+  "output": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.60s\n     Running unittests src/main.rs (target/debug/deps/hcom-7a1dae16903ef405)\n\nrunning 1 test\ntest hooks::common::tests::read_before_resume_cannot_bind_old_messages_to_new_hook_ack ... FAILED\n\nfailures:\n\n---- hooks::common::tests::read_before_resume_cannot_bind_old_messages_to_new_hook_ack stdout ----\n\nthread 'hooks::common::tests::read_before_resume_cannot_bind_old_messages_to_new_hook_ack' (291) panicked at src/hooks/common.rs:1867:9:\nassertion `left == right` failed: a hook batch selected before resume must not consume the resumed inbox\n  left: 0\n right: 1\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    hooks::common::tests::read_before_resume_cannot_bind_old_messages_to_new_hook_ack\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2723 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `--bin hcom`\n"
+}

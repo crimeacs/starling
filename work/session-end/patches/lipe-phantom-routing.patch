@@ -1,0 +1,343 @@
+--- a/bridge/multi-swarm.mjs
++++ b/bridge/multi-swarm.mjs
+@@ -291,39 +291,89 @@
+   return reg.swarms[id];
+ }
+ 
+-/**
+- * Canonical message-to-swarm router shared by both full snapshot partitioning
+- * and live `<5ms` fast-beat SSE frames so tab pulses and journals never diverge.
+- */
+-export function swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultId = 'starling') {
+-  const matched = [];
++const threadKey = event => String(event?.data?.thread || '').trim().toLowerCase().replace(/^#/, '');
++
++function threadNamespace(thread, knownSwarmIds, aliases) {
++  let prefix = thread;
++  while (prefix) {
++    if (knownSwarmIds.has(prefix)) return prefix;
++    const owner = aliases?.get(prefix);
++    if (owner) return owner;
++    const dash = prefix.lastIndexOf('-');
++    if (dash < 0) break;
++    prefix = prefix.slice(0, dash);
++  }
++  return null;
++}
++
++function threadParties(ev, handleToSwarm, ambiguousHandles) {
+   const d = ev?.data || {};
+-  const from = String(d.from || ev?.instance || '').toLowerCase();
+-  const fromSwarm = handleToSwarm.get(from) || null;
+-  const thread = String(d.thread || '').toLowerCase();
+-  const threadPrefix = thread.includes('-') ? thread.split('-')[0] : thread;
+-  const threadSwarm = threadPrefix && knownSwarmIds.has(threadPrefix) ? threadPrefix : null;
+-  const tos = (Array.isArray(d.delivered_to) ? d.delivered_to : []).map(x => String(x).toLowerCase());
+-  const toSwarms = new Set(tos.map(t => handleToSwarm.get(t)).filter(Boolean));
+-
+-  for (const id of knownSwarmIds) {
+-    if (threadSwarm && fromSwarm === threadSwarm && d.intent === 'inform') {
+-      if (threadSwarm === id) matched.push(id);
+-      continue;
+-    }
+-    if (fromSwarm === id && (tos.length === 0 || toSwarms.has(id) || !toSwarms.size)) {
+-      matched.push(id);
+-      continue;
+-    }
+-    if (toSwarms.has(id) && (!threadSwarm || threadSwarm === id)) {
+-      matched.push(id);
+-      continue;
+-    }
+-    if (!fromSwarm && !toSwarms.size && (threadSwarm || defaultId) === id) {
+-      matched.push(id);
+-    }
+-  }
+-  return matched;
++  const owner = h => {
++    const key = String(h || '').toLowerCase();
++    return ambiguousHandles?.has(key) ? null : handleToSwarm.get(key) || null;
++  };
++  const recipients = Array.isArray(d.delivered_to) ? d.delivered_to : [];
++  return {
++    fromSwarm: owner(d.from || ev?.instance),
++    toSwarms: new Set(recipients.map(owner).filter(Boolean)),
++  };
++}
++
++/** Remember the first message's sole non-default swarm for an unqualified thread.
++ * A null entry retains an ambiguous opener so an invited peer cannot claim the thread later. */
++export function rememberThreadOrigin(ev, routing, handleToSwarm, defaultId = 'starling') {
++  if (!routing || ev?.type !== 'message') return;
++  const thread = threadKey(ev);
++  if (!thread || routing.origins.has(thread)) return;
++  const { fromSwarm, toSwarms } = threadParties(ev, handleToSwarm, routing.ambiguousHandles);
++  const members = new Set(toSwarms);
++  if (fromSwarm) members.add(fromSwarm);
++  members.delete(defaultId);
++  routing.origins.set(thread, members.size === 1 ? [...members][0] : null);
++}
++
++function buildThreadRouting(swarmMeta, events, handleToSwarm, dirToSwarmId, defaultId) {
++  const aliases = new Map();
++  const declaredHandles = new Map();
++  const ambiguousHandles = new Set();
++  for (const [id, sw] of swarmMeta) {
++    for (const handle of sw.handles) {
++      if (declaredHandles.has(handle) && declaredHandles.get(handle) !== id) ambiguousHandles.add(handle);
++      declaredHandles.set(handle, id);
++    }
++  }
++  // Shared root rooms already have an explicit ID. Distinct workspace names can be aliases.
++  for (const [directory, id] of dirToSwarmId) {
++    if (id === defaultId) continue;
++    const alias = slugifySwarmId(basename(directory), '');
++    if (alias) aliases.set(alias, aliases.has(alias) && aliases.get(alias) !== id ? null : id);
++  }
++  const routing = { aliases, origins: new Map(), ambiguousHandles };
++  // Journal IDs establish the opener, independent of the order a batch was supplied in.
++  const openers = new Map();
++  for (const ev of events) {
++    if (ev?.type !== 'message') continue;
++    const thread = threadKey(ev);
++    if (!thread) continue;
++    const previous = openers.get(thread);
++    if (!previous || (Number.isInteger(ev.id) && (!Number.isInteger(previous.id) || ev.id < previous.id))) {
++      openers.set(thread, ev);
++    }
++  }
++  for (const ev of openers.values()) rememberThreadOrigin(ev, routing, handleToSwarm, defaultId);
++  return routing;
++}
++
++/** Canonical router shared by snapshots, CLI and fast-beat SSE. An owned thread
++ * stays in its swarm even if a different swarm provides an outside judge. */
++export function swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultId = 'starling', threadRouting = null) {
++  const thread = threadKey(ev);
++  const threadSwarm = threadNamespace(thread, knownSwarmIds, threadRouting?.aliases) || threadRouting?.origins.get(thread);
++  if (threadSwarm) return [threadSwarm];
++
++  const { fromSwarm, toSwarms } = threadParties(ev, handleToSwarm);
++  if (!fromSwarm && !toSwarms.size) return knownSwarmIds.has(defaultId) ? [defaultId] : [];
++  return [...knownSwarmIds].filter(id => toSwarms.has(id) || (fromSwarm === id && !toSwarms.size));
+ }
+ 
+ function inferProjectRootFromPath(rawPath, rootDir) {
+@@ -647,6 +697,8 @@
+   for (const [id, sw] of swarmMeta.entries()) {
+     allRoomFilesBySwarm.set(id, sw.roomFile || null);
+   }
++  const knownSwarmIds = new Set(swarmMeta.keys());
++  const threadRouting = buildThreadRouting(swarmMeta, events, handleToSwarm, dirToSwarmId, defaultId);
+   const descriptors = [];
+   for (const [id, sw] of swarmMeta.entries()) {
+     const swRoster = (roster || []).filter(r => {
+@@ -667,7 +719,6 @@
+     if (outerCount === 0 && id !== defaultId && !endedSwarmIds.has(id)) continue;
+ 
+     // Partition events truthfully to this swarm via canonical shared router
+-    const knownSwarmIds = new Set(swarmMeta.keys());
+     const swEvents = events.filter(ev => {
+       if (!ev) return false;
+       if (ev.type !== 'message') {
+@@ -679,7 +730,7 @@
+         if (prefix && knownSwarmIds.has(prefix)) return prefix === id;
+         return id === defaultId;
+       }
+-      return swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultId).includes(id);
++      return swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultId, threadRouting).includes(id);
+     });
+ 
+     const hasOwnRoomFile = Boolean(sw.roomFile && existsSync(sw.roomFile));
+@@ -727,6 +778,8 @@
+   return {
+     defaultSwarmId: descriptors[0]?.id || defaultId,
+     handleToSwarm,
++    threadRouting,
++    knownSwarmIds,
+     descriptors,
+     allRoomFilesBySwarm,
+   };
+--- a/bridge/live-starling-server.mjs
++++ b/bridge/live-starling-server.mjs
+@@ -69,6 +69,7 @@
+   distillSwarmTabLabel,
+   loadSwarmsRegistry,
+   partitionSwarmSessions,
++  rememberThreadOrigin,
+   sendWithLeadInbox,
+   swarmsForMessageEvent,
+   upsertSwarmSession,
+@@ -536,6 +537,7 @@
+ let retainedStageLookupBySwarm = new Map();
+ let retainedHandleToSwarm = new Map();
+ let retainedKnownSwarmIds = new Set(['starling']);
++let retainedThreadRouting = null;
+ let retainedDefaultSwarmId = 'starling';
+ let cachedStageMemo = null;
+ let cachedStageMemoBySwarm = new Map();
+@@ -618,11 +620,13 @@
+   const d = ev.data || {};
+   const fromRaw = String(d.from || ev.instance || '');
+   const tosRaw = Array.isArray(d.delivered_to) ? d.delivered_to : [];
++  rememberThreadOrigin(ev, retainedThreadRouting, retainedHandleToSwarm);
+   const matchedSwarms = swarmsForMessageEvent(
+     ev,
+     retainedHandleToSwarm,
+     retainedKnownSwarmIds,
+     retainedDefaultSwarmId || 'starling',
++    retainedThreadRouting,
+   );
+   if (!matchedSwarms.length) matchedSwarms.push(retainedDefaultSwarmId || 'starling');
+   const tsEpoch = Date.parse(ev.ts || ev.timestamp || '') || Date.now();
+@@ -701,6 +705,7 @@
+     retainedStageLookup = { idByHandle: new Map(), boardCards: [] };
+     retainedStageLookupBySwarm.clear();
+     retainedHandleToSwarm.clear();
++    retainedThreadRouting = null;
+     for (const w of [...eventWaiters]) {
+       eventWaiters.delete(w);
+       clearTimeout(w.timer);
+@@ -2032,7 +2037,8 @@
+         retainedStageLookup = primaryBuilt.nextLookup;
+       }
+       retainedHandleToSwarm = partitioned.handleToSwarm;
+-      retainedKnownSwarmIds = new Set(swarms.map(s => s.id));
++      retainedKnownSwarmIds = partitioned.knownSwarmIds;
++      retainedThreadRouting = partitioned.threadRouting;
+       retainedDefaultSwarmId = built.defaultSwarmId;
+       lastBuiltSnapshot = built;
+       lastBuiltSnapshotAt = Date.now();
+--- a/ui/cockpit-client.mjs
++++ b/ui/cockpit-client.mjs
+@@ -377,10 +377,12 @@
+     .join('');
+ 
+   if (timePill) {
+-    // Where "now" is (Live · N active / ⚠️ Stalled · age / Done / Replay) | overall % | done/total.
++    // Where the swarm stands, followed by overall progress and verified cards.
+     const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
+     const replaying = replayMode && tl.length > 0;
+     const ended = !replaying && stg.lifecycle?.state === 'ended';
++    const complete = !replaying && !ended && stg.lifecycle?.complete === true;
++    const completionHint = stg.lifecycle?.hint || 'All work done · ./starling end';
+     const stepFrac = String(activeIdx + 1).padStart(2, '0') + '/' + String(tl.length).padStart(2, '0');
+     const parseUtcBeatMs = raw => {
+       if (typeof raw === 'number' && Number.isFinite(raw)) return raw > 1e12 ? raw : raw * 1000;
+@@ -401,11 +403,12 @@
+     const shortAge = ms => (ms === null ? '' : ms < 60000 ? 'now' : ms < 3600000 ? Math.floor(ms / 60000) + 'm' : Math.floor(ms / 3600000) + 'h');
+     const ageLabel = shortAge(beatAgeMs);
+     const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
+-    const isStalled = !replaying && !ended && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
++    const isStalled = !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
+     const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : 'Live';
+     const where = replaying
+       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
+       : ended ? 'Ended'
++      : complete ? 'All work done · ./starling end'
+       : isStalled
+         ? '⚠️ Stalled · ' + ageLabel
+         : activeCount > 0
+@@ -419,12 +422,14 @@
+     timePill.title = replaying
+       ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
+       : ended ? `Ended · ${finalResult}`
++      : complete ? completionHint
+       : isStalled
+         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
+         : `Live stream — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+     timePill.setAttribute('aria-label', replaying
+       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
+       : ended ? `Ended · ${finalResult}`
++      : complete ? completionHint
+       : isStalled
+         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
+         : `Live: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
+--- a/ui/validate-ui.mjs
++++ b/ui/validate-ui.mjs
+@@ -787,6 +787,22 @@
+   inspector.destroy();
+ });
+ 
++test('a live swarm with all work verified offers explicit closure without ending its birds', async () => {
++  const snap = swarmSnapshot();
++  const stage = snap.swarms[0].stage;
++  stage.agents = [{ id: 'a', state: 'listening' }];
++  stage.lifecycle = { state: 'live', complete: true, hint: 'All work done · ./starling end --swarm starling' };
++  stage.summary = { total: 3, done: 3, pct: 100 };
++  const pill = { dataset: {}, addEventListener() {}, setAttribute() {} };
++  const page = await loadCockpit({ snapshot: snap, elements: { 'time-pill': pill } });
++  assert.match(pill.innerHTML, /All work done · \.\/starling end/);
++  assert.equal(pill.title, stage.lifecycle.hint);
++  assert.equal(pill.dataset.stalled, 'false');
++  assert.equal(page.stageUpdates.at(-1).model.agents[0].state, 'listening');
++  page.api.enterReplay(0);
++  assert.doesNotMatch(pill.innerHTML, /All work done/);
++});
++
+ test('swarm tabs: switching persists, rewrites the URL, leaves replay/focus/selection and re-renders without a fetch', async () => {
+   const page = await loadCockpit({ snapshot: swarmSnapshot() });
+   page.select('a', { cardId: 'c1' });
+--- a/validation/swarm-end.test.mjs
++++ b/validation/swarm-end.test.mjs
+@@ -9,6 +9,7 @@
+ import { test } from 'node:test';
+ import { fileURLToPath } from 'node:url';
+ import { promisify } from 'node:util';
++import { partitionSwarmSessions, rememberThreadOrigin, swarmsForMessageEvent } from '../bridge/multi-swarm.mjs';
+ 
+ const source = fileURLToPath(new URL('..', import.meta.url));
+ const exec = promisify(execFile);
+@@ -221,3 +222,53 @@
+     await reader.cancel();
+   }
+ });
++
++
++test('owned threads stay on the originating swarm when an outside judge enters', t => {
++  const root = mkdtempSync(join(tmpdir(), 'starling-thread-owner-'));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  const runtimeDir = join(root, 'runtime');
++  mkdirSync(runtimeDir);
++  const projects = { swarmend: 'work/session-end', swarmfilm: 'film/swarm-riding', mmof: 'making_money_on_future' };
++  const dirs = Object.fromEntries(Object.entries(projects).map(([id, folder]) => [id, join(root, folder)]));
++  for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true });
++  writeFileSync(join(runtimeDir, 'swarms.json'), JSON.stringify({ swarms: Object.fromEntries(
++    Object.entries(dirs).map(([id, directory]) => [id, { directory }]),
++  ) }));
++  const bird = (name, tag) => ({ name, base_name: name, directory: dirs[tag] || root, tag, tool: 'claude' });
++  const roster = [bird('lead', 'starling'), bird('worker', 'swarmend'), bird('judge', 'swarmfilm'), bird('kiri', 'mmof')];
++  const message = (id, from, recipients, thread) => ({
++    id, instance: from, type: 'message', data: { from, delivered_to: recipients, thread, intent: 'request', text: 'Review requested' },
++  });
++  // This is the reported shape: the delivery target belongs to the film roster,
++  // but both the judge request and any return message belong to session-end.
++  const outsideJudge = message(6, 'lead', ['judge'], 'session-end');
++  const outsideVerdict = message(7, 'judge', ['lead'], 'session-end-phantom');
++  outsideVerdict.data.intent = 'inform';
++  const filmOpener = message(1, 'lead', ['judge'], 'film-cut-v2');
++  const filmFollowup = message(5, 'lead', ['worker'], 'film-cut-v2');
++  const mmof = message(4, 'kiri', [], 'mmof-wave7b');
++  const ambiguous = message(2, 'lead', ['worker', 'judge'], 'shared-room');
++  const sharedFollowup = message(3, 'lead', ['judge'], 'shared-room');
++  const result = partitionSwarmSessions({
++    rootDir: root, runtimeDir, roster,
++    events: [outsideVerdict, outsideJudge, filmFollowup, filmOpener, mmof, ambiguous, sharedFollowup],
++  });
++  const scopedIds = Object.fromEntries(result.descriptors.map(d => [d.id, d.events.map(event => event.id).sort((a, b) => a - b)]));
++  assert.deepEqual(scopedIds, { starling: [], swarmend: [2, 6, 7], swarmfilm: [1, 2, 3, 5], mmof: [4] });
++
++  // Fast SSE uses the same map and can learn a new thread before the next snapshot.
++  const route = event => swarmsForMessageEvent(event, result.handleToSwarm, result.knownSwarmIds, 'starling', result.threadRouting);
++  assert.deepEqual(route(outsideJudge), ['swarmend']);
++  assert.deepEqual(route(filmFollowup), ['swarmfilm']);
++  assert.deepEqual(route(message(8, 'lead', ['judge'], 'mmof-wave')), ['mmof']);
++  assert.deepEqual(route(message(9, 'worker', ['judge'], null)), ['swarmfilm']);
++  const liveOpener = message(10, 'lead', ['worker'], 'new-review-thread');
++  rememberThreadOrigin(liveOpener, result.threadRouting, result.handleToSwarm);
++  const liveFollowup = message(11, 'lead', ['judge'], 'new-review-thread');
++  rememberThreadOrigin(liveFollowup, result.threadRouting, result.handleToSwarm);
++  assert.deepEqual(route(liveFollowup), ['swarmend']);
++
++  const known = new Set(['starling', 'work', 'work-beta']);
++  assert.deepEqual(swarmsForMessageEvent(message(12, 'lead', ['judge'], 'work-beta-proof'), result.handleToSwarm, known), ['work-beta']);
++});

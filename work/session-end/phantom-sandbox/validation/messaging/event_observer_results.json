@@ -1,0 +1,27 @@
+{
+  "successful": true,
+  "binary": "/workspace/scratch/e83d83d94354/hcom_work/target/debug/hcom",
+  "binary_sha256": "d8a74b8d87727c4fc5ba5c495ba770a12983e79323cc2a949917676cad119394",
+  "binary_unchanged_during_run": true,
+  "command_pattern": "hcom events --follow --full --after-id <saved-id> --type message",
+  "inbox_cursor_before": 1,
+  "inbox_cursor_after": 1,
+  "initial_ui_cursor": 2,
+  "first_event_id": 3,
+  "resumed_ui_cursor": 3,
+  "second_event_id": 4,
+  "first_observed_ids": [
+    3
+  ],
+  "after_reconnect_observed_ids": [
+    4
+  ],
+  "checks": [
+    "sent event observed",
+    "inbox cursor unchanged",
+    "disconnected-period event observed after resume",
+    "old event not replayed"
+  ],
+  "scope": "Actual Linux hcom follower and disposable synthetic Codex-labeled row. No native agent process, inference, Mac execution, or performance claim.",
+  "database_reset_tested": false
+}

@@ -1,0 +1,125 @@
+--- a/src/hooks/claude.rs
++++ b/src/hooks/claude.rs
+@@ -6027,6 +6027,65 @@
+     }
+ 
+     #[test]
++    #[serial]
++    fn test_foreign_root_cannot_route_or_stop_same_id_child() {
++        let (_dir, _guard, db) = make_isolated_test_db();
++        for (name, session) in [("nova", "sess-1"), ("luna", "sess-2")] {
++            db.conn()
++                .execute(
++                    "INSERT INTO instances (name, session_id, tool, created_at) VALUES (?, ?, 'claude', 0)",
++                    rusqlite::params![name, session],
++                )
++                .unwrap();
++        }
++        insert_subagent_row(&db, "nova_task_1", "shared-agent-id", "nova", "sess-1");
++        db.conn()
++            .execute(
++                "UPDATE instances SET last_seen = 123 WHERE name = 'nova_task_1'",
++                [],
++            )
++            .unwrap();
++
++        let mut timing = DispatchTiming::default();
++        let payload = HookPayload::from_claude(serde_json::json!({
++            "session_id": "sess-2",
++            "agent_id": "shared-agent-id",
++            "tool_name": "Bash",
++            "tool_use_id": "foreign-hcom",
++            "tool_input": {"command": "hcom send @nova -- hello"},
++        }));
++        let (_, stdout, ack) = route_subagent_actor_hook(
++            &db,
++            HOOK_PRE,
++            &payload,
++            "shared-agent-id",
++            "sess-2",
++            "luna",
++            &mut timing,
++        );
++        let output: Value = serde_json::from_str(&stdout).unwrap();
++        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
++        assert!(ack.is_none());
++
++        for hook in [HOOK_POST, HOOK_SUBAGENT_STOP] {
++            let (_, stdout, ack) = route_subagent_actor_hook(
++                &db,
++                hook,
++                &payload,
++                "shared-agent-id",
++                "sess-2",
++                "luna",
++                &mut timing,
++            );
++            assert!(stdout.is_empty());
++            assert!(ack.is_none());
++            let row = db.get_instance_full("nova_task_1").unwrap().unwrap();
++            assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++            assert_eq!(row.last_seen, 123);
++        }
++    }
++
++    #[test]
+     fn test_only_agent_free_background_tasks_prove_children_finished() {
+         let stop = |tasks: Value| serde_json::json!({"background_tasks": tasks});
+         assert!(no_children_can_run(&stop(serde_json::json!([]))));
+--- a/src/instance_names.rs
++++ b/src/instance_names.rs
+@@ -677,6 +677,54 @@
+     }
+ 
+     #[test]
++    fn allocate_rejects_live_agent_id_owned_by_another_root_session() {
++        let (_tmp, db) = setup_db();
++        for (name, session) in [("luna", "sess-1"), ("nova", "sess-2")] {
++            db.conn()
++                .execute(
++                    "INSERT INTO instances (name, session_id, created_at) VALUES (?, ?, 0)",
++                    rusqlite::params![name, session],
++                )
++                .unwrap();
++        }
++        let mut info = alloc("shared-agent-id", "reviewer");
++        info.parent_session_id = Some("sess-1");
++        let original = allocate_subagent_instance(&db, &info).unwrap();
++
++        info.parent_name = "nova";
++        info.parent_session_id = Some("sess-2");
++        let error = allocate_subagent_instance(&db, &info).unwrap_err();
++        assert!(error.to_string().contains("another root session"));
++        let row = db.get_instance_full(&original).unwrap().unwrap();
++        assert_eq!(row.parent_name.as_deref(), Some("luna"));
++        assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++    }
++
++    #[test]
++    fn allocate_live_child_allows_parent_name_rebind_in_same_session() {
++        let (_tmp, db) = setup_db();
++        db.conn()
++            .execute(
++                "INSERT INTO instances (name, session_id, created_at) VALUES ('luna', 'sess-1', 0)",
++                [],
++            )
++            .unwrap();
++        let mut info = alloc("shared-agent-id", "reviewer");
++        info.parent_session_id = Some("sess-1");
++        let original = allocate_subagent_instance(&db, &info).unwrap();
++        db.conn()
++            .execute("UPDATE instances SET name = 'nova' WHERE name = 'luna'", [])
++            .unwrap();
++
++        info.parent_name = "nova";
++        let rebound = allocate_subagent_instance(&db, &info).unwrap();
++        assert_eq!(rebound, original);
++        let row = db.get_instance_full(&rebound).unwrap().unwrap();
++        assert_eq!(row.parent_name.as_deref(), Some("nova"));
++        assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++    }
++
++    #[test]
+     fn allocate_resume_reuses_stopped_identity_and_announcement_state() {
+         let (_tmp, db) = setup_db();
+         let original = allocate_subagent_instance(&db, &alloc("aid-1", "reviewer")).unwrap();
