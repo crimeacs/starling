@@ -184,6 +184,5 @@ cat <<EOF
 Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
-  ./starling board                                           # open the board (http://127.0.0.1:4399)
-  ./starling doctor                                          # if a bird will not start: what is missing
+  ./starling board                                           # open the stage (http://127.0.0.1:4399)
 EOF
