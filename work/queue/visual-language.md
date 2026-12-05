@@ -2,6 +2,7 @@
 
 Owner: @hone (design). Builder: @movu (ui/ only; replaced @loki, lead #9941). Data: @kazu (capacity, modelTier; replaced @bali), @guru (ticks/firsts/lastStepAt/stalls). Status: SPEC v1, design only, no code.
 Mock: `work/queue/visual/sled-mock.png`. It's a hand-drawn composition with placeholder data, not a render.
+**Build with the real birds (lead ACCEPT #9998):** the mock's flat shapes show composition only. Every pose and mark here is applied to the existing `drawBird` illustrations (variant, flap, tilt, expression, lead crown); don't copy the mock's drawing.
 
 Founder asks, verbatim:
 - (7) "visual language like ticks, that makes it very clear what each bird is doing at each time without overloading human, and yet showing how agents do new things"
