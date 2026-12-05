@@ -47,7 +47,8 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
 | Outside judge: workstreams A, B, D | @filmjudge | done #10723: ACCEPT all items + 3 counterfactuals | work/queue/judge-ABD.md |
-| Outside judge: workstream C | @filmjudge | in progress | |
+| Outside judge: workstream C | @filmjudge | done #10765: ACCEPT all items | work/queue/judge-C.md |
+| Revert the stage sled back to birds on the wire (founder: 'i hate sledge implementation') | @lana | in progress | |
 
 ## Git rules (every bird, from now)
 Starling is a git repo (local only, baseline f09323a, branch main). Commit your own work in small commits:
@@ -55,7 +56,8 @@ Starling is a git repo (local only, baseline f09323a, branch main). Commit your 
 Co-Authored-By line for your model. Never `git stash`, `git reset --hard`, `git checkout -- <file>` on files you don't own,
 never rewrite history, never push (no remote exists; publishing needs the founder). Run ./starling verify before committing code.
 
-## Founder direction on the metaphor (2026-12-04)
+## Founder direction on the metaphor (2026-12-04) — SUPERSEDED for the stage
+Founder, later the same night: "i hate sledge implementation, please reverse it to birds". The stage goes back to birds on the wire (no sled, rider, gangline, tuglines or beads). Earlier note kept for history:
 "a sledge of starlings": the starlings are harnessed to the founder's sled and carry it through the sky ("we are flying
 because they are in our sledge"). Keep the Starling name and birds. Lead bird at the front of the team; every bird on one
 gangline (the board); the human is the rider on the sled who steers. Harness = literal (Claude Code / Codex / Antigravity).
