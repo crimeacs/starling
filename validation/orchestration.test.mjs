@@ -11,8 +11,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { createRequest, createWorkStore } from '../bridge/swarm-work.mjs';
+import { createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
+import { findStalls } from '../bridge/stalls.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -119,14 +120,76 @@ test('weekly capacity requires a current seven-day window; errors preserve unkno
     'gemini-4-neon', 'gemini-4-hydrogen', 'unrecognized'].map(modelTier), [3, 2, 3, 2, 1, 2, 1, undefined]);
 });
 
-test('the Antigravity quota error grounds only the failed session and recovers the claim on another provider', async t => {
+test('a silent or stuck bird gets one scoped help card until movement, and a fledgling gets none', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-stall-help-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const now = Date.now();
+  const quietSince = now - 41 * 60_000;
+  const bird = { id: 'starling/kazu', sessionId: 'kazu-session', state: 'active', children: [
+    { id: 'child', state: 'active', lastActiveAt: quietSince },
+  ] };
+  const helper = { id: 'starling/tern', sessionId: 'tern-session', state: 'listening' };
+  const card = { id: 'card', lane: 'doing', ownerId: bird.id, title: 'Parser fixtures', thread: 'parser' };
+  const entry = {
+    id: swarm, goal: { startedAt: '2026-12-04T00:00:00Z' }, model: { agents: [] },
+    stage: { agents: [bird, helper], board: [card] },
+  };
+  function detect(state, last) {
+    entry.stage.agents[0].state = state;
+    entry.stage.stalls = findStalls({ agents: entry.stage.agents, board: [card], now,
+      lastStatusAt: id => id === bird.id ? last : now });
+  }
+  const sent = [];
+  const orchestration = () => createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    dispatch: async message => {
+      sent.push(message);
+      return { event_id: sent.length, delivered_to: [message.target] };
+    },
+  });
+  const desc = { id: swarm, events: [], roster: [
+    { tag: swarm, base_name: 'tern', name: 'tern', tool: 'codex', session_id: helper.sessionId, status: 'listening' },
+  ] };
+  const orch = orchestration();
+  detect('active', now);
+  assert.deepEqual(entry.stage.stalls.map(stall => stall.kind), ['fledgling']);
+  orch.project([entry], [desc], () => true);
+  assert.deepEqual(store.load(), []);
+
+  detect('active', quietSince);
+  orch.project([entry], [desc], () => true);
+  const opened = store.load()[0];
+  assert.equal(opened.type, 'help');
+  assert.equal(opened.requestedBy, 'kazu');
+  assert.equal(opened.thread, 'parser');
+  assert.match(opened.body, /@kazu.*41m.*silent[\s\S]*Open card: Parser fixtures/);
+  assert.equal(entry.stage.board[0].label, 'Help · @kazu');
+  await eventually(() => store.load()[0].state === 'claimed');
+  assert.equal(sent[0].target, 'tern');
+
+  detect('blocked', quietSince);
+  orchestration().project([entry], [desc], () => true);
+  assert.deepEqual(store.load().map(item => item.id), [opened.id], 'a new stall reason and bridge instance keep the same episode');
+  detect('active', now);
+  orch.project([entry], [desc], () => true);
+  assert.equal(store.load()[0].state, 'done');
+  assert.equal(entry.stage.board.some(item => item.id === `work-${opened.id}`), false);
+
+  detect('blocked', quietSince);
+  reconcileStallHelp(store, entry, store.load());
+  assert.equal(store.load().length, 2);
+  assert.match(store.load()[1].body, /@kazu is blocked for 41m \(stuck\)/);
+});
+
+test('confirmed exhaustion prompts one structured handoff and requeues the claim on another provider', async t => {
   const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-quota-'));
   t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
   const sent = [];
   const orch = createOrchestration({
     runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
     dispatch: async message => {
-      sent.push(message.target);
+      sent.push(message);
       return { event_id: sent.length, delivered_to: [message.target] };
     },
   });
@@ -148,7 +211,12 @@ test('the Antigravity quota error grounds only the failed session and recovers t
   store.mutate(items => items.push(request));
   orch.project([entry], [descriptor], () => true);
   await eventually(() => store.load()[0]?.state === 'claimed');
-  assert.deepEqual(sent, ['agy']);
+  assert.deepEqual(sent.map(message => message.target), ['agy']);
+  orch.observeQuotaFailure('native-peer', 'Network timeout');
+  orch.project([entry], [descriptor], () => true);
+  await delay(20);
+  assert.equal(sent.length, 1, 'a non-quota provider error leaves the original claim alone');
+  assert.equal(store.load()[0].assignedTo, 'agy');
   orch.observeQuotaFailure('native-peer', "Error Individual quota reached. Your plan's baseline quota will refresh on 12/8/2026, 1:08:02 AM.");
   orch.project([entry], [descriptor], () => true);
   assert.deepEqual(entry.stage.agents[0].capacity, {
@@ -159,7 +227,12 @@ test('the Antigravity quota error grounds only the failed session and recovers t
   await eventually(() => store.load()[0]?.assignedTo === 'tern' && store.load()[0]?.state === 'claimed');
   orch.project([entry], [descriptor], () => true);
   await delay(20);
-  assert.deepEqual(sent, ['agy', 'orch-fixture-tern'], 'quota reroute is sent once per eligible worker');
+  const handoffs = sent.filter(message => message.kind === 'handoff');
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0].target, 'agy');
+  assert.equal(handoffs[0].thread, request.thread);
+  assert.match(handoffs[0].body, /HANDOFF REQUEST:[\s\S]*Recheck the parser fixture[\s\S]*\[facts:[\s\S]*\[artifact:[\s\S]*\[next:/);
+  assert.deepEqual(sent.filter(message => !message.kind).map(message => message.target), ['agy', 'orch-fixture-tern']);
 });
 
 test('mounted work board schedules scoped workers and Stop kills the selected harnesses and reports to the origin thread', { timeout: 22000 }, async t => {
@@ -246,6 +319,16 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   assert.equal((await post('stop', { confirm: true, goalStartedAt: 'stale' }))[0], 409);
   assert.equal((await post('work', { action: 'add', type: 'backlog', sender: 'other', body: 'Cross-swarm attempt' }))[0], 403);
   assert.equal(worker.exitCode, null);
+  const alert = await run('ask', '--human', '--as', `${swarm}-kazu`, '--thread', 'rider-fixture', '--', 'Confirm the release decision');
+  assert.equal(alert.item.type, 'human');
+  assert.equal(alert.item.requestedBy, 'kazu');
+  assert.equal(alert.item.swarm, swarm);
+  const alias = await run('escalate', '--swarm', swarm, '--as', 'tern', '--', 'Check the evidence\nSecond line');
+  const riderStage = (await snapshot()).stage;
+  assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Rider · @kazu');
+  assert.equal(riderStage.board.find(card => card.id === `work-${alias.item.id}`).detail, 'Check the evidence\nSecond line');
+  const { stdout: statusText } = await exec(process.execPath, ['starling', 'status', '--swarm', swarm], { cwd: root, env });
+  assert.match(statusText, /Rider alerts \(2\):[\s\S]*@kazu · #rider-fixture · Confirm the release decision/);
   const ask = await run('ask', '--swarm', swarm, '--as', 'kazu', '--thread', 'help-fixture', '--', 'Review the parser');
   const assignedHelp = await eventually(async () => {
     const requests = (await snapshot()).stage.work.requests;
@@ -259,7 +342,11 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   });
   assert.equal(assignedBacklog.assignedTo, 'kazu');
   assert.equal((await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item.state, 'done');
-  assert.equal((await run('work', 'list', '--swarm', swarm)).requests.length, 2);
+  const requests = (await run('work', 'list', '--swarm', swarm)).requests;
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests.filter(item => item.type === 'human').map(item => [item.state, item.assignedTo]), [['open', null], ['open', null]]);
+  assert.equal((await post('work', { action: 'done', id: alert.item.id, sender: 'kazu' }))[0], 400);
+  assert.equal((await run('work', 'done', alert.item.id, '--swarm', swarm, '--as', 'lead')).item.state, 'done');
   const stopArgs = { confirm: true, goalStartedAt: (await snapshot()).goal.startedAt };
   const [status, stopped] = await post('stop', stopArgs);
   assert.equal(status, 200, JSON.stringify(stopped));
@@ -270,6 +357,7 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
   const events = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(!events.some(event => [alert.item.thread, alias.item.thread].includes(event.data?.thread)), 'rider alerts never enter bird inboxes');
   const reports = events.filter(event => event.data?.from === 'starling-stop');
   assert.equal(reports.length, 1);
   assert.equal(reports[0].data.thread, 'original-room');
