@@ -73,6 +73,11 @@ export function loadSwarmsRegistry(runtimeDir) {
   }
 }
 
+export function homeRoomFile(rootDir, runtimeDir) {
+  const home = runtimeDir ? loadSwarmsRegistry(runtimeDir).swarms.starling : null;
+  return resolve(home?.roomFile || join(home?.directory || rootDir, 'PROJECT_ROOM.md'));
+}
+
 export function claimLeadInbox(runtimeDir, handle) {
   // A claim needs piped stdin and must not inherit the invoking harness's tag or session.
   execHcomFastSync(['start', '--as', handle], {
@@ -491,6 +496,7 @@ export function partitionSwarmSessions({
   // Map external project directory -> canonical swarmId so `directory: /.../orbit_planner`
   // and `tag: "orbit"` unify into one single swarm (`"orbit"`).
   const dirToSwarmId = new Map([[canonRoot, defaultId]]);
+  const home = registry.swarms.starling;
   const swarmMeta = new Map();
 
   const ensureSwarm = (id, patch = {}) => {
@@ -518,10 +524,11 @@ export function partitionSwarmSessions({
     return cur;
   };
 
-  ensureSwarm(defaultId, {
-    directory: normRoot,
-    roomFile: join(normRoot, 'PROJECT_ROOM.md'),
+  Object.assign(ensureSwarm(defaultId, {
     explicitLead: defaultLead,
+  }), {
+    directory: home?.directory ? resolve(home.directory) : normRoot,
+    roomFile: resolve(home?.roomFile || join(home?.directory || normRoot, 'PROJECT_ROOM.md')),
   });
 
   // Seed from explicit `runtime/swarms.json`
@@ -752,7 +759,8 @@ export function partitionSwarmSessions({
       ...swRoster.filter(r => !r.parent_name || r.parent_name === (r.base_name || r.name)).map(r => (r.base_name || r.name).toLowerCase()),
       ...Object.keys(swSessions).map(k => k.toLowerCase()),
     ]).size;
-    if (outerCount === 0 && id !== defaultId && !endedSwarmIds.has(id)) continue;
+    const hasOwnRoomFile = Boolean(sw.roomFile && existsSync(sw.roomFile));
+    if (outerCount === 0 && id !== defaultId && !endedSwarmIds.has(id) && !hasOwnRoomFile) continue;
 
     // Partition events truthfully to this swarm via canonical shared router
     const swEvents = events.filter(ev => {
@@ -769,7 +777,6 @@ export function partitionSwarmSessions({
       return swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultId, threadRouting).includes(id);
     });
 
-    const hasOwnRoomFile = Boolean(sw.roomFile && existsSync(sw.roomFile));
     const roomMd = hasOwnRoomFile ? readFileSync(sw.roomFile, 'utf-8') : '';
     const inferredGoal = inferGoalFromEventsAndSessions(sw.handles, swSessions, swEvents, sw.directory);
     const keyOfGoal = s =>
