@@ -38,7 +38,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | B2 Create private ~/Documents/starling-lab repo; move non-room internal files per classify.md (root handover docs, background/, film/ production, stale validation/) with history preserved there | @tern | done: cherry-picked d1e52e7+3467e45 (@lark REJECT #12908 -> ACCEPT #13399 at f0390fa) | bridge/swarm-move.mjs |
 | B3 Move every room out with B1 as swarms finish; default swarm room no longer the repo root | lead | to do | |
 | C Fresh-install test as new user + privacy/secret scan | @wren | done: report on 96c4394 (README quickstart fails verbatim: logins, room, git identity, 11 min) -> F1, V2 items | work/release/fresh-install-report.md |
-| D History: bundle archive + clean root, rescan | lead | to do | |
+| D History: export with one clean root commit + privacy scan (d-public-export.sh) | lead | RC0 clean (see pipeline) | work/release/d-public-export.sh |
 | H1 Help board: a stalled/stuck bird gets an automatic open help card (no cry into the dark); `./starling ask --human` escalates to the rider as a distinct, loud card; help cards show asker, age, claimer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/swarm-work.mjs, bridge/stalls.mjs, starling |
 | H2 Out-of-budget handoff: a bird whose capacity goes exhausted is asked for a structured HANDOFF (facts/artifact/next) and the work is re-queued to a live peer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/orchestration.mjs |
 | V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | done: merged (@lark ACCEPT #12994 at 7ba95ef); V1b polish + test fixes doing | bridge/demo*, starling |
@@ -58,3 +58,11 @@ Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/rese
 - Public commits: a neutral project identity (repo-local git user), not the founder's name/email.
 - Repo home: the founder's personal GitHub account -> github.com/crimeacs/starling (handle from `gh api user`; repo name to confirm at push).
 - SECURITY/CoC contact: GitHub private vulnerability reporting; no email published.
+
+## Release pipeline (lead, 2026-12-05) — repeatable, nothing pushed
+1. `git clone <this repo> rc/clean && cd rc/clean && git config user.name Starling && git config user.email starling@example.invalid`
+2. `work/release/b2-move.sh <lab-dir>` in the clone (B2, @lark ACCEPT #13905): internal files -> private lab with history; product cleanup commit.
+3. `STARLING_PUBLIC_AUTHOR="Starling <starling@users.noreply.github.com>" <this repo>/work/release/d-public-export.sh rc/public` (D): one clean root commit + privacy scan.
+4. New-user check: `env -i HOME=<empty> ./install.sh` in rc/public; verify must pass.
+RC0 on main 5df1db9: 97 files, PRIVACY_SCAN_CLEAN, install + verify passed (hcom via --hcom-bin). Missing from RC0: V2-V4 README/docs, V1b, F1, F2, I2, M1, M2 (in review).
+The working repo keeps work/ until its swarms end; the public repo is the export, so no live room has to move first.
