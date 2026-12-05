@@ -80,6 +80,22 @@ import {
   resolveGoalEpoch,
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
+import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
+
+// Item 16: every status event since the goal began, read from hcom's database (the journal
+// window evicts old ones). Refreshed at most once a second across all swarm builds.
+let statusHistory = null;
+let statusHistoryAt = 0;
+let statusHistoryOk = false;
+const goalClockMemo = new Map();
+function goalStatusEvents(instances) {
+  statusHistory ??= createStatusHistory(join(HCOM_STATE_DIR, 'hcom.db'));
+  if (Date.now() - statusHistoryAt > 1000) {
+    statusHistoryAt = Date.now();
+    statusHistoryOk = statusHistory.refresh();
+  }
+  return statusHistoryOk ? statusHistory.eventsFor(instances) : null;
+}
 
 const execFileAsync = promisify(execFile);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1879,6 +1895,26 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     finishedMeans: Array.isArray(model.room?.finishedMeans) ? model.room.finishedMeans : [],
     startedAt: epoch.startedAt || resolveSwarmStartedAt(desc.events, desc.id),
   };
+  // Item 16: the goal's working time (birds actually active), next to the wall clock.
+  try {
+    const instances = new Set([
+      ...desc.events.filter(ev => ev && ev.type !== 'message' && ev.instance).map(ev => ev.instance),
+      ...stage.agents.map(agent => rawNameById.get(agent.id)).filter(Boolean),
+    ]);
+    const history = goalStatusEvents(instances);
+    // The minute is in the key: "working now" expires after the idle cap even with no new row.
+    const memoKey = history && [goalInfo.startedAt, statusHistory.lastId, activeCount, Math.floor(Date.now() / 60000), [...instances].sort().join(',')].join('|');
+    const memo = memoKey && goalClockMemo.get(desc.id);
+    const clock = memo?.key === memoKey
+      ? memo.clock
+      : history
+        ? goalActiveTime(history.events, { startedAt: goalInfo.startedAt, liveActive: activeCount, windowFrom: history.coverFrom })
+        : goalActiveTime(desc.events, { startedAt: goalInfo.startedAt, liveActive: activeCount });
+    if (memoKey && memo?.key !== memoKey) goalClockMemo.set(desc.id, { key: memoKey, clock });
+    if (clock) Object.assign(goalInfo, clock);
+  } catch (err) {
+    console.error('[goal-clock] warning:', err?.message || err);
+  }
   const label = desc.explicitLabel || distillSwarmTabLabel(rawGoal, desc.id, desc.directory);
   return {
     entry: {

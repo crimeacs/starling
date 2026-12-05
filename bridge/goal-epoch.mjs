@@ -41,6 +41,23 @@ function extractBriefWorkThreads(roomBrief) {
   return out;
 }
 
+// Item 16: a swarm's own threads ("queue-truth", "queue-contract" for swarm `queue`) begin when
+// its goal begins. Shared birds bring older history into a new swarm's partition, so "the
+// earliest event" can predate the goal by hours (queue: 21:15Z for a room made at 03:20Z).
+// The default swarm has no thread namespace of its own.
+function ownedThreadAnchor(events, swarmId) {
+  const id = String(swarmId || '').toLowerCase();
+  if (!id || id === 'starling' || !Array.isArray(events)) return null;
+  for (const ev of events) {
+    if (ev?.type !== 'message') continue;
+    const th = String(ev?.data?.thread || '').trim().replace(/^#/, '').toLowerCase();
+    if (th !== id && !th.startsWith(id + '-')) continue;
+    const ms = parseUtcMs(ev?.ts ?? ev?.timestamp);
+    if (Number.isFinite(ms)) return { ms, id: Number(ev?.id) || 0 };
+  }
+  return null;
+}
+
 /**
  * Resolve or advance the Goal Epoch `{ goalKey, startedAt, startCursor }` for `swarmId`.
  * - Same `goalKey`: preserves `{ startedAt, startCursor }`.
@@ -126,6 +143,30 @@ export function resolveGoalEpoch({
           existing.anchor.ts !== latestAnchor.ts ||
           existing.anchor.thread !== latestAnchor.thread),
     );
+    // One-time repair of a first-boot seed taken from the earliest event (no `seed` recorded):
+    // when the swarm's own threads start later, the goal started there. Never moves a replaced
+    // goal, a reset, or a seed already reviewed; never moves the start earlier.
+    if (!existing.seed && !existing.replacedGoal && !(existing.startCursor > 0)) {
+      const owned = ownedThreadAnchor(events, swarmId);
+      const exMsNow = parseUtcMs(normStartedAt);
+      // Only when the window reaches back to the stored start: otherwise the swarm's first own
+      // message may have been evicted, and the one in view is not the first.
+      const oldestMs = events.reduce((min, ev) => {
+        const ms = parseUtcMs(ev?.ts ?? ev?.timestamp);
+        return Number.isFinite(ms) && ms < min ? ms : min;
+      }, Infinity);
+      const repaired = owned && Number.isFinite(exMsNow) && owned.ms > exMsNow && oldestMs <= exMsNow;
+      return {
+        epoch: stampInProcess({
+          ...existing,
+          startedAt: repaired ? new Date(owned.ms).toISOString() : normStartedAt,
+          seed: repaired ? 'owned-thread' : 'kept',
+          ...(normGen !== undefined ? { gen: normGen } : {}),
+          ...(latestAnchor ? { anchor: latestAnchor } : {}),
+        }),
+        changed: true,
+      };
+    }
     const needsSync =
       normStartedAt !== existing.startedAt ||
       (normGen !== undefined && existing.gen !== normGen) ||
@@ -178,6 +219,20 @@ export function resolveGoalEpoch({
         };
       }
     }
+  }
+
+  const owned = ownedThreadAnchor(events, swarmId);
+  if (owned) {
+    return {
+      epoch: stampInProcess({
+        goalKey,
+        startedAt: new Date(owned.ms).toISOString(),
+        startCursor: 0,
+        seed: 'owned-thread',
+        ...(normGen !== undefined ? { gen: normGen } : {}),
+      }),
+      changed: true,
+    };
   }
 
   let earliestIso = normFallback;
