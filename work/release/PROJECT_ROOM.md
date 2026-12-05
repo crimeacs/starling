@@ -34,8 +34,8 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 |---|---|---|---|
 | A1 Spawn for a new user: trust-prompt detection + clear message + opt-in --trust; --name honoured; --worktree from a room dir; `up` without --dir keeps the swarm's directory; no hard-coded home paths in code; `starling doctor` | @guru -> @remi (guru killed by disk-full) | done #11820: merged 12e69c3 (lead: doctor, tests, live --name check, verify 26/26) | bridge/spawn-launch.mjs, bridge/doctor.mjs |
 | A2 LICENSE Apache-2.0 + NOTICE; neutral test fixtures; README/skill/CONTRIBUTING for strangers; classify every root file + dir keep/move (list) | @lana | done #11442: merged d62c2eb (lead reviewed) | work/release/classify.md |
-| B1 `starling swarm move <id> --to <dir>`: moves a room, repoints swarms.json/roster/goal state, refuses with live birds; tests | @tern | review: rework f0390fa judged by @lark | bridge/swarm-move.mjs |
-| B2 Create private ~/Documents/starling-lab repo; move non-room internal files per classify.md (root handover docs, background/, film/ production, stale validation/) with history preserved there | @tern | review: rework f0390fa judged by @lark | bridge/swarm-move.mjs |
+| B1 `starling swarm move <id> --to <dir>`: moves a room, repoints swarms.json/roster/goal state, refuses with live birds; tests | @tern | done: cherry-picked d1e52e7+3467e45 (@lark REJECT #12908 -> ACCEPT #13399 at f0390fa) | bridge/swarm-move.mjs |
+| B2 Create private ~/Documents/starling-lab repo; move non-room internal files per classify.md (root handover docs, background/, film/ production, stale validation/) with history preserved there | @tern | done: cherry-picked d1e52e7+3467e45 (@lark REJECT #12908 -> ACCEPT #13399 at f0390fa) | bridge/swarm-move.mjs |
 | B3 Move every room out with B1 as swarms finish; default swarm room no longer the repo root | lead | to do | |
 | C Fresh-install test as new user + privacy/secret scan | @wren | done: report on 96c4394 (README quickstart fails verbatim: logins, room, git identity, 11 min) -> F1, V2 items | work/release/fresh-install-report.md |
 | D History: bundle archive + clean root, rescan | lead | to do | |
