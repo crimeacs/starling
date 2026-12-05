@@ -75,6 +75,7 @@ export function resolveGoalEpoch({
   fallbackStartedAt = null,
   gen = undefined,
   cursor = undefined,
+  createdAt = null,
   nowIso = new Date().toISOString(),
 } = {}) {
   const goalKey = normalizeGoalKey(rawGoal);
@@ -200,6 +201,25 @@ export function resolveGoalEpoch({
       ...(latestAnchor ? { anchor: latestAnchor } : {}),
     };
     return { epoch: stampInProcess(freshEpoch), changed: true };
+  }
+
+  // A swarm registered with a creation time (`./starling up --swarm`) starts at its creation: the
+  // lead's earlier journal (other swarms' threads and cards) is not this goal's history.
+  const createdMs = parseUtcMs(createdAt);
+  if (Number.isFinite(createdMs) && Array.isArray(events)) {
+    const first = events.find(ev => parseUtcMs(ev?.ts ?? ev?.timestamp) >= createdMs);
+    const localLastId = events.length ? (events[events.length - 1]?.id ?? 0) : 0;
+    const lastId = Number.isInteger(cursor) && cursor > localLastId ? cursor : localLastId;
+    return {
+      epoch: stampInProcess({
+        goalKey,
+        startedAt: new Date(createdMs).toISOString(),
+        startCursor: first && Number.isInteger(first.id) ? first.id : lastId + 1,
+        seed: 'created',
+        ...(normGen !== undefined ? { gen: normGen } : {}),
+      }),
+      changed: true,
+    };
   }
 
   // Initial seed for an already-running goal: anchor to the earliest event on this goal's declared #threads.

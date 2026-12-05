@@ -210,6 +210,7 @@ export function upsertSwarmSession(runtimeDir, spec = {}) {
     ...(spec.lead ? { lead: { ...(prev.lead || {}), ...spec.lead } } : {}),
     handles: mergedHandles,
     updatedAt: new Date().toISOString(),
+    createdAt: prev.createdAt || (reg.swarms[id] ? undefined : new Date().toISOString()),
   };
   const keyOf = s => String(s || '').trim().split(/\r?\n/)[0].trim().replace(/^[-*#>\s]+/, '').replace(/\s+/g, ' ').toLowerCase();
   // Cold v40 roster-only record: a legacy blank-room acceptance with no registered location. Which room
@@ -469,6 +470,7 @@ export function partitionSwarmSessions({
   sessions = {},
   events = [],
   defaultLead = null,
+  remembered = {},
 }) {
   const localCanonMemo = new Map();
   const canon = p => {
@@ -511,6 +513,7 @@ export function partitionSwarmSessions({
     if (patch.blankRoomScope) cur.blankRoomScope = patch.blankRoomScope;
     if (patch.legacyAcceptBlank) cur.legacyAcceptBlank = true;
     if (patch.explicitLead) cur.explicitLead = patch.explicitLead;
+    if (patch.createdAt) cur.createdAt = patch.createdAt;
     swarmMeta.set(cleanId, cur);
     return cur;
   };
@@ -547,6 +550,7 @@ export function partitionSwarmSessions({
           : null,
       legacyAcceptBlank: !entry.blankRoomScope && entry.acceptBlankRoomGoal === true,
       explicitLead: entry.lead || null,
+      createdAt: entry.createdAt || null,
     });
     if (canonEntryDir && canonEntryDir !== canonRoot) dirToSwarmId.set(canonEntryDir, sw.id);
     for (const h of entry.handles || []) {
@@ -577,6 +581,19 @@ export function partitionSwarmSessions({
   }
 
   const handleToSwarm = new Map();
+
+  // Remembered swarms (runtime/swarm-members.json) keep their identity when their tagged rows go
+  // away: a terminated tag swarm's project directory still maps to it, so a surviving member (an
+  // Antigravity lead bound only by its session artifact) stays in that swarm instead of
+  // reappearing as a new directory-named swarm with a fresh, half-empty board.
+  const rememberedEntries = Object.entries(remembered || {})
+    .filter(([id, info]) => id !== defaultId && info && typeof info === 'object');
+  for (const [id, info] of rememberedEntries) {
+    if (!info.directory) continue;
+    const canonDir = canon(resolve(info.directory));
+    if (!canonDir || canonDir === canonRoot || dirToSwarmId.has(canonDir)) continue;
+    dirToSwarmId.set(canonDir, slugifySwarmId(id, defaultId));
+  }
 
   // Pass 2: Assign every outer roster row & antigravity session handle
   for (const [id, sw] of swarmMeta.entries()) {
@@ -663,6 +680,20 @@ export function partitionSwarmSessions({
     const sw = ensureSwarm(targetSwarm);
     sw.handles.add(h);
     handleToSwarm.set(h, sw.id);
+  }
+
+  // Remembered members whose rows are gone (terminated birds) still belong to their swarm, so its
+  // journal (their messages and their `stopped` life events) stays with it.
+  const outerHandles = new Set(outerRoster.map(r => String(r.base_name || r.name || '').toLowerCase()));
+  for (const [id, info] of rememberedEntries) {
+    const sid = slugifySwarmId(id, defaultId);
+    if (!swarmMeta.has(sid)) continue;
+    for (const raw of Array.isArray(info.handles) ? info.handles : []) {
+      const h = String(raw || '').toLowerCase();
+      if (!h || handleToSwarm.has(h) || outerHandles.has(h)) continue;
+      handleToSwarm.set(h, sid);
+      swarmMeta.get(sid).handles.add(h);
+    }
   }
 
   // Map native child handles to their parent's swarm
@@ -759,6 +790,7 @@ export function partitionSwarmSessions({
       roomMd,
       explicitLabel: sw.explicitLabel,
       explicitGoal: sw.explicitGoal,
+      createdAt: sw.createdAt || null,
       acceptBlankRoomGoal,
       explicitLead: sw.explicitLead,
       inferredGoal,
