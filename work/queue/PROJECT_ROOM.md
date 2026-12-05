@@ -36,13 +36,13 @@ Resolve every remaining founder queue item (4-23) with working, verified changes
 | 4: board opens in the harness sidecar | @kazu | done #10027: 2913caf (live Antigravity sidecar not yet exercised) | |
 | 6: birds "listening" instead of working; fast but long-running | @kazu | to do | |
 | 19: maximize utilization, no idle birds | @kazu | to do | |
-| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | to do | |
+| 8: stop a goal from the UI (really stops agents) + report to the calling thread | @kazu | in review: UI 2db9cf7 (lead saw confirm dialog), server 8255965, endpoint auth-gated; awaiting kazu e2e report | |
 | 13: before completion, a retro agent reads the full log and proposes Starling fixes | @kazu | to do | |
 | 21: Kokotajlo transcript research -> best practices (help board) | @kazu | to do | |
 | 23: quota errors (Antigravity "Individual quota reached") handled | @kazu | to do | |
 | 5: blog post: what agentic swarms are, how they work, benefits | @lana | to do | |
 | 10: decide whether claude-note belongs in Starling install | @lana | to do | |
-| 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | to do | |
+| 12: prepare repo to go viral + benchmark plan (solo / subagents / swarm) | @lana | done #10222: 3e084a6 (local only; founder to pick license + approve publishing a fresh allowlisted tree) | |
 | Git-native swarm: every bird works on its own branch/worktree, commits, merges via review (founder: 'swarms should modify files using git, mastering git completely') | @lana | to do | |
 | Starling git repo initialised (local, baseline f09323a) | lead | done | .gitignore |
 | spawn --writable <dir> so Codex birds can edit Starling from a room folder | lead | done | starling |
