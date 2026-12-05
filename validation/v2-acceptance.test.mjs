@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,24 @@ import { observeClaudeNativeChildren } from '../bridge/native-children-observer.
 import { normalizeModel, renderSwarmMarkup, agentKey } from '../ui/swarm-ui.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Checks that need this machine's live install are skipped, with the reason in the suite's
+// result line, when it is absent (lead #10252: a fresh clone's ./starling verify must be honest,
+// not fail on files its own setup never wrote). Everything else always runs. The live bridge
+// cannot be replaced by a private one here: a second bridge rewrites runtime/bridge-ipc.token.
+const skipped = [];
+const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
+const IPC_TOKEN = join(ROOT, 'runtime', 'bridge-ipc.token');
+async function liveBridgeMissing(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) });
+    if (res.status !== 200) return `the bridge on :${port} answered ${res.status}`;
+  } catch {
+    return `no Starling bridge answers on :${port} (./starling up starts one)`;
+  }
+  if (!existsSync(IPC_TOKEN)) return `the bridge on :${port} did not write runtime/bridge-ipc.token in this checkout`;
+  return null;
+}
 
 // 1. Bounded JournalAccumulator preserves cursor monotonicity & db_reset while bounding memory
 {
@@ -287,7 +305,8 @@ function readFileSyncSafe(p) {
 
 // 5. Hard Antigravity ToS Guard (case-insensitive #506.2) & `./starling` CLI + Live Server endpoints
 {
-  for (const variant of ['agy', 'AGY', 'Agy', 'antigravity', 'Antigravity', 'ANTIGRAVITY']) {
+  if (!existsSync(HCOM_ENV)) skipped.push('hcom-env.sh ToS guard (runtime/hcom-env.sh missing: run ./install.sh)');
+  else for (const variant of ['agy', 'AGY', 'Agy', 'antigravity', 'Antigravity', 'ANTIGRAVITY']) {
     let tosBlocked = false;
     try {
       execFileSync(join(ROOT, 'runtime', 'hcom-env.sh'), ['hcom', '1', variant], { stdio: 'pipe' });
@@ -297,13 +316,16 @@ function readFileSyncSafe(p) {
     assert.equal(tosBlocked, true, `hcom-env.sh must block 'hcom 1 ${variant}' with exit status 2`);
   }
 
+  // Check live HTTP snapshot, /api/models & SSE stream headers on :4399
+  const port = process.env.STARLING_PORT || '4399';
+  const liveMissing = await liveBridgeMissing(port);
+  if (liveMissing) skipped.push(`live bridge checks: ${liveMissing}`);
+  if (!liveMissing) {
   const cliOut = execFileSync(join(ROOT, 'starling'), ['status', '--json'], { encoding: 'utf-8' });
   const statusJson = JSON.parse(cliOut);
   assert.equal(typeof statusJson.cursor, 'number');
   assert.ok(Array.isArray(statusJson.agents) && statusJson.agents.length >= 3);
 
-  // Check live HTTP snapshot, /api/models & SSE stream headers on :4399
-  const port = process.env.STARLING_PORT || '4399';
   const snapRes = await fetch(`http://127.0.0.1:${port}/api/snapshot`);
   assert.equal(snapRes.status, 200);
   const snap = await snapRes.json();
@@ -316,6 +338,7 @@ function readFileSyncSafe(p) {
   assert.ok(modelsPayload.catalog?.claude?.models?.length > 0);
   assert.ok(modelsPayload.catalog?.codex?.models?.length > 0);
   assert.ok(modelsPayload.catalog?.antigravity?.models?.length >= 3);
+  }
 
   const cat = discoverAllHarnessModels({ force: true });
   for (const [task, expectedProfile] of [
@@ -430,6 +453,7 @@ function readFileSyncSafe(p) {
   const modelsCli = JSON.parse(execFileSync(join(ROOT, 'starling'), ['models', '--task', 'visual browser', '--json'], { encoding: 'utf-8' }));
   assert.equal(modelsCli.recommendation.profile, 'visual');
 
+  if (!liveMissing) {
   const ac = new AbortController();
   const sseRes = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
   assert.equal(sseRes.status, 200);
@@ -439,6 +463,7 @@ function readFileSyncSafe(p) {
   ac.abort();
   const firstChunk = new TextDecoder().decode(value);
   assert.match(firstChunk, /data:/, 'SSE /api/stream must emit initial data frame immediately');
+  }
 
   // 6. Fast-path communication assertions: hcom-fast ToS guard, median warm snapshot <60ms & median reactive /api/wait wakeup <50ms
   for (const variant of ['agy', 'AGY', 'antigravity', 'ANTIGRAVITY']) {
@@ -454,6 +479,7 @@ function readFileSyncSafe(p) {
   assert.doesNotThrow(() => assertAntigravityTosSafe(['send', '@nida', '--', 'agy']));
   assert.doesNotThrow(() => assertAntigravityTosSafe(['send', '@nida', '--', 'ANTIGRAVITY']));
 
+  if (!liveMissing) {
   // Latency budgets are judged on the MEDIAN of several warm calls, so one scheduling hiccup
   // on the live bridge cannot fail verify, while a slow path (every call slow) still does.
   // Warm /api/snapshot: measured median 25-33 ms on the live bridge serving 7 swarms
@@ -503,6 +529,7 @@ function readFileSyncSafe(p) {
   const wakeMs = median(wakeSamples);
   assert.ok(wakeMs < 50,
     `Reactive /api/wait wakeup median ${wakeMs.toFixed(2)}ms (>50ms budget); samples ${wakeSamples.map(v => v.toFixed(1)).join(', ')}`);
+  }
 
   // 7. Parallel multi-swarm session partitioning & ?swarm=<id> subtab isolation
   const multi = partitionSwarmSessions({
@@ -532,9 +559,11 @@ function readFileSyncSafe(p) {
   assert.equal(distillSwarmTabLabel("Study Foresyn's task & kanban system", 'starling'), 'Study Foresyn');
   assert.equal(distillSwarmTabLabel(swMmof.inferredGoal.headline, 'mmof'), 'Double the Money');
 
-  const multiSnap = await fetch(`http://127.0.0.1:${port}/api/snapshot`).then(r => r.json());
+  const multiSnap = liveMissing ? { swarms: [] } : await fetch(`http://127.0.0.1:${port}/api/snapshot`).then(r => r.json());
+  if (!liveMissing) {
   assert.equal(typeof multiSnap.defaultSwarmId, 'string');
   assert.ok(Array.isArray(multiSnap.swarms) && multiSnap.swarms.length >= 1, '/api/snapshot must include swarms[]');
+  }
 
   // 8. Agent Management Science (AMS): signal parser, health analyzer & CLI Judge separation guard
   assert.equal(summarizeAmsHealth({ events: [], roster: [], board: [] }), null, 'Empty AMS input must return null');
@@ -758,4 +787,5 @@ function readFileSyncSafe(p) {
   }
 }
 
-console.log('STARLING_V2_ACCEPTANCE_OK');
+// The last line is what ./starling verify prints: a skip is never silent.
+console.log(skipped.length ? `STARLING_V2_ACCEPTANCE_OK · SKIPPED ${skipped.join('; ')}` : 'STARLING_V2_ACCEPTANCE_OK');

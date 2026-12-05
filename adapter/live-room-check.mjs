@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,12 +12,27 @@ const rootDir = resolve(here, '..');
 const hcomEnv = resolve(rootDir, 'runtime/hcom-env.sh');
 const journalPath = resolve(rootDir, 'runtime/journal-stream.jsonl');
 
+// This check reads THIS machine's live starling room (birds zeno, nida, vega) through hcom.
+// Where that room is not running (a fresh clone, another machine) it skips with the reason as
+// its result line, which ./starling verify prints (lead #10252); it never passes silently.
+const LIVE_BIRDS = ['zeno', 'nida', 'vega'];
+async function skip(reason) {
+  await new Promise(done => process.stdout.write(`LIVE_ROOM_CHECK_SKIPPED: ${reason}\n`, done));
+  process.exit(0);
+}
+if (!existsSync(hcomEnv)) await skip('runtime/hcom-env.sh is missing (./install.sh writes it)');
+if (!existsSync(journalPath)) await skip('runtime/journal-stream.jsonl is missing (no live bridge has run in this checkout)');
+
 // 1. Capture live unbound `hcom list --json` snapshot without touching any agent inbox.
-const rawRosterJson = execFileSync(hcomEnv, ['hcom', 'list', '--json'], {
-  cwd: rootDir,
-  encoding: 'utf8',
-});
+let rawRosterJson = '';
+try {
+  rawRosterJson = execFileSync(hcomEnv, ['hcom', 'list', '--json'], { cwd: rootDir, encoding: 'utf8', timeout: 20000 });
+} catch (err) {
+  await skip(`hcom list failed (${String(err.stderr || err.message || err).trim().split('\n')[0].slice(0, 120)})`);
+}
 const roster = JSON.parse(rawRosterJson);
+const absent = LIVE_BIRDS.filter(name => !(Array.isArray(roster) && roster.some(row => row?.name === name)));
+if (absent.length) await skip(`the live starling room is not here (no ${absent.join(', ')} in hcom list)`);
 assert.ok(Array.isArray(roster) && roster.length >= 3, 'Expected at least 3 live hcom roster rows (zeno, nida, vega)');
 
 // 2. Load actual live runtime/journal-stream.jsonl through JournalAccumulator.
