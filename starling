@@ -10,6 +10,7 @@
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling verify [--json]
+ *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
  *   ./starling reset
@@ -1573,6 +1574,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
       ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
+      ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'validation', 'v2-acceptance.test.mjs'))
       ? [['validation/v2-acceptance.test.mjs', join(ROOT, 'validation', 'v2-acceptance.test.mjs')]]
       : []),
@@ -2467,6 +2471,11 @@ try {
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
   else if (sub === 'spawn') await cmdSpawn(rest);
+  else if (sub === 'demo') {
+    // Only Node: no hcom, harness or login. Never touches runtime/ or the live bridge's port.
+    const { runDemoCli } = await import('./bridge/demo-server.mjs');
+    await runDemoCli(rest);
+  }
   else if (sub === 'doctor') await cmdDoctor(rest);
   else if (sub === 'git') {
     const { runCli } = await import('./git/flight.mjs');
@@ -2502,6 +2511,7 @@ try {
       'Starling v2 CLI (whoever you request with leads):',
       '  ./starling models [--task "<task or profile>"] [--json]',
       '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
+      '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
       '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
       '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
       '  ./starling lead [claude|codex|antigravity|cli|@handle]',
