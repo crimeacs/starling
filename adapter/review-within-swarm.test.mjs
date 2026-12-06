@@ -327,5 +327,86 @@ rule('a verdict whose reply target is outside the swarm judges the one waiting c
   assert.deepEqual([cardOf(board(two.events), a).lane, cardOf(board(two.events), b).lane], ['review', 'review']);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 17 rules`); process.exit(1); }
+// 16. (judge merl, #28645) In any doubt a verdict judges nothing. The cards that wait on the thread
+//     are counted across every owner before the author's own card is set aside, and an invitation
+//     held on one thread says nothing about a verdict posted on another.
+rule('a verdict that could mean two cards judges neither, and the cards say so', () => {
+  const two = () => {
+    const j = journal();
+    const a = j.say('lead', 'wick', '[task: Slice A] [artifact: docs/a.md] Edit slice A.', { thread: 't7', intent: 'request' });
+    const b = j.say('lead', 'sable', '[task: Slice B] [artifact: docs/b.md] Edit slice B.', { thread: 't7', intent: 'request' });
+    j.say('wick', 'lead', 'DONE. docs/a.md edited.', { thread: 't7', replyTo: a, intent: 'ack' });
+    j.say('sable', 'lead', 'DONE. docs/b.md edited.', { thread: 't7', replyTo: b, intent: 'ack' });
+    return { ...j, a, b };
+  };
+  // Owner @sable's own unanchored ACCEPT: two cards wait on t7, so it is not "the one waiting card".
+  const own = two();
+  const said = own.say('sable', 'lead', 'VERDICT: ACCEPT — looks right to me.', { thread: 't7', replyTo: 99046 });
+  let cards = board(own.events);
+  assert.deepEqual([cardOf(cards, own.a).lane, cardOf(cards, own.a).judgedBy, cardOf(cards, own.b).lane], ['review', null, 'review'], "the other owner's card is not accepted by it");
+  assert.deepEqual(cardOf(cards, own.a).unplacedVerdict, { seq: said, by: id('sable'), verdict: 'ACCEPT' }, 'the card it could have meant carries the open question');
+  assert.equal(cardOf(cards, own.b).unplacedVerdict, undefined, 'never its own card');
+  // The same from an outside bird, with or without a reply target: neither card, both carry the question.
+  for (const replyTo of [99046, undefined]) {
+    const out = two();
+    const seq = out.say('vire', 'lead', 'VERDICT: REJECT — the table is wrong.', { thread: 't7', ...(replyTo ? { replyTo } : {}) });
+    cards = board(out.events);
+    assert.deepEqual([cardOf(cards, out.a).lane, cardOf(cards, out.b).lane, cardOf(cards, out.a).objections.length, cardOf(cards, out.b).objections.length], ['review', 'review', 0, 0], `replyTo ${replyTo}`);
+    assert.deepEqual([cardOf(cards, out.a).unplacedVerdict?.seq, cardOf(cards, out.b).unplacedVerdict?.seq], [seq, seq]);
+    // Said again with the card on the verdict line, it lands, and the question is gone.
+    out.say('vire', 'lead', `VERDICT: REJECT — post-${out.b}: the table in slice B is wrong.`, { thread: 't7' });
+    cards = board(out.events);
+    assert.deepEqual([cardOf(cards, out.a).lane, cardOf(cards, out.b).waitingOn, cardOf(cards, out.b).unplacedVerdict], ['review', 'rework', undefined]);
+  }
+  // A judge seated on one of the two cards of the thread is not in doubt: its verdict is for that card.
+  const seated = journal();
+  const a = seated.say('lead', 'wick', '[task: Slice A] Edit slice A.', { thread: 't7', intent: 'request' });
+  const b = seated.say('lead', 'sable', '[task: Slice B] Edit slice B.', { thread: 't7', intent: 'request' });
+  seated.say('wick', 'lead', 'Slice A done: aaaaaaa on bird/wick.', { thread: 't7', replyTo: a });
+  seated.say('sable', 'lead', 'Slice B done: bbbbbbb on bird/sable.', { thread: 't7', replyTo: b });
+  seated.say('lead', 'vire', '[phase: judge] [task: Judge slice B] Judge bird/sable bbbbbbb.', { thread: 't7', intent: 'request' });
+  seated.say('vire', 'lead', 'VERDICT: ACCEPT — the tables parse.', { thread: 't7', replyTo: 99046 });
+  cards = board(seated.events);
+  assert.deepEqual([cardOf(cards, a).lane, cardOf(cards, b).lane, cardOf(cards, b).judgedBy, cardOf(cards, a).unplacedVerdict], ['review', 'done', id('vire'), undefined]);
+});
+
+rule('an invitation on one thread is not used for a verdict posted on another', () => {
+  const { events, say } = journal();
+  const x = say('lead', 'wick', '[task: Slice X] Edit slice X.', { thread: 'tx', intent: 'request' });
+  say('wick', 'lead', 'Slice X done: aaaaaaa on bird/wick.', { thread: 'tx', replyTo: x });
+  say('lead', 'vire', '[phase: judge] [task: Judge slice X] Judge bird/wick aaaaaaa.', { thread: 'tx', intent: 'request' });
+  const y = say('lead', 'sable', '[task: Slice Y] [artifact: docs/y.md] Edit slice Y.', { thread: 'ty', intent: 'request' });
+  say('sable', 'lead', 'DONE. docs/y.md edited.', { thread: 'ty', replyTo: y, intent: 'ack' });
+  say('vire', 'lead', 'VERDICT: REJECT — the links are dead.', { thread: 'ty', replyTo: 99046 });
+  const cards = board(events);
+  assert.deepEqual([cardOf(cards, x).lane, cardOf(cards, x).waitingOn, cardOf(cards, x).objections.length], ['review', 'review', 0], 'the card on tx is untouched');
+  assert.deepEqual([cardOf(cards, y).waitingOn, cardOf(cards, y).objections.length], ['rework', 1], 'it judges the one card that waits on its own thread');
+  // A verdict line that names some other head is about that head, not about the card on its thread.
+  const other = journal();
+  const z = other.say('lead', 'wick', '[task: Slice Z] Edit slice Z.', { thread: 'tz', intent: 'request' });
+  other.say('wick', 'lead', 'Slice Z done: aaaaaaa on bird/wick.', { thread: 'tz', replyTo: z });
+  other.say('vire', 'lead', 'VERDICT: ACCEPT — bird/tarn ccccccc is fine.', { thread: 'tz', replyTo: 99046 });
+  assert.equal(cardOf(board(other.events), z).lane, 'review');
+});
+
+// 17. (judge merl, #28645) An accepted head waits for a merge only where Starling can merge it: the
+//     merge lookup answers 'untracked' for a head that is not on the owner's bird branch (or in a
+//     repo that does not merge through Starling). ACCEPT alone then closes the card.
+rule('an accepted head Starling cannot merge is Done on the ACCEPT, and says so', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Classifier fix] Fix it.', { thread: 'bt', intent: 'request' });
+  say('wick', 'lead', 'Classifier fixed: dead999 on bird/wick.', { thread: 'bt', replyTo: task });
+  say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick dead999.', { thread: 'bt-judge' });
+  const held = cardOf(board(events, { mergedHeads: new Map([['dead999', false]]) }), task);
+  assert.deepEqual([held.lane, held.waitingOn], ['review', 'merge']);
+  const loose = cardOf(board(events, { mergedHeads: new Map([['dead999', 'untracked']]) }), task);
+  assert.deepEqual([loose.lane, loose.waitingOn, loose.judgedBy, loose.mergeUntracked, loose.next],
+    ['done', null, id('vire'), true, 'Accepted by @vire · no Starling merge to wait for']);
+  // The lookup is asked for the head together with its owner's handle.
+  const asked = [];
+  board(events, { mergedHeads: (head, owner) => { asked.push([head, owner]); return false; } });
+  assert.deepEqual(asked.at(-1), ['dead999', 'wick']);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 20 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');

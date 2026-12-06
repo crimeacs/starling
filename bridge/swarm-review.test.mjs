@@ -3,7 +3,8 @@
 // and the real scheduler; only the transport (send) is a stub that writes the delivered message
 // into the journal the way hcom does.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
@@ -225,11 +226,11 @@ rule('an accepted head on a bird branch waits for the merge: the integrator gets
   assert.deepEqual(held.queue, { inReview: 2, with: {}, unassigned: 0, merge: 2, stuck: [] });
   assert.ok(held.reviews.every(item => item.state === 'done' && item.review.outcome === 'accepted'), 'no judge is asked for an accepted head');
   assert.equal(reviewNoticesDue(s.entry, held.requests), true);
-  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' });
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
   assert.equal(notices.length, 1, 'one message for the head, not one per card');
   assert.deepEqual([notices[0].kind, notices[0].target], ['merge', 'sable']);
-  assert.match(notices[0].body, /Merge it: \.\/starling git merge @wick --approved-by @vire --sha 2eedef3$/);
-  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }), []);
+  assert.match(notices[0].body, /Merge it, run from \/repo: \.\/starling git merge @wick --approved-by @vire --sha 2eedef3$/);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }), []);
   assert.equal(reviewNoticesDue(s.entry, s.store.load()), false);
   s.setMerged(new Set(['2eedef3']));
   s.frame();
@@ -400,13 +401,13 @@ rule('no merge command goes out while git has not said whether the accepted head
   const early = s.frame();
   assert.deepEqual([s.card(asked).lane, s.card(asked).waitingOn, s.card(asked).mergeUnknown], ['review', 'merge', true], 'held, and marked as not known');
   assert.equal(reviewNoticesDue(s.entry, early.requests), false);
-  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }), []);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }), []);
   // It was merged all along: Done, and the integrator never hears of it.
   s.setMerged(new Set(['57c591e']));
   const known = s.frame();
   assert.equal(s.card(asked).lane, 'done');
   assert.equal(reviewNoticesDue(s.entry, known.requests), false);
-  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }), []);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }), []);
   // Had git said "not in main", the command goes out (once).
   const other = deliver(s, 'wick', '2eedef3', 'edit-E', 'x-thread official app');
   s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 2eedef3.', { thread: 'edit-judge' });
@@ -415,7 +416,7 @@ rule('no merge command goes out while git has not said whether the accepted head
   s.setMerged(new Set(['57c591e']));
   assert.equal(reviewNoticesDue(s.entry, s.frame().requests), true);
   assert.equal(s.card(other.asked).mergeUnknown, undefined);
-  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }).map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }).map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
 });
 
 rule('a judge a person dispatched holds the card: no second, automated invitation', async s => {
@@ -482,6 +483,104 @@ rule('help and takeovers are handed out before reviews', async s => {
   assert.deepEqual(planAssignments(s.workers.filter(w => ['sable', 'vire'].includes(w.handle)), [review, help]).map(a => [a.item.type, a.worker.handle]),
     [['help', 'sable'], ['review', 'vire']]);
   assert.deepEqual(planAssignments(only, [review]).map(a => a.item.type), ['review'], 'a review still goes out when nothing else waits');
+});
+
+// ---- Judge merl's round-2 must-fixes (#28645) ----
+
+rule('a verdict in doubt judges nothing, and Starling asks its author once which card it meant', async s => {
+  const a = s.say('lead', 'wick', '[task: Copy-edit the install guide] [artifact: docs/install.md] Edit it.', { thread: 't7', intent: 'request' });
+  const b = s.say('lead', 'sable', '[task: Fix the roster table] Fix it.', { thread: 't7', intent: 'request' });
+  const deliveredA = s.say('wick', 'lead', 'DONE. docs/install.md edited.', { thread: 't7', replyTo: a, intent: 'ack' });
+  s.say('sable', 'lead', 'Roster table fixed: bbbbbbb on bird/sable.', { thread: 't7', replyTo: b });
+  const said = s.say('vire', 'lead', 'VERDICT: ACCEPT — reads well.', { thread: 't7', replyTo: 99046 });
+  const first = s.frame();
+  assert.deepEqual([s.card(a).lane, s.card(b).lane], ['review', 'review']);
+  assert.equal(reviewNoticesDue(s.entry, first.requests), true);
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'lead', lead: 'lead' });
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.target, notice.thread]), [['which', 'vire', 't7']]);
+  const text = notices[0].body;
+  assert.match(text, /^\[starling-work:[0-9a-f-]+\] Review notice: which card did your verdict judge\?\n/);
+  assert.match(text, new RegExp(`Your VERDICT: ACCEPT in message #${said} on #t7 names no card`));
+  assert.match(text, new RegExp(`- "Copy-edit the install guide" by @wick: card post-${a} \\(delivered in message #${deliveredA}\\)`));
+  assert.match(text, new RegExp(`- "Fix the roster table" by @sable: card post-${b}, head bbbbbbb`));
+  assert.equal(parseAmsSignal(text).verdict, null, 'the question is not a verdict of its own');
+  // Once: not on the next frame, not after a restart (the journal remembers), and it moves no card.
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'lead', lead: 'lead' }), []);
+  s.say('starling-work', 'vire', text, { thread: 't7', external: true });
+  const later = s.frame();
+  assert.equal(reviewNoticesDue(s.entry, later.requests), false);
+  assert.deepEqual([s.card(a).lane, s.card(b).lane], ['review', 'review']);
+  assert.deepEqual(later.queue.stuck, []);
+  // The author answers with the card on the verdict line: that card is judged; the other still waits and nobody is asked again.
+  s.say('vire', 'lead', `VERDICT: ACCEPT — post-${a} reads well.`, { thread: 't7', replyTo: s.events.at(-1).id });
+  const answered = s.frame();
+  assert.deepEqual([s.card(a).judgedBy, s.card(b).lane, s.card(b).waitingOn], [id('vire'), 'review', 'review']);
+  assert.equal(reviewNoticesDue(s.entry, answered.requests) && claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'lead', lead: 'lead' }).some(n => n.kind === 'which'), false);
+});
+
+rule('a merge command goes out only for a head Starling can merge, and it names the repo', async s => {
+  const tracked = deliver(s, 'wick', '2eedef3', 'edit-E', 'x-thread official app');
+  const loose = deliver(s, 'tarn', 'dead999', 'bt-crypto', 'BRTI real money');
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 2eedef3.', { thread: 'edit-judge' });
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/tarn dead999.', { thread: 'bt-judge' });
+  s.setMerged(new Map([['2eedef3', false], ['dead999', 'untracked']]));
+  const { requests, queue } = s.frame();
+  assert.deepEqual([s.card(tracked.asked).waitingOn, s.card(loose.asked).lane, s.card(loose.asked).next], ['merge', 'done', 'Accepted by @vire · no Starling merge to wait for']);
+  assert.deepEqual([queue.inReview, queue.merge], [1, 1]);
+  assert.equal(reviewNoticesDue(s.entry, requests), true);
+  s.entry.directory = '/work/some-swarm/sub';
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: dir => (dir === '/work/some-swarm/sub' ? '/work/some-swarm' : null) });
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.target]), [['merge', 'sable']], 'nothing for the head Starling cannot merge');
+  assert.match(notices[0].body, /\nMerge it, run from \/work\/some-swarm: \.\/starling git merge @wick --approved-by @vire --sha 2eedef3$/);
+  // A swarm whose directory is not a git checkout Starling can name gets no command at all.
+  const other = deliver(s, 'sable', '611cc62', 'edit-C', 'Copy-edit slice C');
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/sable 611cc62.', { thread: 'edit-judge' });
+  s.setMerged(new Map([['2eedef3', false], ['dead999', 'untracked'], ['611cc62', false]]));
+  s.frame();
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'tarn', lead: 'lead', repoRoot: () => null }), []);
+  assert.equal(s.card(other.asked).waitingOn, 'merge');
+});
+
+rule('merge receipts: a head waits for a merge only on its owner\'s bird branch, in a repo that merges through Starling', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-receipts-'));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).trim();
+  const commit = (file, message) => { writeFileSync(join(dir, file), `${message}\n`); git('add', file); git('commit', '-q', '-m', message); return git('rev-parse', '--short=7', 'HEAD'); };
+  const settle = async (receipts, asks) => {
+    for (let i = 0; i < 200; i++) {
+      const answers = asks.map(([head, owner]) => receipts.lookup(head, owner));
+      if (answers.every(answer => answer !== undefined)) return answers;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error('git did not answer');
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    commit('base.txt', 'base');
+    git('checkout', '-q', '-b', 'bird/alice');
+    const onBird = commit('a.txt', 'alice work');
+    git('checkout', '-q', '-b', 'bird/alice-clean', 'main');
+    const offBird = commit('b.txt', 'same work on a clean branch');
+    git('checkout', '-q', 'main');
+    // A repo with no merges yet: Starling can merge alice's branch, and only alice's branch.
+    let receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    assert.deepEqual(await settle(receipts, [[onBird, 'alice'], [offBird, 'alice'], [onBird, 'bob'], ['dead999', 'alice']]), [false, 'untracked', 'untracked', null],
+      'on bird/alice; on another branch; no bird/bob; a commit git does not know');
+    // The repo merges its own way (a plain merge on main, no Starling receipt anywhere): no merge is tracked.
+    git('checkout', '-q', '-b', 'claude/feature', 'main');
+    commit('c.txt', 'feature');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'Merge claude/feature', 'claude/feature');
+    receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    assert.deepEqual(await settle(receipts, [[onBird, 'alice']]), ['untracked'], 'main has merged since this head forked, never through Starling');
+    // Once main carries a Starling merge receipt, the repo merges through Starling.
+    git('checkout', '-q', '-b', 'bird/bob', 'main');
+    const bobs = commit('d.txt', 'bob work');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', `merge bird/bob: 1 commit(s) from @bob\n\nBird: @bob\nApproved-by: @carol\nReviewed-sha: ${git('rev-parse', bobs)}`, 'bird/bob');
+    receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    assert.deepEqual(await settle(receipts, [[onBird, 'alice'], [bobs, 'bob']]), [false, true]);
+    assert.equal(receipts.approver(bobs), 'carol');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 rule("the swarm tab's dot agrees with the header through the whole demo: lit for the rider only", async () => {

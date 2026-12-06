@@ -104,8 +104,14 @@ const seatsJudge = (slot, message, beat) => Boolean(message.judgeRequest && !mes
   && slot.card.head && slot.card.ownerId && (slot.card.lane === 'review' || slot.card.lane === 'doing')
   && (!slot.origin || slot.origin < beat.seq) && !beat.toIds.some(id => slot.contributors.has(id))
   && judgedHeads(message).some(token => sameHead(token, slot.card.head)));
-const namesHead = (slot, message) => Boolean(slot.card.head && message.ams?.verdict)
-  && verdictHeads(message).some(token => sameHead(token, slot.card.head));
+// A verdict line can also name its card outright ("VERDICT: ACCEPT — post-27593"): the way to judge
+// a delivery that has no head, and the answer to Starling's "which card did you mean?".
+function verdictCards(message) {
+  return message.verdictCards ??= verdictLine(String(message.text || '')).toLowerCase().match(/\b[a-z]+-[a-z0-9]+\b/g) ?? [];
+}
+const namesHead = (slot, message) => Boolean(message.ams?.verdict) && (
+  Boolean(slot.card.head) && verdictHeads(message).some(token => sameHead(token, slot.card.head))
+  || verdictCards(message).includes(slot.card.id.split('.')[0].toLowerCase()));
 // Starling's own review request (bridge/swarm-review.mjs): it names the card and the head it invites a judge for.
 const starlingReview = /^\[starling-work:[0-9a-f-]+\]\s+Review request\b[^\n]*?\[card:\s*([\w-]+)\](?:[^\n]*?\[head:\s*([0-9a-f]{7,40})\])?/i;
 function classify(message, idByHandle) {
@@ -1231,8 +1237,8 @@ function headTargets(slots, record) {
   const { message, beat } = record;
   if (!message.ams?.verdict || !beat.fromId) return [];
   const heads = verdictHeads(message);
-  if (!heads.length) return [];
-  const rank = slot => heads.findIndex(token => sameHead(token, slot.card.head));
+  if (!heads.length && !verdictCards(message).length) return [];
+  const rank = slot => { const at = heads.findIndex(token => sameHead(token, slot.card.head)); return at < 0 ? heads.length : at; };
   return slots.filter(slot => slot.card.lane !== 'cancelled' && (!slot.origin || slot.origin <= beat.seq)
     && !slot.contributors.has(beat.fromId) && namesHead(slot, message)).sort((a, b) => rank(a) - rank(b));
 }
@@ -1246,18 +1252,40 @@ function judgeTargets(slots, record) {
 // outside the bridge's window) has no parent to follow: it is read like one that replies to nothing.
 const unanchoredVerdict = ({ message, beat, parentSeq }) => Boolean(message.ams?.verdict && beat.fromId && !parentSeq
   && (message.hasReplyTo || message.hasReplyToLocal));
+// A verdict with no head on its line and no parent this swarm can follow is "floating": the one card
+// it can only mean (target), or the cards it could mean when that is in doubt. In doubt it judges
+// nothing (judge merl, #28645):
+//   - the cards that wait for a verdict are counted across every owner, the author's own included,
+//     before the author's card is set aside: two waiting cards on a thread are two candidates;
+//   - an invitation counts only on the thread the verdict was posted on;
+//   - a verdict line that names some other head is about that head, not about a card found by thread.
+function floatingVerdict(slots, record) {
+  const { message, beat } = record;
+  const none = { target: null, doubt: [] };
+  if (!message.ams?.verdict || !beat.fromId) return none;
+  const unanchored = unanchoredVerdict(record);
+  if ((message.hasReplyTo || message.hasReplyToLocal) && !unanchored) return none;
+  const thread = message.displayThread;
+  const waiting = slots.filter(slot => slot.card.lane === 'review' && slot.card.waitingOn === 'review' && slot.card.ownerId
+    && (!slot.origin || slot.origin <= beat.seq));
+  const scope = thread ? waiting.filter(slot => slot.card.thread === thread) : waiting;
+  const otherHead = verdictHeads(message).length > 0;
+  const can = slot => !slot.contributors.has(beat.fromId) && !(otherHead && slot.card.head);
+  const invited = scope.filter(slot => can(slot) && slot.judgeIds?.includes(beat.fromId));
+  if (invited.length === 1) return { target: invited[0], doubt: [] };
+  if (invited.length > 1) return { target: null, doubt: invited };
+  if (!thread || !scope.length) return none;
+  if (scope.length > 1) return { target: null, doubt: scope.filter(can) };
+  const shared = slots.filter(slot => slot.card.thread === thread && slot.card.lane !== 'cancelled').length > 1;
+  return can(scope[0]) && (unanchored || shared) ? { target: scope[0], doubt: [] } : none;
+}
 function verdictTargets(slots, record) {
   const named = headTargets(slots, record);
-  const { message, beat } = record;
-  const unanchored = unanchoredVerdict(record);
-  if (named.length || !message.ams?.verdict || !beat.fromId || ((message.hasReplyTo || message.hasReplyToLocal) && !unanchored)) return named;
-  const waiting = slots.filter(slot => slot.card.lane === 'review' && slot.card.waitingOn === 'review' && slot.card.ownerId
-    && (!slot.origin || slot.origin <= beat.seq) && !slot.contributors.has(beat.fromId));
-  const invited = waiting.filter(slot => slot.judgeIds?.includes(beat.fromId));
-  if (invited.length === 1) return invited;
-  const onThread = message.displayThread ? waiting.filter(slot => slot.card.thread === message.displayThread) : [];
-  return onThread.length === 1 && (unanchored || slots.filter(slot => slot.card.thread === message.displayThread && slot.card.lane !== 'cancelled').length > 1) ? onThread : [];
+  if (named.length) return named;
+  const { target } = floatingVerdict(slots, record);
+  return target ? [target] : [];
 }
+const verdictDoubt = (slots, record) => (headTargets(slots, record).length ? [] : floatingVerdict(slots, record).doubt);
 
 function matchOrPost(slots, record, subject, parent) {
   if (record.ownReviewReply) {
@@ -1271,6 +1299,8 @@ function matchOrPost(slots, record, subject, parent) {
   if (record.message.reviewRequest) return slots.find(slot => slot.card.id.split('.')[0] === record.message.reviewRequest.card) || null;
   const judged = verdictTargets(slots, record)[0] || judgeTargets(slots, record)[0];
   if (judged) return judged;
+  // In doubt between cards, a verdict lands on none of them (not on the nearest one by thread or file either).
+  if (verdictDoubt(slots, record).length) return null;
   const match = findBoardCard(slots, record, subject, parent);
   if (match) return match;
   const { message, beat } = record;
@@ -1573,8 +1603,13 @@ function coverEarlierHeads(slots, records) {
 // Done by its merge receipt: `approver(head)` names the bird in the merge's Approved-by trailer, when
 // there is one. While the answer is on its way the card is marked `mergeUnknown`, so nobody is
 // invited to review work that may already be in main.
+//
+// The lookup is asked for the head with its owner's handle, and may answer 'untracked': the head is
+// not in main, and Starling cannot merge it (it is not on the owner's bird branch in the swarm's
+// repo, or that repo merges its own way). Then the ACCEPT alone closes the card (`mergeUntracked`).
 function holdForMerge(slots, merged, approver = null, resolve = () => null) {
   if (merged == null) return;
+  const handle = id => String(id || '').split('/').pop();
   const lookup = typeof merged === 'function' ? merged : head => {
     for (const [key, value] of merged instanceof Map ? merged : [...merged].map(key => [key, true])) {
       if (sameHead(String(key).toLowerCase(), head)) return value;
@@ -1585,7 +1620,7 @@ function holdForMerge(slots, merged, approver = null, resolve = () => null) {
   for (const slot of slots) {
     const { card } = slot;
     if (card.replay && card.head && card.ownerId && (card.lane === 'review' || card.lane === 'doing')) {
-      const state = lookup(card.head);
+      const state = lookup(card.head, handle(card.ownerId));
       if (state === true) {
         const handle = String((typeof approver === 'function' && approver(card.head)) || '').replace(/^@/, '').toLowerCase();
         const by = handle ? resolve(handle) : null;
@@ -1600,8 +1635,9 @@ function holdForMerge(slots, merged, approver = null, resolve = () => null) {
     if (card.lane !== 'done' || !card.replay || !card.judgedBy || card.judgedBy === 'room') continue;
     const head = card.coveredBy ? byId.get(card.coveredBy)?.card.head : card.head;
     if (!head) continue;
-    const state = lookup(head);
-    if (state === true || state === null) continue;
+    const state = lookup(head, handle(card.ownerId));
+    if (state === 'untracked') card.mergeUntracked = true;
+    if (state === true || state === null || state === 'untracked') continue;
     const point = { seq: card.updatedSeq, lane: 'review', badge: null, waitingOn: 'merge', reviewerId: card.judgedBy, acceptedBy: card.judgedBy };
     card.replay.checkpoints.push(point);
     applyCheckpoint(slot, point, true);
@@ -1649,6 +1685,10 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     advanceCheckpoints(seq - 1);
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
+    // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
+    if (!named.length && message.ams?.verdict) {
+      for (const slot of verdictDoubt(slots, record)) slot.doubt = { seq, by: beat.fromId, verdict: message.ams.verdict };
+    }
     // An unanchored verdict is routed only when it has exactly one card to judge.
     if (named.length || (unanchoredVerdict(record) && verdictTargets(slots, record).length) || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
@@ -1799,6 +1839,7 @@ function cardNext(card, row, labelOf) {
   const waiting = card.awaitingId ? who(card.awaitingId) : '';
   switch (card.lane) {
     case 'done': {
+      if (card.mergeUntracked && card.judgedBy && card.judgedBy !== 'room') return `Accepted by ${who(card.judgedBy)} · no Starling merge to wait for`;
       if (card.mergedHead) return `Done · merged into main${card.mergeApprovedBy ? ` · approved by @${card.mergeApprovedBy}` : ''}`;
       const by = card.judgedBy || card.verifiedBy;
       if (by && by !== 'room') return `Done · verified by ${who(by)}`;
@@ -2040,7 +2081,9 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, submissionReviewers, reviewClaimants, counterfactualSeqs }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt }) => {
+    // Still waiting at the delivery the verdict was about: the question is open.
+    if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
     if (submissionSeq !== reviewSeq) card.replay.submissionSeq = submissionSeq;
     if (needsHandoff) card.replay.needsHandoff = true;
