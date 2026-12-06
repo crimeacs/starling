@@ -303,6 +303,8 @@ export function changeRequest(store, entry, { action, id, sender, lead }) {
     const item = items.find(row => row.id === id && current(row, entry));
     if (!item) throw new Error('Unknown work item for this goal');
     if (action === 'done') {
+      // Already done (a stall card closes itself when the bird speaks again): a no-op success, not a claim error.
+      if (item.state === 'done') return { ...item, alreadyDone: true };
       if (item.type === 'human') {
         if (sender !== 'operator' && sender !== lead) throw new Error('Only the operator or lead can close a rider alert');
       } else if (!holdsWorker(item) || item.assignedTo !== sender) {

@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
+import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
 
@@ -175,6 +175,10 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   orch.project([entry], [desc], () => true);
   assert.equal(store.load()[0].state, 'done');
   assert.equal(entry.stage.board.some(item => item.id === `work-${opened.id}`), false);
+  // The helper's own 'work done' after the card closed itself succeeds without changing it.
+  const closedAt = store.load()[0].completedAt;
+  const noop = await changeRequest(store, entry, { action: 'done', id: opened.id, sender: 'tern', lead: 'lead' });
+  assert.deepEqual([noop.alreadyDone, store.load()[0].completedAt, store.load()[0].state], [true, closedAt, 'done']);
 
   detect('blocked', quietSince);
   reconcileStallHelp(store, entry, store.load());
@@ -349,7 +353,11 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     return requests.find(item => item.id === backlog.item.id && item.state === 'claimed');
   });
   assert.equal(assignedBacklog.assignedTo, 'kazu');
-  assert.equal((await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item.state, 'done');
+  const finished = (await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item;
+  assert.equal(finished.state, 'done');
+  // Done twice (or after a stall card closed itself) is a no-op success that keeps the first completion.
+  const again = (await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item;
+  assert.deepEqual([again.state, again.alreadyDone, again.completedAt], ['done', true, finished.completedAt]);
   const requests = (await run('work', 'list', '--swarm', swarm)).requests;
   assert.equal(requests.length, 4);
   assert.deepEqual(requests.filter(item => item.type === 'human').map(item => [item.state, item.assignedTo]), [['open', null], ['open', null]]);
