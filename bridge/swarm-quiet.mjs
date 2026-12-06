@@ -187,13 +187,22 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
   const mine = requests.filter(item => item.swarm === entry.id && item.startedAt === startedAt);
   const byHandle = new Map(agents.map(agent => [handleOf(agent.id), agent]));
   if (mine.some(item => (item.state === 'claimed' || item.state === 'dispatching') && canWork(byHandle.get(handleOf(item.assignedTo)), unable))) return null;
+  // A question, or a card offered for takeover, that birds are still being asked about is in flight:
+  // bridge/swarm-work.mjs asks one bird at a time and marks the request `nobody` when none is left. Help for
+  // a stuck bird is not: once nobody works it is help no one needs, and it closes with the stall.
+  if (mine.some(item => item.type === 'help' && item.state === 'open' && !item.nobody && !item.stall)) return null;
   // A swarm that has delivered nothing has not finished: it has not started, or it is stuck.
   if (!board.some(card => card.lane === 'done' || card.lane === 'review')) return null;
 
   const stuckThreads = new Set(mine.filter(item => item.stall || item.takeover).map(item => item.thread));
-  const open = mine.filter(item => item.type === 'human' && item.state !== 'done');
-  // A bird's question about a stuck bird does not matter once nobody works. Anything else waits for the rider.
-  const moot = item => handleOf(item.requestedBy) !== lead && !['impossible', 'integrity'].includes(item.reason) && stuckThreads.has(item.thread);
+  // What is the rider's: a decision someone asked for, and a help request nobody in the swarm can take
+  // (bridge/swarm-work.mjs shows it as a Rider card).
+  const open = mine.filter(item => item.state !== 'done' && (item.type === 'human' || item.nobody));
+  // A question about a stuck bird, or its cards that nobody can take over, does not matter once nobody
+  // works. Anything else waits for the rider.
+  const moot = item => (item.type === 'human'
+    ? handleOf(item.requestedBy) !== lead && !['impossible', 'integrity'].includes(item.reason) && stuckThreads.has(item.thread)
+    : Boolean(item.stall || item.takeover));
   const asked = open.filter(item => !moot(item));
   const at = Number.isFinite(since) ? Math.min(since, now) : now;
   const idleMs = now - at;

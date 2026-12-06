@@ -125,6 +125,21 @@ test('4. a decision the lead asked for holds the swarm at "Waiting for you"; a b
   // A bird's question on a thread that is no stall thread is about the goal: it waits for the rider.
   Object.assign(fx.requests.find(item => item.id === 'rider-1'), { reason: 'decision', thread: 'work-other' });
   assert.equal(read(fx).state, 'waiting');
+  // A help request nobody in the swarm can take is shown as a Rider card. About a stuck bird's cards it is a
+  // leftover; a bird's own question is the rider's to answer.
+  fx.requests.find(item => item.id === 'rider-1').state = 'done';
+  fx.requests.push({ id: 'take-1', swarm: 'slide', startedAt: START, type: 'help', state: 'open', requestedBy: 'zumi', thread: 't-v4',
+    takeover: { agentId: 's/zumi' }, nobody: { at: at(60), reasons: [{ handle: 'carto', why: 'said no' }] } });
+  assert.deepEqual([read(fx).state, read(fx).left.decisions], ['finished', 1]);
+  fx.requests.push({ id: 'ask-1', swarm: 'slide', startedAt: START, type: 'help', state: 'open', requestedBy: 'carto', thread: 'work-ask1',
+    nobody: { at: at(60), reasons: [] } });
+  assert.deepEqual([read(fx).state, read(fx).asked], ['waiting', 1]);
+  delete fx.requests.at(-1).nobody;
+  assert.equal(read(fx), null, 'a help request birds are still being asked about is in flight, not the rider\'s and not a leftover');
+  fx.requests.at(-1).stall = { agentId: 's/zumi' };
+  assert.equal(read(fx).state, 'finished', 'open help for a stuck bird is help no one needs once nobody works');
+  fx.requests.splice(-2);
+  fx.requests.find(item => item.id === 'rider-1').state = 'open';
   // An item of an earlier goal of the same swarm is not this goal's.
   Object.assign(fx.requests.find(item => item.id === 'rider-1'), { startedAt: '2026-12-01T00:00:00Z' });
   assert.equal(read(fx).state, 'finished');
