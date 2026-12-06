@@ -48,7 +48,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | done: 8d2c5c0+b8f1468 (@kite REJECT #13879 -> ACCEPT #14999 at 89937b9) | starling, bridge/doctor.mjs |
 | V4 Core line ('Let agents try things their own way...') + docs/riding-a-swarm.md (management science) + related projects | @pica | ACCEPT #15026 at 57f68f2; folded into @rook's README branch | README.md, docs/riding-a-swarm.md |
 | M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | done: c49d92f (@lark REJECT #15217 -> ACCEPT #15734 at 498ce0b) | starling, bridge/ |
-| M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | review: rework judged by @wren | templates/, starling |
+| M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | ACCEPT #15829 at ad00a2b; lands with I2p2 230f362 (judged by @wren) | templates/, starling |
 | F2 `up --lead <harness>` crowned a judge bird; lead must be the caller | @tern | done: 7d28b82 (@lark ACCEPT #14082 at e389988) | starling |
 | H1c False 'silent' card on wake from idle (cascade) | @tern | done: @lark ACCEPT #15316 at b7745e1, cherry-picked; verify 30/30 | bridge/stalls.mjs |
 | H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
@@ -56,7 +56,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | R Private repo github.com/crimeacs/starling (founder OK) + v0.0.1-rc tag -> binary workflow | lead | done: 4/4 binaries + SHA256SUMS on v0.0.1-rc; fresh clone env -i install from those assets, no cargo: 53 s, prebuilt hcom 0.7.31 | .github/workflows/hcom-binaries.yml |
 | P1 Stranger walkthrough + board polish: fresh clone, README verbatim (demo, install, up --dir, board); board at 1440/1280/390 px, first-run and empty states, Mobbin references | @pica | review: 13fc554 judged by @lark; part 2 doing (overflow sign, bird names); papercuts 4-6 -> @tern, 7-8 -> @dove | ui/, docs/assets/ |
 | P2 CLI papercuts: every command's --help, bad/missing args, unknown command, typo suggestions, exit codes, no ExperimentalWarning, no 'CLI (CLI (Terminal))' | @tern | review: c598891 judged by @kite (help 25/25, bad flag 25/25, typo suggests) | starling (arg parsing/help only) |
-| P3 Debug hunt: verify 5x under load (flaky suites), bridge log errors/unhandled rejections, bridge RSS (463 MB) growth over 1 h | @kite | doing (interim #15332: token written before bind) | findings only, fixes go to owners |
+| P3 Debug hunt: verify 5x under load (flaky suites), bridge log errors/unhandled rejections, bridge RSS (463 MB) growth over 1 h | @kite (hunt), @tern (fixes) | 5/5 verify green under load; P3a token-after-bind c1d2caf + lead hotfixes 21b8cd9/9c8a74c (snapshot outage from slow Antigravity LS) judged by @wren; P3b LS off the snapshot path doing | findings only, fixes go to owners |
 | P4 Prep for success: repo description + topics, issue/PR templates, CHANGELOG + v0.1.0 release notes, 5 good-first-issues, CONTRIBUTING check | @rook | review: 02fa2b7 judged by @wren | .github/, CHANGELOG.md, docs/launch/ |
 | J Outside judges for every merge (ACCEPT at exact sha, counterfactuals) | @wren, @lark, @kite (agy judge out of quota till Dec 8) | doing | |
 
