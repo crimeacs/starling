@@ -23,3 +23,21 @@ Make this not need a person:
 Tests with a counterfactual each; a read-only run on the live swarms that lists which would be ended and why.
 Reply first with a CANDIDATE (signals, the grace period, what the board says), then build after my OK.
 Never stop the bridge on 4399; never end a real swarm from a test.
+
+## Added 22:35Z, founder on the swarmblog board: "just saw another stale swarm"
+Screenshot: banner '@gona holds "Sync deep-dive archive & companion" and has not worked on anything for 35m',
+"Stalled · 34m", 95%, 9/10, one card in Doing under @gona, six birds with ticks.
+Facts (journal #35354..#35608, hcom list 22:33Z): gona finished at 21:52 and reported it (#35354, again #35571 as
+CANDIDATE on thread work-17688f56 in answer to a "resume" nudge); @lozi ACCEPTED it at 21:57:51 (#35608, thread
+work-ce99202d). All six birds listening since 21:57. The Antigravity lead last sent 42 min ago and has 12 unread
+reports. So nothing is stalled at a bird: every bird delivered and the swarm waits for its lead.
+Wanted:
+a. The stall line never blames a bird whose last message on the card is a delivery or whose work has a later
+   ACCEPT. When every bird has delivered and the lead has unread reports, the banner says so:
+   "All 6 birds have reported · waiting for the lead (@x) · 12 reports unread · 35m", state "Waiting for lead",
+   not "Stalled". This is the same family as your Idle / "Finished?" signals: one rule set, not a second.
+b. The lead is nudged once through the path that reaches it (Antigravity relay), with the count and the oldest
+   unread report. Use the existing lead-inbox/relay code; if it already nudged, show when.
+c. The card itself (ACCEPT on a work-<id> thread not closing the reviewed card) is wren's R12 change; do not fix it
+   twice. Tell wren the event ids.
+Rule failing first on a scrubbed slice of this journal.
