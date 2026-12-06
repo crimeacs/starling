@@ -63,7 +63,8 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
 
-## Founder decisions (2026-12-05, asked by the lead)
+## Founder decisions
+- 2026-12-06: make github.com/crimeacs/starling PUBLIC and enable private vulnerability reporting ONLY once every gate passes (all items ACCEPT and merged, RC rebuilt with clean privacy scan, README quickstart re-run verbatim on a fresh clone); show the checklist + evidence. Launch posts (Show HN, X) still need a separate OK. (2026-12-05, asked by the lead)
 - Public commits: a neutral project identity (repo-local git user), not the founder's name/email.
 - Repo home: the founder's personal GitHub account -> github.com/crimeacs/starling (handle from `gh api user`; repo name to confirm at push).
 - SECURITY/CoC contact: GitHub private vulnerability reporting; no email published.
