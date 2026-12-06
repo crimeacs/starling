@@ -1,0 +1,8 @@
+4b140711241a  docs/benchmark-results.md
+db06620f8dd1  docs/benchmark-stage1-results.json
+2b0c04510250  docs/benchmark-plan.md
+7272f178c2c2  docs/launch/show-hn.md
+1433f5e6de5f  docs/launch/x-thread.md
+ec8bdb21a784  README.md
+c138aa0c146f  bench/verify_stage1.py
+aa9e0fae1288  bench/score_commit0.py

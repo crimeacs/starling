@@ -1,0 +1,211 @@
+{
+  "auditedAt": "2026-12-06",
+  "author": "claudenote-zere",
+  "claudeNote": {
+    "version": "2.2.0",
+    "commit": "39e7b9c",
+    "pythonModules": 54,
+    "pythonLoc": 24015,
+    "topLevelSubcommands": 23,
+    "pythonRuntimeDeps": 0,
+    "installerInteractivePrompts": 6,
+    "launchdAgents": 5,
+    "localShareBytesApprox": 511705088,
+    "qmdCacheBytesApprox": 3221225472,
+    "qmdModelsBytesApprox": 2254857830,
+    "installerInteractivePromptsScope": "legacy install.sh only",
+    "nonInteractiveInstaller": "scripts/install-from-checkout.sh --non-interactive (0 prompts, README-recommended)",
+    "tests": {
+      "python": 64,
+      "mjs": 3
+    }
+  },
+  "vaultRootNoteCount": 3462,
+  "vaultMarkdownCountAll": 5414,
+  "vaultTotalFiles": 91568,
+  "vaultSizeBytes": 21795029914,
+  "vaultDiskUsageKiB": 13731188,
+  "vaultRuntimeDirFiles": 85518,
+  "vaultRuntimeDirBytesApprox": 13958643712,
+  "vaultIsGitRepo": false,
+  "vaultNoteTypes": {
+    "gotcha": 1548,
+    "pattern": 820,
+    "reference": 314,
+    "decision": 277,
+    "log": 159,
+    "project": 153,
+    "source": 38,
+    "feedback": 24,
+    "meta": 6,
+    "literature": 1
+  },
+  "vaultSubdirFiles": {
+    "sessions": 1645,
+    "research": 517,
+    "careers": 187,
+    "claims": 134,
+    "internal": 46,
+    "literature": 42,
+    "templates": 6,
+    "meetings": 4,
+    "gotchas": 1,
+    ".obsidian": 6
+  },
+  "privateKeywordNoteCounts": {
+    "sweat": 2130,
+    "foresyn": 1033,
+    "regtime": 498,
+    "kalshi": 335,
+    "hightouch": 35,
+    "salv": 6
+  },
+  "credentialPatternFiles": [
+    "skipify-ella-comprehensive-ingestion-2026-06.md",
+    "decision-no-jev-claude-note-secret-scanning-2026-09.md",
+    "braintrust-integration.md",
+    "sessions/claude-session-2026-06-29-skipify-ella-eval-alignment.md",
+    "sessions/claude-session-2026-06-25-278f926a.md"
+  ],
+  "qmdCollections": {
+    "notes": 5407,
+    "foresyn": 14262,
+    "agentmem": 410,
+    "hightouch": 134,
+    "agentrules": 11,
+    "codexrules": 1
+  },
+  "privateOrProjectSpecificLeakRisk": true,
+  "externalRuntimeDeps": [
+    {
+      "name": "python",
+      "min": "3.11",
+      "required": true,
+      "found": "3.14.6"
+    },
+    {
+      "name": "uv",
+      "required": true,
+      "role": "installer",
+      "found": "0.9.10"
+    },
+    {
+      "name": "git",
+      "required": true,
+      "role": "install/update",
+      "found": "2.39.5"
+    },
+    {
+      "name": "qmd",
+      "required": false,
+      "role": "BM25+vector recall index (recall/refresh/doctor depend on it)",
+      "found": "2.8.3"
+    },
+    {
+      "name": "bun-or-node",
+      "required": false,
+      "role": "qmd launcher, recall_server.mjs",
+      "found": "bun 1.3.8 / node 24.4.1"
+    },
+    {
+      "name": "sqlite+gguf-embedding-models",
+      "required": false,
+      "role": "qmd index (897 MB) + models (2.1 GB)"
+    },
+    {
+      "name": "claude-cli",
+      "required": true,
+      "role": "synthesis (claude-sonnet-5-5), probes, answer A/B",
+      "found": "2.1.337"
+    },
+    {
+      "name": "codex-cli",
+      "required": false,
+      "role": "codex hooks/import"
+    },
+    {
+      "name": "launchd-or-systemd-user",
+      "required": true,
+      "role": "worker + timers"
+    }
+  ],
+  "hookSurfaces": [
+    {
+      "harness": "claude-code",
+      "file": "~/.claude/settings.json",
+      "registrations": 6,
+      "events": [
+        "PostToolUse",
+        "UserPromptSubmit",
+        "Stop",
+        "PostToolUseFailure"
+      ],
+      "commands": [
+        "claude-note enqueue",
+        "claude-note hook recall",
+        "claude-note hook sentinel"
+      ]
+    },
+    {
+      "harness": "codex",
+      "file": "~/.codex/hooks.json",
+      "registrations": 4,
+      "commands": [
+        "claude-note enqueue",
+        "claude-note hook recall"
+      ]
+    },
+    {
+      "harness": "antigravity",
+      "file": "~/.gemini/config/plugins/claude-note/hooks.json",
+      "registrations": 4,
+      "events": [
+        "PreInvocation",
+        "PostToolUse",
+        "PostInvocation",
+        "Stop"
+      ],
+      "commands": [
+        "claude-note hook antigravity"
+      ]
+    }
+  ],
+  "hookPathsAbsoluteMachineBound": true,
+  "starlingCouplingToClaudeNote": "none (only a qmd regex in bridge/token-usage.mjs)",
+  "installFrictionSteps": {
+    "starlingThirdPartyToday": [
+      "clone",
+      "node>=22.13 with node:sqlite",
+      "git>=2.38 + user.name/email",
+      "claude or codex logged in",
+      "./install.sh (prebuilt hcom via curl+sha256, or cargo)",
+      "./starling doctor"
+    ],
+    "claudeNoteAddedIfBundled": [
+      "python>=3.11",
+      "uv (--install-uv, no prompt)",
+      "bun + qmd",
+      "2.1 GB embedding model download",
+      "config.toml (egress rules)",
+      "5 launchd agents",
+      "hooks into 3 global harness files",
+      "claude CLI synthesis spend"
+    ],
+    "starlingThirdPartyCount": 6,
+    "claudeNoteAdditionalCount": 8,
+    "founderNewDeviceManualSteps": [
+      "scripts/install-from-checkout.sh --non-interactive --vault --author --claude-hooks --codex-hooks --antigravity-hooks (pinned ref)",
+      "render config.toml + egress rules",
+      "install-claude/codex/antigravity hooks",
+      "5 launchd plists",
+      "qmd collections incl. foresyn vault",
+      "sync curated vault (not in git) excluding 13 GB .claude-note runtime",
+      "claude-note refresh + doctor"
+    ],
+    "claudeNoteAdditionalUnattended": true
+  },
+  "verdict": "adapter-contract-not-bundle",
+  "fallback": "starling-native node:sqlite FTS5 per-repo memory",
+  "hookRegistrationsTotal": 14,
+  "vaultCuratedDiskKiBApprox": 176160
+}

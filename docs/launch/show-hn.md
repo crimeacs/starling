@@ -44,8 +44,12 @@ binary on macOS or Linux when a matching asset is available. If it cannot downlo
 with Rust, which took about 11 minutes and 760 MB on my laptop. Then run
 `./starling up --swarm myapp --dir ~/code/myapp --goal "..."`.
 
-There is no benchmark result yet, and METR's November update found that swarms help on some tasks and hurt on
-others. We will compare a solo agent, an agent with subagents and a swarm at equal budget, and publish the result
-either way.
+In our Stage 1 Commit0 pilot (`voluptuous` + `tinydb`, 349 reference tests with `tests/` withheld from the workspace),
+solo Opus 5.5 hit 347/349 (99.4%) at 173k billable-eq tokens (`7.6 min`), Opus + 2 subagents hit 349/349 at 438k
+(`9.9 min`), and a Starling swarm hit 349/349 at 672k Claude tokens + 1 Gemini Pro pass (`32.6 min`). On ~2-kloc unit
+tests, solo is already near ceiling at ~1/4 the cost — where the swarm's outside judge earned its extra tokens was
+catching two `tinydb` query-cache key bugs (`fragment()` and regex `flags` returning wrong cached `search()`/`count()`
+results — bugs present in upstream `tinydb` v4.8.0 itself) that passed 201/201 upstream tests in both solo and subagent
+runs (`docs/benchmark-results.md`, including full caveats). Equal-budget Stage 2 across all 16 `lite` libraries is next.
 
 Alpha, macOS-first, Apache-2.0. Much of it was built by its own swarms. Tell me where it breaks.

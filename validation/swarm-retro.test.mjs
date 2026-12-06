@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { isCodexQuotaExhausted, runClaude, runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
+import { isCodexQuotaExhausted, journalIndex, runClaude, runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
 
 const swarmId = 'retro-fixture';
 const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
@@ -69,6 +69,18 @@ test('retro reads the full bounded goal, rejects failed review, and commits a pr
       assert.equal(rows[0].id, 2);
       assert.equal(rows.at(-1).id, 2503);
       assert.ok(rows.every(row => row.instance === `${swarmId}-worker`));
+      // The pre-parsed index: one line per record, in journal order, next to the journal.
+      const summary = join(dirname(path), 'summary.txt');
+      assert.equal(/index of all 2502 records is pre-parsed at ([^\n;]+summary\.txt);/.exec(prompt)?.[1], summary);
+      assert.doesNotMatch(prompt, /Parse the journal locally/, 'a reviewer without a shell cannot parse the journal itself');
+      assert.equal(statSync(summary).mode & 0o777, 0o600);
+      const index = readFileSync(summary, 'utf8');
+      assert.ok(index.endsWith('\n'));
+      const lines = index.slice(0, -1).split('\n');
+      assert.equal(lines.length, 2502);
+      lines.forEach((line, i) => assert.ok(line.startsWith(`#${i + 2} 2026-12-04T00:01:00Z ${swarmId}-worker status tool:fixture `), line));
+      assert.equal(lines[0], `#2 2026-12-04T00:01:00Z ${swarmId}-worker status tool:fixture active`);
+      assert.match(lines.at(-1), /^#2503 /);
       writeFileSync(output, '## Change proposed\n\nCheck the first event at #2 and the final event at #2503.\n');
     },
   });
@@ -334,6 +346,9 @@ test('a Codex quota failure falls back to a read-only Claude review; any other C
   const call = JSON.parse(readFileSync(claudeCall, 'utf8'));
   const arg = flag => call.argv[call.argv.indexOf(flag) + 1];
   assert.equal(call.argv[0], '-p');
+  assert.equal(arg('--effort'), 'medium');
+  assert.match(call.argv.at(-1), new RegExp(`index of all 3 records is pre-parsed at ${arg('--add-dir')}/summary\\.txt;`));
+  assert.equal(readFileSync(join(arg('--add-dir'), 'summary.txt'), 'utf8').trim().split('\n').length, 3, 'the index is in the directory Claude may read');
   assert.equal(arg('--tools'), 'Read,Grep,Glob');
   assert.equal(arg('--allowedTools'), 'Read,Grep,Glob');
   assert.equal(arg('--permission-prompts'), 'none');
@@ -416,4 +431,24 @@ test('the Claude reviewer is stopped when it prints more than 1 MiB', { skip: pr
   writeFileSync(size, String(1024 * 1024));
   await review();
   assert.equal(readFileSync(output, 'utf8').length, 1024 * 1024);
+});
+
+test('the journal index is one bounded line per event, whatever the event holds', () => {
+  const long = 'FINDING: the queue waits\n2 s per batch\t[evidence: bench/latency.log]\u0007 ' + 'x'.repeat(400);
+  const index = journalIndex([
+    { id: 7, ts: '2026-12-04 00:07:00', type: 'message', instance: 'worker',
+      data: { from: 'worker', delivered_to: ['lead', 'helper'], intent: 'inform', thread: 'latency', text: long } },
+    { id: 8, ts: '2026-12-04T00:08:00.123456+00:00', type: 'status', instance: 'helper', data: { status: 'active', context: 'tool:Bash', detail: 'node --test\nvalidation' } },
+    { id: 9, ts: '2026-12-04T00:09:00Z', type: 'life', instance: 'helper', data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { transcript_path: '/secret/path' } } },
+    { id: 10, type: 'status', instance: 'ghost' },
+  ]);
+  const lines = index.slice(0, -1).split('\n');
+  assert.equal(lines.length, 4, 'a newline inside an event never splits its line');
+  assert.match(lines[0], /^#7 2026-12-04T00:07:00Z worker message #latency inform to lead,helper: FINDING: the queue waits 2 s per batch \[evidence: bench\/latency\.log\] x+…$/);
+  assert.ok(lines[0].length <= '#7 2026-12-04T00:07:00Z worker message #latency '.length + 180);
+  assert.equal(lines[1], '#8 2026-12-04T00:08:00Z helper status tool:Bash node --test validation');
+  assert.equal(lines[2], '#9 2026-12-04T00:09:00Z helper life stopped killed');
+  assert.equal(lines[3], '#10 - ghost status - -');
+  assert.doesNotMatch(index, /secret/);
+  assert.equal(journalIndex([]), '');
 });

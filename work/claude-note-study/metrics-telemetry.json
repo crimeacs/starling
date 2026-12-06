@@ -1,0 +1,338 @@
+{
+ "generatedAt": "2026-12-06",
+ "slice": "B telemetry/noise",
+ "author": "claudenote-ctele",
+ "transcriptsInspected": 2247,
+ "transcriptsInspectedByHarness": {
+  "antigravity": 399,
+  "claudeCode": 1759,
+  "codex": 89
+ },
+ "transcriptsWithInjections": {
+  "antigravity": 17,
+  "claudeCode": 50,
+  "codex": 24,
+  "total": 91
+ },
+ "injectionWindow": {
+  "antigravity": "2026-12-04..2026-12-06",
+  "claudeCode": "2026-11-27..2026-12-06",
+  "codex": "2026-11-29..2026-12-06"
+ },
+ "preInvocationInjectionsCount": 41,
+ "postInvocationSentinelCount": 66,
+ "antigravitySentinelDeliveredAtPreInvocation": {
+  "count": 39,
+  "duplicatesOfAPostInvocationOne": 7
+ },
+ "allHarness": {
+  "recallInjections": 417,
+  "sentinelInjections": 437,
+  "recallByHarness": {
+   "antigravity": 41,
+   "claudeCode": 341,
+   "codex": 35
+  },
+  "sentinelByHarness": {
+   "antigravity": 105,
+   "claudeCode": 332,
+   "codex": 0
+  }
+ },
+ "leakageStarlingSessionsByPath": {
+  "injections": 109,
+  "entries": 419,
+  "onTopic": 102,
+  "neutral": 48,
+  "offTopic": 269,
+  "offRate": 0.642,
+  "injectionsZeroOnTopic": 67,
+  "injectionsAnyOffTopic": 89,
+  "noEntries": 0,
+  "byProject": {
+   "starling": 102,
+   "generic": 47,
+   "foresyn": 236,
+   "petcam": 3,
+   "making-money": 14,
+   "hightouch": 5,
+   "trading": 7,
+   "regtime": 4,
+   "rules": 1
+  },
+  "onTopicRate": 0.2434,
+  "neutralRate": 0.1146,
+  "offTopicRate": 0.642,
+  "injectionsZeroOnTopicRate": 0.6147,
+  "injectionsAnyOffTopicRate": 0.8165,
+  "offRateByHarness": {
+   "antigravity": 0.3736,
+   "claudeCode": 0.7353,
+   "codex": 0.625
+  },
+  "method": "session = cwd under Documents/starling; note project from path/slug/title keywords; 'generic' bucket hand-sampled and is mostly off-topic, so offTopicRate is a lower bound"
+ },
+ "leakageHandLabelledByIntent": {
+  "source": "recall.jsonl rows attributed to Starling transcripts, 2026-12-05..06",
+  "queries": 32,
+  "queriesWithHits": 31,
+  "hits": 123,
+  "onIntentHits": 44,
+  "offIntentHits": 79,
+  "offIntentRate": 0.642,
+  "queriesZeroRelevant": 17,
+  "queriesZeroRelevantRate": 0.548,
+  "starlingProjectHits": 22,
+  "subagentHandBackQueries": 11,
+  "subagentHandBackRelevantHits": 2,
+  "subagentHandBackHits": 44,
+  "annotators": 1
+ },
+ "duplicateEntries": {
+  "entries": 1615,
+  "duplicateTitleWithinInjection": 253,
+  "rate": 0.157,
+  "injectionsWithDuplicate": 163,
+  "injections": 417
+ },
+ "sentinel": {
+  "all": {
+   "n": 437,
+   "classes": {
+    "error_text_present": 294,
+    "test_red": 27,
+    "nomatch_or_diff": 48,
+    "bare_exit_code_no_error_text": 52,
+    "timeout": 16
+   },
+   "benignRate": 0.3272,
+   "withNotes": 279,
+   "withOnProjectNote": 38,
+   "irrelevantNoteRate": 0.8638
+  },
+  "starling": {
+   "n": 193,
+   "classes": {
+    "error_text_present": 134,
+    "test_red": 22,
+    "nomatch_or_diff": 21,
+    "bare_exit_code_no_error_text": 16
+   },
+   "benignRate": 0.3057,
+   "withNotes": 129,
+   "withOnProjectNote": 31,
+   "irrelevantNoteRate": 0.7597
+  },
+  "antigravity": {
+   "n": 105,
+   "classes": {
+    "error_text_present": 86,
+    "test_red": 16,
+    "nomatch_or_diff": 3
+   },
+   "benignRate": 0.181,
+   "withNotes": 69,
+   "withOnProjectNote": 10,
+   "irrelevantNoteRate": 0.8551
+  },
+  "claudeCode": {
+   "n": 332,
+   "classes": {
+    "error_text_present": 208,
+    "nomatch_or_diff": 45,
+    "bare_exit_code_no_error_text": 52,
+    "test_red": 11,
+    "timeout": 16
+   },
+   "benignRate": 0.3735,
+   "withNotes": 210,
+   "withOnProjectNote": 28,
+   "irrelevantNoteRate": 0.8667
+  },
+  "failureClassUnknown": 395,
+  "failureClassUnknownRate": 0.904,
+  "antigravityFiredOnExitCode0": 4,
+  "benignWithNotes": 29,
+  "benignWithoutNotes": 114,
+  "method": "benign = no-match grep/diff exit, bare 'Exit code N' with no error text, red test run, timeout; regex classifier, sampled by hand"
+ },
+ "latency": {
+  "benchmarkQuery": "starling swarm session termination",
+  "coldMs": 7261,
+  "warmRunsMs": [
+   2592,
+   1741,
+   1623,
+   1709
+  ],
+  "warmMedianMs": 1725,
+  "outputBytes": 2065,
+  "benchmarkOnTopicHits": 3,
+  "benchmarkHits": 4,
+  "fieldLog": {
+   "file": "~/.local/share/claude-note/recall.jsonl",
+   "window": "2026-12-05T17:16..2026-12-06T09:52",
+   "nonSkippedCalls": 172,
+   "p50Ms": 2337,
+   "p90Ms": 5781,
+   "p95Ms": 6694,
+   "maxMs": 8105,
+   "meanMs": 3043,
+   "promptHookP50Ms": 2942,
+   "failureHookP50Ms": 2294,
+   "skipped": 40,
+   "sqliteFallbackCalls": 62,
+   "sqliteFallbackOf": 175,
+   "serverCalls": 257,
+   "serverCallFailures": 45,
+   "serverCallFailureRate": 0.175,
+   "serverCallOutcomes": {
+    "response": 212,
+    "recall_deadline": 31,
+    "transport_error": 9,
+    "client_deadline": 5
+   }
+  }
+ },
+ "recallServerErrLogSince2026-10-12": {
+  "serverStarts": 3625,
+  "requestFailures": 2320,
+  "deadlineErrors": 2166,
+  "deadlineInVectorSqlPhase": 2073,
+  "poisonedRetirements": 3506,
+  "startupDeadlines": 426
+ },
+ "injectedVolume": {
+  "recallBytes": {
+   "n": 417,
+   "total": 976772,
+   "mean": 2342,
+   "p50": 2415,
+   "p95": 2684,
+   "max": 2752
+  },
+  "sentinelBytes": {
+   "n": 437,
+   "total": 390899,
+   "mean": 895,
+   "p50": 979,
+   "p95": 1436,
+   "max": 1586
+  },
+  "perSession": {
+   "sessions": 91,
+   "mean": 15029,
+   "p50": 2966,
+   "p95": 65057,
+   "max": 296080,
+   "total": 1367671
+  },
+  "totalBytes": 1367671,
+  "approxTokensTotal": 341918,
+  "approxTokensPerRecall": 585,
+  "approxTokensPerSentinel": 224,
+  "approxTokensPerSessionMean": 3757,
+  "approxTokensPerSessionMax": 74020,
+  "starlingSessions": {
+   "sessions": 50,
+   "medianBytes": 2619,
+   "maxBytes": 67011,
+   "maxInjections": 61,
+   "totalBytes": 427878
+  },
+  "tokenEstimate": "bytes/4"
+ },
+ "concurrency": {
+  "proofRevisionMismatchRefreshRecords": 988,
+  "indexRefreshRecords": 2473,
+  "proofRevisionMismatchRate": 0.4,
+  "mismatchRateOverlappingRefresh": 0.509,
+  "overlappingRefreshes": 106,
+  "mismatchRateSoloRefresh": 0.395,
+  "vectorOkFalse": 1625,
+  "vectorOkFalseRate": 0.657,
+  "refreshDurationP50S": 11.1,
+  "refreshDurationP95S": 48.1,
+  "refreshDurationMaxS": 1223.3,
+  "transcriptsShowingIndexFreshnessMismatch": {
+   "antigravity": 21,
+   "claudeCodeStarling": 4,
+   "codex": 6
+  },
+  "couldNotRunQmdUpdateRealOccurrences": 0,
+  "databaseIsLocked": 0,
+  "sqliteBusy": 0,
+  "recallFailRateNoConcurrentCall": 0.274,
+  "recallFailRateOneConcurrentCall": 0.077,
+  "recallCallsNoConcurrent": 146,
+  "recallCallsOneConcurrent": 26,
+  "synthesisBacklog": {
+   "dailyQueueFilesLagging": 19,
+   "dailyQueueFiles": 51,
+   "todayUnconsumedBytes": 754166,
+   "todayQueueBytes": 70015367,
+   "oldestLargeLag": "2026-11-05: 58.7 MB unconsumed",
+   "worker2026-12-06": {
+    "notesWritten": 263,
+    "sessionsDeferredWithoutAck": 1700,
+    "incompatibleSessionState": 566,
+    "rssLimitStops": 4
+   }
+  }
+ },
+ "wins": {
+  "recallInjectionsFollowedByToolCallOnInjectedNote": {
+   "all": {
+    "injections": 417,
+    "withOpen": 57,
+    "entries": 1615,
+    "entriesOpened": 75
+   },
+   "starling": {
+    "injections": 109,
+    "withOpen": 6,
+    "entries": 419,
+    "entriesOpened": 6
+   }
+  },
+  "sentinel": {
+   "all": {
+    "injections": 437,
+    "withOpen": 6,
+    "entries": 486,
+    "entriesOpened": 6
+   },
+   "starling": {
+    "injections": 193,
+    "withOpen": 3,
+    "entries": 223,
+    "entriesOpened": 3
+   }
+  },
+  "starlingOpenRateRecall": 0.055,
+  "allOpenRateRecall": 0.137,
+  "note": "upper bound: a later tool call naming the note path, which includes the session writing that note itself",
+  "starlingNotesTouchedAfterInjection": [
+   "starling-bridge-never-delivered-hcom-messages-to-antigravity-pee.md",
+   "codex-on-path-is-a-stale-homebrew-0-22-0-opt-homebrew-bin-codex.md",
+   "starling-board-2026-12-04.md",
+   "starling-lead-identity-2026-12-04.md",
+   "public-release-goal.md",
+   "stall-alerts-fire-on-idle-and-ghost-leads.md",
+   "starling-suite-copy-roster-paths.md",
+   "citation-verification.md"
+  ]
+ },
+ "nightlyEvalClaim": {
+  "offTopic": 0.0,
+  "rightNoteInjected": 1.0,
+  "fieldOffTopic": 0.642
+ },
+ "uncovered": [
+  "Claude Code subagent transcripts (projects/*/*/subagents) not scanned",
+  "no Codex sentinel injections found",
+  "injection format only exists since 2026-11-27",
+  "labels by one annotator",
+  "hook process wall time beyond the logged ms not measured"
+ ]
+}

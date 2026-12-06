@@ -1,0 +1,178 @@
+{
+  "generatedAt": "2026-12-06T16:30:45.867890+00:00",
+  "benchmark": "Commit0 lite held-out spec-to-library (Stage 1)",
+  "arms": {
+    "arm-x": {
+      "handles": [
+        "hilo"
+      ],
+      "libraries": {
+        "voluptuous": {
+          "library": "voluptuous",
+          "scored": "attempt",
+          "reference_passing_cases": 148,
+          "passed": 146,
+          "score": 0.9865,
+          "pytest_tail": "2 failed, 146 passed in 0.72s",
+          "error": null
+        },
+        "tinydb": {
+          "library": "tinydb",
+          "scored": "attempt",
+          "reference_passing_cases": 201,
+          "passed": 201,
+          "score": 1.0,
+          "pytest_tail": "201 passed in 4.05s",
+          "error": null
+        }
+      },
+      "combinedPassed": 347,
+      "combinedTotal": 349,
+      "combinedScore": 0.9943,
+      "totalSubagentCalls": 0,
+      "billableEquivalentTokens": 172642,
+      "totalTokensIncludingCache": 1972764,
+      "maxHandleWallClockSeconds": 1295.2,
+      "sumHandleWallClockSeconds": 1295.2,
+      "leaks": [],
+      "transcripts": [
+        {
+          "handle": "hilo",
+          "subagentCalls": 0,
+          "subagentTranscriptFiles": 0,
+          "usage": {
+            "input_tokens": 30,
+            "cache_creation_input_tokens": 123101,
+            "cache_read_input_tokens": 1800122,
+            "output_tokens": 49511
+          },
+          "totalTokensIncludingCache": 1972764,
+          "billableEquivalentTokens": 172642,
+          "wallClockSeconds": 1295.2,
+          "leaks": []
+        }
+      ],
+      "activeTaskWallClockSeconds": 458.8
+    },
+    "arm-y": {
+      "handles": [
+        "sage"
+      ],
+      "libraries": {
+        "voluptuous": {
+          "library": "voluptuous",
+          "scored": "attempt",
+          "reference_passing_cases": 148,
+          "passed": 148,
+          "score": 1.0,
+          "pytest_tail": "148 passed in 1.84s",
+          "error": null
+        },
+        "tinydb": {
+          "library": "tinydb",
+          "scored": "attempt",
+          "reference_passing_cases": 201,
+          "passed": 201,
+          "score": 1.0,
+          "pytest_tail": "201 passed in 3.72s",
+          "error": null
+        }
+      },
+      "combinedPassed": 349,
+      "combinedTotal": 349,
+      "combinedScore": 1.0,
+      "totalSubagentCalls": 2,
+      "billableEquivalentTokens": 437811,
+      "totalTokensIncludingCache": 4318660,
+      "maxHandleWallClockSeconds": 1431.2,
+      "sumHandleWallClockSeconds": 1431.2,
+      "leaks": [],
+      "transcripts": [
+        {
+          "handle": "sage",
+          "subagentCalls": 2,
+          "subagentTranscriptFiles": 2,
+          "usage": {
+            "input_tokens": 84,
+            "cache_creation_input_tokens": 333239,
+            "cache_read_input_tokens": 3880849,
+            "output_tokens": 104488
+          },
+          "totalTokensIncludingCache": 4318660,
+          "billableEquivalentTokens": 437811,
+          "wallClockSeconds": 1431.2,
+          "leaks": []
+        }
+      ],
+      "activeTaskWallClockSeconds": 591.3
+    },
+    "arm-z": {
+      "handles": [
+        "moku",
+        "armzjudge"
+      ],
+      "libraries": {
+        "voluptuous": {
+          "library": "voluptuous",
+          "scored": "attempt",
+          "reference_passing_cases": 148,
+          "passed": 148,
+          "score": 1.0,
+          "pytest_tail": "148 passed in 0.86s",
+          "error": null
+        },
+        "tinydb": {
+          "library": "tinydb",
+          "scored": "attempt",
+          "reference_passing_cases": 201,
+          "passed": 201,
+          "score": 1.0,
+          "pytest_tail": "201 passed in 2.72s",
+          "error": null
+        }
+      },
+      "combinedPassed": 349,
+      "combinedTotal": 349,
+      "combinedScore": 1.0,
+      "totalSubagentCalls": 0,
+      "billableEquivalentTokens": 671787,
+      "totalTokensIncludingCache": 11252373,
+      "maxHandleWallClockSeconds": 2776.0,
+      "sumHandleWallClockSeconds": 4836.7,
+      "leaks": [],
+      "transcripts": [
+        {
+          "handle": "moku",
+          "subagentCalls": 0,
+          "subagentTranscriptFiles": 0,
+          "usage": {
+            "input_tokens": 56,
+            "cache_creation_input_tokens": 200610,
+            "cache_read_input_tokens": 4667547,
+            "output_tokens": 84901
+          },
+          "totalTokensIncludingCache": 4953114,
+          "billableEquivalentTokens": 285567,
+          "wallClockSeconds": 2776.0,
+          "leaks": []
+        },
+        {
+          "handle": "armzjudge",
+          "subagentCalls": 0,
+          "subagentTranscriptFiles": 0,
+          "usage": {
+            "input_tokens": 56,
+            "cache_creation_input_tokens": 276355,
+            "cache_read_input_tokens": 5913039,
+            "output_tokens": 109809
+          },
+          "totalTokensIncludingCache": 6299259,
+          "billableEquivalentTokens": 386220,
+          "wallClockSeconds": 2060.7,
+          "leaks": []
+        }
+      ],
+      "activeTaskWallClockSeconds": 1955.4
+    }
+  }
+}
