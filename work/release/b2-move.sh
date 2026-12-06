@@ -23,7 +23,7 @@ const move = [
 ];
 const discard = ['start-swarm.sh', 'ui/validation-results.json'];
 const edits = ['.gitignore', 'install.sh', 'docs/benchmark-plan.md', 'bridge/spawn-official-antigravity.mjs',
-  'validation/v2-acceptance.test.mjs'];
+  'validation/v2-acceptance.test.mjs', 'validation/cli-regressions.test.mjs', 'validation/global-install.test.mjs'];
 const archive = '.starling-history';
 const liveStates = new Set(['active', 'listening', 'launching', 'blocked']);
 const usage = 'Usage: work/release/b2-move.sh <lab-dir> [--dry-run]';
@@ -143,6 +143,9 @@ function dependencyEdits(root) {
   const changes = new Map(edits.map(path => [path, readFileSync(join(root, path), 'utf8')]));
   const apply = (path, change) => changes.set(path, change(changes.get(path)));
   apply('install.sh', text => text.replace(/ "\$ROOT\/start-swarm\.sh"/g, ''));
+  // start-swarm.sh is discarded above, so test fixtures must stop copying it.
+  apply('validation/cli-regressions.test.mjs', text => text.replace("['install.sh', 'start-swarm.sh', 'install']", "['install.sh', 'install']"));
+  apply('validation/global-install.test.mjs', text => text.replace("'starling', 'start-swarm.sh', 'install.sh'", "'starling', 'install.sh'"));
   apply('docs/benchmark-plan.md', text => text
     .replace(/> Founder, .*?\n(?:> .*\n)*\n/, '')
     .replace(/This repo's own\nresearch note already makes that point \(`COLLABORATION_LESSONS\.md`:[\s\S]*?\)\./,
