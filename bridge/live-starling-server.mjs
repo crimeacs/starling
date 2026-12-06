@@ -1581,8 +1581,9 @@ function resolveActiveLead(rawAgents, sessions = {}, eventsSnap = [], explicitLe
 // leads share one hcom name), so it is never drawn working from a timer. What this swarm's journal does
 // say is shown: which birds it asked and waits for.
 
-// R12: Starling's own judge items (the utilization pass sends an outside judge to a card in Review), per
-// swarm, so the judge's verdict lands on the card under review. Read again only when the file changed.
+// R12: Starling's own judge items and resume nudges (the utilization pass sends an outside judge to a card in
+// Review, and reminds the owner of a card left in Doing), per swarm, so what is answered on such an item
+// lands on the card it is about. Read again only when the file changed.
 let reviewItemsMemo = { mtimeMs: -1, bySwarm: new Map() };
 function reviewWorkItems(swarmId) {
   try {
@@ -1590,10 +1591,10 @@ function reviewWorkItems(swarmId) {
     if (mtimeMs !== reviewItemsMemo.mtimeMs) {
       const bySwarm = new Map();
       for (const item of JSON.parse(readFileSync(SWARM_WORK_FILE, 'utf-8')) || []) {
-        if (item?.autoWork?.kind !== 'review' || !item.autoWork.cardId || !Number.isSafeInteger(item.deliveryEventId)) continue;
+        if (!['review', 'resume'].includes(item?.autoWork?.kind) || !item.autoWork.cardId || !Number.isSafeInteger(item.deliveryEventId)) continue;
         const list = bySwarm.get(item.swarm) || [];
         list.push({ id: item.id, thread: item.thread, deliveryEventId: item.deliveryEventId, assignedTo: item.assignedTo,
-          autoWork: { kind: 'review', key: item.autoWork.key, cardId: item.autoWork.cardId } });
+          autoWork: { kind: item.autoWork.kind, key: item.autoWork.key, cardId: item.autoWork.cardId } });
         bySwarm.set(item.swarm, list);
       }
       reviewItemsMemo = { mtimeMs, bySwarm };

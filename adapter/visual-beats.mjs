@@ -809,13 +809,19 @@ function replayContext({ leadId = null, workItems = null, cards = [] } = {}) {
   const judgeItems = new Map();
   for (const item of rows(workItems)) {
     const seq = Number(item?.deliveryEventId);
-    if (item?.autoWork?.kind !== 'review' || !plain(item.autoWork.cardId) || !Number.isSafeInteger(seq) || seq < 1) continue;
-    judgeItems.set(seq, { seq, thread: plain(item.thread), cardId: item.autoWork.cardId });
+    const kind = item?.autoWork?.kind;
+    // review: an outside judge sent to a card. resume: a nudge to the owner of a card left in Doing.
+    if (!['review', 'resume'].includes(kind) || !plain(item.autoWork.cardId) || !Number.isSafeInteger(seq) || seq < 1) continue;
+    // A judge item's key ends in the candidate it was filed for: the card is found by it when its id has changed.
+    const candSeq = kind === 'review' ? Number(/:(\d+)$/.exec(plain(item.autoWork.key))?.[1]) || 0 : 0;
+    judgeItems.set(seq, { seq, kind, thread: plain(item.thread), cardId: item.autoWork.cardId, candSeq });
   }
   // A published board carries what its own replay needs: who asked (the lead), and its judge deliveries.
   for (const card of rows(cards)) {
     for (const item of rows(card?.replay?.judgeItems)) {
-      if (Number.isSafeInteger(item?.seq) && !judgeItems.has(item.seq)) judgeItems.set(item.seq, { seq: item.seq, thread: plain(item.thread), cardId: card.id });
+      if (Number.isSafeInteger(item?.seq) && !judgeItems.has(item.seq)) {
+        judgeItems.set(item.seq, { seq: item.seq, kind: item.kind === 'resume' ? 'resume' : 'review', thread: plain(item.thread), cardId: card.id, candSeq: 0 });
+      }
     }
     leadId ||= card?.replay?.ask?.by || null;
   }
@@ -876,15 +882,31 @@ function progressCard(slots, { message, beat }, parent) {
 function reviewedSlot(slots, { message, beat }, parent, ctx) {
   const items = ctx.judgeItems;
   if (!items?.size) return undefined;
-  const find = cardId => slots.find(slot => slot.card.id === cardId)
-    || unique(slots.filter(slot => slot.card.id.split('.')[0] === String(cardId).split('.')[0])) || null;
-  if (items.has(beat.seq)) return find(items.get(beat.seq).cardId);
-  if (parent || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal) return undefined;
+  const find = item => slots.find(slot => slot.card.id === (item.foundId || item.cardId))
+    || unique(slots.filter(slot => slot.card.id.split('.')[0] === String(item.cardId).split('.')[0]))
+    || (item.candSeq && slots.find(slot => rows(slot.card.candidates).some(candidate => candidate?.seq === item.candSeq))) || null;
+  if (items.has(beat.seq)) {
+    const item = items.get(beat.seq);
+    let slot = find(item);
+    // The card's id has changed since the nudge was filed (a Work row came or went): the nudge names its card
+    // in quotes and went to its owner.
+    const named = !slot && item.kind === 'resume' ? fold(/\bResume active slice "([^"\n]+)"/.exec(message.text)?.[1] || '') : '';
+    if (named) {
+      slot = unique(slots.filter(candidate => isOpen(candidate.card) && candidate.card.ownerId && beat.toIds.includes(candidate.card.ownerId)
+        && fold(candidate.card.title).startsWith(named))) || null;
+    }
+    if (slot) item.foundId = slot.card.id;
+    return slot;
+  }
+  if (parent || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal || !beat.fromId) return undefined;
   // An item sent on the card's own thread needs no help: the thread already leads to the card.
   const item = [...items.values()].filter(it => idThread(it.thread) && it.thread === message.displayThread && it.seq < beat.seq).at(-1);
-  const slot = item && find(item.cardId);
+  const slot = item && find(item);
+  if (!slot) return undefined;
+  // On a nudge's thread the card's owner speaks for the card; on a judge item's thread, its judge's verdict.
+  if (item.kind === 'resume') return beat.fromId === slot.card.ownerId ? slot : undefined;
   const judged = message.ams?.verdict || message.ams?.objection || message.ams?.counterfactual;
-  return slot && judged && beat.fromId && slot.judgeIds?.includes(beat.fromId) ? slot : undefined;
+  return judged && slot.judgeIds?.includes(beat.fromId) ? slot : undefined;
 }
 
 // "@btwx give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
@@ -1269,6 +1291,12 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
 function boardOutcome(slot, record, subject, ctx = {}) {
   const { message, beat } = record;
   const { card } = slot;
+  // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
+  if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
+  // The owner's answer to that reminder, on a card that already waits for its invited judge, restates what is
+  // under review. The review in progress stands: the judge's verdict on it is not made stale by the reminder.
+  if (beat.beatKind === 'candidate' && ctx.judgeItems?.get(record.parentSeq)?.kind === 'resume' && card.lane === 'review'
+    && slot.judgeIds?.length && beat.fromId === card.ownerId) return null;
   // R12: the owner's own note on its accepted card is no objection (#33444: "on the old file the new tests
   // fail"). Done reopens on a new submission, or on a finding from someone else.
   if (beat.beatKind === 'finding' && card.lane === 'done' && beat.fromId && beat.fromId === card.ownerId
@@ -1568,7 +1596,8 @@ function settleAnsweredRequests(slots, records, linked) {
     // R12: the lead's request to a bird is answered by what that bird tells the lead, not by a note it sends
     // someone else on the thread (#33842, to the judge). A progress report says the work goes on.
     const own = ours.filter(record => recipients.has(record.beat.fromId) && (!slot.ask || record.beat.toIds.includes(slot.ask.by)));
-    if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind))) continue;
+    // A CANDIDATE is delivered work too (rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
+    if (own.some(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind))) continue;
     const latest = new Map(own.map(record => [record.beat.fromId, record]));
     if (latest.size === recipients.size && [...latest.values()].every(record => !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
       close(slot, { seq: Math.max(card.updatedSeq, ...[...latest.values()].map(record => record.beat.seq)), lane: 'cancelled', badge: null, retiredAs: 'answered' });
@@ -2130,7 +2159,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // The reviewed card carries its judge deliveries, so a replay of the published board places them too.
   for (const item of ctx.judgeItems.values()) {
     const slot = linked.get(item.seq);
-    if (slot?.card.replay) slot.card.replay.judgeItems = [...rows(slot.card.replay.judgeItems).filter(it => it.seq !== item.seq), { seq: item.seq, thread: item.thread }];
+    if (slot?.card.replay) slot.card.replay.judgeItems = [...rows(slot.card.replay.judgeItems).filter(it => it.seq !== item.seq), { seq: item.seq, thread: item.thread, kind: item.kind }];
   }
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);

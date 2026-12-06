@@ -13,6 +13,7 @@ const distill = (maxCards, extra = {}) => distillBoardCards({ room: null, agents
 const all = distill(1000);
 const ten = distill(10);
 const key = card => card.id.split('.')[0];
+const rows = value => Array.isArray(value) ? value : [];
 const card = seq => all.find(c => key(c) === `post-${seq}`);
 const open = c => ['todo', 'doing', 'review'].includes(c.lane);
 const event = seq => events.find(e => e.id === seq);
@@ -339,6 +340,57 @@ rule(14, () => {
   // Counterfactual: a hand-in that happens to hold the words is still a hand-in.
   const handed = board([task, say(35665, 'ibis', ['claudelead'], 'inform', 'HANDOFF: ui/tabs.mjs fixed at 1a2b3c4; there was nothing to take out of the old handler. Tests pass.', 35600)]);
   assert.equal(handed[0].lane, 'review');
+});
+
+// 15. Starling's own nudges belong to the card they are about (lead #36506 item c, a live case on the founder's
+// blog swarm: one task, three cards' worth of traffic). The utilization pass sent a judge to the card
+// (#35389, thread work-ce99202d) and a "Resume active slice" nudge to its owner (#35552, thread
+// work-17688f56). The nudge opened a card of its own, the owner's CANDIDATE (#35571) answered the nudge, and
+// the judge's ACCEPT (#35608) answered the judge item: the board kept a To do card "Not started".
+rule(15, () => {
+  const birds = ['lead', 'gona', 'lozi'];
+  const ids = new Map(birds.map(handle => [handle, `starling-blog/${handle}`]));
+  const flock = birds.map(handle => ({ id: ids.get(handle), name: handle, ...(handle === 'lead' ? { isLead: true } : {}) }));
+  // Starling's own deliveries are in the journal as an external sender (instance ext_starling-work), as on the live bus.
+  const say = (seq, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from === 'starling-work' ? 'ext_starling-work' : from, ts: '2026-12-06T21:50:00.000000+00:00',
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: from === 'starling-work' ? 'external' : 'instance', intent, text, thread,
+      ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  const tail = (uuid, bird) => `Keep the work within the request's file ownership and acceptance checks. Otherwise reply with results on this thread, then run ./starling work done ${uuid} --swarm blog --as ${bird}.`;
+  const journal = [
+    say(35297, 'lead', ['gona'], 'sync-archive', 'request', '[task: Sync the archive page and its companion link] [artifact: site/archive.md] Bring both in line with the long post.'),
+    say(35354, 'gona', ['lead'], 'sync-archive', 'ack', 'CANDIDATE: the archive page and the companion both point at the long post now. [artifact: site/archive.md]', 35297),
+    say(35389, 'starling-work', ['lozi'], 'work-ce99202d', 'request', ['[starling-work:ce99202d-b312-40f6-982e-b0d3ef44f4a9] Backlog assignment', 'Requested by @gona in swarm blog.',
+      '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Sync the archive page".',
+      'Latest candidate: the archive page and the companion both point at the long post now.',
+      'You have zero contributor overlap with this card. Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual mutation/edge check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #thread.',
+      tail('ce99202d-b312-40f6-982e-b0d3ef44f4a9', 'lozi')].join('\n')),
+    say(35552, 'starling-work', ['gona'], 'work-17688f56', 'request', ['[starling-work:17688f56-049c-45c3-861d-0ce04e32f833] Backlog assignment', 'Requested by @lead in swarm blog.',
+      'Resume active slice "Sync the archive page": you own this Doing card and are currently idle.', 'Task: Sync the archive page and its companion link',
+      'Finish the work and post CANDIDATE: <summary> [artifact: site/archive.md] on #thread, or post OPEN HELP REQUEST: / HANDOFF: if blocked.',
+      tail('17688f56-049c-45c3-861d-0ce04e32f833', 'gona')].join('\n')),
+    say(35571, 'gona', ['lead'], 'work-17688f56', 'ack', 'CANDIDATE: nothing left to resume; the archive page and the companion are in line with the long post at 4f2a9c1. [artifact: site/archive.md]', 35552),
+    say(35608, 'lozi', ['gona', 'lead'], 'work-ce99202d', 'ack', 'VERDICT: ACCEPT — the archive page and the companion both resolve to the long post on a fresh clone.\nCOUNTERFACTUAL: pointed the companion back at the short post and the link check went red.', 35389),
+  ];
+  const board = workItems => distillBoardCards({ room: null, agents: flock, events: journal, idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems });
+  const taskId = board([]).find(c => key(c) === 'post-35297').id;
+  const items = cardId => [
+    { id: 'ce99202d-b312-40f6-982e-b0d3ef44f4a9', thread: 'work-ce99202d', deliveryEventId: 35389, assignedTo: 'lozi', autoWork: { kind: 'review', key: `review:${cardId}:35354`, cardId } },
+    { id: '17688f56-049c-45c3-861d-0ce04e32f833', thread: 'work-17688f56', deliveryEventId: 35552, assignedTo: 'gona', autoWork: { kind: 'resume', key: `resume:doing:${cardId}:17688f56`, cardId } },
+  ];
+  // The items name the card as the bridge knew it; and (the live case) by an id the board no longer has: the
+  // judge item still finds its card by the candidate it was filed for.
+  for (const cardId of [taskId, 'work-1v2rlhs7g4s9j.2vqpk8u8fx6iu']) {
+    const cards = board(items(cardId)).filter(c => c.lane !== 'cancelled');
+    assert.deepEqual(cards.map(key), ['post-35297'], `one card for one task (items name ${cardId.slice(0, 12)})`);
+    const [task] = cards;
+    assert.deepEqual([task.lane, task.ownerId, task.judgedBy], ['done', ids.get('gona'), ids.get('lozi')], `the ACCEPT on the judge item's thread closes the task: ${task.next}`);
+    assert.equal(task.next, 'Done · verified by @lozi');
+    assert.ok(!board(items(cardId)).some(c => c.thread === 'work-17688f56' || c.thread === 'work-ce99202d'), 'no card is made of a nudge or of a judge item');
+  }
+  // Counterfactual: before the verdict the task waits for the judge Starling sent, by name.
+  const waitingCards = distillBoardCards({ room: null, agents: flock, events: journal.slice(0, -1), idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems: items(taskId) })
+    .filter(c => c.lane !== 'cancelled');
+  assert.deepEqual(waitingCards.map(c => [key(c), c.lane, c.next]), [['post-35297', 'review', "Waiting for @lozi's verdict"]]);
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
