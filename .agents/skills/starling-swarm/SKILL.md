@@ -76,6 +76,11 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 ## 4. Orchestrate the Collaboration Loop (You = Lead)
 1. **Shared Brief & Pre-Run Acceptance Check (`PROJECT_ROOM.md`):**
    - Record the goal, selected per-agent models, disjoint file ownership, and an executable acceptance check in `PROJECT_ROOM.md` *before* workers edit code.
+   - **How birds are asked to work:** every bird Starling spawns starts with "How a bird works" from [`templates/COLLABORATOR_BRIEF.md`](../../../templates/COLLABORATOR_BRIEF.md). Your part:
+     - Ask for a second approach before you choose one: `./starling ams explore`, then read every `CANDIDATE:`.
+     - When a bird reports its own mistake, thank it in one line and act on the report. A bird that is blamed for reporting stops reporting.
+     - Answer each finished report in the same turn: the next slice, or "you are free". A report ends with `NEXT:`; read that line first. Keep `./starling work add` ahead of the birds.
+     - When a bird proposes a larger fix, answer yes, no or later, with the reason.
 2. **Dispatch Targeted Work, Multi-Target Fan-Out, Reactive `./starling wait`, Open Help Requests & Handoffs:**
    - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
    - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
