@@ -19,8 +19,8 @@ const inHours = h => Math.floor((NOW + h * 3600_000) / 1000);
 const tmp = t => { const dir = mkdtempSync(join(tmpdir(), 'starling-claude-limits-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const statusInput = (over = {}) => ({
   session_id: 'a1b2c3d4-0000-4000-8000-000000000001',
-  transcript_path: '/home/someone/.claude/projects/x/a1b2.jsonl',
-  cwd: '/home/someone/secret-project',
+  transcript_path: '/work/someone/.claude/projects/x/a1b2.jsonl',
+  cwd: '/work/someone/secret-project',
   model: { id: 'claude-opus-5-5', display_name: 'Opus' },
   cost: { total_api_duration_ms: 2300 },
   rate_limits: { five_hour: { used_percentage: 12.5, resets_at: inHours(3) }, seven_day: { used_percentage: 31, resets_at: inHours(90) } },
