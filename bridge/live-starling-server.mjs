@@ -96,7 +96,7 @@ import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
-import { claudeAllowedTools, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
+import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
 
@@ -4004,13 +4004,10 @@ const server = createServer(async (req, res) => {
             spawnArgs: `claude${targetSwarm !== 'starling' ? ` --swarm ${targetSwarm}` : ''}`,
           }));
         }
+        // C1: through scaleClaudeArgv, so a board-added Claude bird gets the status line that reports its limits.
         await execFileAsync(
           HCOM_ENV,
-          [
-            'hcom', '1', 'claude', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json',
-            ...extra,
-            '--allowedTools', claudeAllowedTools(process.execPath),
-          ],
+          scaleClaudeArgv({ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra }),
           { timeout: 25000 },
         ).catch(err => { throw new Error(`hcom could not launch the Claude Code bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'codex') {
