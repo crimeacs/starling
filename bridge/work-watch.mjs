@@ -57,6 +57,8 @@ export function applyUndelivered(entry, records = []) {
   const byHandle = new Map((stage.agents || []).filter(agent => agent?.id).map(agent => [handleOf(agent.id), agent]));
   const marks = new Map();
   const cards = new Map();
+  // Cards with a message that may have arrived: whatever else failed on them, they stay with the bird.
+  const doubted = new Set();
   for (const record of records) {
     const agent = bySession.get(record.conversationId) || byHandle.get(handleOf(record.recipient));
     if (!agent) continue;
@@ -68,7 +70,10 @@ export function applyUndelivered(entry, records = []) {
     const line = uncertain ? `May not have reached @${handle}` : failed ? `Could not deliver to @${handle}` : `Not delivered to @${handle} · ${state}`;
     // A failure outranks a retry, a retry a first attempt: the worst is what needs someone. Then the newest.
     const prior = marks.get(agent.id);
-    if (!prior || RANK[state] > RANK[prior.state] || (RANK[state] === RANK[prior.state] && record.eventId > prior.eventId)) {
+    // Among failures "may have arrived" is kept over "did not arrive": it is the one that forbids acting.
+    const outranks = !prior || RANK[state] > RANK[prior.state]
+      || (RANK[state] === RANK[prior.state] && (failed && uncertain !== Boolean(prior.uncertain) ? uncertain : record.eventId > prior.eventId));
+    if (outranks) {
       marks.set(agent.id, { state, eventId: record.eventId, from: handleOf(record.from), reason: record.reason || '',
         text: line, count: (prior?.count || 0) + 1, ...(uncertain ? { uncertain: true } : {}) });
     } else prior.count++;
@@ -77,8 +82,9 @@ export function applyUndelivered(entry, records = []) {
       const origin = Number(/^post-(\d+)/.exec(card.id || '')?.[1]);
       const sameThread = card.thread && card.thread === record.thread && record.intent === 'request';
       if (origin !== record.eventId && !sameThread) continue;
+      if (uncertain) doubted.add(card.id);
       const before = cards.get(card.id);
-      if (before && RANK[before.delivery.state] > RANK[state]) continue;
+      if (before && (RANK[before.delivery.state] > RANK[state] || (failed && before.delivery.uncertain && !uncertain))) continue;
       const assigned = card.lane === 'todo' && card.ownerId === agent.id;
       // A card not started says only this. A card further along keeps its line and adds what did not arrive.
       const next = assigned ? line
@@ -91,6 +97,10 @@ export function applyUndelivered(entry, records = []) {
         unable.set(agent.id, entryFor);
       }
     }
+  }
+  for (const [agentId, entryFor] of unable) {
+    for (const id of doubted) entryFor.cards.delete(id);
+    if (!entryFor.cards.size) unable.delete(agentId);
   }
   // New objects: a frame's cards and birds may be shared with the frame before it.
   if (cards.size) stage.board = stage.board.map(card => cards.has(card?.id) ? { ...card, ...cards.get(card.id) } : card);
@@ -242,7 +252,10 @@ export function idleCapacity(entry, { workers = [], requests = [], events = [], 
         .filter(Boolean).join(', ') || 'no free bird fits it' }));
 
   if (!unstarted.length && !(free.length && (cards.length || queue.length))) return null;
-  return { key: String(dispatch?.id ?? 'start'), quietFor: Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
+  // No dispatch known and no event of this swarm in the window: how long the lead has been quiet is not known, and
+  // the goal's age is not it. The nudge is still due; it gives no duration.
+  const measured = Boolean(dispatch) || Number.isFinite(oldest);
+  return { key: String(dispatch?.id ?? 'start'), quietFor: measured && Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
     free: free.map(worker => worker.handle), cards, queue, unstarted };
 }
 
