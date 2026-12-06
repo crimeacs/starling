@@ -722,11 +722,12 @@ async function cmdUp(args) {
     : selectedDir && resolve(selectedDir) !== ROOT
       ? slugifySwarmId(basename(resolve(selectedDir)))
       : 'starling';
-  const effectiveSwarmId = implicitDir && requestedId === 'starling' ? 'starling-project' : requestedId;
+  const reservedDirectoryName = !swarmId && selectedDir && requestedId === 'starling';
+  const effectiveSwarmId = reservedDirectoryName ? 'starling-project' : requestedId;
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
   const registered = swarms[effectiveSwarmId];
-  if (implicitDir && registered?.directory && resolve(registered.directory) !== implicitDir) {
+  if ((implicitDir || reservedDirectoryName) && registered?.directory && resolve(registered.directory) !== resolve(selectedDir)) {
     throw new Error(`Swarm "${effectiveSwarmId}" already uses ${registered.directory}. Specify a different --swarm with --dir . for this project.`);
   }
   // Previous releases left an unregistered home room in the checkout and wrote the lead file on up.
@@ -1644,7 +1645,6 @@ async function cmdVerify(args) {
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
-    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],

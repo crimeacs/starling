@@ -126,7 +126,22 @@ test('up from another project infers its room while explicit flags keep preceden
 
   const reserved = join(f.root, 'starling');
   mkdirSync(reserved);
+  await up(f.checkout);
+  const home = swarms().starling;
+  assert.equal(home.directory, join(f.home, '.starling', 'rooms', 'starling'));
+  const homeRoom = join(home.directory, 'PROJECT_ROOM.md');
+  const homeBytes = readFileSync(homeRoom, 'utf8');
+
+  // Kite's counterfactual: --dir alone must not repoint the registered home.
+  await up(f.checkout, '--dir', reserved);
+  assert.deepEqual(swarms().starling, home);
+  assert.equal(readFileSync(homeRoom, 'utf8'), homeBytes);
+  assert.equal(swarms()['starling-project'].directory, reserved);
+  assert.equal(snapshots.at(-1), 'starling-project');
+
   await up(reserved);
   assert.equal(swarms()['starling-project'].directory, reserved);
-  assert.equal(swarms().starling, undefined);
+  await up(f.checkout, '--dir', reserved, '--swarm', 'named-project');
+  assert.equal(swarms()['named-project'].directory, reserved);
+  assert.deepEqual(swarms().starling, home);
 });
