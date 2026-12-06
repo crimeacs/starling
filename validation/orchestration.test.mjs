@@ -356,9 +356,10 @@ test('confirmed exhaustion prompts one structured handoff and requeues the claim
   assert.equal(store.load()[0].assignedTo, 'agy');
   orch.observeQuotaFailure('native-peer', "Error Individual quota reached. Your plan's baseline quota will refresh on 12/8/2026, 1:08:02 AM.");
   orch.project([entry], [descriptor], () => true);
-  assert.deepEqual(entry.stage.agents[0].capacity, {
-    state: 'exhausted', weeklyRemainingPct: null, resetsAt: null, source: 'Antigravity quota error',
-  });
+  // R14 item 4: an error that names no reset time grounds for a stated default, and says so.
+  const { observedAt, heldUntil, ...quota } = entry.stage.agents[0].capacity;
+  assert.deepEqual(quota, { state: 'exhausted', weeklyRemainingPct: null, resetsAt: null, source: 'Antigravity quota error', resetUnknown: true });
+  assert.equal(Date.parse(heldUntil) - Date.parse(observedAt), 60 * 60 * 1000);
   assert.equal(entry.stage.agents[1].capacity.state, 'unknown');
   assert.equal(entry.stage.work.utilization.blocked, 1);
   await eventually(() => store.load()[0]?.assignedTo === 'tern' && store.load()[0]?.state === 'claimed');
@@ -752,7 +753,8 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
     .replace(/^(\w{3} \d+),/, (_, day) => day + 'th,').replace(/, (\d+:)/, ' $1');
   const hitAt = new Date(Date.now() - 60_000).toISOString();
   const kiraLog = transcript(t, codexTurn(hitAt, { message: 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ' + stamp + '.', codex_error_info: 'usage_limit_exceeded' }));
-  const cleanLog = transcript(t, codexTurn(hitAt));
+  // R14: a clean turn after the refusal is what says the account works; one from before it says nothing.
+  const cleanLog = transcript(t, codexTurn(new Date(Date.parse(hitAt) + 30_000).toISOString()));
   const sent = [];
   const notices = [];
   const orchestration = () => createOrchestration({

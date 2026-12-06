@@ -6,6 +6,7 @@ import { whoKnows } from '../adapter/findings.mjs';
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { borrowedCapacity, createHarnessCapacityStore, groundedUntil, harnessKey, UNKNOWN_RESET_MS } from './harness-capacity.mjs';
 import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
 import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
@@ -72,6 +73,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  // R14: what those readers found, kept per harness account on this machine (runtime/harness-capacity.json).
+  const harnessFacts = createHarnessCapacityStore(runtimeDir);
   const leadAccountsFile = join(runtimeDir, 'claude-lead-accounts.json');
   let leadAccounts = { mtimeMs: -1, map: {} };
   const leadAccount = handle => {
@@ -140,7 +143,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const capacity = providerCapacityError('antigravity', message);
     if (capacity.state !== 'exhausted') return;
     if (quotaFailures.size >= 256 && !quotaFailures.has(conversationId)) quotaFailures.delete(quotaFailures.keys().next().value);
-    quotaFailures.set(conversationId, { capacity, at: Date.now() });
+    quotaFailures.set(conversationId, { capacity: { ...capacity, observedAt: new Date().toISOString() }, at: Date.now() });
     refresh();
   }
 
@@ -148,11 +151,16 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const providerBySession = new Map((desc?.roster || []).map(row => [row.session_id, row]));
     const nativeIds = new Set(Object.values(desc?.sessions || {}).map(binding => binding.conversationId));
     const byId = new Map();
-    entry.stage.agents = (entry.stage.agents || []).map(agent => {
+    // R14: per bird, what its own evidence says (`capacity`), which account that is evidence about (`key`), and
+    // when its latest turn ended without the limit error (`clean`), if it did.
+    const readings = (entry.stage.agents || []).map(agent => {
       const row = providerBySession.get(agent.sessionId);
       let capacity = UNKNOWN_CAPACITY;
+      let runningAt = null;
       if (nativeIds.has(agent.sessionId)) {
         const native = getNativeStatus(agent.sessionId);
+        // A conversation that is generating now: the account answers (the rule that already frees this bird below).
+        if (native?.conv?.state?.runState === 'RUN_STATE_RUNNING' && Number.isFinite(native.at)) runningAt = new Date(native.at).toISOString();
         const observedFailure = quotaFailures.get(agent.sessionId);
         const trajectory = native?.trajectoryCapacity;
         capacity = trajectory?.state === 'exhausted' && (!trajectory.resetsAt || Date.parse(trajectory.resetsAt) > Date.now())
@@ -193,10 +201,47 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         const account = leadAccount(handleOf(agent.id));
         if (account) capacity = claude.forAccount(account);
       }
+      const harness = nativeIds.has(agent.sessionId) ? 'antigravity' : row?.tool;
+      let account = null;
+      let clean = null;
+      const later = (a, b) => (Number.isFinite(Date.parse(b)) && !(Date.parse(a) >= Date.parse(b)) ? b : a);
+      if (harness === 'codex') {
+        const turn = codex.lastTurn(row.transcript_path);
+        if (turn && !turn.limited) clean = turn.at;
+      } else if (harness === 'claude') {
+        // An API-key session has no subscription limit, its own or anybody's, whatever login folder it runs in.
+        account = capacity.reason ? null : claude.accountOf(row.session_id) || claude.soleAccount() || leadAccount(handleOf(agent.id));
+        const turn = claudeTranscript.lastTurn(row.transcript_path);
+        if (turn && !turn.limited) clean = turn.at;
+        if (capacity.state === 'available') clean = later(clean, capacity.observedAt);
+      } else if (harness === 'antigravity') {
+        clean = later(runningAt, capacity.state === 'available' ? capacity.observedAt : null);
+      }
+      // An error that gave no reset time grounds for a stated default, then the bird may be tried again.
+      if (capacity.state === 'exhausted' && !capacity.resetsAt && Number.isFinite(Date.parse(capacity.observedAt))) {
+        capacity = Date.now() - Date.parse(capacity.observedAt) >= UNKNOWN_RESET_MS ? UNKNOWN_CAPACITY
+          : { ...capacity, resetUnknown: true, heldUntil: groundedUntil({ state: 'exhausted', observedAt: capacity.observedAt }) };
+      }
+      return { agent, row, harness, key: harnessKey(harness, account), account, capacity, clean };
+    });
+    for (const { agent, harness, key, account, capacity } of readings) {
+      if (key && capacity.state === 'exhausted') {
+        harnessFacts.observe(key, { harness, account, resetsAt: capacity.resetsAt, source: capacity.source, observedAt: capacity.observedAt,
+          bird: handleOf(agent.id), swarm: entry.id });
+      }
+    }
+    for (const { agent, harness, key, clean } of readings) {
+      if (key && clean) harnessFacts.succeeded(key, { at: clean, bird: handleOf(agent.id), harness });
+    }
+    entry.stage.agents = readings.map(({ agent, harness, key, capacity: own }) => {
+      // A bird with no evidence of its own is as far along as its account: a new Codex bird has an empty
+      // transcript and read "unknown" until its own first turn failed (founder report, 2026-12-06 22:13Z).
+      // (A bird whose own turn ended clean after the error has already dropped the record, just above.)
+      const fact = own.state === 'exhausted' ? null : harnessFacts.get(key);
+      const capacity = fact ? borrowedCapacity(fact) : own;
       const tier = modelTier(agent.model);
       // Out of capacity is a state of its own, whatever the harness last reported (a Codex bird that hit its
       // limit can still read Working): the bird is blocked, and the detail says on what.
-      const harness = nativeIds.has(agent.sessionId) ? 'antigravity' : row?.tool;
       const fields = {
         capacity, ...(tier ? { modelTier: tier } : {}),
         ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness]
