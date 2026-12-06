@@ -129,12 +129,6 @@ function cmdBoard(args) {
   else throw new Error('Open the printed board URL in your browser');
 }
 
-// `./starling demo` is a look without installing, and `swarm move` (incl. --dry-run) only moves a room:
-// neither creates anything under runtime/.
-if (process.argv[2] !== 'demo' && !(process.argv[2] === 'swarm' && process.argv[3] === 'move')) {
-  mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
-}
-
 function refreshLsEnvIfPresent() {
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     if (existsSync(AGY_LS_ENV_FILE)) {
@@ -618,7 +612,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
 function printHumanStatus(snap) {
   const provider = snap.lead?.provider || 'Auto';
   const displayName = snap.lead?.displayName;
-  const leadName = !displayName || displayName === provider ? provider
+  const leadName = provider === 'CLI' || !displayName || displayName === provider ? provider
     : displayName.startsWith(`${provider} (`) ? displayName : `${provider} (${displayName})`;
   const leadLabel = `👑 Lead: ${leadName}`;
   console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
@@ -2055,9 +2049,11 @@ async function cmdDoctor(args) {
 }
 
 async function cmdGoal(args) {
-  const wantJson = args.includes('--json');
-  const filtered = args.filter(a => a !== '--json');
-  const newGoal = filtered.join(' ').trim();
+  const delimiter = args.indexOf('--');
+  const options = delimiter < 0 ? args : args.slice(0, delimiter);
+  const text = delimiter < 0 ? [] : args.slice(delimiter + 1);
+  const wantJson = options.includes('--json');
+  const newGoal = [...options.filter(a => a !== '--json'), ...text].join(' ').trim();
   const roomFile = homeRoomFile(ROOT, RUNTIME_DIR);
 
   if (newGoal) {
@@ -2593,8 +2589,207 @@ async function cmdAms(args) {
   throw new Error(`Unknown ams subcommand: ${mode} (expected explore | prove | judge | redelegate | status)`);
 }
 
-const [sub = 'status', ...rest] = process.argv.slice(2);
-try {
+const ENDPOINT_OPTIONS = '--swarm';
+const SNAPSHOT_SWITCHES = '--json --refresh';
+const SEND_VALUES = '--as --from --thread --intent --reply-to --task --artifact --facts --next --timeout --wait-timeout';
+const SEND_FLAGS = { switches: '--wait', values: SEND_VALUES, tail: true, max: Infinity };
+
+const CLI_COMMANDS = {
+  models: ['[--task "<task or profile>"] [--json]', { switches: '--json', values: '--task' }],
+  spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]', {
+    switches: '--yolo --worktree --trust --no-wait --ghostty', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
+  }],
+  demo: ['[--port <n>] [--speed <x>] [--no-open] [--once]', { switches: '--no-open --once', values: '--port --speed' }],
+  doctor: ['[--json]', { switches: '--json' }],
+  down: [''],
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]', {
+    switches: '--trust --ghostty --restart-bridge', values: '--lead --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  }],
+  lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
+  status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
+  goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
+  ams: ['<explore|prove|judge|redelegate|status> ...'],
+  dispatch: ['@<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"', { ...SEND_FLAGS, message: 'target' }],
+  wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
+    switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
+  }],
+  ask: ['[--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"', {
+    ...SEND_FLAGS, switches: '--wait --human', values: `${SEND_VALUES} --swarm`, message: 'body',
+  }],
+  escalate: ['[--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"', {
+    ...SEND_FLAGS, switches: '--wait --human', values: `${SEND_VALUES} --swarm`, message: 'body',
+  }],
+  handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
+  bench: ['[--json]', { switches: '--json' }],
+  verify: ['[--json]', { switches: '--json' }],
+  git: ['<start|status|review|merge|drop|request-commit|apply> ...'],
+  board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
+  'board-sync': [''],
+  swarm: ['<list|hide|show|move> ...'],
+  work: ['<list|add|done|reopen> ...'],
+  end: ['--swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--force]', {
+    switches: '--undo --reopen --with-retro --force', values: '--swarm --reason --as --from', max: 1,
+  }],
+  retro: ['--swarm <id>', { values: '--swarm', required: ['--swarm'] }],
+  reset: [''],
+};
+
+const GIT_FLAGS = { switches: '--json', values: '--root --base --cwd' };
+const AMS_FLAGS = { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm --candidate --check` };
+const WORK_FLAGS = { values: '--swarm --as --thread' };
+const CLI_GROUPS = {
+  ams: {
+    status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
+    explore: ['@<agent> [@<agent2> ...] [--thread <t>] -- "<problem>"', { ...AMS_FLAGS, message: 'target' }],
+    prove: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..."] -- "<brief>"', { ...AMS_FLAGS, message: 'target' }],
+    build: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..."] -- "<brief>"', { ...AMS_FLAGS, message: 'target' }],
+    judge: ['@<judge> [--thread <t>] [--artifact "..."] [--check "..."] [--force] -- "<submission>"', { ...AMS_FLAGS, message: 'target' }],
+    redelegate: ['[@<agent>] --thread <t> [--swarm <id>] [--force] [-- "<brief>"]', { ...AMS_FLAGS, required: ['--thread'] }],
+  },
+  git: {
+    start: ['@<bird> [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, min: 1, max: 1, noun: '@<bird>' }],
+    status: ['[--base <branch>] [--root <dir>] [--json]', GIT_FLAGS],
+    review: ['@<bird> [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, min: 1, max: 1, noun: '@<bird>' }],
+    merge: ['@<bird> --approved-by @<judge> --sha <sha> [--note "..."] [--base <branch>] [--root <dir>] [--json]', {
+      ...GIT_FLAGS, values: `${GIT_FLAGS.values} --approved-by --sha --note`, min: 1, max: 1, noun: '@<bird>', required: ['--approved-by', '--sha'],
+    }],
+    drop: ['@<bird> [--force] [--base <branch>] [--root <dir>] [--json]', {
+      ...GIT_FLAGS, switches: '--json --force', min: 1, max: 1, noun: '@<bird>',
+    }],
+    'request-commit': ['--paths <a,b> -m "<message>" [--harness <name>] [--cwd <dir>] [--json]', {
+      ...GIT_FLAGS, values: `${GIT_FLAGS.values} --paths -m --message --harness`, required: ['--paths', '-m|--message'],
+    }],
+    apply: ['[--root <dir>] [--json]', GIT_FLAGS],
+  },
+  swarm: {
+    list: [''],
+    hide: ['<id>', { min: 1, max: 1, noun: 'swarm id' }],
+    show: ['<id>', { min: 1, max: 1, noun: 'swarm id' }],
+    move: ['<id> --to <dir> [--dry-run] [--force-stopped]', {
+      values: '--to', switches: '--dry-run --force-stopped', min: 1, max: 1, noun: 'swarm id', required: ['--to'],
+    }],
+  },
+  work: {
+    list: ['[--swarm <id>]', WORK_FLAGS],
+    add: ['[--swarm <id>] [--as <handle>] [--thread <t>] -- "<assignment>"', { ...WORK_FLAGS, max: 1, tail: true, message: 'tail' }],
+    done: ['<id> [--swarm <id>] [--as <handle>]', { ...WORK_FLAGS, min: 1, max: 1, noun: 'work item id' }],
+    reopen: ['<id> [--swarm <id>] [--as <handle>]', { ...WORK_FLAGS, min: 1, max: 1, noun: 'work item id' }],
+  },
+};
+
+const optionWords = value => (value || '').split(' ').filter(Boolean);
+const usageLine = (command, argumentsHint) => `./starling ${command}${argumentsHint ? ` ${argumentsHint}` : ''}`;
+
+function closestCommand(input, commands) {
+  const distance = name => {
+    let previous = Array.from({ length: name.length + 1 }, (_, i) => i);
+    for (const [i, letter] of [...input].entries()) {
+      const row = [i + 1];
+      for (const [j, target] of [...name].entries()) {
+        row.push(Math.min(previous[j] + Number(letter !== target), previous[j + 1] + 1, row[j] + 1));
+      }
+      previous = row;
+    }
+    return previous.at(-1);
+  };
+  return commands.filter(name => Math.abs(name.length - input.length) <= 2)
+    .map(name => ({ name, distance: distance(name) })).sort((a, b) => a.distance - b.distance)
+    .find(match => match.distance <= 2)?.name;
+}
+
+function cliUsageError(label, message) {
+  throw new Error(`${message} Run ./starling${label ? ` ${label}` : ''} --help for usage.`);
+}
+
+function validateInvocation([command = 'status', ...args]) {
+  const helpFlags = ['--help', '-h'];
+  if (helpFlags.includes(command)) return { help: `Starling CLI\n${Object.entries(CLI_COMMANDS).map(([name, [hint]]) => `  ${usageLine(name, hint)}`).join('\n')}` };
+  const sub = command === 'bench-comm' ? 'bench' : command;
+  if (!Object.hasOwn(CLI_COMMANDS, sub)) {
+    const suggestion = closestCommand(command.toLowerCase(), Object.keys(CLI_COMMANDS));
+    cliUsageError('', `Unknown command ${JSON.stringify(command)}.${suggestion ? ` Did you mean ${JSON.stringify(suggestion)}?` : ''}`);
+  }
+
+  const delimiter = args.indexOf('--');
+  const before = delimiter < 0 ? args : args.slice(0, delimiter);
+  const tail = delimiter < 0 ? [] : args.slice(delimiter + 1);
+  const wantsHelp = before.some(arg => helpFlags.includes(arg));
+  const group = CLI_GROUPS[sub];
+  let label = sub;
+  let [hint, spec = {}] = CLI_COMMANDS[sub];
+  let tokens = before;
+  if (group) {
+    let actionIndex = 0;
+    // Git flight accepts global options on either side of the action.
+    if (sub === 'git') while (actionIndex < before.length) {
+      const flag = before[actionIndex];
+      if (!['--json', '--root', '--base', '--cwd'].includes(flag)) break;
+      if (flag === '--json') actionIndex++;
+      else if (!before[actionIndex + 1] || before[actionIndex + 1].startsWith('-')) {
+        if (wantsHelp) break;
+        cliUsageError(sub, `Missing value for ${flag}.`);
+      } else actionIndex += 2;
+    }
+    const action = before[actionIndex] || (sub === 'ams' ? 'status' : '');
+    if (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex])) {
+      return { help: `Usage:\n${Object.entries(group).map(([name, [actionHint]]) => `  ${usageLine(`${sub} ${name}`, actionHint)}`).join('\n')}` };
+    }
+    if (!action) cliUsageError(sub, `Missing ${sub} action.`);
+    if (!Object.hasOwn(group, action)) {
+      if (action.startsWith('-')) cliUsageError(sub, `Unknown option ${JSON.stringify(action)}.`);
+      cliUsageError(sub, `Unknown ${sub} action ${JSON.stringify(action)}.`);
+    }
+    label = `${sub} ${action}`;
+    [hint, spec = {}] = group[action];
+    tokens = [...before.slice(0, actionIndex), ...before.slice(actionIndex + 1)];
+  }
+  if (wantsHelp) return { help: `Usage: ${usageLine(label, hint)}` };
+
+  const switches = optionWords(spec.switches);
+  const values = optionWords(spec.values);
+  const positions = [];
+  const options = new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i];
+    if (!arg.startsWith('-')) { positions.push(arg); continue; }
+    const inline = sub === 'demo' && arg.includes('=');
+    const flag = inline ? arg.slice(0, arg.indexOf('=')) : arg;
+    if (!inline && switches.includes(flag)) continue;
+    if (!values.includes(flag)) cliUsageError(label, `Unknown option ${JSON.stringify(arg)}.`);
+    const value = inline ? arg.slice(flag.length + 1) : tokens[++i];
+    if (!value?.trim() || (!inline && /^-\D/.test(value))) cliUsageError(label, `Missing value for ${flag}.`);
+    options.set(flag, value);
+  }
+  if (delimiter >= 0 && !spec.tail) cliUsageError(label, 'Unexpected arguments after --.');
+  if (positions.length < (spec.min || 0) || (spec.min && !positions[0]?.trim())) cliUsageError(label, `Missing ${spec.noun}.`);
+  if (positions.length > (spec.max || 0)) cliUsageError(label, `Unexpected argument ${JSON.stringify(positions[spec.max || 0])}.`);
+  for (const required of spec.required || []) {
+    if (!required.split('|').some(flag => options.has(flag))) cliUsageError(label, `Missing required option ${required.replace('|', ' or ')}.`);
+  }
+  if (sub === 'spawn' && !['claude', 'codex', 'antigravity', 'agy'].includes((before[0] || '').toLowerCase())) {
+    cliUsageError(label, 'Specify claude, codex, or antigravity before the options.');
+  }
+  if (sub === 'end' && !positions.length && !options.has('--swarm')) cliUsageError(label, 'Missing swarm id. Pass --swarm <id>.');
+  if (sub === 'up') for (const flag of ['--claude', '--codex', '--antigravity']) {
+    if (options.has(flag) && !/^\d+$/.test(options.get(flag))) cliUsageError(label, `${flag} requires a non-negative integer.`);
+  }
+  if (spec.message) {
+    const hasRecipient = positions.some(value => value.startsWith('@') && value.slice(1).split(',').some(name => name.trim()));
+    if (spec.message === 'target' && !hasRecipient) cliUsageError(label, 'Missing recipient. Specify @<agent>.');
+    const bodyParts = spec.message === 'tail' ? tail : [...positions.filter(value => !value.startsWith('@')), ...tail];
+    const body = bodyParts.join(' ').trim();
+    if (!body) cliUsageError(label, 'Missing message. Add -- "<message>".');
+  }
+  return { sub, rest: args };
+}
+
+async function runStarling() {
+  const { sub, rest, help } = validateInvocation(process.argv.slice(2));
+  if (help) { console.log(help); return; }
+  // The demo and room move manage their own state. Help and argument errors never initialize runtime.
+  if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move')) {
+    mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+  }
   if (sub === 'up') await cmdUp(rest);
   else if (sub === 'down') await cmdDown(rest);
   else if (sub === 'ams') await cmdAms(rest);
@@ -2626,7 +2821,7 @@ try {
   else if (sub === 'swarm') await cmdSwarm(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
   else if (sub === 'wait') await cmdWait(rest);
-  else if (sub === 'bench' || sub === 'bench-comm') await cmdBench(rest);
+  else if (sub === 'bench') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
   else if (sub === 'board') cmdBoard(rest);
   else if (sub === 'board-sync') {
@@ -2636,36 +2831,10 @@ try {
   else if (sub === 'end') await cmdEnd(rest);
   else if (sub === 'retro') await cmdRetro(rest);
   else if (sub === 'reset') await cmdReset();
-  else {
-    console.log([
-      'Starling v2 CLI (whoever you request with leads):',
-      '  ./starling models [--task "<task or profile>"] [--json]',
-      '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
-      '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
-      '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
-      '  ./starling down                               stop the local board bridge',
-      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
-      '  ./starling lead [claude|codex|antigravity|cli|@handle]',
-      '  ./starling status [--refresh] [--json]',
-      '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
-      '  ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"',
-      '  ./starling wait [--after <id>] [--from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--timeout <sec>]',
-      '  ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"',
-      '  ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"',
-      '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
-      '  ./starling bench [--json]',
-      '  ./starling verify [--json]',
-      '  ./starling git <start|status|review|merge|drop|apply> ...   (bird branches + worktrees, approved merges)',
-      '  ./starling board [--swarm <id>] [--url]',
-      '  ./starling board-sync',
-      '  ./starling swarm list | ./starling swarm <hide|show> <id>',
-      '  ./starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]',
-      '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
-      '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
-      '  ./starling retro --swarm <id>',
-      '  ./starling reset',
-    ].join('\n'));
-  }
+}
+
+try {
+  await runStarling();
 } catch (err) {
   console.error(`starling error: ${err?.message || err}`);
   process.exitCode = 1;

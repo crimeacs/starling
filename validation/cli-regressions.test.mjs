@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,6 +13,86 @@ import { promisify } from 'node:util';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
+
+test('CLI help, unknown flags, missing values, and typos fail safely or show valid usage', async t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'starling-cli-arguments-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const code = join(fixture, 'checkout');
+  mkdirSync(join(code, 'bridge'), { recursive: true });
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs']) {
+    copyFileSync(join(root, path), join(code, path));
+  }
+  const cli = (...args) => exec(process.execPath, ['starling', ...args], {
+    cwd: code, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: fixture, STARLING_PORT: '1' },
+    encoding: 'utf8', timeout: 8000,
+  }).then(result => ({ ...result, status: 0 }), error => {
+    assert.equal(typeof error.code, 'number', error.message);
+    return { ...error, status: error.code };
+  });
+  async function invalid(args, detail) {
+    const result = await cli(...args);
+    assert.notEqual(result.status, 0, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /^starling error: [^\r\n]+\n$/, args.join(' '));
+    assert.match(result.stderr, detail, args.join(' '));
+    assert.match(result.stderr, /--help for usage/);
+    assert.doesNotMatch(result.stderr, /ExperimentalWarning|Command failed/);
+  }
+  const mainHelp = await cli('--help');
+  assert.equal(mainHelp.status, 0);
+  const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
+  const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
+    'ask', 'escalate', 'handoff', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'retro', 'reset'];
+  assert.deepEqual(commands.sort(), expected.sort());
+  const probes = commands.map(command => async () => {
+    const help = await cli(command, '--help');
+    assert.equal(help.status, 0, command);
+    assert.equal(help.stderr, '', command);
+    assert.match(help.stdout, new RegExp(`\\./starling ${command}\\b`));
+    await invalid([command, '--bad-flag'], /Unknown option "--bad-flag"/);
+  });
+  for (const command of ['spawn', 'dispatch', 'ask', 'escalate', 'handoff', 'git', 'swarm', 'work', 'end', 'retro']) {
+    probes.push(() => invalid([command], /Missing/));
+  }
+  const valueCases = [
+    ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'],
+    ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
+    ['escalate', '--thread'], ['handoff', '--artifact'], ['git', 'merge', '--sha'], ['git', '--root'], ['board', '--swarm'],
+    ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
+  ];
+  for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
+  probes.push(
+    () => invalid(['status', '--swarm', '--json'], /Missing value for --swarm/),
+    () => invalid(['git', 'merge', '@bird', '--approved-by', '@judge'], /Missing required option --sha/),
+    () => invalid(['work', 'add'], /Missing message/),
+    () => invalid(['work', 'add', 'assignment'], /Missing message/),
+    () => invalid(['dispatch', '@bird', '--'], /Missing message/),
+    () => invalid(['swarm', 'hide'], /Missing swarm id/),
+    () => invalid(['made-up-command'], /Unknown command "made-up-command"/),
+    () => invalid(['stauts'], /Did you mean "status"\?/),
+  );
+  for (const args of [['git', 'merge'], ['swarm', 'move'], ['ams', 'judge']]) {
+    probes.push(async () => assert.equal((await cli(...args, '--help')).status, 0));
+  }
+  for (let i = 0; i < probes.length; i += 6) await Promise.all(probes.slice(i, i + 6).map(probe => probe()));
+  assert.equal(existsSync(join(code, 'runtime')), false, 'help and invalid arguments never initialize a runtime');
+});
+
+test('bare status retains its default behavior and prints a single CLI lead label', async t => {
+  const { fixture } = cliFixture(t);
+  const server = createHttpServer((_req, response) => {
+    response.end(JSON.stringify({ lead: { provider: 'CLI', displayName: 'CLI (Terminal)' }, cursor: 7 }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  for (const args of [[], ['status']]) {
+    const result = await exec(process.execPath, ['starling', ...args], { cwd: fixture, env });
+    assert.match(result.stdout, /Lead: CLI\) ===/);
+    assert.doesNotMatch(result.stdout, /Lead: CLI \(/);
+    assert.equal(result.stderr, '');
+  }
+});
 
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
@@ -52,7 +133,7 @@ console.log(JSON.stringify(args[1] === 'list'
   mkdirSync(join(fixture, 'home'));
   writeFileSync(join(fixture, 'home/.claude.json'), JSON.stringify({ projects: { [fixture]: { hasTrustDialogAccepted: true } } }));
   const run = (...args) => execFileSync(process.execPath, [join(fixture, 'starling'), ...args], {
-    cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home') }, stdio: 'pipe',
+    cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' }, stdio: 'pipe',
   });
   const calls = () => existsSync(callsPath) ? readFileSync(callsPath, 'utf-8').trim().split('\n').map(JSON.parse) : [];
   return { fixture, run, calls };
