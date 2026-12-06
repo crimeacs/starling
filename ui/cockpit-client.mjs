@@ -643,14 +643,22 @@ const stage = mountFlockStage(canvas, {
       el.setAttribute('aria-pressed', focused);
     }
   },
-  onMurmuration(info) {
-    const btn = document.getElementById('trigger-murmuration');
-    if (!btn || !info?.figure) return;
-    btn.title = info.reason
-      ? `Murmuration (${info.figure}): ${info.reason} · Click or press M to preview`
-      : 'Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion';
-  },
+  onMurmurationSwitch: paintMurmurationSwitch,
 });
+
+// The murmuration button is the effect's on/off switch (the stage remembers the choice in the
+// browser). It shows its state and its title says what a click does; M does the same.
+function paintMurmurationSwitch(on) {
+  const btn = document.getElementById('trigger-murmuration');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(Boolean(on)));
+  btn.title = on ? 'Murmuration on. Click to turn off (M)' : 'Murmuration off. Click to turn on (M)';
+}
+function toggleMurmuration() {
+  if (!stage.murmuration) return;
+  paintMurmurationSwitch(stage.murmuration(!stage.murmuration()));
+}
+paintMurmurationSwitch(stage.murmuration?.() ?? true);
 stallStrip.addEventListener('click', event => {
   const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
   if (bird) stage.revealStall?.(bird);
@@ -1057,15 +1065,11 @@ window.addEventListener('keydown', e => {
     togglePlayPause();
   } else if (!e.repeat && (e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
-    if (replayMode) stopReplayAndReturnLive();
-    stage.murmurate?.();
+    toggleMurmuration();
   }
 });
 
-document.getElementById('trigger-murmuration')?.addEventListener('click', () => {
-  if (replayMode) stopReplayAndReturnLive();
-  stage.murmurate?.();
-});
+document.getElementById('trigger-murmuration')?.addEventListener('click', toggleMurmuration);
 
 document.getElementById('peek-close').addEventListener('click', () => {
   selectedAgentId = null;

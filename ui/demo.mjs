@@ -26,7 +26,7 @@ const ICONS = {
   stop: svg('<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.6" fill="currentColor"/>'),
   replay: svg('<path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5"/><path d="M3.2 2.9v2.9h2.9"/>'),
   // A flock wheeling: three birds on the turn, the nearest largest, each banked round the same middle.
-  flock: svg('<path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/>'),
+  flock: svg('<path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/><path class="ico-strike" d="M2.6 13.4 13.4 2.6"/>'),
 };
 
 const STEPS = [ // icon + short label; the label is a tooltip/aria name, never on-screen prose
@@ -152,13 +152,20 @@ const stage = mountFlockStage(canvas, {
     }
   },
   onFocus: paintLegendFocus,
+  onMurmurationSwitch: on => paintMurmurationSwitch(on),
 });
 
-// Murmuration on demand: an icon button beside the inspector's. The stage also flies one by itself
-// now and then once the flock is big enough (12 and 36 birds here; the 3-bird flock only on request).
-const murmurBtn = Object.assign(document.createElement('button'), { type: 'button', id: 'murmurate', className: 'panel hud-btn', title: 'Murmuration', innerHTML: ICONS.flock });
+// The murmuration switch, an icon button beside the inspector's: off means no figures and no faint
+// flock in the sky. The stage remembers the choice in the browser; M toggles it too.
+const murmurBtn = Object.assign(document.createElement('button'), { type: 'button', id: 'murmurate', className: 'panel hud-btn', innerHTML: ICONS.flock });
 murmurBtn.setAttribute('aria-label', 'Murmuration');
-murmurBtn.addEventListener('click', () => stage.murmurate());
+function paintMurmurationSwitch(on) {
+  murmurBtn.setAttribute('aria-pressed', String(Boolean(on)));
+  murmurBtn.title = on ? 'Murmuration on. Click to turn off (M)' : 'Murmuration off. Click to turn on (M)';
+}
+const toggleMurmuration = () => paintMurmurationSwitch(stage.murmuration(!stage.murmuration()));
+paintMurmurationSwitch(stage.murmuration());
+murmurBtn.addEventListener('click', toggleMurmuration);
 inspectBtn.before(murmurBtn);
 const inspector = mountSwarm(document.getElementById('swarm-root'), inspectorModel(), {});
 
@@ -358,6 +365,7 @@ document.addEventListener('keydown', e => {
   if (drawer.dataset.open === 'true' || e.target.closest?.('input,textarea,select')) return;
   if (e.key === 'ArrowLeft') goTo(current - 1);
   if (e.key === 'ArrowRight') goTo(current + 1);
+  if (!e.repeat && (e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleMurmuration();
 });
 inspectBtn.addEventListener('click', () => (drawer.dataset.open === 'true' ? closeInspector() : openInspector()));
 document.getElementById('inspect-close').addEventListener('click', closeInspector);

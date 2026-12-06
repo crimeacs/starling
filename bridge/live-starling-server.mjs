@@ -164,7 +164,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-meaningful-murmuration-v49';
+const UI_VERSION = 'fable-murmuration-switch-v50';
 
 let cachedEarliestJournalTs = null;
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
@@ -2873,6 +2873,9 @@ const CLIENT_HTML = `<!doctype html>
   .hud-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
   .hud-btn:disabled { opacity: .5; cursor: progress; }
   .hud-btn[data-ok="true"] { color: var(--ink); }
+  .hud-btn .ico-strike { display: none; }
+  .hud-btn[aria-pressed="false"] { color: var(--ink3); }
+  .hud-btn[aria-pressed="false"] .ico-strike { display: inline; }
   .hud-btn[data-ok="false"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
 
   /* Bottom dock: transport, progress over time, and where "now" is. */
@@ -2975,7 +2978,7 @@ const CLIENT_HTML = `<!doctype html>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">
-      <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" title="Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/></svg></button>
+      <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" aria-pressed="true" title="Murmuration on. Click to turn off (M)" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/><path class="ico-strike" d="M2.6 13.4 13.4 2.6"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="run-verify" title="Run verification suites" aria-label="Run verification suites"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7 13 3.6v3.8c0 3.1-2 5.4-5 6.9-3-1.5-5-3.8-5-6.9V3.6Z"/><path d="m5.7 7.9 1.7 1.7 3-3.3"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="open-inspector" title="Inspector" aria-label="Open inspector"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4"/><path d="M10 2.6v10.8"/></svg></button>
     </div>
