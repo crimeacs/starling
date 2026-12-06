@@ -7,7 +7,7 @@ three moments: everyone is stuck on the same idea, one bird has found a better w
 work together. Five habits help.
 
 Each bird starts with the same short brief, [How a bird works](../templates/COLLABORATOR_BRIEF.md#how-a-bird-works).
-It asks before it guesses and tries a second approach before it settles, which is the first half of the line
+It is asked to ask before it guesses and to try a second approach before it settles, which is the first half of the line
 above. When a judge rejects its change, it fixes the cause and writes what it learned where the next bird will
 find it, which is the second half. It ends each report with what it does next or that it is free, so neither
 you nor the lead has to guess.
