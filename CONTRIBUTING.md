@@ -1,7 +1,7 @@
 # Contributing to Starling
 
-Every change goes on its own branch, is reviewed by someone who did not write it, and is merged as the exact
-commit that was reviewed. The same rules apply to you and to the agents ("birds") in a swarm.
+Every change goes on its own branch and is merged only after someone who did not write it approves the exact
+commit. The same rule applies to people and to the agents ("birds") in a swarm.
 
 ## Set up
 
@@ -11,37 +11,33 @@ git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
 
-Starling has no npm dependencies, only Node's standard library; keep it that way. Tests sit next to the code
-they cover (`*.test.mjs`), where `./starling verify` finds them.
+Starling has no npm dependencies and should stay that way. Use Node's standard library, and put tests next to
+the code they cover (`*.test.mjs`) so `./starling verify` picks them up.
 
-### Use Starling from another project
+The installer also links `~/.local/bin/starling` to this checkout and prints the shell `PATH` line if you need
+one. Then run `starling up` in any project directory: the folder name becomes the swarm ID, your
+`PROJECT_ROOM.md` is kept (or created from the template), and `starling board --swarm <id>` opens the board.
+Pass `--dir` or `--swarm` to pick a directory or registered swarm explicitly.
 
-The installer links `~/.local/bin/starling` to this checkout and prints the shell `PATH` line if you need one.
-Run `starling up` in your project directory. The folder name becomes the swarm ID, runtime state stays in the
-Starling checkout, and your `PROJECT_ROOM.md` is kept (or created from the template). Open the board with
-`starling board --swarm <id>`. `--dir` or `--swarm` picks a directory or registered swarm explicitly.
-
-New harness sessions load the `starling-swarm` skill from links in `~/.claude/skills`, `~/.agents/skills` and
-`~/.gemini/config/skills`. For Claude Code, the installer uses `$CLAUDE_CONFIG_DIR/skills` when it is set.
-`./install.sh --no-link --no-skill` skips these per-user links. The installer leaves existing files and links
-from other checkouts in place. To undo an install, check each target with `readlink` and `unlink` the ones
-that point at this checkout.
+New harness sessions find the `starling-swarm` skill through links in `~/.claude/skills` (or
+`$CLAUDE_CONFIG_DIR/skills`), `~/.agents/skills` and `~/.gemini/config/skills`. `./install.sh --no-link
+--no-skill` skips them. The installer leaves existing files and links from other checkouts alone. To remove its
+links later, `unlink` each one whose `readlink` target is this checkout.
 
 ## Make a change
 
-1. **Work on your own branch, in your own folder.**
+1. Create your branch and folder, and work there:
    ```bash
    ./starling git start @<your-handle>      # creates branch bird/<handle> in .worktrees/<handle>
    cd .worktrees/<your-handle>
    ```
-   The main checkout stays on `main`, because the board and the bridge run from it. If you are not running a
-   swarm from your clone, plain `git switch -c` works too.
-2. **Commit small, and commit only your own paths.** In a checkout that other people or birds share, use
-   `git add <paths>`, never `git add -A` or `git add .`. Start the message with the issue number or the area,
-   e.g. `stage: ...`, `git: ...`.
-3. **Run `./starling verify` before every code commit.** If a suite fails for a reason outside your change,
-   put the failing line in your review request. Do not skip or weaken the test.
-4. **Never rewrite shared history.** No `git push --force`, no `git rebase` of commits others have, no
+   The main checkout stays on `main` because the board and the bridge run from it. If no swarm runs from your
+   clone, plain `git switch -c` works too.
+2. Commit small, and stage only your own paths with `git add <paths>`. Never use `git add -A` or `git add .`
+   in a checkout others share. Start the message with the issue number or the area, e.g. `stage: ...`.
+3. Run `./starling verify` before every code commit. If a suite fails for a reason outside your change, put
+   the failing line in your review request. Do not skip or weaken the test.
+4. Never rewrite shared history: no `git push --force`, no `git rebase` of commits others have, no
    `git reset --hard` or `git stash` on files you do not own.
 
 ## Get it reviewed and merged
@@ -50,54 +46,31 @@ that point at this checkout.
 ./starling git review @<your-handle>     # commits, diffstat, conflicts, and the sha to approve
 ```
 
-Send the reviewer the sha. The reviewer merges, never the author:
+Send the reviewer the sha. The reviewer, never the author, merges:
 
 ```bash
 ./starling git merge @<your-handle> --approved-by @<reviewer> --sha <reviewed sha>
 ```
 
-The merge tool enforces these rules. Each refusal tells you the fix.
+The merge is refused if you approve your own branch, if you committed after the review, if the branch
+conflicts with `main`, if it has uncommitted changes, or if it would overwrite edits in the main checkout. Each refusal tells you the fix. For a
+conflict, run `git merge main` in your own folder, resolve, commit and ask for review again. A hosted pull
+request follows the same rule: a reviewer who is not the author approves the exact head commit.
 
-- **No self-approval.** `--approved-by` cannot be the author.
-- **Approval pins the bytes.** Commit again after review and the merge is refused until the new head is
-  reviewed.
-- **Conflicts never land on `main`.** Run `git merge main` in your own folder, resolve, commit, and ask for
-  review again.
-- **Uncommitted work is never merged or lost.** If the merge would overwrite edits in the main checkout, it
-  stops before git touches anything.
-- **Merges are serial and recorded.** Each merge is `--no-ff` with `Bird:`, `Approved-by:` and `Reviewed-sha:`
-  trailers, so `git log --merges` shows who did what.
+[docs/git-flight.md](docs/git-flight.md) has the full rules, including how a sandboxed Codex bird commits.
 
-Hosted pull requests follow the same rule: one reviewer who is not the author approves the exact head commit.
+## What to include in a review request
 
-The full design is in [docs/git-flight.md](docs/git-flight.md); the code and its tests are `git/flight.mjs`
-and `git/flight.test.mjs`.
-
-### Sandboxed agents
-
-Codex's default sandbox cannot write `.git`, so a sandboxed Codex bird queues its commit instead:
-
-```bash
-node git/flight.mjs request-commit --paths ui/a.mjs,ui/b.css -m "stage: legend at bottom" --harness "Codex"
-```
-
-Someone outside the sandbox, usually the swarm's lead, then runs `./starling git apply`. It commits exactly
-those paths as that bird and writes a receipt to `.flight/receipts/`.
-
-## What a good change shows
-
-- **A command that proves it.** Name the test, `./starling verify` run or probe, and what it printed.
-  For a bug fix, the test should fail without the fix.
-- **A screenshot for board and UI changes.** They are judged from the rendered page, not the code. Attach the
-  live board with the change, in light and dark.
-- **A source for every number.** A claim about speed, accuracy or a benchmark names the run or the paper it
-  comes from.
+The command that proves the change works (a test, `./starling verify`, a probe) and what it printed. For a bug
+fix, the test should fail without the fix. For a board or UI change, a screenshot of the live board in light
+and dark: these are judged from the rendered page, not the code. Any claim about speed, accuracy or a
+benchmark names the run or paper it comes from.
 
 ## Keep private things out
 
-No home-directory paths, real names, email addresses, client or project names, tokens or keys: not in code,
-tests, fixtures or docs. Use neutral fixtures (`orbit`, `acme`, `/tmp/...`). `runtime/` holds local state and
-tokens and is never committed. Check your diff before asking for review:
+No home-directory paths, real names, email addresses, client or project names, tokens or keys, anywhere in
+code, tests, fixtures or docs. Use neutral fixtures (`orbit`, `acme`, `/tmp/...`). `runtime/` holds local state
+and tokens and is never committed. Check your diff before asking for review:
 
 ```bash
 git diff main --stat
@@ -106,19 +79,18 @@ git diff main | grep -n -i -E "/Users/|/home/|@[a-z0-9-]+\.(com|io|dev)|api[_-]?
 
 Starling never pushes, publishes or spends money on its own. Do not add code that does.
 
-## Cut a release
+## Cut a release (maintainers)
 
 After the release is approved, an authorized maintainer tags the reviewed commit `vX.Y.Z` and pushes the tag
-to GitHub. The [hcom binaries workflow](.github/workflows/hcom-binaries.yml) then builds the pinned hcom
-source with `install/hcom-starling.patch` for macOS and Linux, on arm64 and x86_64. When all four builds pass,
-it attaches four tarballs and `SHA256SUMS` to the tag's release. Check those assets before announcing.
+to GitHub. The [hcom binaries workflow](.github/workflows/hcom-binaries.yml) builds the pinned hcom source with
+`install/hcom-starling.patch` for macOS and Linux on arm64 and x86_64. When all four builds pass it attaches
+four tarballs and `SHA256SUMS` to the release. Check them before announcing.
 
-Then test `./install.sh` from a fresh checkout of the tag. With `curl`, it verifies and installs the matching
-release binary without Rust. On a branch, the installer looks in the latest GitHub release
-for an archive built from the checkout's hcom commit and patch. To use a trusted mirror instead of GitHub, set
-`STARLING_RELEASE_URL` to the directory that holds its archives and `SHA256SUMS`. If the matching archive is
-missing, fails verification or will not run, the installer builds from source with Cargo. `--hcom-bin PATH`
-uses a local binary instead, and `--rebuild-hcom` rebuilds the pinned source.
+Then run `./install.sh` from a fresh checkout of the tag. It should download, verify and install the matching
+binary (this needs `curl`, not Rust). If the archive is missing, fails verification or will not run, the
+installer builds from source with Cargo. `STARLING_RELEASE_URL` points it at a trusted mirror's archives and
+`SHA256SUMS` instead of GitHub. `--hcom-bin PATH` uses a local binary, and `--rebuild-hcom` rebuilds the pinned
+source.
 
 ## License
 
