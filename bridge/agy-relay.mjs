@@ -4,11 +4,14 @@
 //
 // This is the relay's delivery engine. One message to one Antigravity conversation is a job:
 //   - tried at once; after a definite failure the LS credentials are read again and it is retried
-//     after 2 s, 5 s, 15 s and 45 s, inside a 2 min wall-clock limit;
+//     after 2 s, 5 s, 15 s and 45 s, inside a 4 min wall-clock limit (each attempt has 20 s);
 //   - jobs for one conversation run one after another, so messages keep their order;
 //   - a delivered message is never sent twice: the caller's dedup set is checked before every attempt
-//     and written the moment an attempt succeeds. An attempt that was killed at its deadline may have
-//     arrived, so it is not sent again: it ends as "could not confirm";
+//     and written the moment an attempt succeeds. An attempt that got no answer (killed at its deadline, or
+//     running when the bridge stopped) may have arrived, so before anything is sent again the conversation
+//     is read (`confirm`): the message is there, so it is delivered; it is not, so it is sent again on the
+//     same schedule; the conversation cannot be read, so it is looked for again at each step of the
+//     schedule and ends as "cannot tell whether it arrived", never as a second copy;
 //   - a message that has not arrived is a record in runtime/agy-undelivered.json from the moment it is
 //     queued ("sending", then "retrying", then "failed") that the board reads, so a card never says
 //     "assigned" for an assignment that did not arrive. The record goes when the message arrives.
@@ -16,9 +19,13 @@ import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const RELAY_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 15000, 45000]);
-export const RELAY_ATTEMPT_TIMEOUT_MS = 10000;
-// 2 + 5 + 15 + 45 s of waiting plus five attempts of at most 10 s each.
-export const RELAY_DEADLINE_MS = 120000;
+// 10 s was the old limit and the three bainintro sends that hit it never arrived. A send that is only slow
+// (the machine ran at a load average of 60 to 90 that day) gets twice that before it is cut off; the
+// conversation is read after a cut-off, so the longer limit cannot produce a second copy.
+export const RELAY_ATTEMPT_TIMEOUT_MS = 20000;
+// 2 + 5 + 15 + 45 s of waiting and room for the attempts (22 s each at most) and the reads of the
+// conversation (20 s each at most) that fit between them; whatever is left over is cut off here.
+export const RELAY_DEADLINE_MS = 240000;
 // A conversation that just ate a whole schedule gets one retry per message until a send succeeds again.
 const DOWN_RETRIES = 1;
 // A message still "retrying" when the bridge stopped is resumed if it is this fresh, otherwise reported.
@@ -41,14 +48,14 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
   const tail = outputTail(err, prompt);
   const seconds = Math.round(timeoutMs / 1000);
   if (err?.deadline || err?.killed || err?.signal) {
-    return { ambiguous: true, gone: false, tail,
+    return { ambiguous: true, gone: false, tail, short: `no answer from the Antigravity language server within ${seconds} s`,
       reason: `the Antigravity language server did not answer within ${seconds} s, so Starling cannot tell whether the message arrived and did not send it again` };
   }
   if (typeof err?.code === 'string') {
     // The command could not be started at all (ENOENT, EACCES): nothing was sent. Any other error code
     // (an output overflow, say) came after it started, so it may have arrived.
     const notStarted = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'E2BIG'].includes(err.code);
-    return { ambiguous: !notStarted, gone: false, tail, reason: notStarted
+    return { ambiguous: !notStarted, gone: false, tail, short: `the agentapi command broke off (${err.code})`, reason: notStarted
       ? `the agentapi command could not be started (${err.code})`
       : `the agentapi command broke off (${err.code}), so Starling cannot tell whether the message arrived and did not send it again` };
   }
@@ -74,11 +81,13 @@ const realSleep = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.
  * @param binding      recipient => its current session binding, or null
  * @param delivered    { has(key), add(key) }: the relay's dedup set; add() also persists it
  * @param holdOffMs    conversationId => ms the LS reader is still backing off from that conversation
+ * @param confirm      (job, credentials) => 'present' | 'absent' | 'unknown': is the message in the conversation?
+ *                     Read-only. Without it an attempt that got no answer is never sent again.
  * @param onFailure    (conversationId, text) for quota detection
  * @param onChange     the board should be drawn again
  */
 export function createAgyRelay({
-  file, credentials, binding, delivered, holdOffMs = () => 0, onFailure = () => {}, onChange = () => {},
+  file, credentials, binding, delivered, holdOffMs = () => 0, confirm = null, onFailure = () => {}, onChange = () => {},
   run = runCommand, sleep = realSleep, now = Date.now, log = (...args) => console.error(...args),
   delays = RELAY_RETRY_DELAYS_MS, attemptTimeoutMs = RELAY_ATTEMPT_TIMEOUT_MS, deadlineMs = RELAY_DEADLINE_MS,
 }) {
@@ -148,34 +157,78 @@ export function createAgyRelay({
     return { state, attempts, reason, nextAt: null };
   };
 
+  const RESTARTED = { ambiguous: true, gone: false, tail: '', short: 'the bridge restarted while it was being sent',
+    reason: 'the bridge restarted while it was being sent, so Starling cannot tell whether the message arrived and did not send it again' };
+
+  function settle(job) {
+    delivered.add(job.key);
+    down.delete(job.conversationId);
+    // This message, and an earlier one to the same bird on the same thread that never arrived (it was sent again).
+    drop(record => record.key === job.key || (record.state === 'failed' && record.recipient === job.recipient
+      && record.thread && record.thread === job.thread && record.eventId < job.eventId));
+  }
+
+  async function look(job, creds) {
+    if (!confirm) return 'unknown';
+    try {
+      const seen = await confirm(job, creds);
+      return seen === 'present' || seen === 'absent' ? seen : 'unknown';
+    } catch (err) {
+      log(`[agy-relay] could not read ${job.recipient}'s conversation for #${job.eventId}:`, err?.message || err);
+      return 'unknown';
+    }
+  }
+
   async function runJob(job) {
     if (delivered.has(job.key)) { drop(record => record.key === job.key); return 'delivered'; }
     const started = now();
     const schedule = down.has(job.conversationId) ? delays.slice(0, DOWN_RETRIES) : delays;
+    // Set while the last attempt may have arrived: nothing is sent again until the conversation says it did not.
+    let unsure = job.unsure ? RESTARTED : null;
+    let sends = 0;
+    let looks = 0;
     for (let n = 0; ; n++) {
       // The binding is read again before every attempt: a bird rebound to another conversation is not this job's.
       if (!stillBound(job)) { drop(record => record.key === job.key); return 'skipped'; }
       if (delivered.has(job.key)) { drop(record => record.key === job.key); return 'delivered'; }
-      let failure;
+      let failure = null;
       const used = credentials(n > 0);
-      // On record before the command runs: a bridge that stops now must not send this one again.
-      if (!records.get(job.key)?.inFlight) put(job, { ...progress(job), inFlight: true }, { quiet: true });
-      try {
-        await attempt(job, used);
-      } catch (err) {
-        failure = describeFailure(err, { prompt: job.prompt, timeoutMs: attemptTimeoutMs });
-        onFailure(job.conversationId, [err?.stderr, err?.stdout].filter(Boolean).join('\n'));
+      if (unsure) {
+        const seen = await look(job, used);
+        looks++;
+        if (seen === 'present') {
+          settle(job);
+          log(`[agy-relay] #${job.eventId} is in ${job.recipient}'s conversation: delivered (${unsure.short})`);
+          return 'delivered';
+        }
+        if (seen === 'absent') {
+          log(`[agy-relay] #${job.eventId} is not in ${job.recipient}'s conversation (${unsure.short}): sending it again`);
+          unsure = null;
+        } else {
+          if (confirm) log(`[agy-relay] ${job.recipient}'s conversation could not be read for #${job.eventId} (${unsure.short}): nothing is sent until it can be`);
+          failure = { ...unsure, unread: true, reason: confirm
+            ? `${unsure.short} and its conversation could not be read (${looks} time${looks > 1 ? 's' : ''}), so Starling cannot tell whether the message arrived and did not send it again`
+            : unsure.reason };
+        }
       }
-      if (!failure) {
-        delivered.add(job.key);
-        down.delete(job.conversationId);
-        // This message, and an earlier one to the same bird on the same thread that never arrived (it was sent again).
-        drop(record => record.key === job.key || (record.state === 'failed' && record.recipient === job.recipient
-          && record.thread && record.thread === job.thread && record.eventId < job.eventId));
-        if (n > 0) log(`[agy-relay] delivered to ${job.recipient} (#${job.eventId}) on attempt ${n + 1}`);
-        return 'delivered';
+      if (!unsure) {
+        // On record before the command runs: a bridge that stops now must not send this one again unseen.
+        if (!records.get(job.key)?.inFlight) put(job, { ...progress(job), inFlight: true }, { quiet: true });
+        sends++;
+        try {
+          await attempt(job, used);
+        } catch (err) {
+          failure = describeFailure(err, { prompt: job.prompt, timeoutMs: attemptTimeoutMs });
+          onFailure(job.conversationId, [err?.stderr, err?.stdout].filter(Boolean).join('\n'));
+        }
+        if (!failure) {
+          settle(job);
+          if (n > 0) log(`[agy-relay] delivered to ${job.recipient} (#${job.eventId}) on attempt ${sends}`);
+          return 'delivered';
+        }
+        if (failure.ambiguous) unsure = failure;
+        log(`[agy-relay] attempt ${sends}/${schedule.length + 1} failed for ${job.recipient} (#${job.eventId}): ${failure.ambiguous && confirm ? `${failure.short}; reading its conversation before anything is sent again` : failure.reason}`);
       }
-      log(`[agy-relay] attempt ${n + 1}/${schedule.length + 1} failed for ${job.recipient} (#${job.eventId}): ${failure.reason}`);
       // Read the credentials from their source now. If the language server moved, the old address was the
       // fault: try the new one after the shortest delay. If it did not, wait the schedule, and no sooner
       // than the bridge's own LS reader will ask about this conversation again.
@@ -183,14 +236,16 @@ export function createAgyRelay({
       try { const fresh = credentials(true); moved = fresh.lsAddress !== used.lsAddress || fresh.csrfToken !== used.csrfToken; } catch {}
       const wait = moved ? Math.min(schedule[n] ?? 0, delays[0] ?? 0) : Math.max(schedule[n] ?? 0, holdOffMs(job.conversationId) || 0);
       const outOfTime = now() - started + wait > deadlineMs;
-      if (failure.ambiguous || failure.gone || n >= schedule.length || outOfTime) {
+      if (failure.gone || n >= schedule.length || outOfTime || (failure.ambiguous && !confirm)) {
         down.add(job.conversationId);
-        const tries = `${n + 1} attempt${n ? 's' : ''}`;
-        put(job, { state: 'failed', attempts: n + 1, nextAt: null,
+        const tries = `${sends} attempt${sends === 1 ? '' : 's'}`;
+        put(job, { state: 'failed', attempts: sends, nextAt: null,
           reason: failure.ambiguous || failure.gone ? failure.reason : `${failure.reason} (${tries} in ${Math.max(1, Math.round((now() - started) / 1000))} s)` });
         return 'failed';
       }
-      put(job, { state: 'retrying', attempts: n + 1, nextAt: iso(now() + wait), reason: failure.reason });
+      // `inFlight` stays on the record while the last attempt may have arrived: a restart then looks before it sends.
+      put(job, { state: 'retrying', attempts: sends, nextAt: iso(now() + wait), reason: failure.ambiguous ? failure.short : failure.reason,
+        ...(failure.ambiguous ? { inFlight: true } : {}) });
       await sleep(wait);
     }
   }
@@ -236,10 +291,10 @@ export function createAgyRelay({
   }
 
   /**
-   * After a restart: messages that had not arrived. One that was waiting (queued, or between two attempts),
-   * is fresh and whose event is at hand is returned to be relayed again. One whose attempt was running when
-   * the bridge stopped may have arrived, so it is not sent again; that one, an old one and an unknown one
-   * become failures the sender is told about.
+   * After a restart: messages that had not arrived. One that is fresh and whose event is at hand is returned
+   * to be relayed again; if its attempt was running when the bridge stopped it may have arrived, so it comes
+   * back with `unsure` and its conversation is read before anything is sent (without `confirm` it is not
+   * sent again at all). An old one and an unknown one become failures the sender is told about.
    */
   function pendingAfterRestart(events = []) {
     const byId = new Map(events.filter(ev => ev?.type === 'message' && typeof ev.id === 'number').map(ev => [ev.id, ev]));
@@ -247,12 +302,12 @@ export function createAgyRelay({
     for (const record of [...records.values()]) {
       if (record.state === 'failed') continue;
       const ev = byId.get(record.eventId);
-      if (!record.inFlight && ev && now() - Date.parse(record.firstAt) <= RELAY_RESUME_MS) {
-        resume.push({ event: ev, recipient: record.recipient, key: record.key });
+      if ((!record.inFlight || confirm) && ev && now() - Date.parse(record.firstAt) <= RELAY_RESUME_MS) {
+        resume.push({ event: ev, recipient: record.recipient, key: record.key, unsure: Boolean(record.inFlight) });
         continue;
       }
       put(record, { state: 'failed', attempts: record.attempts || 0, nextAt: null, reason: record.inFlight
-        ? 'the bridge restarted while it was being sent, so Starling cannot tell whether the message arrived and did not send it again'
+        ? RESTARTED.reason
         : `${record.reason || 'it was not delivered'}; the bridge restarted before another attempt` }, { quiet: true });
     }
     return resume;

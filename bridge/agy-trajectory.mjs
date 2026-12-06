@@ -74,3 +74,96 @@ export async function readAntigravityTrajectoryCapacity(conversationId, credenti
   }
   return null;
 }
+
+// R7: did a relayed message reach the conversation? A message sent with `agentapi send-message` becomes a
+// system-message step whose text starts with the relay's header ("[hcom #27039 thread:… intent:…] from x:"),
+// or, while the conversation is busy, an entry of pendingAgentMessages whose stepPayload (base64 protobuf)
+// carries the same text. The state frame of a long conversation is tens of megabytes (20 MB for 206 steps:
+// under 1 s at a load average of 35, over 10 s when the machine was saturated), so it is searched as bytes,
+// never parsed, and given 20 s.
+const scanMaxBytes = 96 * 1024 * 1024;
+const payloadKey = Buffer.from('"stepPayload":"');
+
+function frameHolds(body, needle, plain) {
+  if (body.includes(needle)) return true;
+  for (let at = body.indexOf(payloadKey); at !== -1; at = body.indexOf(payloadKey, at + 1)) {
+    const end = body.indexOf(0x22, at + payloadKey.length);
+    if (end === -1) break;
+    if (Buffer.from(body.toString('latin1', at + payloadKey.length, end), 'base64').includes(plain)) return true;
+  }
+  return false;
+}
+
+async function scanForMessage(reader, { conversationId, needle, plain, settleMs, maxBytes }) {
+  const idField = Buffer.from(`"conversationId":${JSON.stringify(conversationId)}`);
+  let pending = [];
+  let size = 0;
+  let settled = null;
+  let sawState = false;
+  for (;;) {
+    let step;
+    if (sawState) {
+      // The state frame is in: what is queued behind a running turn comes with it or right after it.
+      let timer;
+      step = await Promise.race([reader.read(), new Promise(resolve => { timer = setTimeout(() => resolve({ quiet: true }), Math.max(0, settled - Date.now())); })]);
+      clearTimeout(timer);
+      if (step.quiet) return 'absent';
+    } else step = await reader.read();
+    if (step.done) return sawState ? 'absent' : 'unknown';
+    pending.push(Buffer.from(step.value));
+    size += step.value.length;
+    for (;;) {
+      if (size < 5) break;
+      if (pending[0].length < 5) pending = [Buffer.concat(pending)];
+      const end = 5 + pending[0].readUInt32BE(1);
+      // A compressed frame or one past the limit cannot be searched; an end-of-stream frame has no state.
+      if (pending[0][0] !== 0 || end > maxBytes) return sawState ? 'absent' : 'unknown';
+      if (size < end) break;
+      const buffer = pending.length > 1 ? Buffer.concat(pending) : pending[0];
+      const body = buffer.subarray(5, end);
+      if (frameHolds(body, needle, plain)) return 'present';
+      if (body.includes('"mainTrajectoryUpdate"') && body.includes(idField)) {
+        // A queue this reader cannot open proves nothing about what is in it.
+        if (body.includes('"pendingAgentMessages":[{') && !body.includes(payloadKey)) return 'unknown';
+        sawState = true;
+        settled = Date.now() + settleMs;
+      }
+      pending = buffer.length > end ? [buffer.subarray(end)] : [];
+      size = buffer.length - end;
+    }
+  }
+}
+
+/**
+ * Read-only. 'present': the conversation holds a message starting with `marker`. 'absent': its whole state
+ * was read and it does not. 'unknown': the conversation could not be read inside `timeoutMs`.
+ */
+export async function findRelayedMessage(conversationId, credentials, marker, {
+  hubDir = join(homedir(), '.gemini', 'antigravity', 'daemon'), timeoutMs = 20000, settleMs = 300, maxBytes = scanMaxBytes,
+} = {}) {
+  if (!conversationId || !marker) return 'unknown';
+  const plain = Buffer.from(marker);
+  const needle = Buffer.from(JSON.stringify(marker).slice(1, -1));
+  const json = Buffer.from(JSON.stringify({ conversationId }));
+  const body = Buffer.alloc(5 + json.length);
+  body.writeUInt32BE(json.length, 1);
+  json.copy(body, 5);
+  const signal = AbortSignal.timeout(timeoutMs);
+  for (const { address, csrfToken } of localEndpoints(credentials || {}, hubDir)) {
+    if (signal.aborted) break;
+    let reader;
+    try {
+      const response = await fetch(`http://${address}${rpc}`, {
+        method: 'POST', signal, redirect: 'error', body,
+        headers: { 'Content-Type': 'application/connect+json', 'x-codeium-csrf-token': csrfToken },
+      });
+      reader = response.body?.getReader();
+      if (!response.ok || !reader) continue;
+      const answer = await scanForMessage(reader, { conversationId, needle, plain, settleMs, maxBytes });
+      if (answer !== 'unknown') return answer;
+    } catch { /* Try the next live local endpoint within the same deadline. */ } finally {
+      await reader?.cancel().catch(() => {});
+    }
+  }
+  return 'unknown';
+}

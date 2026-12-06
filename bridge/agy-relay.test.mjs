@@ -6,7 +6,10 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createAgyRelay, describeFailure, outputTail, RELAY_DEADLINE_MS, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createAgyRelay, describeFailure, outputTail, RELAY_ATTEMPT_TIMEOUT_MS, RELAY_DEADLINE_MS, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
+import { findRelayedMessage } from './agy-trajectory.mjs';
 
 const SECRET = 'PROMPT-TEXT-THAT-MUST-NOT-BE-LOGGED';
 
@@ -14,15 +17,19 @@ const SECRET = 'PROMPT-TEXT-THAT-MUST-NOT-BE-LOGGED';
  * A fake agentapi. `plan` is a JSON file: { fail: N, mode } where mode is how a failing call fails:
  *   'exit'   exit 1 with a reason on stderr (the default);
  *   'gone'   exit 1 saying the conversation is not found;
- *   'hang'   never answer;
+ *   'hang'   never answer, and deliver nothing;
+ *   'hang-delivered'  deliver the message, then never answer;
  *   'stale'  fail only while ANTIGRAVITY_LS_ADDRESS is the stale address.
- * Every call is appended to `calls` with its arguments and the LS address it was given.
+ * Every call is appended to `calls` with its arguments and the LS address it was given. What a call
+ * delivers (its last argument, the prompt) is appended to `conversation`, which the fake language
+ * server (`languageServer`) serves the way Antigravity does.
  */
 function fixture(t, plan = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-relay-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const planFile = join(dir, 'plan.json');
   const callsFile = join(dir, 'calls.jsonl');
+  const conversationFile = join(dir, 'conversation.jsonl');
   writeFileSync(planFile, JSON.stringify({ fail: 0, mode: 'exit', ...plan }));
   const agentApi = join(dir, 'agentapi');
   writeFileSync(agentApi, `#!${process.execPath}
@@ -32,16 +39,20 @@ const args = process.argv.slice(2);
 const address = process.env.ANTIGRAVITY_LS_ADDRESS;
 const failing = plan.mode === 'stale' ? address === 'localhost:1' : plan.fail > 0;
 fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, address, token: process.env.ANTIGRAVITY_CSRF_TOKEN, ok: !failing }) + '\\n');
-if (!failing) { console.log('sent'); process.exit(0); }
+const deliver = () => fs.appendFileSync(${JSON.stringify(conversationFile)}, JSON.stringify(args.at(-1)) + '\\n');
+if (!failing) { deliver(); console.log('sent'); process.exit(0); }
 if (plan.mode !== 'stale') fs.writeFileSync(${JSON.stringify(planFile)}, JSON.stringify({ ...plan, fail: plan.fail - 1 }));
-if (plan.mode === 'hang') setInterval(() => {}, 1000);
+if (plan.mode === 'hang-delivered') deliver();
+if (plan.mode === 'hang' || plan.mode === 'hang-delivered') setInterval(() => {}, 1000);
 else {
   console.error(plan.mode === 'gone' ? 'rpc error: code = NotFound desc = conversation not found' : 'rpc error: connect ECONNREFUSED ' + address + ' ' + args.at(-1));
   process.exit(1);
 }
 `);
   chmodSync(agentApi, 0o755);
-  const calls = () => existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  const lines = file => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  const calls = () => lines(callsFile);
+  const conversation = () => lines(conversationFile);
   const delivered = new Set();
   const added = [];
   const logs = [];
@@ -56,13 +67,19 @@ else {
     binding: name => bindings[name] || null,
     delivered: { has: key => delivered.has(key), add: key => { delivered.add(key); added.push(key); } },
     log: (...args) => logs.push(args.join(' ')),
-    delays: [30, 60, 90, 120], attemptTimeoutMs: 3000, ...options,
+    // The limit is far above what the fake needs, so a slow start under a loaded test run is not read as a hang.
+    delays: [30, 60, 90, 120], attemptTimeoutMs: 15000, ...options,
   });
   const job = (eventId, extra = {}) => ({
     key: `${eventId}:neon`, eventId, recipient: 'neon', from: 'lead', thread: 'slide-toolkit', intent: 'request',
     conversationId: 'conv-1', incarnation: 1, title: `hcom #${eventId} from lead`, prompt: `${SECRET} ${eventId}`, ...extra,
   });
-  return { dir, file, calls, delivered, added, logs, forced, make, job,
+  // The job the bridge builds: the prompt starts with the relay's header, and the header is the marker.
+  const headed = (eventId, extra = {}) => {
+    const marker = `[hcom #${eventId} thread:slide-toolkit intent:request] from lead:`;
+    return job(eventId, { marker, prompt: `${marker}\n${SECRET} ${eventId}`, ...extra });
+  };
+  return { dir, file, calls, conversation, delivered, added, logs, forced, make, job, headed,
     setCreds: value => { creds = value; }, setFresh: value => { fresh = value; }, setBindings: value => { bindings = value; },
     stored: () => JSON.parse(readFileSync(file, 'utf8')), agentApi };
 }
@@ -268,4 +285,222 @@ test('the failure text: output tail without the prompt, and what each kind of fa
   assert.equal(describeFailure({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }).ambiguous, true);
   assert.equal(describeFailure({ code: 5, stderr: 'recipient 9a26 does not exist' }).gone, true);
   assert.equal(describeFailure({ code: 1, stderr: '' }).reason, 'agentapi exit 1 with no output');
+});
+
+// ---- A send that got no answer: the conversation is read before anything is sent again. ----
+
+const connectFrame = value => {
+  const json = Buffer.from(JSON.stringify(value));
+  const head = Buffer.alloc(5);
+  head.writeUInt32BE(json.length, 1);
+  return Buffer.concat([head, json]);
+};
+
+/** The state a conversation answers with, in the shape Antigravity sends (read from a real conversation, 2026-12-06). */
+function stateOf(messages, { conversationId = 'conv-1', queued = false, status = queued ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE' } = {}) {
+  const step = (text, index) => ({ type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { createdAt: new Date().toISOString(), source: 'CORTEX_STEP_SOURCE_SYSTEM' },
+    systemMessage: { message: `[Message] timestamp=2026-12-06T16:04:10Z sender=hcom\n${text}`, renderInfo: { contentBlocks: [{ markdown: text }] },
+      agentMessage: { id: `m${index}`, recipient: conversationId, sender: 'hcom', content: text } } });
+  const first = { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'You are a peer in a Starling swarm.' }] } };
+  return { update: {
+    conversationId, trajectoryId: 't1', status,
+    mainTrajectoryUpdate: { stepsUpdate: { indices: [0], steps: [first, ...(queued ? [] : messages.map(step))], totalLength: 1 }, lastStepType: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+    // A queued message is a protobuf step: field 19 { 2: text }, base64 in JSON.
+    ...(queued && messages.length ? { pendingAgentMessagesUpdate: { pendingAgentMessages: messages.map((text, index) => ({ id: `q${index}`, recipient: conversationId,
+      timestamp: new Date().toISOString(), stepPayload: Buffer.concat([Buffer.from([0x9a, 0x01, 0x7f, 0x12, 0x7f]), Buffer.from(text)]).toString('base64') })) } } : {}),
+  } };
+}
+
+/** A fake language server: StreamAgentStateUpdates answers with `answer()` and, like the real one, never ends the stream. */
+async function languageServer(t, answer) {
+  const reads = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    reads.push({ url: req.url, token: req.headers['x-codeium-csrf-token'] });
+    const reply = answer(reads.length);
+    if (reply === 'refuse') { res.writeHead(503); res.end(); return; }
+    if (reply === 'silent') return;
+    res.writeHead(200, { 'content-type': 'application/connect+json' });
+    res.write(Buffer.isBuffer(reply) ? reply : connectFrame(reply));
+  }).listen(0, '127.0.0.1');
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  await once(server, 'listening');
+  return { address: `127.0.0.1:${server.address().port}`, reads };
+}
+
+/** The relay with the real reader, pointed at the fake language server only (no daemon files are read). */
+async function withReader(t, plan, answer, options = {}) {
+  const f = fixture(t, plan);
+  const ls = await languageServer(t, n => answer(f, n));
+  f.setCreds({ agentApi: f.agentApi, lsAddress: ls.address, csrfToken: 'fixture' });
+  const relay = f.make({ attemptTimeoutMs: 3000,
+    confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker, { hubDir: join(f.dir, 'no-daemon'), timeoutMs: 3000, settleMs: 60 }),
+    ...options });
+  return { f, ls, relay };
+}
+
+test('the attempt limit is 20 s and the wall-clock limit has room for the schedule and an attempt at every step', () => {
+  assert.equal(RELAY_ATTEMPT_TIMEOUT_MS, 20000);
+  // The whole schedule of waits, a first attempt, and after it either a read or a send at every step.
+  assert.ok(RELAY_DEADLINE_MS >= 2000 + 5000 + 15000 + 45000 + 5 * (RELAY_ATTEMPT_TIMEOUT_MS + 2000));
+});
+
+test('a send that hangs without delivering is found missing, sent again, and arrives exactly once', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 1, mode: 'hang' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(27039)), 'delivered');
+  assert.deepEqual(f.calls().map(call => call.ok), [false, true], 'the hung attempt, then the one that arrives');
+  assert.equal(f.conversation().length, 1, 'exactly one copy in the conversation');
+  assert.ok(f.conversation()[0].startsWith('[hcom #27039 thread:slide-toolkit intent:request] from lead:'));
+  assert.deepEqual(f.added, ['27039:neon']);
+  assert.equal(ls.reads.length, 1, 'the conversation was read once, between the two sends');
+  assert.match(ls.reads[0].url, /StreamAgentStateUpdates$/);
+  assert.deepEqual(relay.list(), []);
+  const text = f.logs.join('\n');
+  assert.match(text, /attempt 1\/5 failed for neon \(#27039\): no answer from the Antigravity language server within 3 s; reading its conversation before anything is sent again/);
+  assert.match(text, /#27039 is not in neon's conversation \(no answer from the Antigravity language server within 3 s\): sending it again/);
+  assert.ok(!text.includes(SECRET));
+});
+
+test('a send that hangs after delivering is found in the conversation: no second copy', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 1, mode: 'hang-delivered' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(27039)), 'delivered');
+  assert.equal(f.calls().length, 1, 'never sent again');
+  assert.equal(f.conversation().length, 1);
+  assert.deepEqual(f.added, ['27039:neon'], 'marked relayed');
+  assert.equal(ls.reads.length, 1);
+  assert.deepEqual(relay.list(), [], 'no undelivered record is left');
+  assert.match(f.logs.join('\n'), /#27039 is in neon's conversation: delivered \(no answer from the Antigravity language server within 3 s\)/);
+});
+
+test('a message waiting in a busy conversation\'s queue counts as delivered', async t => {
+  const { f, relay } = await withReader(t, { fail: 1, mode: 'hang-delivered' }, f => stateOf(f.conversation(), { queued: true }));
+  assert.equal(await relay.deliver(f.headed(8)), 'delivered');
+  assert.equal(f.calls().length, 1, 'a queued message is not sent a second time');
+});
+
+test('while the record waits for the read it says the attempt may have arrived', async t => {
+  const { f, relay } = await withReader(t, { fail: 1, mode: 'hang' }, f => stateOf(f.conversation()), { delays: [400, 60, 90, 120] });
+  const done = relay.deliver(f.headed(3));
+  let between = null;
+  for (let i = 0; i < 80 && !between; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    between = relay.list().find(record => record.state === 'retrying') || null;
+  }
+  assert.ok(between, 'the board can read that it is being retried');
+  assert.equal(between.inFlight, true, 'a restart now must look before it sends');
+  assert.equal(between.reason, 'no answer from the Antigravity language server within 3 s');
+  assert.equal(await done, 'delivered');
+});
+
+test('a conversation that cannot be read: looked for at every step, never sent again, reported as "cannot tell"', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 99, mode: 'hang' }, () => 'refuse');
+  assert.equal(await relay.deliver(f.headed(9)), 'failed');
+  assert.equal(f.calls().length, 1, 'one send; nothing is sent while the conversation cannot be read');
+  assert.equal(ls.reads.length, 4, 'one read at each step of the schedule');
+  assert.match(relay.list()[0].reason, /^no answer from the Antigravity language server within 3 s and its conversation could not be read \(4 times\), so Starling cannot tell whether the message arrived and did not send it again$/);
+  assert.equal(relay.claimNotices().length, 1, 'the sender is told');
+});
+
+test('a conversation that cannot be read at first is read later: then the message is sent again, once', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 1, mode: 'hang' }, (f, n) => n <= 2 ? 'refuse' : stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(10)), 'delivered');
+  assert.equal(ls.reads.length, 3);
+  assert.deepEqual(f.calls().map(call => call.ok), [false, true]);
+  assert.equal(f.conversation().length, 1);
+});
+
+test('two hung sends in a row: each is checked, and one copy arrives', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 2, mode: 'hang' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(11)), 'delivered');
+  assert.deepEqual(f.calls().map(call => call.ok), [false, false, true]);
+  assert.equal(ls.reads.length, 2);
+  assert.equal(f.conversation().length, 1);
+});
+
+test('a bridge restart during a send: the conversation is read first; present is delivered with no send, absent is sent once', async t => {
+  const { f, ls, relay } = await withReader(t, {}, f => stateOf([...f.conversation(), '[hcom #5 thread:slide-toolkit intent:request] from lead:\nwas already there']));
+  const at = new Date(Date.now() - 30_000).toISOString();
+  const record = eventId => ({ key: `${eventId}:neon`, eventId, recipient: 'neon', from: 'lead', thread: 'slide-toolkit', intent: 'request',
+    conversationId: 'conv-1', state: 'sending', attempts: 0, reason: '', inFlight: true, firstAt: at, lastAt: at });
+  writeFileSync(f.file, JSON.stringify([record(5), record(6)]));
+  const restarted = f.make({ confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker, { hubDir: join(f.dir, 'no-daemon'), timeoutMs: 3000, settleMs: 60 }) });
+  const resume = restarted.pendingAfterRestart([5, 6].map(id => ({ id, type: 'message', data: { delivered_to: ['neon'] } })));
+  assert.deepEqual(resume.map(item => [item.key, item.unsure]), [['5:neon', true], ['6:neon', true]], 'both come back to be looked for, not reported');
+  assert.equal(await restarted.deliver(f.headed(5, { unsure: true })), 'delivered');
+  assert.equal(f.calls().length, 0, '#5 was in the conversation: nothing is sent');
+  assert.equal(await restarted.deliver(f.headed(6, { unsure: true })), 'delivered');
+  assert.deepEqual(f.calls().map(call => call.args.at(-1).split('\n')[0]), ['[hcom #6 thread:slide-toolkit intent:request] from lead:'], '#6 was not: it is sent once');
+  assert.deepEqual(f.added, ['5:neon', '6:neon']);
+  assert.match(f.logs.join('\n'), /#5 is in neon's conversation: delivered \(the bridge restarted while it was being sent\)/);
+  assert.ok(ls.reads.length >= 2);
+  void relay;
+});
+
+test('the reader: present, absent and unknown are told apart, by the exact header, inside its time limit', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-reader-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hubDir = join(dir, 'no-daemon');
+  let reply;
+  const ls = await languageServer(t, () => reply);
+  const creds = { lsAddress: ls.address, csrfToken: 'fixture' };
+  const find = (marker, options = {}) => findRelayedMessage('conv-1', creds, marker, { hubDir, timeoutMs: 2000, settleMs: 60, ...options });
+  const header = id => `[hcom #${id} thread:slide-toolkit intent:request] from lead:`;
+
+  reply = stateOf([`${header(270)}\nten times the number`, `${header('28:AB1C')}\nrelayed from another machine`]);
+  assert.equal(await find(header(270)), 'present');
+  assert.equal(await find(header(27)), 'absent', '#27 is not #270');
+  assert.equal(await find(header('28:AB1C')), 'present');
+  assert.equal(ls.reads.at(-1).token, 'fixture');
+
+  // A header with characters JSON escapes is found as it stands inside the JSON string.
+  reply = stateOf(['[hcom #4 thread:a intent:request] from "quoted" \\ name:\nbody']);
+  assert.equal(await find('[hcom #4 thread:a intent:request] from "quoted" \\ name:'), 'present');
+
+  // The state frame may come after other frames; it is the one with the trajectory of this conversation.
+  reply = Buffer.concat([connectFrame({ update: { conversationId: 'conv-1', status: 'CASCADE_RUN_STATUS_IDLE' } }), connectFrame(stateOf([`${header(5)}\nx`]))]);
+  assert.equal(await find(header(5)), 'present');
+  assert.equal(await find(header(6)), 'absent');
+
+  reply = stateOf([`${header(5)}\nx`], { queued: true });
+  assert.equal(await find(header(5)), 'present', 'found in the queue of a busy conversation');
+  assert.equal(await find(header(6)), 'absent');
+
+  // What cannot be read proves nothing.
+  reply = stateOf([`${header(5)}\nx`], { conversationId: 'another' });
+  assert.equal(await find(header(6)), 'unknown', 'the state of another conversation');
+  const closed = stateOf([]);
+  closed.update.pendingAgentMessagesUpdate = { pendingAgentMessages: [{ id: 'q', recipient: 'conv-1', payload: 'in-a-field-this-reader-does-not-know' }] };
+  reply = closed;
+  assert.equal(await find(header(6)), 'unknown', 'a queue it cannot open');
+  reply = connectFrame(stateOf([]));
+  reply[0] = 1;
+  assert.equal(await find(header(6)), 'unknown', 'a compressed frame');
+  reply = stateOf([]);
+  assert.equal(await find(header(6), { maxBytes: 64 }), 'unknown', 'a frame past the size limit');
+  reply = 'refuse';
+  assert.equal(await find(header(6)), 'unknown');
+  reply = 'silent';
+  const started = Date.now();
+  assert.equal(await find(header(6), { timeoutMs: 700 }), 'unknown');
+  assert.ok(Date.now() - started < 2500, `a language server that never answers is left at the limit (${Date.now() - started} ms)`);
+  // A frame that starts and never finishes is also left at the limit.
+  reply = connectFrame(stateOf([`${header(5)}\nx`])).subarray(0, 40);
+  const again = Date.now();
+  assert.equal(await find(header(6), { timeoutMs: 700 }), 'unknown');
+  assert.ok(Date.now() - again < 2500);
+  assert.equal(await findRelayedMessage('conv-1', { lsAddress: 'localhost:1', csrfToken: 'x' }, header(6), { hubDir, timeoutMs: 1500 }), 'unknown', 'no language server');
+  assert.equal(await find(''), 'unknown');
+});
+
+test('a large state frame (25 MB) is searched inside the limit', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-reader-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filler = 'x'.repeat(1024 * 1024);
+  const big = connectFrame(stateOf([...Array.from({ length: 8 }, (_, i) => `step ${i} ${filler}`), '[hcom #77 thread:t intent:request] from lead:\nlast']));
+  assert.ok(big.length > 24 * 1024 * 1024, `${big.length} bytes`);
+  const ls = await languageServer(t, () => big);
+  const find = marker => findRelayedMessage('conv-1', { lsAddress: ls.address, csrfToken: 'fixture' }, marker, { hubDir: join(dir, 'no-daemon'), timeoutMs: 8000, settleMs: 60 });
+  assert.equal(await find('[hcom #77 thread:t intent:request] from lead:'), 'present');
+  assert.equal(await find('[hcom #78 thread:t intent:request] from lead:'), 'absent');
 });

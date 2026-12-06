@@ -90,7 +90,7 @@ import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
-import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
+import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
@@ -544,13 +544,18 @@ const agyRelay = createAgyRelay({
     if (!entry?.unavailable || !entry.failures) return 0;
     return Math.max(0, entry.checkedAt + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) - Date.now());
   },
+  // After a send that got no answer: is its header in the conversation? Read-only, and it runs after the wait above.
+  confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker),
   onFailure: (convId, text) => orchestration.observeQuotaFailure(convId, text),
   onChange: () => scheduleBroadcast(true),
   delays: relayDelays.length ? relayDelays : RELAY_RETRY_DELAYS_MS,
+  ...(Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) > 0 ? { attemptTimeoutMs: Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) } : {}),
 });
 // Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers.
-// The exception is a message that was still being retried when the bridge stopped: it never arrived.
+// The exception is a message that was still being retried when the bridge stopped: it never arrived, or
+// (`unsure`) its last attempt got no answer and its conversation is read before anything is sent again.
 const relayResume = agyRelay.pendingAfterRestart(acc.events);
+const relayUnsure = new Set(relayResume.filter(item => item.unsure).map(item => item.key));
 const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
 for (const ev of acc.events) {
   if (ev?.type === 'message' && typeof ev.id === 'number') {
@@ -593,7 +598,7 @@ async function relayToOfficialAntigravity(ev) {
     void agyRelay.deliver({
       key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
       conversationId: binding.conversationId, incarnation: binding.incarnation,
-      title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt,
+      title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt, marker: header, unsure: relayUnsure.delete(dedupKey),
     });
   }
 }

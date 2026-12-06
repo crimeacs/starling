@@ -34,8 +34,12 @@ async function eventually(check, label, ms = 15000, detail = () => '') {
   assert.fail(`${label} did not happen within ${ms} ms${detail()}`);
 }
 
-/** A real bridge in a temp root: fake hcom (a journal file), a fake LS, a fake agentapi that fails `fail` times. */
-async function startBridge(t, { fail }) {
+/**
+ * A real bridge in a temp root: fake hcom (a journal file), a fake LS, a fake agentapi that fails `fail` times.
+ * `mode` is how it fails: 'exit' (refused), 'hang' (never answers, delivers nothing), 'hang-delivered'
+ * (delivers, then never answers). What it delivers is the conversation the fake LS serves.
+ */
+async function startBridge(t, { fail, mode = 'exit' }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'starling-r7-')));
   const runtime = join(root, 'runtime');
   mkdirSync(join(runtime, 'bin'), { recursive: true });
@@ -68,15 +72,20 @@ else if (command === 'events') {
 `, { mode: 0o755 });
   const planFile = join(runtime, 'agentapi-plan.json');
   const callsFile = join(runtime, 'agentapi-calls.jsonl');
-  writeFileSync(planFile, JSON.stringify({ fail }));
+  const conversationFile = join(runtime, 'conversation.jsonl');
+  writeFileSync(conversationFile, '');
+  writeFileSync(planFile, JSON.stringify({ fail, mode }));
   const agentApi = join(runtime, 'bin/agentapi');
   writeFileSync(agentApi, `#!${process.execPath}
 const fs = require('node:fs');
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, 'utf8'));
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, address: process.env.ANTIGRAVITY_LS_ADDRESS, ok: plan.fail <= 0 }) + '\\n');
-if (plan.fail <= 0) process.exit(0);
-fs.writeFileSync(${JSON.stringify(planFile)}, JSON.stringify({ fail: plan.fail - 1 }));
+const deliver = () => fs.appendFileSync(${JSON.stringify(conversationFile)}, JSON.stringify(args.at(-1)) + '\\n');
+if (plan.fail <= 0) { deliver(); process.exit(0); }
+fs.writeFileSync(${JSON.stringify(planFile)}, JSON.stringify({ ...plan, fail: plan.fail - 1 }));
+if (plan.mode === 'hang-delivered') deliver();
+if (plan.mode !== 'exit') return void setInterval(() => {}, 1000);
 console.error('rpc error: dial tcp ' + process.env.ANTIGRAVITY_LS_ADDRESS + ': connect: connection refused');
 process.exit(1);
 `);
@@ -84,8 +93,23 @@ process.exit(1);
   writeFileSync(join(root, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\n\nClean the deck.\n');
   // The lead is an interactive Claude session: on the stage, with no roster row of its own (as in the incident).
   writeFileSync(join(runtime, 'swarm-lead.json'), JSON.stringify({ provider: 'Claude Code', handle: 'lead' }));
+  const conversation = () => readFileSync(conversationFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const stateReads = [];
   const ls = createServer((req, res) => {
     req.resume();
+    if (req.url.endsWith('/StreamAgentStateUpdates')) {
+      // The conversation's state as Antigravity streams it: one Connect frame, then the stream stays open.
+      const messages = conversation();
+      stateReads.push(messages.length);
+      const json = Buffer.from(JSON.stringify({ update: { conversationId: 'conv-neon', status: 'CASCADE_RUN_STATUS_IDLE',
+        mainTrajectoryUpdate: { lastStepType: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', stepsUpdate: { steps: messages.map(text => ({ type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+          systemMessage: { message: `[Message] sender=hcom\n${text}`, agentMessage: { recipient: 'conv-neon', content: text } } })) } } } }));
+      const head = Buffer.alloc(5);
+      head.writeUInt32BE(json.length, 1);
+      res.writeHead(200, { 'content-type': 'application/connect+json' });
+      res.write(Buffer.concat([head, json]));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(req.url.endsWith('/GetConversation')
       ? { id: 'conv-neon', state: { runState: 'RUN_STATE_IDLE', updateTime: new Date().toISOString() } } : { conversations: [] }));
@@ -108,7 +132,9 @@ process.exit(1);
   const port = reserve.address().port;
   await new Promise(resolve => reserve.close(resolve));
   // HOME is empty: no ~/.gemini daemon files, so the credentials can only be the fixture's.
-  const env = { HOME: join(root, 'home'), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, STARLING_PORT: String(port), STARLING_AGY_RELAY_DELAYS_MS: '500,500,500,500' };
+  const env = { HOME: join(root, 'home'), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, STARLING_PORT: String(port), STARLING_AGY_RELAY_DELAYS_MS: '500,500,500,500',
+    // Only the hanging fixtures get a short limit: a fake that is merely slow to start must not look hung.
+    ...(mode === 'exit' ? {} : { STARLING_AGY_RELAY_ATTEMPT_MS: '4000' }) };
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   bridge.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const lines = createInterface({ input: bridge.stdout });
@@ -120,7 +146,7 @@ process.exit(1);
   const base = `http://127.0.0.1:${port}`;
   const journal = () => readFileSync(eventFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   return {
-    runtime, journal,
+    runtime, journal, conversation, stateReads,
     log: () => stderr,
     calls: () => existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
     stage: async () => (await (await fetch(`${base}/api/snapshot`, { signal: AbortSignal.timeout(5000) })).json()).stage,
@@ -171,6 +197,37 @@ test('R7 incident: a dispatch whose relay fails is retried and arrives once; mea
   assert.deepEqual(JSON.parse(readFileSync(join(bridge.runtime, 'agy-undelivered.json'), 'utf8')), []);
   assert.deepEqual(bridge.journal().filter(ev => ev.data.from === 'starling-work'), [], 'a delivered dispatch tells nobody anything');
 });
+
+for (const [mode, sends, line] of [
+  ['hang', [false, true], /#1 is not in neon's conversation \(no answer from the Antigravity language server within 4 s\): sending it again/],
+  ['hang-delivered', [false], /#1 is in neon's conversation: delivered \(no answer from the Antigravity language server within 4 s\)/],
+]) {
+  test(`R7 incident: a send that gets no answer (${mode}) is looked for in the conversation; the bird gets exactly one copy`, { timeout: 60000 }, async t => {
+    const bridge = await startBridge(t, { fail: 1, mode });
+    await eventually(async () => neonOf(await bridge.stage())?.state === 'listening', 'the Antigravity peer is on the stage');
+    const id = bridge.dispatch();
+    const seen = [];
+    await eventually(async () => {
+      const card = cardOf(await bridge.stage(), id);
+      if (card && seen.at(-1) !== card.next) seen.push(card.next);
+      return card?.next === 'Not started · assigned to @neon';
+    }, 'the card says assigned', 25000, () => `: card lines ${JSON.stringify(seen)}, agentapi calls ${JSON.stringify(bridge.calls().map(call => call.ok))}\n${bridge.log().slice(-1500)}`);
+    assert.ok(seen.slice(0, -1).every(text => /^Not delivered to @neon · (sending|retrying)$/.test(text)), JSON.stringify(seen));
+    assert.ok(seen.includes('Not delivered to @neon · retrying'), `while nobody knew, the card said so (${JSON.stringify(seen)})`);
+    await delay(1500);
+    assert.deepEqual(bridge.calls().map(call => call.ok), sends);
+    assert.equal(bridge.conversation().length, 1, 'one copy in the conversation');
+    assert.ok(bridge.conversation()[0].startsWith('[hcom #1 thread:slide-toolkit intent:request] from lead:'));
+    assert.ok(bridge.conversation()[0].includes(ASSIGNMENT));
+    assert.match(bridge.log(), /\[agy-relay\] attempt 1\/5 failed for neon \(#1\): no answer from the Antigravity language server within 4 s; reading its conversation before anything is sent again/);
+    assert.match(bridge.log(), line);
+    assert.ok(bridge.stateReads.includes(mode === 'hang' ? 0 : 1), `the relay read the conversation (${bridge.stateReads})`);
+    assert.ok(!bridge.log().includes(SECRET));
+    assert.deepEqual(JSON.parse(readFileSync(join(bridge.runtime, 'agy-undelivered.json'), 'utf8')), []);
+    assert.deepEqual(JSON.parse(readFileSync(join(bridge.runtime, 'agy-relayed-ids.json'), 'utf8')).filter(key => key === '1:neon'), ['1:neon'], 'marked relayed');
+    assert.deepEqual(bridge.journal().filter(ev => ev.data.from === 'starling-work'), [], 'nobody is told about a message that arrived');
+  });
+}
 
 test('R7 incident: a dispatch that never arrives says "Could not deliver", the sender is told once, and the card is offered to the swarm', { timeout: 60000 }, async t => {
   const bridge = await startBridge(t, { fail: 99 });
