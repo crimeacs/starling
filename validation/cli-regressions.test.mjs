@@ -444,6 +444,23 @@ test('board refuses an unknown swarm before printing or opening its URL', async 
   assert.equal((await board('darkmode')).stdout.trim(), `http://127.0.0.1:${server.address().port}/?swarm=darkmode`);
 });
 
+test('board says no board is running instead of opening a page that never loads', async t => {
+  const { fixture } = cliFixture(t);
+  const probe = createHttpServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve)); // nothing listens there now
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(port) };
+  const url = await exec(process.execPath, ['starling', 'board', '--url'], { cwd: fixture, env, timeout: 8500 });
+  assert.equal(url.stdout.trim(), `http://127.0.0.1:${port}/?swarm=starling`);
+  assert.match(url.stderr, /No board is running at http:\/\/127\.0\.0\.1:\d+\. Start one with \.\/starling up/);
+  await assert.rejects(exec(process.execPath, ['starling', 'board'], { cwd: fixture, env, timeout: 8500 }), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /\.\/starling demo/);
+    return true;
+  });
+});
+
 test('install gives demo and repair guidance when doctor finds a spawn blocker', async t => {
   const { fixture } = cliFixture(t);
   for (const path of ['install.sh', 'start-swarm.sh', 'install']) cpSync(join(root, path), join(fixture, path), { recursive: true });

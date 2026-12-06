@@ -140,6 +140,14 @@ async function cmdBoard(args) {
   const url = new URL(BASE_URL);
   url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);
+  // A stranger whose `up` refused (no login yet) must not be sent to a page that never loads.
+  let bridgeUp = false;
+  try { bridgeUp = (await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(2500) })).ok; } catch {}
+  if (!bridgeUp) {
+    console.error(`No board is running at ${BASE_URL}. Start one with ./starling up (fix what ./starling doctor reports first), or see the board with ./starling demo.`);
+    if (!urlOnly) process.exitCode = 1;
+    return;
+  }
   if (urlOnly) return;
   if (process.platform === 'darwin') execFileSync('open', [url.href]);
   else if (process.platform === 'linux') execFileSync('xdg-open', [url.href]);
