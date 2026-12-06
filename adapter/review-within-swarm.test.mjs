@@ -489,5 +489,55 @@ rule("a head superseded by its owner's later head asks for no judge of its own",
   assert.deepEqual([after.lane, after.judgedBy, after.supersededBy], ['done', id('vire'), undefined]);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 23 rules`); process.exit(1); }
+// bainintro, 2026-12-06 (#31546, #32369, #32386): a thread with a Done card and a waiting card. The
+// judge accepted the waiting one in a reply to a work item ("Backlog assignment … [phase: judge]"),
+// a message no card owns. The verdict reached no card, and a restart would have asked the same judge
+// again. Such a reply places a verdict no better than no reply at all: it judges the one card of its
+// thread that was waiting when the item was sent.
+rule('a verdict that answers a judge item no card owns judges the one waiting card of its thread', () => {
+  const ITEM = '[starling-work:5afd0777-3cb9-46ca-adb3-9f4102f08bd8] Backlog assignment\nRequested by @wick in swarm edit.\n[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Rebuild the deck" (#t9).\nContext: Rebuild the deck\nDeliverable: intro-b.md\nYou have zero contributor overlap with this card. Read the artifact/diff cold and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #t9.';
+  const setup = ({ item = true } = {}) => {
+    const j = journal();
+    const first = j.say('lead', 'wick', '[task: Build the deck] [artifact: deck/intro-a.md] Build it.', { thread: 't9', intent: 'request' });
+    const built = j.say('wick', ['lead', 'vire'], 'DONE. deck/intro-a.md built.', { thread: 't9', replyTo: first, intent: 'ack' });
+    j.say('vire', ['lead', 'wick'], 'VERDICT: ACCEPT — the deck renders clean.', { thread: 't9', replyTo: built });
+    const task = j.say('lead', 'wick', '[task: Rebuild the deck] [artifact: deck/intro-b.md] Rebuild it.', { thread: 't9', intent: 'request' });
+    j.say('wick', ['lead', 'vire'], 'DONE. deck/intro-b.md rebuilt.', { thread: 't9', replyTo: task, intent: 'ack' });
+    const sent = item ? j.say('starling-work', 'vire', ITEM, { thread: 't9', intent: 'request', external: true }) : 0;
+    return { ...j, first, task, item: sent };
+  };
+  const state = (s, origin) => { const card = cardOf(board(s.events), origin); return [card.lane, card.waitingOn, card.judgedBy || null]; };
+  const a = setup();
+  assert.deepEqual([state(a, a.first), state(a, a.task)], [['done', null, id('vire')], ['review', 'review', null]]);
+  a.say('vire', ['lead', 'wick'], 'VERDICT: ACCEPT — the rebuild. This covers the same file I ruled on earlier.', { thread: 't9', replyTo: a.item });
+  assert.deepEqual(state(a, a.task), ['done', null, id('vire')]);
+  // A REJECT the same way sends the card back to its owner and leaves the Done card alone.
+  const c = setup();
+  c.say('vire', ['lead', 'wick'], 'VERDICT: REJECT — the wordmark is still clipped.', { thread: 't9', replyTo: c.item });
+  assert.deepEqual([state(c, c.task).slice(0, 2), state(c, c.first)[0]], [['doing', 'rework'], 'done']);
+  // The item is stale once the owner has delivered again: its verdict does not judge the later delivery.
+  const g = setup();
+  g.say('wick', ['lead', 'vire'], 'DONE. deck/intro-b.md rebuilt again, with the unclipped wordmark.', { thread: 't9', replyTo: g.task, intent: 'ack' });
+  g.say('vire', ['lead', 'wick'], 'VERDICT: ACCEPT — the rebuild.', { thread: 't9', replyTo: g.item });
+  assert.deepEqual(state(g, g.task), ['review', 'review', null]);
+  // Two cards waited when the item was sent: in doubt it judges neither, and both carry the question.
+  const d = setup({ item: false });
+  const other = d.say('lead', 'sable', '[task: Speaker notes] [artifact: deck/notes.md] Write them.', { thread: 't9', intent: 'request' });
+  d.say('sable', ['lead', 'vire'], 'DONE. deck/notes.md written.', { thread: 't9', replyTo: other, intent: 'ack' });
+  const item = d.say('starling-work', 'vire', ITEM.replace('Rebuild the deck', 'The deck'), { thread: 't9', intent: 'request', external: true });
+  const said = d.say('vire', ['lead', 'wick'], 'VERDICT: ACCEPT — looks right.', { thread: 't9', replyTo: item });
+  const cards = board(d.events);
+  assert.deepEqual([cardOf(cards, d.task).waitingOn, cardOf(cards, other).waitingOn], ['review', 'review']);
+  assert.deepEqual([cardOf(cards, d.task).unplacedVerdict?.seq, cardOf(cards, other).unplacedVerdict?.seq], [said, said]);
+  // The owner of the waiting card cannot accept it this way.
+  const e = setup();
+  e.say('wick', 'lead', 'VERDICT: ACCEPT — fine by me.', { thread: 't9', replyTo: e.item });
+  assert.deepEqual(state(e, e.task), ['review', 'review', null]);
+  // The real verdict carried the file's hash on its line; the card has no head to compare it with.
+  const f = setup();
+  f.say('vire', ['lead', 'wick'], 'VERDICT: ACCEPT — v9b, sha256 146f764c8e4f9fe2875df86cabfa9efbd24aa844c1d167bdf9bfc7b9f945f378.', { thread: 't9', replyTo: f.item });
+  assert.deepEqual(state(f, f.task), ['done', null, id('vire')]);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 24 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');

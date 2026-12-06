@@ -1059,7 +1059,9 @@ function applyBoardMove(slot, record, subject) {
     if (!parentSeq || (parentKind !== 'dispatch' && parentSeq < slot.submissionSeq)) return null;
   }
   // A stale or declined invitation grants neither review authority nor the right to reassign it.
-  if (!byHead && parentKind === 'judge' && (message.judgeRequest || message.ams?.verdict) && parentSeq !== slot.reviewSeq) return null;
+  // (A judge item no card owns is not an invitation to another card: its verdict is placed like a floating one.)
+  const floated = Boolean(record.unowned && message.ams?.verdict && parentSeq > slot.reviewSeq);
+  if (!byHead && !floated && parentKind === 'judge' && (message.judgeRequest || message.ams?.verdict) && parentSeq !== slot.reviewSeq) return null;
   const reviewsSubmission = parentSeq === slot.submissionSeq && slot.judgeIds?.includes(beat.fromId);
   if (!byHead && !requesterVerdict(slot, record) && parentSeq && ((kind === 'verified' && parentSeq < slot.reviewSeq && !reviewsSubmission) ||
       (kind === 'finding' && parentSeq < slot.submissionSeq))) return null;
@@ -1283,7 +1285,9 @@ function judgeTargets(slots, record) {
 }
 // A verdict that answers a message this swarm cannot see (a note to a bird of another swarm, an id
 // outside the bridge's window) has no parent to follow: it is read like one that replies to nothing.
-const unanchoredVerdict = ({ message, beat, parentSeq }) => Boolean(message.ams?.verdict && beat.fromId && !parentSeq
+// So is one that answers a judge item no card owns (`record.unowned`, set in the replay): a work
+// item that asked for a verdict and named no head (bainintro #32369).
+const unanchoredVerdict = ({ message, beat, parentSeq, unowned }) => Boolean(message.ams?.verdict && beat.fromId && (!parentSeq || unowned)
   && (message.hasReplyTo || message.hasReplyToLocal));
 // A verdict with no head on its line and no parent this swarm can follow is "floating": the one card
 // it can only mean (target), or the cards it could mean when that is in doubt. In doubt it judges
@@ -1299,8 +1303,9 @@ function floatingVerdict(slots, record) {
   const unanchored = unanchoredVerdict(record);
   if ((message.hasReplyTo || message.hasReplyToLocal) && !unanchored) return none;
   const thread = message.displayThread;
+  // An unowned judge item is about what waited when it was sent, never about a later delivery.
   const waiting = slots.filter(slot => slot.card.lane === 'review' && slot.card.waitingOn === 'review' && slot.card.ownerId
-    && (!slot.origin || slot.origin <= beat.seq));
+    && (!slot.origin || slot.origin <= beat.seq) && !(record.unowned && slot.reviewSeq > record.parentSeq));
   const scope = thread ? waiting.filter(slot => slot.card.thread === thread) : waiting;
   const otherHead = verdictHeads(message).length > 0;
   const can = slot => !slot.contributors.has(beat.fromId) && !(otherHead && slot.card.head);
@@ -1743,6 +1748,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
       early.push({ seq, by: beat.fromId, heads: verdictHeads(message) });
     }
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
+    record.unowned = Boolean(message.ams?.verdict && parentSeq && record.parentKind === 'judge' && !linked.get(parentSeq));
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
     // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
     if (!named.length && message.ams?.verdict) {
