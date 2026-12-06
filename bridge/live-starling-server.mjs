@@ -46,7 +46,7 @@ import * as visualBeatsMod from '../adapter/visual-beats.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
-import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
+import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
@@ -3289,26 +3289,7 @@ const orchestration = createOrchestration({
   deliveries: () => agyRelay.list(),
   claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),
-  dispatch: async message => {
-    const worker = message.worker;
-    // R8: a help request to the lead. The lead is no managed worker: it is addressed by its handle, as every notice to it is.
-    if (!worker) return message.kind === 'ask' && message.canDispatch() ? sendOrchestrationMessage(message) : { rejected: true, error: 'No worker to dispatch to' };
-    const rows = worker.provider === 'antigravity' ? null : await getRoster(true);
-    if (worker.provider === 'antigravity') {
-      const binding = loadAgySessions()[worker.target];
-      if (binding?.conversationId !== worker.sessionId || binding.relayIncoming !== true) {
-        return { rejected: true, error: 'Native worker binding changed before dispatch' };
-      }
-    } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
-      ? ['active', 'listening', 'blocked', 'launching'].includes(row.status)
-      // R8: a busy bird is asked for a subagent while it works; the message waits in its inbox.
-      : message.kind === 'ask' ? ['active', 'listening'].includes(row.status)
-        : row.status === 'listening' && !row.unread_count))) {
-      return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
-    }
-    if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };
-    return sendOrchestrationMessage(message);
-  },
+  dispatch: createWorkDispatch({ getRoster: force => getRoster(force), loadNativeSessions: () => loadAgySessions(), send: message => sendOrchestrationMessage(message) }),
   kill: async worker => {
     const rows = await getRoster(true);
     const current = rows.find(row => row.name === worker.target);
