@@ -291,8 +291,8 @@ rule('the board copy says where each review stands and counts the queue by judge
   s.frame();
   await s.dispatch();
   for (const worker of s.workers) worker.state = 'active';
-  const before = JSON.stringify(s.entry.stage.board);
   const { queue, board } = s.frame();
+  const before = JSON.stringify(s.entry.stage.board);
   assert.equal(queue.inReview, 3);
   assert.equal(Object.values(queue.with).reduce((a, b) => a + b, 0) + queue.unassigned, 3);
   assert.ok(queue.unassigned >= 0 && queue.stuck.length === 0);
@@ -301,7 +301,13 @@ rule('the board copy says where each review stands and counts the queue by judge
   assert.equal(cardTitle({ label: 'EDIT-E r2 fixes', title: 'Share List', tag: 'Fixes' }), 'EDIT-E r2 fixes', 'a card is named by its face, not its tag');
   assert.equal(reviewKey({ id: 'post-25005.abc', head: '216edd9' }), 'post-25005@216edd9');
   assert.equal(reviewKey({ id: 'work-xyz', replay: { submissionSeq: 77, reviewSeq: 90 } }), 'work-xyz@s77');
-  assert.equal(JSON.stringify(s.entry.stage.board).length > 0 && typeof before, 'string');
+  // A memoized stage hands the annotated board back: a second projection reads the same, and a card
+  // whose review item is gone gets its own words back.
+  s.entry.stage.board = board;
+  const twice = projectReviews(s.entry, s.store.load());
+  assert.deepEqual(twice, { board, queue });
+  const bare = projectReviews(s.entry, []).board;
+  assert.deepEqual(bare, JSON.parse(before));
 });
 
 rule('the bridge does all of it on its own frames: opens the review, invites a bird, shows the queue, passes a REJECT on', async s => {

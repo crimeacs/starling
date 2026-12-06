@@ -284,7 +284,10 @@ export function reviewNoticesDue(entry, requests) {
 export function projectReviews(entry, requests) {
   const items = new Map(requests.filter(item => current(item, entry) && item.review && item.state !== 'done').map(item => [item.review.key, item]));
   const queue = { inReview: 0, with: {}, unassigned: 0, merge: 0, stuck: [] };
-  const board = (entry.stage.board || []).map(card => {
+  // A memoized stage hands the same board back on the next frame: what an earlier frame wrote is taken off first.
+  const plain = card => { if (!card?.review) return card; const { review, ...rest } = card; return { ...rest, next: review.plainNext }; };
+  const mark = (card, review, next) => ({ ...card, review: { ...review, plainNext: card.next }, next });
+  const board = (entry.stage.board || []).map(plain).map(card => {
     if (!card?.id || card.workType || card.lane !== 'review') return card;
     queue.inReview++;
     if (card.waitingOn === 'merge') { queue.merge++; return card; }
@@ -296,14 +299,14 @@ export function projectReviews(entry, requests) {
     }
     if (reviewer) {
       queue.with[reviewer] = (queue.with[reviewer] || 0) + 1;
-      return { ...card, review: { state: 'with', reviewer, item: item.id }, next: `Waiting for @${reviewer}'s verdict · asked by Starling` };
+      return mark(card, { state: 'with', reviewer, item: item.id }, `Waiting for @${reviewer}'s verdict · asked by Starling`);
     }
     queue.unassigned++;
     if (item.review.stuck) {
       queue.stuck.push({ cardId: card.id, title: cardTitle(card), ...item.review.stuck });
-      return { ...card, review: { state: 'stuck', item: item.id, ...item.review.stuck }, next: `${item.review.stuck.text} ${item.review.stuck.decide}` };
+      return mark(card, { state: 'stuck', item: item.id, ...item.review.stuck }, `${item.review.stuck.text} ${item.review.stuck.decide}`);
     }
-    return { ...card, review: { state: 'queued', item: item.id }, next: 'In the review queue · the next free bird that did not work on it judges it' };
+    return mark(card, { state: 'queued', item: item.id }, 'In the review queue · the next free bird that did not work on it judges it');
   });
   return { board, queue };
 }

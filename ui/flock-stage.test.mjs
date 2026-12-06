@@ -318,11 +318,70 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.ok(revTip.includes('👀 Reviewing Candidate') && revTip.includes('Bridge Sync') && revTip.includes('Click bird to inspect review thread & proof'), revTip);
   s.leave();
 
-  // Hovering the header attention pill names the stuck cards and why they wait.
-  const attnBadge = s.at('⚠️');
-  const attnTip = s.hoverAt(attnBadge.x, attnBadge.y).join(' | ');
-  assert.ok(attnTip.includes('⚠️ Needs Attention') && attnTip.includes('Project (needs reply)') && attnTip.includes('Bridge (changes requested)'), attnTip);
+  // R4: cards that wait on a bird are the swarm's queue, in plain ink: no warning cue, no "Needs
+  // Attention". Its hover counts the queue and names the cards by their own titles, not their tags.
+  assert.ok(!s.texts().includes('⚠️'), `no warning for cards a bird handles: ${s.texts().join(' | ')}`);
+  const headerFigures = st => {
+    const slash = st.at('/');
+    return st.words.filter(w => Math.abs(w.y - slash.y) < 0.01 && /^\d$/.test(w.text)).sort((a, b) => a.x - b.x);
+  };
+  const queueFigure = headerFigures(s)[0];
+  assert.equal(queueFigure.text, '2', 'the queue counter sits left of done/total');
+  const queueTip = s.hoverAt(queueFigure.x, queueFigure.y - 4).join(' ');   // wrapped lines read as one text
+  assert.ok(queueTip.includes('Waiting in the swarm') && queueTip.includes('2 waiting'), queueTip);
+  assert.ok(queueTip.includes('1 waiting for a reply · 1 being fixed'), queueTip);
+  assert.ok(queueTip.includes('Project Setup (needs reply) Bridge Sync (changes requested)'), queueTip);
+  assert.ok(!queueTip.includes('Needs Attention') && !queueTip.includes('⚠️'), queueTip);
+  assert.equal(s.canvas.style.cursor, 'pointer');
+  s.clickAt(queueFigure.x, queueFigure.y - 4);
+  assert.deepEqual(s.stage.focus(), { queue: true }, 'a click narrows the board to the swarm queue');
+  s.clickAt(queueFigure.x, queueFigure.y - 4);
+  assert.equal(s.stage.focus(), null);
   s.leave();
+
+  // Reviews are counted by who holds them; an accepted head waits for its merge; a "!" the owner
+  // raised on a card that waits for a verdict is not a request for changes.
+  const reviewing = mount({
+    agents: flockModel.agents,
+    board: [
+      { id: 'r1', title: 'Share List', label: 'EDIT-E r2 fixes', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/vire', awaitingId: 'room/vire',
+        review: { state: 'with', reviewer: 'vire', item: 'i1' } },
+      { id: 'r2', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '!', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/vire', awaitingId: 'room/vire' },
+      { id: 'r3', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/lead', review: { state: 'queued', item: 'i3' } },
+      { id: 'r4', title: 'Contributing', lane: 'review', badge: null, waitingOn: 'merge', ownerId: 'agy', reviewerId: 'room/vire' },
+    ],
+  });
+  assert.ok(!reviewing.texts().includes('⚠️'), 'four cards in review raise no warning');
+  const reviewFigure = headerFigures(reviewing)[0];
+  assert.equal(reviewFigure.text, '4');
+  const reviewTip = reviewing.hoverAt(reviewFigure.x, reviewFigure.y - 4).join(' ');
+  assert.ok(reviewTip.includes('4 in review · 2 with @vire · 1 unassigned · 1 accepted, waiting for the merge'), reviewTip);
+  assert.ok(reviewTip.includes('EDIT-E r2 fixes (in review) Drop rider alert issue (in review) Templates (in review) · +1 more'), reviewTip);
+  assert.ok(!reviewTip.includes('changes requested'), reviewTip);
+  reviewing.stage.destroy();
+
+  // The warning is the rider's: a Rider card, and a review no bird can take. It says what to decide.
+  const riders = mount({
+    agents: flockModel.agents,
+    board: [
+      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', label: 'Publish now or after the film?', requestedBy: 'wick', lane: 'todo', badge: '?', ownerId: null },
+      { id: 's1', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy',
+        review: { state: 'stuck', reason: 'capacity', text: 'Every bird that could judge "Drop rider alert issue" is out of capacity until Thu 03:28 (@sable, @vire).', decide: 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.' } },
+      { id: 'q1', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'rev-bird' },
+    ],
+  });
+  const warn = riders.at('⚠️');
+  const [queueCount, riderCount] = headerFigures(riders);
+  assert.deepEqual([queueCount.text, riderCount.text], ['1', '2'], 'one card with a bird, two for the rider');
+  const riderTip = riders.hoverAt(warn.x, warn.y).join(' ');
+  assert.ok(riderTip.includes('⚠️ Your decision') && riderTip.includes('2 for you'), riderTip);
+  assert.ok(riderTip.includes('@wick asks you: Publish now or after the film?'), riderTip);
+  assert.ok(riderTip.includes('is out of capacity until Thu 03:28 (@sable, @vire). Wait for the reset, add a bird on another provider or ask @lead for the verdict.'), riderTip);
+  assert.ok(!riderTip.includes('Needs Attention'), riderTip);
+  riders.clickAt(warn.x, warn.y);
+  assert.deepEqual(riders.stage.focus(), { rider: true });
+  riders.leave();
+  riders.stage.destroy();
 
   // Replay isolation + hostile inputs: replay does not borrow live openRequests, and {'toString':null} never throws.
   const hostile = '{"toString":null}';
@@ -676,6 +735,27 @@ const board = (...cards) => ({ agents: [], board: cards });
     if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
     assert.equal(stage.murmurate('infinity'), 'infinity');
     assert.equal(events.at(-1).reason, 'Manual preview');
+
+    // 7g. R1/R4: a bird out of capacity whose open card a peer is asked to take over is the swarm's
+    //     to handle: no rider nudge. Without the takeover, or with no bird left to take it, it nudges.
+    const settle = () => { fakeNow += 60_000; if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); } };
+    const held = [{ id: 't9', title: 'Slice Z', lane: 'doing', ownerId: 'c2', progress: 40 }];
+    const out = ids => baseAgents.map(a => (ids.includes(a.id)
+      ? { ...a, ...(a.id === 'c2' ? { state: 'blocked', stateDetail: 'Out of Claude Code capacity' } : {}), capacity: { state: 'exhausted' } } : a));
+    const takeover = { requests: [{ id: 'w1', state: 'open', takeover: { agentId: 'c2', sessionId: 's', cardId: 't9' } }] };
+    const calm = () => { settle(); stage.update({ agents: baseAgents, board: held, room: { goal: 'Brand new campaign in initially empty room' } }); settle(); };
+    const stars = () => events.filter(e => e.figure === 'star' && /Human input needed/.test(e.reason)).length;
+    calm();
+    const before = stars();
+    stage.update({ agents: out(['c2']), board: held, work: takeover, room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before, 'out of capacity with its card taken over: no call on the rider');
+    calm();
+    stage.update({ agents: out(['c2']), board: held, work: { requests: [{ ...takeover.requests[0], state: 'done', takeover: { ...takeover.requests[0].takeover, endedAt: 'x' } }] },
+      room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before + 1, 'a held card nobody is asked to take still calls on the rider');
+    calm();
+    stage.update({ agents: out(['lead', 'c1', 'c2', 'c3', 'c4']), board: held, work: takeover, room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before + 2, 'no bird left that can take the work: the rider has to know');
     stage.destroy();
   } finally {
     performance.now = origPerfNow;
