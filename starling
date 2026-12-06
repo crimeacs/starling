@@ -51,6 +51,7 @@ import {
   initFastSqliteTailer,
   readSqliteEventsFromPathSync,
 } from './bridge/hcom-fast.mjs';
+import { refreshLsCredentials } from './bridge/agy-ls.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 const emitWarning = process.emitWarning;
@@ -136,6 +137,15 @@ if (process.argv[2] !== 'demo' && !(process.argv[2] === 'swarm' && process.argv[
 }
 
 function refreshLsEnvIfPresent() {
+  writeLsEnvFromAntigravity();
+  // The LS moves when Antigravity restarts (#14466): a cached address whose LS is gone is replaced by the
+  // live one from Antigravity's daemon files. The bridge re-reads this file every 10 s, so it follows too.
+  if (existsSync(AGY_LS_ENV_FILE)) {
+    try { refreshLsCredentials(JSON.parse(readFileSync(AGY_LS_ENV_FILE, 'utf-8')) || {}, { envFile: AGY_LS_ENV_FILE }); } catch {}
+  }
+}
+
+function writeLsEnvFromAntigravity() {
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     if (existsSync(AGY_LS_ENV_FILE)) {
       try {
