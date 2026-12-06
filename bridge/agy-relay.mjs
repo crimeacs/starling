@@ -81,7 +81,9 @@ const realSleep = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.
  * @param binding      recipient => its current session binding, or null
  * @param delivered    { has(key), add(key) }: the relay's dedup set; add() also persists it
  * @param holdOffMs    conversationId => ms the LS reader is still backing off from that conversation
- * @param confirm      (job, credentials) => 'present' | 'absent' | 'unknown': is the message in the conversation?
+ * @param confirm      (job, credentials) => 'present' | 'absent' | 'busy' | 'unknown': is the message in the conversation?
+ *                     Only 'absent' allows a second send; 'busy' (a turn is running, the message may be queued) and
+ *                     'unknown' (could not be read) send nothing.
  *                     Read-only. Without it an attempt that got no answer is never sent again.
  * @param onFailure    (conversationId, text) for quota detection
  * @param onChange     the board should be drawn again
@@ -172,7 +174,7 @@ export function createAgyRelay({
     if (!confirm) return 'unknown';
     try {
       const seen = await confirm(job, creds);
-      return seen === 'present' || seen === 'absent' ? seen : 'unknown';
+      return ['present', 'absent', 'busy'].includes(seen) ? seen : 'unknown';
     } catch (err) {
       log(`[agy-relay] could not read ${job.recipient}'s conversation for #${job.eventId}:`, err?.message || err);
       return 'unknown';
@@ -205,10 +207,13 @@ export function createAgyRelay({
           log(`[agy-relay] #${job.eventId} is not in ${job.recipient}'s conversation (${unsure.short}): sending it again`);
           unsure = null;
         } else {
-          if (confirm) log(`[agy-relay] ${job.recipient}'s conversation could not be read for #${job.eventId} (${unsure.short}): nothing is sent until it can be`);
-          failure = { ...unsure, unread: true, reason: confirm
-            ? `${unsure.short} and its conversation could not be read (${looks} time${looks > 1 ? 's' : ''}), so Starling cannot tell whether the message arrived and did not send it again`
-            : unsure.reason };
+          const busy = seen === 'busy';
+          if (confirm) log(busy
+            ? `[agy-relay] ${job.recipient}'s conversation is busy and does not show #${job.eventId} (${unsure.short}): nothing is sent while it may be waiting there`
+            : `[agy-relay] ${job.recipient}'s conversation could not be read for #${job.eventId} (${unsure.short}): nothing is sent until it can be`);
+          failure = { ...unsure, unread: true, reason: !confirm ? unsure.reason
+            : busy ? `${unsure.short} and its conversation was busy each time Starling looked (${looks} time${looks > 1 ? 's' : ''}), so the message may be waiting there: Starling cannot tell whether it arrived and did not send it again`
+              : `${unsure.short} and its conversation could not be read (${looks} time${looks > 1 ? 's' : ''}), so Starling cannot tell whether the message arrived and did not send it again` };
         }
       }
       if (!unsure) {

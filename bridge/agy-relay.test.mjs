@@ -379,6 +379,37 @@ test('a message waiting in a busy conversation\'s queue counts as delivered', as
   assert.equal(f.calls().length, 1, 'a queued message is not sent a second time');
 });
 
+const RUNNING = 'CASCADE_RUN_STATUS_RUNNING';
+
+test('a busy conversation that does not show the message: nothing is sent again, because it may be waiting where the reader cannot see it', async t => {
+  // The send did arrive (the fake agentapi recorded it), but the conversation is mid-turn and its state shows
+  // the message neither as a step nor in a queue this reader can open.
+  const { f, ls, relay } = await withReader(t, { fail: 99, mode: 'hang-delivered' }, () => stateOf([], { status: RUNNING }));
+  assert.equal(await relay.deliver(f.headed(27133)), 'failed');
+  assert.equal(f.calls().length, 1, 'one send');
+  assert.equal(f.conversation().length, 1, 'exactly one copy reached the conversation');
+  assert.equal(ls.reads.length, 4, 'looked for at each step of the schedule');
+  assert.deepEqual(f.added, [], 'not marked relayed: Starling does not know');
+  assert.match(relay.list()[0].reason, /^no answer from the Antigravity language server within 3 s and its conversation was busy each time Starling looked \(4 times\), so the message may be waiting there: Starling cannot tell whether it arrived and did not send it again$/);
+  assert.match(f.logs.join('\n'), /neon's conversation is busy and does not show #27133 \(no answer from the Antigravity language server within 3 s\): nothing is sent while it may be waiting there/);
+  assert.equal(relay.claimNotices().length, 1, 'the sender is told');
+});
+
+test('busy at first, idle later: the message that is still missing is then sent again, once', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 1, mode: 'hang' }, (f, n) => stateOf(f.conversation(), n <= 2 ? { status: RUNNING } : {}));
+  assert.equal(await relay.deliver(f.headed(12)), 'delivered');
+  assert.equal(ls.reads.length, 3, 'two looks at a busy conversation, one at an idle one');
+  assert.deepEqual(f.calls().map(call => call.ok), [false, true]);
+  assert.equal(f.conversation().length, 1);
+});
+
+test('busy at first, idle later: a message that arrived meanwhile is found, with no second send', async t => {
+  const { f, relay } = await withReader(t, { fail: 1, mode: 'hang-delivered' }, (f, n) => n <= 2 ? stateOf([], { status: RUNNING }) : stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(13)), 'delivered');
+  assert.equal(f.calls().length, 1);
+  assert.deepEqual(f.added, ['13:neon']);
+});
+
 test('while the record waits for the read it says the attempt may have arrived', async t => {
   const { f, relay } = await withReader(t, { fail: 1, mode: 'hang' }, f => stateOf(f.conversation()), { delays: [400, 60, 90, 120] });
   const done = relay.deliver(f.headed(3));
@@ -437,7 +468,7 @@ test('a bridge restart during a send: the conversation is read first; present is
   void relay;
 });
 
-test('the reader: present, absent and unknown are told apart, by the exact header, inside its time limit', async t => {
+test('the reader: present, absent, busy and unknown are told apart, by the exact header, inside its time limit', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-reader-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const hubDir = join(dir, 'no-daemon');
@@ -464,7 +495,30 @@ test('the reader: present, absent and unknown are told apart, by the exact heade
 
   reply = stateOf([`${header(5)}\nx`], { queued: true });
   assert.equal(await find(header(5)), 'present', 'found in the queue of a busy conversation');
+  assert.equal(await find(header(6)), 'busy', 'not in the queue it can see, but a turn is running');
+
+  // "Absent" is said only of a conversation that states it is idle.
+  reply = stateOf([`${header(5)}\nx`], { status: RUNNING });
+  assert.equal(await find(header(5)), 'present', 'a step of a running conversation');
+  assert.equal(await find(header(6)), 'busy');
+  for (const status of ['CASCADE_RUN_STATUS_CANCELLING', 'CASCADE_RUN_STATUS_UNSPECIFIED', 'CASCADE_RUN_STATUS_IDLE_SOON']) {
+    reply = stateOf([`${header(5)}\nx`], { status });
+    assert.equal(await find(header(6)), 'busy', status);
+  }
+  const unstated = stateOf([`${header(5)}\nx`]);
+  delete unstated.update.status;
+  reply = unstated;
+  assert.equal(await find(header(6)), 'busy', 'a state that does not say whether a turn is running');
+  // A status frame that follows the state says a turn has started.
+  reply = Buffer.concat([connectFrame(stateOf([`${header(5)}\nx`])), connectFrame({ update: { conversationId: 'conv-1', status: RUNNING } })]);
+  assert.equal(await find(header(6)), 'busy');
+  // The status of another conversation, and a status quoted inside a message, are not this conversation's.
+  reply = Buffer.concat([connectFrame(stateOf([`${header(5)}\nx`])), connectFrame({ update: { conversationId: 'another', status: RUNNING } })]);
   assert.equal(await find(header(6)), 'absent');
+  reply = stateOf([`${header(5)}\nthe log said {"status":"CASCADE_RUN_STATUS_RUNNING"}`]);
+  assert.equal(await find(header(6)), 'absent', 'text inside a message is escaped in the frame');
+  reply = stateOf([`${header(5)}\nthe log said {"status":"CASCADE_RUN_STATUS_IDLE"}`], { status: RUNNING });
+  assert.equal(await find(header(6)), 'busy', 'a quoted IDLE does not make a running conversation idle');
 
   // What cannot be read proves nothing.
   reply = stateOf([`${header(5)}\nx`], { conversationId: 'another' });

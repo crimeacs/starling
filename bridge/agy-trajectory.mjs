@@ -83,6 +83,25 @@ export async function readAntigravityTrajectoryCapacity(conversationId, credenti
 // never parsed, and given 20 s.
 const scanMaxBytes = 96 * 1024 * 1024;
 const payloadKey = Buffer.from('"stepPayload":"');
+// "The message is not there" is only said of a conversation that states it is idle. While a turn runs, a
+// message that did arrive waits in a queue, and the shape of that queue was never observed on a real
+// conversation (it is taken from a note of 2026-12-04): a queued message this reader fails to recognise
+// would be sent a second time. So a busy conversation, or one that states no run status, answers 'busy'
+// and nothing is sent. Read from two real conversations on 2026-12-06: the state frame states its status
+// once, unescaped, 123 bytes in ("status":"CASCADE_RUN_STATUS_IDLE"); text inside a message is escaped.
+const statusKey = Buffer.from('"status":"CASCADE_RUN_STATUS_');
+const idleValue = Buffer.from('IDLE"');
+
+/** 'idle' when every run status the frame states is IDLE, 'busy' when one is anything else, null when it states none. */
+function runStatus(body) {
+  let seen = null;
+  for (let at = body.indexOf(statusKey); at !== -1; at = body.indexOf(statusKey, at + 1)) {
+    const from = at + statusKey.length;
+    if (body.compare(idleValue, 0, idleValue.length, from, from + idleValue.length) !== 0) return 'busy';
+    seen = 'idle';
+  }
+  return seen;
+}
 
 function frameHolds(body, needle, plain) {
   if (body.includes(needle)) return true;
@@ -100,6 +119,9 @@ async function scanForMessage(reader, { conversationId, needle, plain, settleMs,
   let size = 0;
   let settled = null;
   let sawState = false;
+  let status = null;
+  // Its whole state was read and the message is not in it: 'absent' if the conversation is idle, 'busy' if not.
+  const missing = () => (status === 'idle' ? 'absent' : 'busy');
   for (;;) {
     let step;
     if (sawState) {
@@ -107,9 +129,9 @@ async function scanForMessage(reader, { conversationId, needle, plain, settleMs,
       let timer;
       step = await Promise.race([reader.read(), new Promise(resolve => { timer = setTimeout(() => resolve({ quiet: true }), Math.max(0, settled - Date.now())); })]);
       clearTimeout(timer);
-      if (step.quiet) return 'absent';
+      if (step.quiet) return missing();
     } else step = await reader.read();
-    if (step.done) return sawState ? 'absent' : 'unknown';
+    if (step.done) return sawState ? missing() : 'unknown';
     pending.push(Buffer.from(step.value));
     size += step.value.length;
     for (;;) {
@@ -117,11 +139,13 @@ async function scanForMessage(reader, { conversationId, needle, plain, settleMs,
       if (pending[0].length < 5) pending = [Buffer.concat(pending)];
       const end = 5 + pending[0].readUInt32BE(1);
       // A compressed frame or one past the limit cannot be searched; an end-of-stream frame has no state.
-      if (pending[0][0] !== 0 || end > maxBytes) return sawState ? 'absent' : 'unknown';
+      if (pending[0][0] !== 0 || end > maxBytes) return sawState ? missing() : 'unknown';
       if (size < end) break;
       const buffer = pending.length > 1 ? Buffer.concat(pending) : pending[0];
       const body = buffer.subarray(5, end);
       if (frameHolds(body, needle, plain)) return 'present';
+      // Any frame of this conversation may state its run status; once it is busy it stays busy for this read.
+      if (status !== 'busy' && body.includes(idField)) status = runStatus(body) || status;
       if (body.includes('"mainTrajectoryUpdate"') && body.includes(idField)) {
         // A queue this reader cannot open proves nothing about what is in it.
         if (body.includes('"pendingAgentMessages":[{') && !body.includes(payloadKey)) return 'unknown';
@@ -136,7 +160,9 @@ async function scanForMessage(reader, { conversationId, needle, plain, settleMs,
 
 /**
  * Read-only. 'present': the conversation holds a message starting with `marker`. 'absent': its whole state
- * was read and it does not. 'unknown': the conversation could not be read inside `timeoutMs`.
+ * was read, it is idle and it does not. 'busy': its state was read and does not hold the message, but a turn
+ * is running (or the state does not say), so the message may be waiting where this reader cannot see it.
+ * 'unknown': the conversation could not be read inside `timeoutMs`.
  */
 export async function findRelayedMessage(conversationId, credentials, marker, {
   hubDir = join(homedir(), '.gemini', 'antigravity', 'daemon'), timeoutMs = 20000, settleMs = 300, maxBytes = scanMaxBytes,
