@@ -440,17 +440,22 @@ function updateGoalInProjectRoom(
 
 mkdirSync(RUNTIME_DIR, { recursive: true });
 mkdirSync(HCOM_STATE_DIR, { recursive: true });
-try {
-  writeFileSync(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', { mode: 0o600 });
-  chmodSync(IPC_TOKEN_FILE, 0o600);
-} catch {}
 void initFastSqliteTailer();
 
-function writeJsonAtomic(filePath, value, mode = 0o644) {
+function writeAtomic(filePath, content, mode) {
   const tmp = `${filePath}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode });
-  try { chmodSync(tmp, mode); } catch {}
-  renameSync(tmp, filePath);
+  try {
+    writeFileSync(tmp, content, { mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+
+function writeJsonAtomic(filePath, value, mode = 0o644) {
+  writeAtomic(filePath, JSON.stringify(value, null, 2) + '\n', mode);
 }
 
 // Persist startup Antigravity LS credentials if launched from inside Antigravity
@@ -895,8 +900,6 @@ function startFollower() {
     }, wait);
   });
 }
-startFollower();
-
 let walFileWatcher = null;
 let dbFileWatcher = null;
 function attachSqliteFileWatchers() {
@@ -4078,22 +4081,65 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+async function describeBindError(err) {
+  if (err.code !== 'EADDRINUSE') return `Cannot listen on port ${PORT} (${err.code || 'listen error'}). Set STARLING_PORT to a free port.`;
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/api/health`, {
+      signal: AbortSignal.timeout(800), redirect: 'error',
+    });
+    if (response.ok) {
+      const health = await response.json();
+      if (health?.ok && typeof health.root === 'string' && Number.isInteger(health.pid) && health.pid > 0) {
+        return `Port ${PORT} already serves a Starling bridge (pid ${health.pid}). Use ./starling down or set STARLING_PORT.`;
+      }
+    }
+  } catch {}
+  return `Port ${PORT} is already in use. Set STARLING_PORT to a free port.`;
+}
+
+try {
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(PORT, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+} catch (err) {
+  shuttingDown = true;
+  console.error(await describeBindError(err));
+  process.exit(1);
+}
+
+function removeOwnedToken() {
+  try {
+    if (readFileSync(IPC_TOKEN_FILE, 'utf8').trim() === CSRF_TOKEN) unlinkSync(IPC_TOKEN_FILE);
+  } catch {}
+}
+
+try {
+  writeAtomic(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', 0o600);
   let lstart = '';
   try {
     lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 2000 }).trim();
   } catch {}
   writeJsonAtomic(PID_FILE, { pid: process.pid, port: server.address().port, startedAt: BRIDGE_STARTED_AT, lstart, root: ROOT });
-  const { lsAddress } = getLsCredentials();
-  console.log(JSON.stringify({
-    listening: `http://127.0.0.1:${PORT}`,
-    pid: process.pid,
-    revision: BRIDGE_REVISION,
-    initialCursor: acc.cursor,
-    agyLsConnected: Boolean(lsAddress),
-  }));
-  scheduleBoardSync(null);
-});
+} catch (err) {
+  removeOwnedToken();
+  console.error(`Cannot publish bridge startup files (${err.code || 'write error'}). Check ${RUNTIME_DIR}.`);
+  process.exit(1);
+}
+
+startFollower();
+const { lsAddress } = getLsCredentials();
+console.log(JSON.stringify({
+  listening: `http://127.0.0.1:${PORT}`,
+  pid: process.pid,
+  revision: BRIDGE_REVISION,
+  initialCursor: acc.cursor,
+  agyLsConnected: Boolean(lsAddress),
+}));
+scheduleBoardSync(null);
 
 function shutdown() {
   if (shuttingDown) return;
@@ -4121,7 +4167,7 @@ function shutdown() {
     try { res.end(); } catch {}
   }
   sseClients.clear();
-  try { unlinkSync(IPC_TOKEN_FILE); } catch {}
+  removeOwnedToken();
   server.closeAllConnections?.();
   server.close(() => {
     try {
