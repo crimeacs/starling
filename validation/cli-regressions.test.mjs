@@ -298,6 +298,40 @@ test('dispatch with a task points the assignee at the assignment template', t =>
   assert.ok(sent.at(-1).includes(join(fixture, 'templates', 'ASSIGNMENT.md')));
 });
 
+test('a bird\'s root request never makes it the home lead; a lead\'s own request still does (L1)', t => {
+  const { fixture, run } = cliFixture(t);
+  // hcom knows a release bird, @kite, besides the receiver.
+  const hcom = join(fixture, 'runtime/hcom-env.sh');
+  writeFileSync(hcom, readFileSync(hcom, 'utf-8').replace("[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }]",
+    "[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }, { name: 'release-kite', base_name: 'kite', tool: 'claude', tag: 'release' }]"));
+  const leadFile = join(fixture, 'runtime/swarm-lead.json');
+  const home = JSON.stringify({ provider: 'Claude Code', handle: 'claudelead', conversationId: null, source: 'explicit', updatedAt: '2026-12-06T00:00:00.000Z' }, null, 2) + '\n';
+  writeFileSync(leadFile, home);
+  const lead = () => JSON.parse(readFileSync(leadFile, 'utf-8'));
+
+  // lark #19775: '@dove' became the home lead the second dove sent a READY as a new request.
+  run('dispatch', '@receiver', '--as', 'kite', '--', 'READY abc123: done');
+  assert.equal(readFileSync(leadFile, 'utf-8'), home, 'a bird\'s dispatch leaves swarm-lead.json untouched');
+  run('dispatch', '@receiver', '--as', '@kite', '--intent', 'request', '--', 'another new request');
+  run('ask', '--as', 'kite', '--', 'Who owns the bridge?');
+  run('ams', 'explore', '@receiver', '--as', 'kite', '--thread', 'l1', '--', 'look into it');
+  assert.equal(readFileSync(leadFile, 'utf-8'), home, 'nor does its ask or ams request');
+
+  // The lead's own root request still records it (and its provider), as F2 does.
+  run('dispatch', '@receiver', '--as', 'claudelead', '--', 'new task');
+  assert.deepEqual([lead().handle, lead().provider], ['claudelead', 'Claude Code']);
+  assert.notEqual(lead().updatedAt, '2026-12-06T00:00:00.000Z');
+  // A lead inbox may take the lead over ("whoever you request with leads").
+  run('dispatch', '@receiver', '--as', 'codexlead', '--', 'new task');
+  assert.deepEqual([lead().handle, lead().provider], ['codexlead', 'Codex']);
+  // And the bird that is the explicitly chosen lead (./starling lead @kite) keeps it fresh.
+  run('lead', '@kite');
+  const chosen = lead().updatedAt;
+  run('dispatch', '@receiver', '--as', 'kite', '--', 'new task');
+  assert.equal(lead().handle, 'kite');
+  assert.ok(lead().updatedAt >= chosen);
+});
+
 test('spawn uses the selected swarm tag and project directory', t => {
   const { fixture, run, calls } = cliFixture(t);
   const film = join(fixture, 'film');

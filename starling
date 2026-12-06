@@ -276,6 +276,27 @@ function detectCallerLead(explicitLead = '', roster = null) {
   return current;
 }
 
+/**
+ * May a root request from `caller` record it as the home swarm's lead? Only a lead: the current one
+ * (keeping it fresh), a lead inbox (claudelead, codexlead), the operator at a terminal (bigboss), or an
+ * Antigravity conversation bound as a lead. Never a bird: './starling dispatch --as <bird>' from the
+ * repo root made that bird the home lead (L1, lark #19775). './starling lead' and 'up' choose a bird.
+ */
+function mayTakeHomeLead(caller) {
+  const handle = String(caller?.handle || '').replace(/^@/, '').trim().toLowerCase();
+  if (!handle) return false;
+  if (['claudelead', 'codexlead', 'bigboss'].includes(handle)) return true;
+  if (String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase() === handle) return true;
+  if (caller.provider === 'Antigravity') {
+    try {
+      const sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {};
+      const key = Object.keys(sessions).find(k => k.toLowerCase() === handle);
+      return key ? sessions[key]?.role === 'lead' : false;
+    } catch { return false; }
+  }
+  return false;
+}
+
 function resolveSenderIdentity(explicitAs = '') {
   if (explicitAs) return explicitAs.replace(/^@/, '');
   const detected = detectCallerLead('');
@@ -1079,7 +1100,8 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    saveSwarmLead(detectCallerLead(explicitAs ? `@${explicitAs}` : ''));
+    const caller = detectCallerLead(explicitAs ? `@${explicitAs}` : '');
+    if (mayTakeHomeLead(caller)) saveSwarmLead(caller);
   }
 
   const ipcToken = readLocalIpcToken();
