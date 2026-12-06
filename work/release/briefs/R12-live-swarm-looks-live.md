@@ -33,3 +33,19 @@ changes. Then build with a failing rule first for each, replayed on the saved jo
 anything private: the other swarm's repo paths and strategy details stay out of fixtures; use shapes only).
 Render before/after from a static harness (work/release/evidence/R4/edit-page.mjs pattern), never a second bridge.
 Never stop the bridge on 4399. Do not message mmofstrat birds.
+
+## Added 21:25Z, founder on the swarmblog board (reopened, 5/10)
+"1) why noone is assigned to this? 2) Works ... is a real failure of transperency, we need to make things
+intuitive, not obfurscated". Screenshot: cards titled "Work 8a114b3b" and "Work 4cd52888"; hover: "Doing · Idle
+now (no agent active) · Owner: Unclaimed · Reviewer: Claude Code #2 · 1 counterfactual · #work-8a114b3b ·
+Deliverable: 1-tim-urban.md · Message #34022 from @starling-work · Objection from Claude Code #2: two sentences in
+Part 3 … · Changes requested".
+6. No card is ever titled by an internal id. A card made from a Starling work item (thread work-<id>, sender
+   starling-work) takes the item's own task text as its title ("Review Part 3 against Tim Urban's voice"), and its
+   thread is shown as a detail, not as the name. Rule: no card title matches /^Work [0-9a-f]{8}$/ or contains a
+   bare hex id, on the live journals of all swarms.
+7. A card in Doing has an owner. For a work item: the bird the item was assigned to or that claimed it. For
+   "Changes requested": the bird that has to make the changes, by name ("Changes requested of @x by @y"). If
+   nobody holds it, it is not in Doing: it is To do and says "nobody assigned", and the scheduler is told (say
+   whether main's utilization pass or the help ladder should pick it up; do not add a third assigner).
+8. Hover text names birds by handle (@nano), not "Claude Code #2".
