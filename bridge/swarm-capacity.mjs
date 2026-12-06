@@ -1,4 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 const WEEK_MINUTES = 7 * 24 * 60;
 const MAX_TAIL = 512 * 1024;
@@ -57,6 +58,94 @@ export function createCodexCapacityReader() {
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
+  };
+}
+
+export const CLAUDE_NO_SUBSCRIPTION = 'Claude Code reports limits only for claude.ai subscription logins';
+const CLAUDE_SOURCE = 'Claude Code status line';
+const SCAN_MS = 2000;
+
+/** One window from bridge/claude-statusline.mjs, or null when it is malformed or already past its reset. */
+function claudeWindow(w, now) {
+  const used = w?.used_percentage;
+  if (!Number.isFinite(used) || used < 0 || used > 100) return null;
+  const resetMs = Number.isFinite(w.resets_at) && w.resets_at > 0 ? w.resets_at * 1000 : null;
+  if (resetMs && resetMs <= now) return null;
+  return { remaining: Math.round(100 - used), resetsAt: resetMs ? new Date(resetMs).toISOString() : null };
+}
+
+/**
+ * Capacity from a runtime/claude-limits/<session>.json record. The weekly window is the account's; the
+ * 5-hour window rides along. Either at 100% used means the bird cannot work until that window resets.
+ * A record with an API response but no windows is an API-key (non-subscription) session.
+ */
+export function claudeLimitsCapacity(record, now = Date.now(), { otherSession = false } = {}) {
+  if (!record || typeof record !== 'object') return UNKNOWN;
+  const week = claudeWindow(record.seven_day, now);
+  const five = claudeWindow(record.five_hour, now);
+  const at = Date.parse(record.at);
+  const observedAt = Number.isFinite(at) ? new Date(at).toISOString() : null;
+  const source = otherSession ? `${CLAUDE_SOURCE} (another session)` : CLAUDE_SOURCE;
+  if (!week && !five) {
+    const noWindows = !record.seven_day && !record.five_hour && !record.spend_limit;
+    return noWindows ? { ...UNKNOWN, reason: CLAUDE_NO_SUBSCRIPTION, observedAt } : UNKNOWN;
+  }
+  const blocking = [week, five].filter(w => w && w.remaining === 0);
+  return {
+    state: blocking.length ? 'exhausted' : 'available',
+    weeklyRemainingPct: week ? week.remaining : null,
+    resetsAt: (blocking.length ? blocking.map(w => w.resetsAt).filter(Boolean).sort().at(-1) : week?.resetsAt) || null,
+    ...(five ? { fiveHourRemainingPct: five.remaining, fiveHourResetsAt: five.resetsAt } : {}),
+    observedAt,
+    source,
+  };
+}
+
+/**
+ * Reads runtime/claude-limits/. A bird's own session file comes first. The weekly limit is per account,
+ * so a fresher file from another session (one more than 10 minutes newer) is used instead, and the
+ * source says so. A session with no file of its own shows the freshest file. The directory is scanned at
+ * most every 2 s.
+ */
+export function createClaudeCapacityReader(dir) {
+  let scannedAt = -Infinity;
+  let records = new Map();
+  const scan = now => {
+    if (now - scannedAt < SCAN_MS) return;
+    scannedAt = now;
+    const next = new Map();
+    let names = [];
+    try { names = readdirSync(dir).filter(name => /^[\w-]{1,128}\.json$/.test(name)); } catch { names = []; }
+    for (const name of names) {
+      const file = join(dir, name);
+      try {
+        const { mtimeMs, size } = statSync(file);
+        const sessionId = name.slice(0, -5);
+        const prev = records.get(sessionId);
+        if (prev && prev.mtimeMs === mtimeMs && prev.size === size) { next.set(sessionId, prev); continue; }
+        if (size > 16 * 1024) continue;
+        const record = JSON.parse(readFileSync(file, 'utf8'));
+        const at = Date.parse(record?.at);
+        next.set(sessionId, { record, at: Number.isFinite(at) ? at : mtimeMs, mtimeMs, size });
+      } catch { /* a file mid-rename or malformed: skip it this scan */ }
+    }
+    records = next;
+  };
+  return (sessionId, now = Date.now()) => {
+    scan(now);
+    const own = sessionId ? records.get(String(sessionId)) : null;
+    let freshest = null;
+    for (const entry of records.values()) {
+      if (!entry.record?.seven_day && !entry.record?.five_hour) continue;
+      if (!freshest || entry.at > freshest.at) freshest = entry;
+    }
+    const ownCapacity = own ? claudeLimitsCapacity(own.record, now) : UNKNOWN;
+    if (ownCapacity.reason) return ownCapacity; // an API-key session has no subscription limit to borrow
+    const useOther = freshest && freshest !== own
+      && (ownCapacity.weeklyRemainingPct == null || freshest.at - own.at > 10 * 60 * 1000);
+    if (!useOther) return ownCapacity;
+    const other = claudeLimitsCapacity(freshest.record, now, { otherSession: true });
+    return other.state === 'unknown' ? ownCapacity : other;
   };
 }
 

@@ -52,20 +52,29 @@ export function weeklyCapacity(capacity) {
     resetsAt: text(capacity?.resetsAt),
     source: text(capacity?.source),
     observedAt: text(capacity?.observedAt),
+    reason: text(capacity?.reason),
+    fiveHourPct: Number.isFinite(capacity?.fiveHourRemainingPct) && capacity.fiveHourRemainingPct >= 0
+      && capacity.fiveHourRemainingPct <= 100 ? capacity.fiveHourRemainingPct : null,
   };
 }
 
+const STALE_CAPACITY_MS = 6 * 60 * 60 * 1000;
+
 export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
-  const { pct, exhausted, resetsAt, source, observedAt } = weeklyCapacity(capacity);
+  const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct } = weeklyCapacity(capacity);
   const harness = text(provider) || ({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' })[variant] || 'the harness';
+  const ageMs = now - Date.parse(observedAt);
+  const stale = pct !== null && Number.isFinite(ageMs) && ageMs > STALE_CAPACITY_MS;
   const remaining = pct === null
-    ? exhausted ? 'Quota reached · weekly limit unreported' : `Weekly limit unreported by ${harness}`
-    : `${pct.toLocaleString()}% of weekly limit left`;
+    ? exhausted && fiveHourPct === null ? 'Quota reached · weekly limit unreported'
+      : reason || `Weekly limit unreported by ${harness}`
+    : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
+  const fiveHour = fiveHourPct === null ? '' : fiveHourPct === 0 ? '5-hour limit reached' : `5-hour window ${fiveHourPct.toLocaleString()}% left`;
   const reset = Date.parse(resetsAt);
   const resetLabel = Number.isFinite(reset) && reset > now
     ? `Resets ${new Date(reset).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}` : '';
-  const age = formatAge(now - Date.parse(observedAt));
-  return [remaining, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
+  const age = stale ? '' : formatAge(ageMs);
+  return [remaining, fiveHour, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
 }
 
 /** Token categories in stack order. Colours are the dataviz reference categorical slots 1-6, in this
