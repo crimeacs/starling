@@ -1,8 +1,9 @@
 # 60-second demo (draft script, not recorded)
 
-Record from `./starling demo` (no logins; it replays a synthetic, scripted swarm) so no private card text, handles or paths reach the
-video. Screen 1440×900, browser chrome hidden. Voice-over is optional; every beat also works as on-screen text.
-Before recording, check that each beat below actually happens in the demo replay and adjust the times to it.
+Record from `./starling demo`. It needs no logins and replays a synthetic, scripted swarm, so no private card text,
+handles or paths reach the video. Screen 1440×900, browser chrome hidden. Voice-over is optional: every beat also
+works as on-screen text. Before recording, check that each beat below happens in the demo replay, and adjust the
+times to match.
 
 | Time | On screen | Voice-over / caption |
 |---|---|---|
