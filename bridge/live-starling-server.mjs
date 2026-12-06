@@ -165,7 +165,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-murmuration-switch-v50';
+const UI_VERSION = 'fable-out-of-capacity-v51';
 
 let cachedEarliestJournalTs = null;
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {

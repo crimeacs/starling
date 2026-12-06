@@ -492,9 +492,24 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.match(lowTip, /7% of weekly limit left · From Session rate limits/);
   const emptyTip = s.hoverAt(empty.x, empty.y).join(' ');
   assert.match(emptyTip, /Grounded/);
-  assert.match(emptyTip, /Quota reached · weekly limit unreported/);
+  assert.match(emptyTip, /Out of Antigravity capacity · From Harness quota error/);
   assert.doesNotMatch(emptyTip, /0% of weekly limit left/);
   s.stage.destroy();
+
+  // R1: a Codex bird whose turn ended on the usage limit. The harness still reports Working and the bridge
+  // may still list it as silent: the hover says Grounded and why, never Stalled, and keeps the task in view.
+  const kira = { id: 'kira', name: 'Codex', provider: 'Codex', state: 'blocked', stateDetail: 'Out of Codex capacity', variant: 'jade',
+    task: 'Empirical transcript audit',
+    capacity: { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(Date.now() + 3 * 86400_000).toISOString(),
+      observedAt: new Date(Date.now() - 11 * 60_000).toISOString(), source: 'Codex usage limit error' } };
+  const out = mount({ agents: [kira], board: [], stalls: [{ agentId: 'kira', kind: 'bird', reason: 'silent', since: new Date(Date.now() - 11 * 60_000).toISOString() }] });
+  const bird = out.drawn.birds.at(-1);
+  const kiraTip = out.hoverAt(bird.x, bird.y).join(' ');
+  assert.match(kiraTip, /Grounded/);
+  assert.doesNotMatch(kiraTip, /Stalled/);
+  assert.match(kiraTip, /Empirical transcript audit/);
+  assert.match(kiraTip, /Out of Codex capacity · resets \w{3} \d{1,2}:\d\d\s?[AP]M · From Codex usage limit error · 11m ago/);
+  out.stage.destroy();
 }
 
 // A ring keeps pointer priority when another bird overlaps it.

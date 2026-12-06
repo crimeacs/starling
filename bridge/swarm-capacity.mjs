@@ -20,44 +20,153 @@ export function codexWeeklyCapacity(limits, now = Date.now()) {
   };
 }
 
-export function createCodexCapacityReader() {
+/**
+ * Reads the end of a transcript (at most MAX_TAIL bytes), newest line first, and keeps what `scan` found,
+ * cached by size, mtime and inode. When the file only grew, `scan` gets the previous result to fall back on
+ * for evidence that has scrolled out of the tail. Returns null when the file cannot be read.
+ */
+function createTailReader(scan) {
   const cache = new Map();
-  return (transcriptPath, now = Date.now()) => {
-    if (!transcriptPath) return UNKNOWN;
+  return transcriptPath => {
+    if (!transcriptPath) return null;
     let fd;
     try {
       fd = openSync(transcriptPath, 'r');
       const stat = fstatSync(fd);
-      if (!stat.isFile()) return UNKNOWN;
+      if (!stat.isFile()) return null;
       const { size, mtimeMs, ino } = stat;
       const prev = cache.get(transcriptPath);
-      if (prev?.size === size && prev.mtimeMs === mtimeMs && prev.ino === ino) return codexWeeklyCapacity(prev.limits, now);
+      if (prev?.size === size && prev.mtimeMs === mtimeMs && prev.ino === ino) return prev.found;
       const tailSize = Math.min(size, MAX_TAIL);
       const buf = Buffer.alloc(tailSize);
       const bytes = readSync(fd, buf, 0, tailSize, size - tailSize);
       const lines = buf.subarray(0, bytes).toString('utf8').split('\n');
       if (tailSize < size) lines.shift();
-      let limits = (prev?.ino === ino && size >= prev.size) ? prev.limits : null;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i];
-        if (!line.includes('"token_count"') || !line.includes('"rate_limits"')) continue;
-        try {
-          const rec = JSON.parse(line);
-          const candidate = rec.type === 'event_msg' && rec.payload?.type === 'token_count' ? rec.payload.rate_limits : null;
-          if (candidate && (!candidate.limit_id || candidate.limit_id === 'codex')) {
-            limits = candidate;
-            break;
-          }
-        } catch { /* last line can be incomplete while the harness writes it */ }
-      }
+      const found = scan(lines.reverse(), prev?.ino === ino && size >= prev.size ? prev.found : null);
       if (cache.size >= 256 && !prev) cache.delete(cache.keys().next().value);
-      cache.set(transcriptPath, { size, mtimeMs, ino, limits });
-      return codexWeeklyCapacity(limits, now);
+      cache.set(transcriptPath, { size, mtimeMs, ino, found });
+      return found;
     } catch {
-      return UNKNOWN;
+      return null;
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
+  };
+}
+
+const parseLine = line => {
+  try { return JSON.parse(line); } catch { return null; } // the last line can be incomplete while the harness writes it
+};
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * The reset in Codex's usage-limit error, as an ISO time, or null. Codex prints it in the machine's LOCAL
+ * time zone without naming the zone ("try again at Dec 10th, 2026 3:28 AM."), and prints only the clock
+ * time when the reset is later the same day ("try again at 3:28 AM."). The bridge runs on the bird's
+ * machine, so the text is read as this process's local time; `at` (when the error was recorded) supplies
+ * the date for the short form.
+ */
+export function codexRetryTime(message, at) {
+  const m = /\btry again at (?:([A-Za-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? )?(\d{1,2}):(\d{2})\s?([AP]M)\b/.exec(String(message || ''));
+  if (!m) return null;
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  if (hour < 1 || hour > 12 || minute > 59) return null;
+  const hour24 = (hour % 12) + (m[6] === 'PM' ? 12 : 0);
+  let year, month, day;
+  if (m[1]) {
+    [year, month, day] = [Number(m[3]), MONTHS.indexOf(m[1].toLowerCase()), Number(m[2])];
+    if (month < 0 || day < 1 || day > 31) return null;
+  } else {
+    const seen = new Date(at);
+    if (!Number.isFinite(seen.getTime())) return null;
+    [year, month, day] = [seen.getFullYear(), seen.getMonth(), seen.getDate()];
+  }
+  const reset = new Date(year, month, day, hour24, minute);
+  return Number.isFinite(reset.getTime()) && reset.getDate() === day ? reset.toISOString() : null;
+}
+
+const CODEX_ERROR_SOURCE = 'Codex usage limit error';
+
+/**
+ * Capacity from what a Codex transcript's tail holds: the last weekly-percentage record, and how the
+ * latest finished turn ended. A turn that ended on the usage limit grounds the bird until the reset the
+ * error named, or until a later turn finishes without that error.
+ */
+function codexCapacity(found, now) {
+  const weekly = codexWeeklyCapacity(found?.limits, now);
+  const outcome = found?.outcome;
+  if (!outcome?.limited || (outcome.resetsAt && Date.parse(outcome.resetsAt) <= now)) return weekly;
+  return {
+    state: 'exhausted',
+    // A weekly reading that still showed some left is contradicted by the refusal: report none rather than it.
+    weeklyRemainingPct: weekly.weeklyRemainingPct === 0 ? 0 : null,
+    resetsAt: outcome.resetsAt || (weekly.state === 'exhausted' ? weekly.resetsAt : null),
+    observedAt: outcome.at,
+    source: CODEX_ERROR_SOURCE,
+  };
+}
+
+export function createCodexCapacityReader() {
+  const tail = createTailReader((lines, carried) => {
+    let limits = null;
+    let outcome = null;
+    for (const line of lines) {
+      if (limits && outcome) break;
+      if (!limits && line.includes('"token_count"') && line.includes('"rate_limits"')) {
+        const rec = parseLine(line);
+        const candidate = rec?.type === 'event_msg' && rec.payload?.type === 'token_count' ? rec.payload.rate_limits : null;
+        if (candidate && (!candidate.limit_id || candidate.limit_id === 'codex')) limits = candidate;
+      } else if (!outcome && line.includes('"task_complete"')) {
+        // Only the harness's own end-of-turn record counts, and only its structured error code: a model
+        // message or a quoted example that mentions the limit is a response_item, never this record.
+        const rec = parseLine(line);
+        if (rec?.type !== 'event_msg' || rec.payload?.type !== 'task_complete') continue;
+        const error = rec.payload.error;
+        const limited = error?.codex_error_info === 'usage_limit_exceeded';
+        const at = Number.isFinite(Date.parse(rec.timestamp)) ? new Date(rec.timestamp).toISOString() : null;
+        outcome = { limited, at, resetsAt: limited ? codexRetryTime(error.message, at) : null };
+      }
+    }
+    return { limits: limits || carried?.limits || null, outcome: outcome || carried?.outcome || null };
+  });
+  return (transcriptPath, now = Date.now()) => {
+    const found = tail(transcriptPath);
+    return found ? codexCapacity(found, now) : UNKNOWN;
+  };
+}
+
+const CLAUDE_ERROR_SOURCE = 'Claude Code usage limit error';
+
+/**
+ * The same evidence for a Claude Code bird, from its transcript: when the account is out, Claude Code
+ * ends the turn with a synthetic assistant record marked isApiErrorMessage, apiError
+ * 'usage_limit_reached', and the reset as epoch seconds in apiErrorParams.rate_limit_info.resetsAt.
+ * The latest assistant record decides: a real answer after the error means the bird works again.
+ * The status line (createClaudeCapacityReader) stays the main source; this covers a bird whose status
+ * line has no record, or an older one than the error.
+ */
+export function createClaudeTranscriptCapacityReader() {
+  const tail = createTailReader((lines, carried) => {
+    for (const line of lines) {
+      if (!line.includes('"type":"assistant"')) continue;
+      const rec = parseLine(line);
+      if (rec?.type !== 'assistant' || rec.isSidechain === true) continue;
+      const limited = rec.isApiErrorMessage === true && rec.apiError === 'usage_limit_reached';
+      const reset = limited ? rec.apiErrorParams?.rate_limit_info?.resetsAt ?? rec.quotaLimits?.resetsAt : null;
+      return {
+        limited,
+        at: Number.isFinite(Date.parse(rec.timestamp)) ? new Date(rec.timestamp).toISOString() : null,
+        resetsAt: Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : null,
+      };
+    }
+    return carried || null;
+  });
+  return (transcriptPath, now = Date.now()) => {
+    const outcome = tail(transcriptPath);
+    if (!outcome?.limited || (outcome.resetsAt && Date.parse(outcome.resetsAt) <= now)) return UNKNOWN;
+    return { state: 'exhausted', weeklyRemainingPct: null, resetsAt: outcome.resetsAt, observedAt: outcome.at, source: CLAUDE_ERROR_SOURCE };
   };
 }
 
