@@ -1856,11 +1856,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
         promotedOwnerIds.add(c.ownerId);
         activeCardByAgent.set(c.ownerId, c.id);
         promotedAny = true;
-        return {
-          ...c,
-          lane: 'doing',
-          progress: Math.max(Number.isFinite(Number(c.progress)) ? Number(c.progress) : 0, 35),
-        };
+        return visualBeatsMod.startedCard(c);
       }
       return c;
     });

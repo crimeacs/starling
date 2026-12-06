@@ -4,7 +4,7 @@
 // the request's task, never "Work Item" / "Work7". `title` stays the matching key.
 // Run: node adapter/card-text.test.mjs
 import assert from 'node:assert/strict';
-import { distillBoardCards, settleBoard } from './visual-beats.mjs';
+import { distillBoardCards, settleBoard, startedCard } from './visual-beats.mjs';
 
 const ids = new Map(['lead', 'codex', 'judge', 'kiri', 'titan', 'hone', 'riko'].map(h => [h, `q/${h}`]));
 const message = (id, from, text, to, fields = {}) => ({ id, type: 'message', instance: from,
@@ -144,6 +144,19 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   assert.deepEqual(post.provenance, { kind: 'message', id: 900, label: 'Message #900 from @lead' });
   assert.equal(post.freshness.lastEventId, 905);
   assert.equal(post.freshness.lastEventAt, '2026-12-05T03:10:00.000Z');
+}
+
+// A To do card promoted to Doing because its owner is working must not keep "Not started" (founder,
+// 2026-12-06: "it says doing and not started in the same card").
+{
+  const todo = { id: 'c1', lane: 'todo', ownerId: 'starling-x/rafa', progress: 0, next: 'Not started · assigned to @rafa' };
+  const moved = startedCard(todo);
+  assert.equal(moved.lane, 'doing');
+  assert.equal(moved.next, 'In progress · @rafa');
+  assert.equal(moved.progress, 35);
+  assert.equal(todo.next, 'Not started · assigned to @rafa', 'the input card is not changed');
+  assert.equal(startedCard({ ...todo, next: 'Blocked: waiting for the schema' }).next, 'Blocked: waiting for the schema', 'any other status line is kept');
+  assert.equal('next' in startedCard({ id: 'c2', lane: 'todo', ownerId: 'starling-x/rafa' }), false);
 }
 
 console.log('CARD_TEXT_OK');

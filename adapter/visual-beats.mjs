@@ -1597,6 +1597,16 @@ function cardWhat(slot, records, row) {
   return clipWords(sentenceCase(task || plainLine(message.text) || humanThread(message.displayThread)), 140);
 }
 
+/**
+ * A To do card whose owner is seen working on it: the card moves to Doing, and its status line moves
+ * with it. (The line was written while the card was still To do and said "Not started".)
+ */
+export function startedCard(card) {
+  const progress = Math.max(Number.isFinite(Number(card.progress)) ? Number(card.progress) : 0, 35);
+  const next = /^Not started\b/.test(card.next || '') ? `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}` : card.next;
+  return { ...card, lane: 'doing', progress, ...(next === undefined ? {} : { next }) };
+}
+
 function cardNext(card, row, labelOf) {
   const state = plain(row?.state);
   const waiting = card.awaitingId ? who(card.awaitingId) : '';
