@@ -678,6 +678,8 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
       board,
       settleBoard: vb.settleBoard,
       persist: false,
+      // R10: an idle end reopens on a bird's work or a post, not on the lead's own status elsewhere.
+      lead: String(desc?.explicitLead?.handle || '').toLowerCase(),
     });
     lifecycle = res.lifecycle;
     if (res.ended) {
@@ -2334,6 +2336,8 @@ async function cmdVerify(args) {
     // Its hung-send tests wait out real time limits (3 s each, up to five in a row): 2 min on a loaded machine.
     ['bridge/agy-relay.test.mjs', join(ROOT, 'bridge', 'agy-relay.test.mjs'), 300000],
     ['bridge/work-watch.test.mjs', join(ROOT, 'bridge', 'work-watch.test.mjs')],
+    // R10: a swarm nobody works on reads idle, "Finished?" or waiting for the rider, and ends by itself after the grace.
+    ['bridge/swarm-quiet.test.mjs', join(ROOT, 'bridge', 'swarm-quiet.test.mjs')],
     // R8: who is asked for help and in what order, silence and refusal, the Rider card when nobody can, no control tag on a card.
     ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],

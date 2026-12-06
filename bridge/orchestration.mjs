@@ -13,6 +13,7 @@ import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
 import { callsRider, claimReviewNotices, projectReviews, reconcileReviews, reviewNoticesDue } from './swarm-review.mjs';
+import { idleEndReason, lastSignOfWork, outsideWork, readQuiet } from './swarm-quiet.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -336,6 +337,11 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     pendingWork = false;
     const byId = new Map(descriptors.map(desc => [desc.id, desc]));
     const registry = getRegistry().swarms || {};
+    // R10: every swarm's window, read only when a quiet swarm needs it (a bird spawned under another
+    // swarm's tag posts in that swarm's window), and the newest event id of the frame.
+    let everyEvent = null;
+    const allEvents = () => (everyEvent ??= descriptors.flatMap(desc => desc.events || []));
+    const newestEventId = () => allEvents().reduce((max, ev) => (Number(ev?.id) > max ? Number(ev.id) : max), 0);
     for (const entry of swarms) {
       const desc = byId.get(entry.id);
       fillCapacities(entry, desc);
@@ -343,7 +349,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         swarm: entry, roster: desc?.roster || [], bindings: desc?.sessions,
         lead: registry[entry.id]?.lead || desc?.explicitLead,
       });
-      const runnable = canRun(entry);
+      let runnable = canRun(entry);
       const leadHandle = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
       // R7: what keeps assigned work from being done besides capacity (bridge/work-watch.mjs).
       let unable = new Map();
@@ -365,6 +371,52 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         }
         for (const [agentId, reason] of approvalUnable(prompts)) if (!unable.has(agentId)) unable.set(agentId, reason);
       } catch (err) { console.error('[starling-work] could not read delivery and approval state:', err.message); }
+      // R10: a swarm nobody works on, with nothing in flight, reads as idle, as "Finished?" or as waiting
+      // for the rider; never as stalled (bridge/swarm-quiet.mjs). The time of the last sign of work is kept
+      // in the watch memory: it leaves the event window long before a long quiet spell ends.
+      let quiet = null;
+      const quietKey = `quiet:${entry.id}:${entry.goal?.startedAt ?? ''}`;
+      if (runnable) {
+        try {
+          const board = entry.stage.board || [];
+          const members = [...new Set([...(entry.stage.agents || []).map(agent => handleOf(agent.id)), ...(registry[entry.id]?.handles || []).map(handleOf)])];
+          const sign = lastSignOfWork({ events: desc?.events || [], board, agents: entry.stage.agents || [], lead: leadHandle, members, swarm: entry.id });
+          const kept = Number(memory.get(quietKey)?.since);
+          const known = [sign, kept].filter(Number.isFinite);
+          const reading = { entry, requests, lead: leadHandle, workers, unable, since: known.length ? Math.max(...known) : null };
+          quiet = readQuiet(reading);
+          if (quiet?.left.neverStarted) {
+            const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id });
+            if (outside.size) quiet = readQuiet({ ...reading, outside });
+          }
+          if (quiet) memory.set(quietKey, { since: Date.parse(quiet.since) });
+          else memory.delete(quietKey);
+        } catch (err) { console.error('[starling-quiet] could not read the quiet state:', err.message); quiet = null; }
+      }
+      const { endDue: quietEndDue = false, ...quietView } = quiet || {};
+      entry.stage.quiet = quiet ? quietView : null;
+      // Nobody works and nothing is in flight: a blocked or idle bird is not a stall there, and the stall
+      // help it would open is work no one needs.
+      if (quiet) entry.stage.stalls = [];
+      const finishing = quiet?.state === 'finished';
+      if (finishing && quietEndDue && isCurrent()) {
+        // The swarm ends by itself: one record, no message to anyone. The next frame settles its board and
+        // lists the birds tied to the goal (bridge/swarm-end.mjs); a post or a working bird reopens it.
+        try {
+          saveSwarmEnd(runtimeDir, {
+            swarm: entry.id, goalKey: normalizeGoalKey(entry.goal?.full), goalStartedAt: entry.goal?.startedAt,
+            goalGen: entry.stage?.lifecycle?.goalGen || 0, endedAt: new Date().toISOString(), endedBy: null,
+            reason: idleEndReason(quiet), source: 'idle', eventId: null, eventFence: newestEventId(),
+            quietSince: quiet.since, left: quiet.left,
+            label: entry.label, directory: entry.directory, goal: entry.goal?.full, board: null,
+          });
+          memory.delete(quietKey);
+          console.error(`[starling-quiet] swarm ${entry.id} ended by itself: ${idleEndReason(quiet)}`);
+          // It has ended: this frame starts nothing more for it, not even the notice that was still due.
+          runnable = false;
+          refresh?.();
+        } catch (err) { console.error('[starling-quiet] could not record the idle end:', err.message); }
+      }
       if (runnable && isCurrent()) {
         try { requests = reconcileStallHelp(store, entry, requests, { events: desc?.events || [], unable }); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
@@ -375,13 +427,18 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         } catch (err) { console.error('[starling-work] could not requeue undelivered work:', err.message); }
         // R4: reviews are reconciled before takeovers. A verdict owed by a bird that ran out of capacity
         // goes back to the review queue for another judge; a takeover is only for work a bird owns.
+        // This keeps the review items in line with the board also while the swarm reads "Finished?":
+        // nothing is handed out then (the schedule below does not run), a verdict that arrives still closes its item.
         try { requests = reconcileReviews(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
         catch (err) { console.error('[starling-work] could not update reviews:', err.message); }
-        try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
-        catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
-        // Reviews are R4's (reconcileReviews above): the utilization pass leaves waiting cards to it, so no card is offered to two judges.
-        try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, reviews: false }); }
-        catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
+        // R10: while a swarm reads "Finished?", Starling opens no takeover and hands out no board work for it.
+        if (!finishing) {
+          try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
+          catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
+          // Reviews are R4's (reconcileReviews above): the utilization pass leaves waiting cards to it, so no card is offered to two judges.
+          try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, reviews: false }); }
+          catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
+        }
         const untold = prompts.filter(block => block.noticeDue && !told.has(`approval:${block.key}`));
         if (notify && handlePattern.test(leadHandle) && untold.length) {
           queueMicrotask(() => {
@@ -473,7 +530,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const hasWork = entry.stage.work.requests.some(item => item.type !== 'human' && item.state !== 'done');
       const hasCapacity = workers.some(worker => worker.agent.capacity?.state === 'exhausted');
       if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;
-      if (hasWork || hasCapacity || schedule.hasHandoffs(entry.id)) {
+      // R10: no handoff request and no dispatch from the queue either, while it reads "Finished?".
+      if (!finishing && (hasWork || hasCapacity || schedule.hasHandoffs(entry.id))) {
         // Lifecycle projection must publish before work is sent. Changes schedule a new frame.
         queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent(),
           canRun: () => canRun(entry), lead: handlePattern.test(leadHandle) ? leadHandle : null })

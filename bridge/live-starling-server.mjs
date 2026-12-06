@@ -47,7 +47,8 @@ import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
-import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { IDLE_END_NOTE } from './swarm-quiet.mjs';
 import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
@@ -138,6 +139,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RUNTIME_DIR = join(ROOT, 'runtime');
 const HCOM_ENV = join(RUNTIME_DIR, 'hcom-env.sh');
 const JOURNAL_FILE = join(RUNTIME_DIR, 'journal-stream.jsonl');
+// R10/R11: the whole journal's messages, for the list of birds tied to a goal on an end record.
+const wholeJournalMessages = createJournalMessages(JOURNAL_FILE);
 const RECEIPTS_FILE = join(RUNTIME_DIR, 'ui-send-receipts.jsonl');
 const AGY_SESSIONS_FILE = join(RUNTIME_DIR, 'antigravity-sessions.json');
 const AGY_RELAYED_FILE = join(RUNTIME_DIR, 'agy-relayed-ids.json');
@@ -167,7 +170,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v71';
+const UI_VERSION = 'fable-review-queue-v72';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -1251,7 +1254,7 @@ function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverr
       ? observeAntigravityNativeChildren(conv.id, kidsResp.conversations, mapRunState)
       : null;
     const roleBadge = binding.role === 'lead' ? 'Lead · ' : '';
-    const { activity, lastStepMs } = readAntigravityTranscriptActivity(conv.id);
+    const { activity, lastStepMs, lastStep, lastStepAt } = readAntigravityTranscriptActivity(conv.id);
     const hasActiveKid = Array.isArray(children) && children.some(c => c.state === 'active' || c.state === 'launching');
     const stepAgeMs = Number.isFinite(lastStepMs) ? Math.max(0, Date.now() - lastStepMs) : null;
     let mappedState = mapRunState(runState);
@@ -1273,6 +1276,8 @@ function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverr
       rawState: runState,
       stateDetail,
       ...(parked ? { agyParked: true } : {}),
+      // R10: how its last turn ended (bridge/swarm-quiet.mjs). Absent when the transcript cannot be read.
+      ...(lastStep ? { agyTurn: { lastStep, lastStepAt } } : {}),
       ...(mappedState === 'active' && activity ? { liveActivity: activity } : {}),
       children,
     };
@@ -1950,6 +1955,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           children,
           isLead: Boolean(leadById.get(a.id)),
           ...(ca?.agyParked ? { parked: true } : {}),
+          ...(ca?.agyTurn ? { turn: ca.agyTurn } : {}),
           glyph: glyphById.get(a.id) || null,
           ...(liveAct ? { liveActivity: liveAct } : {}),
           ...(promotedCardId ? { activeCardId: promotedCardId } : {}),
@@ -2118,6 +2124,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       label: desc.explicitLabel || distillSwarmTabLabel(rawGoalForEnd, desc.id, desc.directory),
       directory: desc.directory,
       persist: true,
+      lead: String(cleaned._lead?.agentId || '').split('/').pop().toLowerCase(),
+      members: loadSeenSwarms().get(desc.id)?.handles || [],
+      journalMessages: wholeJournalMessages,
     });
   } catch (err) {
     console.error('[swarm-end] warning:', err?.message || err);
@@ -2132,7 +2141,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       stage.endSummary = lifeRes.record?.endSummary
         || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
           swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
-          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
+          note: lifeRes.record?.source === 'idle' ? IDLE_END_NOTE : 'No bird was running when the swarm ended; Starling wrote this from the board.',
         });
     } catch (err) {
       console.error('[end-summary] warning:', err?.message || err);
@@ -3095,6 +3104,8 @@ const CLIENT_HTML = `<!doctype html>
   .time-pill[data-stalled="true"] { cursor: pointer; border-color: color-mix(in srgb, var(--amber) 65%, var(--edge)); background: color-mix(in srgb, var(--amber) 12%, var(--surface)); }
   .time-pill[data-stalled="true"]:hover { border-color: var(--amber); }
   .time-pill[data-stalled="true"] .tp-step { font-family: var(--font-ui); font-weight: 650; color: var(--amber); }
+  /* R10: what is left on a board that reads "Finished?": quieter than the state itself. */
+  .tp-left { color: var(--ink3); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
   .time-pill > .tp-pct { gap: 1px; }
   .tp-pct i { font-style: normal; font-size: 11px; color: var(--ink2); }
   .tp-done svg { width: 13px; height: 13px; }
