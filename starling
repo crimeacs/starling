@@ -1895,6 +1895,7 @@ async function cmdVerify(args) {
   const wantJson = args.includes('--json');
   const suites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
+    ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
     ...(existsSync(join(ROOT, 'ui', 'flock-stage.test.mjs'))
       ? [['ui/flock-stage.test.mjs', join(ROOT, 'ui', 'flock-stage.test.mjs')]]
       : []),
