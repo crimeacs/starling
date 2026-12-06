@@ -1,6 +1,7 @@
 import { buildMessageThreads, optionOnlyHelp } from './project-hcom.mjs';
 import { declinesReview } from './room-brief.mjs';
 import { authoredLines, parseAmsSignal } from './ams.mjs';
+import { findingsForThread, findingsIn, parseFinding } from './findings.mjs';
 
 // Replay labels come exclusively from this vocabulary. Message prose never goes on screen.
 const labels = {
@@ -15,6 +16,8 @@ const labels = {
   cancelled: 'Task retired',
   candidate: 'Candidate proposed',
   counterfactual: 'Counterfactual checked',
+  shared: 'Finding shared',
+  guessed: 'Guess shared',
 };
 
 function authoredProse(text) {
@@ -63,6 +66,13 @@ function classify(message, idByHandle) {
   const prose = (message.prose ??= authoredProse(message.text)).replace(/^(?:\[phase:\s*(?:explore|prove|build|judge|backtrack)\]\s*)+/i, '');
   // A swarm lifecycle marker (`./starling end`) is bookkeeping: it never moves or creates a card.
   if (SWARM_LIFECYCLE_MARKER.test(prose)) return 'sync';
+  // A FINDING or GUESS (`./starling finding`) is shared evidence for whoever reads it. Its words
+  // ("fails", "bug") are not an objection to anyone's card, so it never moves or creates one.
+  const shared = parseFinding(message.text);
+  if (shared) {
+    message.shared = shared.kind;
+    return 'sync';
+  }
   if (/\[phase\s*:|\b(?:candidate|counterfactual|verdict|objection)\s*:/i.test(message.text)) message.ams ??= parseAmsSignal(message.text);
   const signal = message.ams;
   if (message.intent === 'request') {
@@ -137,7 +147,7 @@ function classify(message, idByHandle) {
 function rawBeat(message, idByHandle) {
   const beatKind = classify(message, idByHandle);
   return {
-    seq: message.id, beatKind, label: labels[beatKind], fromRaw: message.from,
+    seq: message.id, beatKind, label: message.shared ? labels[message.shared === 'finding' ? 'shared' : 'guessed'] : labels[beatKind], fromRaw: message.from,
     toRaws: [...new Set(message.deliveredTo)],
   };
 }
@@ -1117,6 +1127,8 @@ function activeAgentsAt(beat, cards) {
 }
 
 function canRouteReport(message, kind, parentSeq, audience) {
+  // A shared FINDING/GUESS rides on its thread's card (card.findings); it is never a move on one.
+  if (message.shared) return false;
   if ((kind !== 'verified' && kind !== 'finding') || (!message.hasReplyTo && !message.hasReplyToLocal)) return true;
   return Boolean(parentSeq && (!audience || (message.senderKind === 'instance' && audience.includes(message.from))));
 }
@@ -1216,6 +1228,8 @@ function requestAnswers(records, origin, slot = null, linked = null) {
   for (const record of records) {
     const { seq, fromId, beatKind } = record.beat;
     if (seq <= origin.beat.seq) continue;
+    // A finding shared on the thread is not the assignee's answer to the request.
+    if (record.message.shared) continue;
     const onThread = scoped && record.message.displayThread === thread;
     // The requester's follow-up request on this same card is another turn of its round.
     if (slot && linked?.get(seq) === slot && fromId === origin.beat.fromId && (beatKind === 'dispatch' || record.message.judgeRequest)) {
@@ -1788,6 +1802,14 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
   describeCards(slots, records, rowRefs);
+  // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
+  const shared = findingsIn(events);
+  if (shared.length) {
+    for (const slot of slots) {
+      const found = findingsForThread(shared, slot.card.thread);
+      if (found.length) slot.card.findings = found;
+    }
+  }
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);

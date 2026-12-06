@@ -3263,6 +3263,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.stroke();
     }
 
+    // M1: a bird shared what it found on this card's thread. A filled diamond is a FINDING (it carries
+    // evidence); an outline is a GUESS. Bottom-left corner, under the owner chip; the text is on hover.
+    const shared = Array.isArray(cs.source?.findings) ? cs.source.findings : [];
+    if (shared.length && cs.lane !== 'closed') {
+      const proven = shared.some(f => f?.kind === 'finding');
+      const mx = x0 + 6.5, my = y0 + ch - 6.5, r = tiny ? 2.6 : 3;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - r); ctx.lineTo(mx + r, my); ctx.lineTo(mx, my + r); ctx.lineTo(mx - r, my); ctx.closePath();
+      if (proven) { ctx.fillStyle = isHi ? t.ink : t.ink2; ctx.fill(); }
+      else { ctx.strokeStyle = t.ink2; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
     const textR = textEnd(Boolean(slot) || (bounces > 0 && !tiny));
     const textW = Math.max(10, textR - textX);
     const hairline = cs.lane === 'doing';
@@ -3433,6 +3445,20 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return lines.map(line => ellipsizeSingleLine(line, font, maxW));
   }
 
+  // M1: the newest FINDING or GUESS on the card's thread, its evidence and what would disprove it.
+  function findingLine(list) {
+    const shared = Array.isArray(list) ? list.filter(f => f && hasText(f.claim)) : [];
+    if (!shared.length) return '';
+    const f = shared[0];
+    const by = hasText(f.by) ? ` @${String(f.by).trim()}` : '';
+    const head = f.kind === 'finding' ? `◆ Finding${by}: ` : `◇ Guess${by} (no evidence): `;
+    const parts = [head + plainText(f.claim).trim()];
+    if (f.kind === 'finding' && hasText(f.evidence)) parts.push(`Evidence: ${plainText(f.evidence).trim()}`);
+    if (hasText(f.doubt)) parts.push(`Could be wrong if: ${plainText(f.doubt).trim()}`);
+    if (shared.length > 1) parts.push(`+${shared.length - 1} more on #thread`);
+    return parts.join(' · ');
+  }
+
   function buildCardHoverTooltip(cs, anchorX, aboveY, belowY, hues) {
     if (!cs) return null;
     const owner = cs.ownerId ? nodes.get(cs.ownerId) : null;
@@ -3533,6 +3559,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
       hintTone,
       extra: next,
+      finding: findingLine(cs.source?.findings),
     };
   }
 
@@ -3621,6 +3648,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ? wrapMetaLines(tip.meta, metaFont, maxInnerW, tip.metaLines)
       : [ellipsizeSingleLine(tip.meta, metaFont, maxInnerW)].filter(Boolean);
     const extraLines = tip.extra ? wrapTextLines(tip.extra, metaFont, maxInnerW, 3) : [];
+    const findingLines = tip.finding ? wrapTextLines(tip.finding, metaFont, maxInnerW, 5) : [];
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
     const tokenLine = tip.tokens?.line ? ellipsizeSingleLine(tip.tokens.line, metaFont, maxInnerW) : '';
     const tokenSegs = tokenLine && Array.isArray(tip.tokens.segs) ? tip.tokens.segs : [];
@@ -3630,7 +3658,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of [...metaLines, ...extraLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [...metaLines, ...extraLines, ...findingLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
@@ -3638,6 +3666,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
+    if (findingLines.length) innerH += 5 + 14 * findingLines.length;
     // Key: a dot and "Label NN%" for every category in the bar, wrapped to the card width.
     const keyRows = [];
     if (tokenKey.length) {
@@ -3742,6 +3771,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.font = metaFont;
       ctx.fillStyle = t.ink2;
       for (const line of extraLines) {
+        cy += 7;
+        ctx.fillText(line, x + padX, cy);
+        cy += 7;
+      }
+    }
+    if (findingLines.length) {
+      cy += 5;
+      ctx.font = metaFont;
+      ctx.fillStyle = dark ? 'rgba(244,240,234,0.86)' : 'rgba(29,26,38,0.8)';
+      for (const line of findingLines) {
         cy += 7;
         ctx.fillText(line, x + padX, cy);
         cy += 7;
