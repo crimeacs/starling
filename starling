@@ -1957,6 +1957,8 @@ function withDeadline(work, ms, label) {
 const SUMMARY_HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 // How long ending a swarm may spend asking a bird for the summary before it goes on without one.
 const SUMMARY_ASK_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_ASK_MS) || 10000));
+// Per git call when reading facts and citations; the reader as a whole gets three of these.
+const SUMMARY_GIT_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_GIT_MS) || 5000));
 
 // The frozen facts of an end: computed once (git is read here, never in the bridge) and kept on the record.
 async function endFactsFor(record, { snap = null } = {}) {
@@ -1972,7 +1974,7 @@ async function endFactsFor(record, { snap = null } = {}) {
   if (registered.lead?.handle) members.add(who(registered.lead.handle));
   members.delete('room');
   members.delete('');
-  const git = es.gitReader(ROOT, { budgetMs: 15000 });
+  const git = es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
   const birds = [...members].filter(handle => SUMMARY_HANDLE.test(handle));
   const facts = es.boardFacts({
     board,
@@ -2052,10 +2054,15 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   const ask = async (target, body, label) => {
     const left = deadline - Date.now();
     if (left < 200) throw new Error(`${label} had no time left of the ${Math.round(SUMMARY_ASK_MS / 1000)} s allowed`);
+    // Reading git for the facts can take longer than the bridge keeps an idle connection open, and
+    // a send on a connection the bridge has just closed fails with ECONNRESET. A send must not be
+    // retried, so a harmless read goes first and takes that failure instead.
+    await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(Math.min(1500, left)) }).then(res => res.arrayBuffer()).catch(() => {});
+    const remaining = Math.max(200, deadline - Date.now());
     const receipt = await withDeadline(() => runFastSend({
-      targets: [target], thread: `${swarmId}-end`, intent: 'request', explicitAs: asHandle, httpTimeoutMs: left,
+      targets: [target], thread: `${swarmId}-end`, intent: 'request', explicitAs: asHandle, httpTimeoutMs: remaining,
       body: `${body}\n[swarm: ${swarmId}]`,
-    }), left + 500, label);
+    }), remaining + 500, label);
     const eventId = Number(receipt?.event_id ?? receipt?.eventId);
     return { to: target, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
   };
@@ -2164,7 +2171,7 @@ async function cmdSummary(args) {
     parts: { conclusion: opts.conclusion, means: opts.means, why: opts.why, next: opts.next },
     evidence: opts.evidence.map(es.parseEvidence),
     facts,
-    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { budgetMs: 15000 }) },
+    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
     swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
   });
   await saveEndSummary(record, summary, facts);

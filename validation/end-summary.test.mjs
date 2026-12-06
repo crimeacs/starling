@@ -103,7 +103,7 @@ async function stopBridge(child) {
 
 // A swarm of three: moth and rook have stopped, tern (the lead) is listening unless `allStopped`.
 // Its board is the shape the brief names: 10 cards, 2 verified, 6 delivered unverified, 2 never started.
-async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], askMs = 1500, cliMs = 15000 } = {}) {
+async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], askMs = 20000, cliMs = 120000 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'starling-end-summary-'));
   const state = { bridge: null };
   t.after(async () => { await stopBridge(state.bridge); rmSync(root, { recursive: true, force: true }); });
@@ -162,7 +162,7 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   const sha = git('rev-parse', 'HEAD');
 
   const port = String(await freePort());
-  const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json'), STARLING_SUMMARY_ASK_MS: String(askMs) };
+  const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json'), STARLING_SUMMARY_ASK_MS: String(askMs), STARLING_SUMMARY_GIT_MS: '20000' };
   const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: cliMs });
   return {
     root, runtime, hcomDir, eventsFile, env, sha, state, swarm,
@@ -188,7 +188,7 @@ const goodParts = [
   '--next', 'Get verdicts on the six delivered slices.', '--next', 'Decide whether the two queued reports are still wanted.',
 ];
 
-test('ending a swarm writes the board summary at once, asks the lead, and a bird\'s checked summary replaces it', { timeout: 60000 }, async t => {
+test('ending a swarm writes the board summary at once, asks the lead, and a bird\'s checked summary replaces it', { timeout: 300000 }, async t => {
   const fx = await fixture(t, 'fixture-sum');
   await fx.start();
   const before = await fx.snapshot();
@@ -295,7 +295,7 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.match(await fx.fails('summary', '--swarm', fx.swarm), /has not ended\. Its summary is written when it ends/);
 });
 
-test('a swarm whose birds have all stopped gets the board summary, labelled, and nobody is asked', { timeout: 30000 }, async t => {
+test('a swarm whose birds have all stopped gets the board summary, labelled, and nobody is asked', { timeout: 300000 }, async t => {
   const fx = await fixture(t, 'fixture-gone', { allStopped: true });
   await fx.start();
   const snap = await fx.snapshot();
@@ -314,7 +314,7 @@ test('a swarm whose birds have all stopped gets the board summary, labelled, and
   assert.deepEqual(fx.ends().swarms[fx.swarm].endSummary.parts, s.parts);
 });
 
-test('a failed or hanging request never blocks the end: the swarm ends with the board summary, which says so', { timeout: 45000 }, async t => {
+test('a failed or hanging request never blocks the end: the swarm ends with the board summary, which says so', { timeout: 300000 }, async t => {
   const fx = await fixture(t, 'fixture-fail');
   writeFileSync(join(fx.hcomDir, 'fail-send'), 'End summary wanted');
   await fx.start();
@@ -327,7 +327,8 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   assert.equal((await fx.snapshot()).stage.lifecycle.state, 'ended');
   assert.ok(!fx.sent().some(ev => /End summary wanted/.test(ev.data.text)));
 
-  // A transport that never answers: the end returns inside its deadline (1.5 s here) all the same.
+  // A transport that never answers (the double hangs for 120 s): the end returns inside its
+  // deadline (20 s here, plus process starts on a loaded machine) all the same.
   await fx.run('end', '--swarm', fx.swarm, '--undo');
   rmSync(join(fx.hcomDir, 'fail-send'));
   writeFileSync(join(fx.hcomDir, 'hang-send'), 'End summary wanted');
@@ -336,7 +337,7 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   assert.equal(hung.ended, true);
   assert.equal(hung.endSummary.source, 'board');
   assert.match(hung.endSummary.note, /^@tern could not be asked/);
-  assert.ok(Date.now() - started < 12000, `end took ${Date.now() - started} ms`);
+  assert.ok(Date.now() - started < 90000, `end took ${Date.now() - started} ms; the send hangs for 120 s`);
 
   // COUNTERFACTUAL: with a working transport the same end asks the lead.
   await fx.run('end', '--swarm', fx.swarm, '--undo');

@@ -189,7 +189,7 @@ const TEST_REPORT = /\b(?:pass(?:ed|es|ing)?|fail(?:ed|s|ing|ures?)?|green|tests
 /**
  * Check typed evidence against the journal, the frozen board and git.
  * ctx: { swarm, board, events (this swarm's), goalStartedAt, members (Set of handles, may be
- * empty = unknown), git: { commit(sha) -> { sha, subject, onMain } | null } }.
+ * empty = unknown), git: { commit(sha) -> { sha, subject, at, bird, onMain: true|false|null } | null } }.
  * Returns one row per item: { kind, ref, ok, text, reason?, href?, card?, onMain? }.
  */
 export function checkEvidence(items = [], ctx = {}) {
@@ -278,7 +278,7 @@ export function checkEvidence(items = [], ctx = {}) {
       if (bird && !members.size) return bad(`Starling has no member list for this swarm, so commit ${short} cannot be placed in it`);
       if (bird && !members.has(bird)) return bad(`commit ${short} is from @${bird}, who is not in this swarm`);
       return { kind, ref: commit.sha, ok: true, onMain: commit.onMain === true,
-        text: `${clip(commit.subject, 60) || 'commit'} · ${commit.onMain ? 'on main' : 'not on main'}` };
+        text: `${clip(commit.subject, 60) || 'commit'} · ${commit.onMain === true ? 'on main' : commit.onMain === false ? 'not on main' : 'main not checked'}` };
     }
     if (kind === 'card') {
       const want = clean(ref).toLowerCase();
@@ -557,6 +557,16 @@ export function gitReader(root, { base = 'main', timeoutMs = 5000, budgetMs = In
         maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_ENV } });
     } catch { return null; }
   };
+  // true / false / null. --is-ancestor exits 1 for "no"; a git that timed out, was killed or failed
+  // some other way has not answered, and "not on main" must never be said for it.
+  const isAncestor = sha => {
+    if (Date.now() > deadline) return null;
+    try {
+      execFileSync('git', ['merge-base', '--is-ancestor', sha, base], { cwd: root, timeout: timeoutMs, killSignal: 'SIGKILL',
+        stdio: 'ignore', env: { ...process.env, ...GIT_ENV } });
+      return true;
+    } catch (err) { return err?.status === 1 ? false : null; }
+  };
   return {
     commit(sha) {
       if (!/^[0-9a-f]{7,40}$/i.test(String(sha))) return null;
@@ -566,8 +576,7 @@ export function gitReader(root, { base = 'main', timeoutMs = 5000, budgetMs = In
       if (!/^[0-9a-f]{40}$/.test(full || '')) return null;
       // The bird a commit names: flight's merge subject or its Bird: trailer. Most commits name none.
       const bird = handleOf(/^merge bird\/([a-z0-9][a-z0-9_-]*):/i.exec(subject)?.[1] || /^Bird:\s*@?([\w-]+)/im.exec(body)?.[1]) || null;
-      // --is-ancestor exits 1 when it is not an ancestor: `run` returns null for that too.
-      return { sha: full, subject, at: at || null, bird, onMain: run(['merge-base', '--is-ancestor', full, base]) !== null };
+      return { sha: full, subject, at: at || null, bird, onMain: isAncestor(full) };
     },
     /** Merges of bird branches on `base` since `since`: [{ sha, bird, approvedBy, commits, at }]. */
     merges({ since = null, birds = null } = {}) {

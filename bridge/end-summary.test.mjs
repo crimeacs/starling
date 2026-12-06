@@ -125,6 +125,11 @@ test('a citation resolves only when the cited thing says what is claimed', () =>
   assert.equal(merged.onMain, true);
   assert.match(merged.text, /on main$/);
   assert.match(check('commit:abc1234').text, /not on main$/, 'an unmerged commit exists, and the chip says it is not on main');
+  // When git did not answer whether it is on main, the chip says that, not "not on main".
+  const unasked = checkEvidence([{ kind: 'commit', ref: 'abc1234' }], { ...ctx(board), git: { commit: sha => ({ ...git.commit(sha), onMain: null }) } })[0];
+  assert.equal(unasked.ok, true);
+  assert.equal(unasked.onMain, false, 'it is not claimed to be on main');
+  assert.match(unasked.text, / · main not checked$/);
   assert.match(check('commit:deadbeef').reason, /no commit deadbeef in this repository/);
 
   assert.equal(check('card:c1').text, 'Install script · verified');
@@ -473,6 +478,8 @@ test('the git reader resolves commits and merges in a real repository, and fails
     // A flight merge names its bird, in the subject and in the trailer.
     assert.equal(reader.commit(run('rev-parse', 'main')).bird, 'lark');
     assert.equal(reader.commit(ternSha).onMain, false);
+    // A git that cannot answer (here: no such base branch) is "unknown", never "not on main".
+    assert.equal(gitReader(root, { base: 'no-such-branch' }).commit(larkSha).onMain, null);
     assert.equal(reader.commit('deadbeef'), null);
     assert.equal(reader.commit('main; rm -rf /'), null, 'only a hex sha reaches git');
     const merges = reader.merges({ birds: ['lark', 'tern'] });
