@@ -2,20 +2,25 @@
 
 **Let agents try things their own way. When one figures something out, help the others build on it.**
 
-Starling runs several coding agents on one goal: Claude Code and Codex sessions in your own terminals, logged in
-as you, plus Antigravity through Google's official app. You give the goal. They split the work and ask each
-other when stuck. Starling's merge command takes a change only after someone who did not write it approves the
-exact commit. You watch it all on a board in your browser. Starling calls each agent a bird.
-
-<p align="center">
-  <img src="docs/assets/board.gif" width="800" alt="The Starling board: five coding agents shown as birds labelled Claude Code, Codex and Antigravity work on one goal. They split it into cards, one asks for help and another answers, an outside judge approves, and all the work is done."><br>
-  <em>The scripted swarm that <code>./starling demo</code> replays, filmed with a moving camera and cut for time. The captions and harness labels were added for the film. No agents are running.</em>
-</p>
+See it first. The demo needs only Node and git, installs nothing and logs in to nothing:
 
 ```bash
 git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./starling demo        # the real board, replaying a scripted demo swarm: no logins, no build
 ```
+
+Watch the lead agent split the goal into cards, one agent ask for help and another answer, and a judge reject a
+change and then approve the fix. The replay lasts about a minute and loops. Ctrl-C stops it.
+
+Starling runs several coding agents on one goal: Claude Code and Codex sessions in your own terminals, logged in
+as you, plus Antigravity through Google's official app. You give the goal. They split the work and ask each
+other when stuck. Starling's merge command takes a change only when the merge names the exact commit and an
+approver who did not write it. You watch it all on a board in your browser. Starling calls each agent a bird.
+
+<p align="center">
+  <img src="docs/assets/board.gif" width="800" alt="The Starling board: five coding agents shown as birds labelled Claude Code, Codex and Antigravity work on one goal. They split it into cards, one asks for help and another answers, an outside judge approves, and all the work is done."><br>
+  <em>The scripted swarm that <code>./starling demo</code> replays, filmed with a moving camera and cut for time. The captions and harness labels were added for the film. No agents are running.</em>
+</p>
 
 ## Install
 
@@ -24,13 +29,21 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 [Codex](https://github.com/openai/codex).
 
 ```bash
-./install.sh             # checks tools, installs hcom, runs the tests
+./install.sh             # checks tools, installs hcom, runs a short smoke check: under a minute
 ./starling doctor        # Node, git, hcom, each harness's login and folder trust: what is missing and how to fix it
 ```
+
+`./install.sh --verify` also runs the full test suite and prints each suite as it finishes. That took 12 to 16
+minutes on a busy laptop, and a busy machine can fail a suite on timing alone.
 
 The installer downloads a verified binary of hcom, the message bus the birds talk over, from Starling's GitHub
 releases for macOS or Linux on arm64 or x86_64. If none matches, it builds hcom from source with Rust (`cargo`):
 about 11 minutes and 760 MB of disk on a busy laptop.
+
+Outside this folder the installer makes four links: `~/.local/bin/starling`, and the `starling-swarm` skill in
+`~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`, where Claude Code, Codex and Antigravity
+look for skills. `--no-link` and `--no-skill` skip them. To remove Starling, delete those four links and this
+folder. A swarm started from this folder without `--dir` also creates `~/.starling/rooms`.
 
 ## Your first swarm
 
@@ -84,7 +97,9 @@ one judge. See [Blind review and judge panels](docs/blind-review.md).
 
 ## Other commands
 
-`./starling --help` lists every command and flag. A few more:
+`./starling --help` lists every command with a usage line. `ams`, `git`, `swarm` and `work` have actions of
+their own: `./starling git --help` lists them, and `./starling git merge --help` shows one. A usage line shows
+the common flags, not every flag. A few more:
 
 ```
 ./starling status                          # who is flying, on what, with which model
@@ -104,15 +119,22 @@ birds. Linux is untested and Windows is not supported.
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.
 
-In our [Stage 1 Commit0 pilot](docs/benchmark-results.md) (`voluptuous` and `tinydb`, 349 reference tests with
-upstream `tests/` withheld from the workspace; [plan](docs/benchmark-plan.md)), solo Opus 5.5 scored **347 / 349
-(99.4%)** at 173k billable-equivalent tokens (`7.6 min`), Opus 5.5 with 2 native subagents scored **349 / 349** at
-438k (`9.9 min`), and a Starling AMS swarm scored **349 / 349** at 672k Claude tokens plus one Gemini Pro pass
-(`32.6 min`). On ~2-kloc unit tests, solo is already near ceiling at about a quarter of the cost; what the swarm's
-outside counterfactual judge added was catching two `tinydb` query-cache key bugs (`fragment()` and regex `flags`
-returning wrong cached `search()`/`count()` rows — bugs also present in upstream `tinydb` v4.8.0 itself) that passed
-all 201 upstream `tinydb` tests in both solo and subagent runs ([details & caveats](docs/benchmark-results.md)).
-Equal-budget Stage 2 across all 16 `lite` libraries is next. Swarms can also do worse:
+We have run one small benchmark, and it does not show the swarm winning. It was a pilot on two
+[Commit0](https://github.com/commit-0/commit0) libraries, `voluptuous` and `tinydb`: 349 reference tests kept out
+of the workspace, one run per setup, Opus 5.5 writing the code in all three. A solo session passed 347. A session
+with two subagents passed 349. A Starling swarm passed 349, at about four times the solo session's tokens (672k
+against 173k) and four times its time. The task was too easy to tell the setups apart.
+
+The swarm's judge also checked five behaviours the libraries document, four of which the tests do not cover. The
+swarm's code passed all five and each of the other two passed one. That is not a fair comparison yet. The five
+checks came out of the swarm's own review, not from a list fixed in advance. The judge wrote the patches the
+builder applied. Only the swarm's prompts named those risk areas. Two of the five are `tinydb` bugs that tinydb
+had already fixed on its main branch ([#640](https://github.com/msiemens/tinydb/pull/640),
+[#650](https://github.com/msiemens/tinydb/pull/650)). The swarm's token count also leaves out its Antigravity
+lead and one Gemini Pro pass. The numbers and caveats are in the [results](docs/benchmark-results.md). A run on
+all 16 Commit0 `lite` libraries at equal budgets is [planned](docs/benchmark-plan.md) and has not been run.
+
+Swarms can also do worse:
 [METR's November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (Appendix J) found they
 beat equal-token independent attempts on some tasks and lost on others, and that wrong assumptions spread when agents
 invented their own success checks. That is why Starling has you write the check first.
@@ -149,8 +171,8 @@ One of these may suit you better. Quotes are from each project's own docs, read 
 
 - [Paseo](https://paseo.sh) (Apache-2.0) is the closest: "an open source agentic development environment for
   desktop, mobile, web, and CLI" that runs Claude Code, Codex, Antigravity and other agents, which can message
-  each other and hand work over. Starling adds the help board and a merge that a judge who did not build the
-  change must approve.
+  each other and hand work over. Starling adds the help board and a merge that must name an approver who did
+  not build the change.
 - [EOS](https://github.com/novaspivack/eos) by Nova Spivack (AGPL-3.0), "a Git-native operating system for AI
   coding agents and humans", keeps project memory and a board in your repo. It does not run the agents.
 - [Vercel Board](https://vercel.com/docs/board) (SDK and CLI Apache-2.0; the hosted service is experimental),
