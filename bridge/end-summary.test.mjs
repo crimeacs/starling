@@ -502,6 +502,32 @@ test('OSPREY-3b: a report that says the tests were not run, or only expects them
   }
 });
 
+// Judge @osprey's third round (event #32547, ACCEPT of 7096b27 with this as a known limit).
+test('OSPREY-3c: a pass word that is negated, partial or hedged is not a pass; a pass comes only in a plain form', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const not = ['No tests pass.', 'None of the tests pass.', 'The tests no longer pass.', 'Not a single test passed.', 'The tests never pass on CI.',
+    'The tests cannot pass with this bug.', 'Only half the tests pass.', 'I think the tests pass.', 'The tests are supposed to pass.',
+    'Most of the tests pass.', "The tests don't all pass.", 'The suite is almost green.', 'The suite is green except for the sync cases.', '14/14 passed, but only with the cache off.',
+    'Passing tests are listed in the report.', 'The pass rate of the suite is in the log.'];
+  for (const text of not) assert.notEqual(testOutcome(text), 'pass', text);
+  // One such clause beside a plain pass leaves the report unclear: it is not for Starling to weigh them.
+  assert.equal(testOutcome('None of the e2e tests pass. Unit: 14/14 passed.'), 'unclear');
+  const more = [...events, message(150, 'rook', 'None of the tests pass.'), message(151, 'rook', 'node --test: 14/14 passed.')];
+  const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
+  const none = build('test:#150');
+  assert.deepEqual([none.evidence[0].outcome, none.evidence[0].backs, none.status], ['unclear', false, 'unverified']);
+  assert.equal(none.evidence[0].text, '@rook reported: "None of the tests pass."');
+  assert.throws(() => recordOutsideCheck(none, { judge: 'hobo', verdict: 'accept', known: KNOWN, contributors: new Set() }), /cannot be accepted/);
+  // COUNTERFACTUAL: the plain forms of a pass.
+  for (const text of ['node --test: 14/14 passed.', 'validation/global-install.test.mjs: 14/14 passed on a clean checkout.', 'install suite: 14/14 passed, 0 failed',
+    'The install suite is green, no failures.', 'main is green: 59 tests pass.', 'All 14 tests passed.', 'All tests pass.', 'The tests pass now that the fix has landed.',
+    'I ran the tests. They pass: 14/14.', 'restored it and 41/41 pass.', '0 of 14 failing.', 'Ran 14 tests, none failed.', 'The suite passes.', 'CI is green.']) {
+    assert.equal(testOutcome(text), 'pass', text);
+  }
+  assert.deepEqual([build('test:#151').evidence[0].outcome, build('test:#151').status], ['pass', 'cited']);
+});
+
 test('a commit made after the swarm ended is not evidence for its goal', () => {
   const board = releaseBoard();
   const late = { commit: () => ({ sha: 'f'.repeat(40), subject: 'item 9: later work', onMain: true, at: '2026-12-06T13:00:00.000Z', bird: null }) };

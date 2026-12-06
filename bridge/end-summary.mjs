@@ -199,33 +199,50 @@ const DOUBT = /\b(?:should|will|would|could|might|expect(?:ed|s|ing)?|hope(?:ful
 const UNDONE = /\b(?:counterfactual|revert(?:ed|ing|s)?|without the (?:fix|rule|change)|before the fix|with the (?:fix|rule|change) removed|mutat(?:ed|ion|ing))\b/i;
 const clauses = body => String(body || '').split(/(?<=[.!?;])\s+|\n+/).map(clean).filter(Boolean);
 
+// A word that takes a pass back or makes it partial or second-hand: "no tests pass", "only half
+// pass", "I think they pass", "green except for ...".
+const QUALIFIER = /\b(?:no|none|not|never|neither|nor|cannot|only|half|some|few|most|mostly|partly|partially|almost|nearly|barely|hardly|except|but|unless|until|think|thinks|believe|believes|suppose[ds]?|seems?|apparently|guess|assum\w+|claim\w*|allegedly|single)\b|n't\b/i;
+// The plain forms a pass comes in. Anything else that holds a pass word is not taken as one.
+const TESTS_PASS = /\b(?:tests?|suites?|specs?|checks?|cases?|assertions?)\s+(?:(?:is|are|all|now|have|has|still)\s+){0,2}pass(?:ed|es|ing)?\b/i;
+const ALL_PASS = /\ball\b[^.;:]{0,40}\bpass(?:ed|es|ing)?\b/i;
+const IS_GREEN = /\b(?:tests?|suites?|specs?|checks?|build|main|ci)\b[^.;:]{0,20}\b(?:is|are|went|stays?|all)\s+green\b/i;
+
 /**
  * What one clause of a report says about the tests: 'fail', 'unrun' (they were not run), 'doubt'
- * (a result that is expected or asked about, not reported), 'pass', or null (nothing about a result).
- * A pass needs a test word or a ratio in the same clause: "it passed review" names no test.
+ * (a result that is expected, asked about, negated, partial or second-hand), 'pass', or null
+ * (nothing about a result). A pass is taken only in a plain form (a full ratio beside a pass or
+ * test word, "0 failed", "tests pass", "all ... pass", "suite is green") with nothing in the clause
+ * that qualifies it; a real pass in an odd wording reads as doubt, which is the safe side.
  */
 function readClause(raw) {
   if (UNDONE.test(raw)) return null;
   if (NOT_RUN.test(raw)) return 'unrun';
-  let pass = false;
+  let noFailures = false;
+  let fullRatio = false;
   let fail = false;
-  let counted = false;
-  const clause = raw.replace(NO_FAILURES, () => { pass = true; return ' '; });
+  const clause = raw.replace(NO_FAILURES, () => { noFailures = true; return ' '; });
   // A ratio is read with the clause it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
   for (const m of clause.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
     if (CARD_NOUN.test(clause.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
     if (!PASS_WORD.test(clause) && !FAIL_WORD.test(clause) && !TEST_WORD.test(clause)) continue;
-    counted = true;
     const [n, of] = [Number(m[1]), Number(m[2])];
-    if (FAIL_WORD.test(clause) && !PASS_WORD.test(clause)) { if (n > 0) fail = true; else pass = true; }
+    if (FAIL_WORD.test(clause) && !PASS_WORD.test(clause)) { if (n > 0) fail = true; else noFailures = true; }
     else if (n < of) fail = true;
-    else if (of > 0) pass = true;
+    else if (of > 0) fullRatio = true;
   }
   if (FAIL_WORD.test(clause)) fail = true;
-  if (PASS_WORD.test(clause) && (counted || TEST_WORD.test(clause))) pass = true;
-  // "They should pass", "will pass once the fix lands", "pass?": a result word, said in doubt.
-  if (DOUBT.test(raw) && (pass || fail || PASS_WORD.test(raw))) return 'doubt';
-  return fail ? 'fail' : pass ? 'pass' : null;
+  const passWord = PASS_WORD.test(clause);
+  const about = passWord || noFailures || fullRatio;
+  // "They should pass", "will pass once the fix lands", "pass?", "no tests pass", "only half pass".
+  if ((about || fail) && DOUBT.test(raw)) return 'doubt';
+  if (fail) return 'fail';
+  if (about && QUALIFIER.test(clause)) return 'doubt';
+  const plain = noFailures || fullRatio || (passWord && TESTS_PASS.test(clause))
+    || (passWord && ALL_PASS.test(clause) && TEST_WORD.test(clause)) || IS_GREEN.test(clause);
+  if (plain) return 'pass';
+  // A pass word about tests in no plain form is not a result Starling will read; one with no test
+  // word ("it passed review") says nothing about the tests.
+  return passWord && TEST_WORD.test(clause) ? 'doubt' : null;
 }
 
 /**
