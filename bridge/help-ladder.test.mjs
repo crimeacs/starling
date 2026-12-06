@@ -450,11 +450,14 @@ test('R8 (osprey #33752, limit 1): after a take, only a give-back phrase or a li
   const REPORTS = ['Can\'t reproduce it yet, still digging.', 'Still can\'t fix the prompt, trying the export another way.',
     'I can\'t do the last step without the lead, asked it.', 'The export cannot handle slide 4, patching it.', 'Not able to check the fonts yet.',
     'Step 2 of 3 done.', 'Passed the logs to the lead.', 'No luck so far.', 'No luck with the first fix, on the second.', 'I can\'t see the log, so I asked for it.',
-    'Sorry for the wait, fonts are fixed.', 'Busy with the export step.'];
+    'Sorry for the wait, fonts are fixed.', 'Busy with the export step.', 'It will not take long now.', 'This won\'t take much more time.'];
   const BACK = ['Giving it back: I have no access to the export folder.', 'I gave up on the export.', 'Back to you, I ran out of context.', 'I cannot.',
     'I cannot finish this, ask someone else.', 'Sorry, I can\'t take this any further.', 'I can\'t do this: no access to the folder.', 'Nope.',
     'I won\'t be able to.', 'Dropping it, ask another bird.'];
   for (const text of REPORTS) assert.equal(givesBack(text), false, text);
+  // "will not take long" is about time, as a first answer too (ibis #35069).
+  assert.equal(readAnswer('It will not take long.'), null);
+  assert.equal(readAnswer('I will not take it.'), 'decline');
   for (const text of BACK) assert.equal(givesBack(text), true, text);
   // Through the scheduler: the bird that took it reports with every one of those lines and keeps the request.
   const w = world(t, [bird('kite'), bird('sora')]);

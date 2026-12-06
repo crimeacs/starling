@@ -415,7 +415,7 @@ const TAKE = new RegExp([
 // A take inside a clause that negates it ("I am unable to take it", "not taking this") is not a take.
 const NEGATED = /\b(?:cannot|can't|can not|couldn't|won't|will not|unable|not|no|never|nobody|no one|none|don't|do not|didn't)\b/i;
 // A refusal that stands wherever it is in the line.
-const REFUSES = /\b(?:(?:cannot|can't|can not|unable to|not able to|won't|will not)\s+(?:\w+\s+){0,2}?(?:tak|help|spar|do|handl|pick|get to|look|fix|check|finish|continu|complet|go on)\w*|(?:cannot|can't|can not|won't|will not)(?:\s+(?:right now|now|today|tonight|this (?:week|morning|afternoon|evening)|be able(?: to)?))?(?=\s*(?:[.,;:!]|$))|not (?:taking|doing|looking|going to|free|available|on it)|no time|not now|nope|not me|not mine|not something|ask (?:someone|somebody|another|a different|the lead)|someone else|another bird|out of (?:\w+ )?(?:capacity|context|quota|credits)|no (?:capacity|access)|(?:do not|don't) have|declin\w*)\b|^\W*(?:(?:i(?:'ll| will)|hard)\s+)?pass(?: on (?:it|this|that)(?: one)?)?\W*$/i;
+const REFUSES = /\b(?:(?:cannot|can't|can not|unable to|not able to|won't|will not)\s+(?:\w+\s+){0,2}?(?:tak(?!e (?:long|much|more|a while|time)\b)|help|spar|do|handl|pick|get to|look|fix|check|finish|continu|complet|go on)\w*|(?:cannot|can't|can not|won't|will not)(?:\s+(?:right now|now|today|tonight|this (?:week|morning|afternoon|evening)|be able(?: to)?))?(?=\s*(?:[.,;:!]|$))|not (?:taking|doing|looking|going to|free|available|on it)|no time|not now|nope|not me|not mine|not something|ask (?:someone|somebody|another|a different|the lead)|someone else|another bird|out of (?:\w+ )?(?:capacity|context|quota|credits)|no (?:capacity|access)|(?:do not|don't) have|declin\w*)\b|^\W*(?:(?:i(?:'ll| will)|hard)\s+)?pass(?: on (?:it|this|that)(?: one)?)?\W*$/i;
 // Words that are a refusal only in a line that takes nothing ("Busy on R4, but I put a subagent on it" takes it).
 const REFUSES_ALONE = /\bbusy\b|^\W*sorry\b|^\W*no\b(?! (?:worries|problem|rush|trouble))/i;
 // Putting it off, or asking leave first: not a take, whatever else the line says.
@@ -599,8 +599,24 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
   ].join('\n');
 }
 
-/** The commit a text names: the first short or full sha in it (hex with a digit and a letter), as its first 7. */
-const headIn = text => /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/.exec(String(text || ''))?.[0].slice(0, 7) || null;
+/**
+ * The head a text hands in: the commit tied to the branch ("bird/x bbbbbb2", "bird/x is at bbbbbb2", "head
+ * bbbbbb2"), the last such one. Else the first commit-like word that is not named as something else: main's commit
+ * ("Main 447e7c7 is merged in"), a rejected head ("after the REJECT of aaaaaa1"), a base, a work item id. As its
+ * first 7. The first commit-like word alone read the wrong one in both of those sentences (osprey #34962).
+ */
+const SHA = '(?=[0-9a-f]*\\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}';
+const TIED_HEAD = new RegExp(`(?:\\bbird\\/[\\w.-]+(?:\\s+(?:is\\s+)?(?:now\\s+)?(?:at|head|tip))?[\\s:@,]+|\\b(?:is (?:now )?at|head|tip)[\\s:]+)(${SHA})\\b`, 'gi');
+const ANY_SHA = new RegExp(`(\\b(?:main|merged?(?: in| of| with)?|reject(?:ed)?(?: of)?|on top of|base|from|since|work(?: item)?)\\s+)?\\b(${SHA})\\b`, 'gi');
+export function headIn(text) {
+  const line = String(text || '');
+  const tied = [...line.matchAll(TIED_HEAD)].at(-1);
+  if (tied) return tied[1].slice(0, 7);
+  return [...line.matchAll(ANY_SHA)].find(match => !match[1])?.[2].slice(0, 7) || null;
+}
+/** The head a judge item of this pass was filed for; an item of the older code names it in its text. */
+const reviewedHead = item => item.autoWork.head || headIn(/^Latest candidate: (.*)$/m.exec(String(item.body || ''))?.[1])
+  || headIn(/ for "([^"\n]*)"/.exec(String(item.body || ''))?.[1]);
 
 export const IDLE_STEAL_GRACE_MS = 45_000;
 export const IDLE_RESUME_AFTER_MS = 120_000;
@@ -783,7 +799,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
       const head = headIn(latest?.summary) || headIn(`${card.label || ''} ${card.title || ''}`);
       const key = latest ? `review:${card.id}:${latest.seq || 0}` : `review:${card.id}`;
       if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
-      if (head ? reviewed.some(item => item.autoWork.head === head || String(item.body || '').includes(head))
+      if (head ? reviewed.some(item => reviewedHead(item) === head)
         : !latest && reviewed.some(item => item.autoWork.cardId === card.id)) continue;
       const excluded = [...new Set([
         handleOf(card.ownerId),
