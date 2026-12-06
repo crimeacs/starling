@@ -2,6 +2,8 @@
 
 Suggested label for each issue is `good first issue`. The examples use a scratch checkout or the scripted demo.
 
+Before filing, confirm each source location on the public release commit and use a permalink to that commit's lines.
+
 ## Make the contribution commands copyable
 
 The worktree, review and merge examples at [CONTRIBUTING.md:49](../../CONTRIBUTING.md?plain=1#L49),
@@ -25,7 +27,7 @@ Use `./starling escalate -- "Need a decision"` and verify it against `./starling
 ## Document when birds get separate Git worktrees
 
 The Git flight guide at [docs/git-flight.md:3](../git-flight.md?plain=1#L3) says each bird works on its own
-branch. The spawn command at [starling:1905](../../starling#L1905) creates a worktree when the caller supplies
+branch. The guard in `cmdSpawn` at [starling:2040](../../starling#L2040) creates a worktree when the caller supplies
 `--worktree`. The guide already shows the flag in its command table.
 
 Update the introduction to describe opt-in worktrees and the reviewed merge through Starling. Keep the exact
@@ -35,16 +37,17 @@ and the spawn command.
 ## Call the demo a scripted replay at startup
 
 Running `./starling demo --no-open --once --port 0` starts the board and prints “A recorded swarm (synthetic, …)”.
-The fixture is scripted. The startup message is at [bridge/demo-server.mjs:604](../../bridge/demo-server.mjs#L604).
+The fixture is scripted. The startup message is in `runDemoCli` at
+[bridge/demo-server.mjs:612](../../bridge/demo-server.mjs#L612).
 
 Use “Scripted demo replay” in the startup message. Keep the duration, loop description and server URL. Start
 the demo on an ephemeral port and verify that the startup text describes the replay and the board responds.
 
 ## Offer a path-redacted doctor report for bug issues
 
-In a fixture with a registered swarm, doctor includes the trust directory in the JSON check detail. See
-[bridge/doctor.mjs:139](../../bridge/doctor.mjs#L139). Someone sharing their report currently has to remove
-those paths by hand.
+In a fixture with a registered swarm, the trust check in `runDoctor` includes the directory in the JSON
+check detail. See [bridge/doctor.mjs:146](../../bridge/doctor.mjs#L146). Someone sharing their report currently
+has to remove those paths by hand.
 
 Add an opt-in way to redact the checkout path and registered swarm trust paths from the JSON report. Start
 with the existing doctor tests in [spawn-launch.test.mjs](../../bridge/spawn-launch.test.mjs). Use a fixture with
