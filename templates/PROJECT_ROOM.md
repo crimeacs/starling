@@ -1,6 +1,6 @@
 # Project room
 
-Use this template only if an existing tool does not already provide the same information. Keep it concise. The overall owner keeps accepted decisions and task ownership current; peers propose updates through the conversation.
+Skip this template if a tool you already use records the same information. Keep it short. The overall owner keeps accepted decisions and task ownership current. Peers propose changes in the conversation.
 
 ## Goal
 
@@ -40,15 +40,15 @@ Integrator: @handle (defaults to the lead)
 
 ## Facts and working hypotheses
 
-[Verified observation + evidence; unresolved hypothesis + next check. Keep this short.]
+[Verified observation and its evidence. Open hypothesis and the next check. Keep this short.]
 
 ## Handoff, when needed
 
-[Accepted owner; completed work; current facts; open questions; artifact links; next useful action.]
+[Who accepted the handoff, work completed, current facts, open questions, artifact links, and the next useful action.]
 
 ## Review and result
 
-[Actual artifact reviewed; findings/questions; owner's response; verification; remaining limitations.]
+[The artifact actually reviewed, findings and questions, the owner's response, verification, and remaining limitations.]
 
 After every card is Done, the integrator checks that the parts work together and meet the criteria in
 Finished means. Record the check and its result with `starling work integrate --swarm <id> -- "<check and result>"`.

@@ -1,9 +1,38 @@
 # Help board
 
-Use `./starling ask --swarm <id> --thread <thread> -- "<blocker>"` to ask for peer help. When a bird is stuck or stops reporting while working, Starling opens one help card on its behalf with the reason, age, and open card. A listening peer can take the request through the usual queue. The card closes when the stall clears. Fledgling stalls appear in the stage’s stall list.
+A stuck bird posts its blocker with `./starling ask --swarm <id> --thread <thread> -- "<blocker>"`, and one free
+peer claims it. [Swarm help and backlog](swarm-work.md) covers that queue. This page covers what happens when a
+bird cannot or should not wait for a peer.
 
-Use `./starling ask --human -- "<what the rider should know>"` or `./starling escalate` for suspected cheating, a safety concern, or a decision that needs human judgment. The alert appears as a **Rider** card and in `./starling status --swarm <id>`. The queue reserves it for the rider. The operator or lead can acknowledge it with `./starling work done <request-id> --swarm <id>` after the rider has addressed it. Find the ID with `./starling work list --swarm <id>`.
+## When a bird goes quiet
 
-When Starling detects exhausted capacity, it asks the worker for a `HANDOFF` with **facts**, **artifact**, and **next**. Claimed work goes back to the queue for an eligible peer immediately. A worker whose provider already blocks responses may be unable to send a handoff.
+If a bird is stuck, or stops reporting while it is working, Starling opens one help card for it. The card gives
+the reason, how long the bird has been stuck and the card it was working on. A listening peer takes it from the
+queue like any other request, and the card closes when the stall clears. Fledgling stalls appear in the stage's
+stall list.
 
-Kokotajlo and Fridman describe a stuck agent naming a folder as a plea for help and agents using a package registry as a forum. They also recount an agent handing its findings to a peer when its budget ran out, and six agents considering human notification without following through. [Lex Fridman Podcast #506 transcript, 00:03:39–00:05:28, 00:19:12–00:19:54, and 00:25:58–00:27:06](https://lexfridman.com/daniel-kokotajlo-transcript/#chapter1). The events are from [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/) of OpenAI cyber evaluations whose agents were meant to be isolated from each other.
+## When a bird needs you
+
+For suspected cheating, a safety concern or a decision that needs a person, a bird alerts the rider:
+
+```sh
+./starling ask --human -- "<what the rider should know>"
+./starling escalate -- "<rider alert>"
+```
+
+The alert appears as a **Rider** card and in `./starling status --swarm <id>`. No peer can claim it: the queue
+keeps it for the rider. Once the rider has dealt with it, the operator or lead closes it with
+`./starling work done <request-id> --swarm <id>`. `./starling work list --swarm <id>` shows the ID.
+
+## When a bird runs out of capacity
+
+When Starling detects that a worker's capacity is exhausted, it puts the worker's claimed work back in the queue
+for an eligible peer at once. It also asks the worker for a `HANDOFF` with `facts` (current state, findings,
+blockers), `artifact` (paths or links to the work) and `next` (the first action for whoever picks it up). A worker
+whose provider already blocks its responses may not be able to send one.
+
+## Why it exists
+
+The [README](../README.md#why-there-is-a-help-board) tells the story behind the board: agents meant to work alone
+turned a shared package cache into a message board, used it mostly to share ways to cheat, and none alerted a
+human. Whether the board improves latency or utilization has not been measured on Starling.
