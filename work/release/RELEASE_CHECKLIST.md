@@ -27,15 +27,22 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | C1 real Claude weekly/5h limits on cards (founder ask) | @wren #20312 ACCEPT e6acdd1 (after #19888) | ✅ ac13b23 |
 | P1 hover title = @handle | @dove #19555 (screenshots 1440 light/dark, 390 dark) | ✅ 5a58245 |
 
-## Release gates
+## Release gates (final RC: main 05e549b -> export 3eabc23, 2026-12-06 ~23:50 EST)
 | Gate | Evidence | State |
 |---|---|---|
-| `./starling verify` green on final main | | ⏳ |
-| B2 on a fresh clone -> D export -> PRIVACY_SCAN_CLEAN (tree + history + metadata, gitleaks) | dry run on 66005bf: 127 files, 1 commit, PRIVACY_SCAN_CLEAN | ⏳ rerun on final main |
-| Prebuilt hcom assets, checksums, no-Rust install | v0.0.1-rc 4/4 assets; env -i install 53 s | ✅ (rebuild tag for final) |
-| README quickstart verbatim on a fresh clone of the export | @rook r-check on c1e690b: verify 32/32; up without logins exposed P2 fix | ⏳ rerun on final RC |
-| Retire @releaseagy1 | not needed for release: it is in council + mmofstrat, not release; a stop is global and would remove it from another project's live swarm | n/a |
+| Every work item judged ACCEPT at an exact sha and on main | table above; F3 and C1 merged as cherry-picks of the judged commits only | ✅ |
+| B2 on a fresh clone -> D export -> privacy scan (tree, history, metadata, gitleaks) | 133 files, 1 commit by `Starling <starling@users.noreply.github.com>`, PRIVACY_SCAN_CLEAN; counterfactual: a planted `/Users/someone/...` path makes the export fail | ✅ |
+| Clean install, no Rust, empty env (`env -i`, temp HOME, no git identity, STARLING_PORT=4519) | `./install.sh` exit 0 in 213 s at load ~67: prebuilt hcom 0.7.31 downloaded and checksum-verified, `./starling verify` passed, doctor names each missing login with its fix | ✅ |
+| README quickstart verbatim on the export | `./starling demo` serves the board in 1 s (screenshots 1440 dark, 390 light: no overlap, 0 page errors); logged out: `doctor`/`up` refuse with fixes, `board` says no board is running; logged in: `up --swarm darkmode --dir <app> --goal ... --trust` launched a Claude and a Codex bird, board shows the goal at 0% with "No tasks yet" | ✅ |
+| `starling stop` on real disposable birds | stopped @kino and @vore (hcom: stopped), refused @claudelead ("leads swarm darkmode") | ✅ |
+| Fixes found by these checks (on main) | B2 drops `start-swarm.sh` from two test fixtures; `board` warns when no bridge runs (test + counterfactual); demo test no longer assumes port 4399; README drops "until the first release is tagged"; demo papercuts 8e72fe5 judged by claudelead (counterfactual + 4 screenshots) | ✅ |
 | Founder sees this checklist | | ⏳ |
+
+## To publish (needs the founder's go)
+1. Replace the private repo's single commit d6ee6df (the v0.0.1-rc export) with the final export 3eabc23 (force push of a one-commit history; nothing public yet).
+2. Tag `v0.1.0`; the hcom-binaries workflow attaches the 4 binaries + SHA256SUMS (same hcom pin as v0.0.1-rc).
+3. Make the repo public, enable private vulnerability reporting, set description and topics. The social preview image (docs/assets) must be uploaded in GitHub's settings page by hand: the API cannot.
+4. Launch posts (Show HN, X): separate OK.
 
 ## Not gating (deferred: Codex weekly capacity exhausted 2026-12-06 ~03:40Z)
 - @tern: verify reports a suite that timed out but passes on one rerun as "slow", not FAIL.
