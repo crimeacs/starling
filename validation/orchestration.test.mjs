@@ -303,10 +303,20 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   const noop = await changeRequest(store, entry, { action: 'done', id: opened.id, sender: 'tern', lead: 'lead' });
   assert.deepEqual([noop.alreadyDone, store.load()[0].completedAt, store.load()[0].state], [true, closedAt, 'done']);
 
+  // R8 (osprey #32949): the same stall seen again (same bird, session and start) is the same request, as it was:
+  // a frame without it, as after a bridge start, files nothing new and sends nothing.
   detect('blocked', quietSince);
   reconcileStallHelp(store, entry, store.load());
+  assert.deepEqual(store.load().map(item => [item.id, item.state, item.assignedTo, item.completedAt]), [[opened.id, 'claimed', 'tern', undefined]]);
+  assert.equal(sent.length, 1);
+  // The bird moved and is stuck again later: another stall, another request.
+  detect('active', now);
+  reconcileStallHelp(store, entry, store.load());
+  assert.equal(store.load()[0].state, 'done');
+  detect('blocked', quietSince + 60_000);
+  reconcileStallHelp(store, entry, store.load());
   assert.equal(store.load().length, 2);
-  assert.match(store.load()[1].body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(41m\) it has been blocked\.$/);
+  assert.match(store.load()[1].body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(40m\) it has been blocked\.$/);
 });
 
 test('confirmed exhaustion prompts one structured handoff and requeues the claim on another provider', async t => {

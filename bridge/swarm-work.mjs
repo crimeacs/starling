@@ -123,6 +123,9 @@ export function reconcileStallHelp(store, entry, requests, { events = [], unable
         stalls.delete(agentId);
         continue;
       }
+      // The stall is not in this frame. What the request was is kept: the first frames after a bridge start have
+      // no status history, and the same stall is back a moment later (osprey #32949).
+      item.stall.was = { state: item.state, ...(item.completedAt ? { completedAt: item.completedAt } : {}), ...(item.ask ? { ask: item.ask } : {}) };
       item.stall.endedAt = stamp;
       item.state = 'done';
       item.completedAt ??= stamp;
@@ -131,6 +134,32 @@ export function reconcileStallHelp(store, entry, requests, { events = [], unable
     }
     for (const stall of stalls.values()) {
       const handle = handleOf(stall.agentId);
+      // One stall (same bird, session and start) is one request, across a frame without it and across a bridge
+      // start: it comes back as it was, with the birds already asked and the bird that has it.
+      const session = sessions.get(stall.agentId) ?? null;
+      const prior = scoped.filter(item => item.stall?.endedAt && item.stall.agentId === stall.agentId && item.stall.sessionId === session
+        && Date.parse(item.stall.since) === Date.parse(stall.since)).at(-1);
+      if (prior) {
+        const was = prior.stall.was;
+        if (was) {
+          prior.state = was.state;
+          if (was.completedAt) prior.completedAt = was.completedAt; else delete prior.completedAt;
+          if (was.ask) prior.ask = was.ask;
+        } else {
+          // Closed by code that kept no record: the bird it was with was asked and the stall still stands.
+          if (prior.assignedTo) {
+            (prior.asked ||= []).push({ handle: prior.assignedTo, mode: 'free', at: prior.claimedAt || prior.createdAt, outcome: 'silent' });
+            if (!prior.excluded.includes(prior.assignedTo)) prior.excluded.push(prior.assignedTo);
+          }
+          Object.assign(prior, { state: 'open', assignedTo: null });
+          delete prior.completedAt;
+          delete prior.ask;
+        }
+        delete prior.stall.endedAt;
+        delete prior.stall.was;
+        changed = true;
+        continue;
+      }
       // Its cards are already offered to the swarm (out of capacity, a prompt, an assignment that never arrived).
       if (scoped.some(item => item.takeover?.agentId === stall.agentId && !item.takeover.endedAt && item.state !== 'done')) continue;
       const agent = agents.get(stall.agentId);
@@ -142,6 +171,8 @@ export function reconcileStallHelp(store, entry, requests, { events = [], unable
       const what = cardGist(claim?.title, 140) || cardGist(held?.label || held?.title || stall.card?.title, 140) || cardGist(stall.task, 140);
       const assignment = held ? originalAssignment(held, handle, handle, events) : null;
       const said = events.filter(ev => ev?.type === 'message' && handleOf(ev.data?.from) === handle && typeof ev.data?.text === 'string').at(-1);
+      // Out of capacity with no card and no task: there is nothing a peer can unblock or take.
+      if (agent?.capacity?.state === 'exhausted' && !held && !claim) continue;
       const cause = unable.get(stall.agentId);
       const since = clock(stall.since);
       const known = cause?.cause === 'approval'
@@ -351,17 +382,29 @@ export function reopenUndelivered(store, entry, eventIds) {
 export const ASK_FREE_WINDOW_MS = 3 * 60 * 1000;
 export const ASK_BUSY_WINDOW_MS = 5 * 60 * 1000;
 const askWindow = mode => (mode === 'free' ? ASK_FREE_WINDOW_MS : ASK_BUSY_WINDOW_MS);
+// A bird that took a request and then wrote nothing on its thread while the trouble stands: after this long the
+// next bird is asked. It is the stall detector's limit for a bird that holds a card and does nothing (STALL_AFTER_MS).
+export const ASK_QUIET_LIMIT_MS = 30 * 60 * 1000;
 const SUBAGENT_TOOL = Object.freeze({ claude: 'the Agent (Task) tool', codex: 'spawn_agent', antigravity: 'invoke_subagent' });
 const fromBird = (ev, handle, target) => ev?.type === 'message' && typeof ev.data?.text === 'string'
   && [handle, handleOf(target)].includes(handleOf(ev.data.from));
-// "I cannot", unless the same line says the bird is doing it some other way.
-const DECLINES = /^\W*(?:pass\b|no\b|sorry\b|(?:i\s+)?(?:cannot|can't|can not|am unable|am not able|won't|will not)\b|unable\b|not able\b|declin)|\b(?:cannot|can't|can not|unable to|not able to)\s+(?:take|help|spare|do)\b|\bout of (?:\w+ )?capacity\b/i;
-// "I am unable", "I am out of capacity" and "I will not" are not a bird saying it has it.
-const TAKES = /\b(?:taking|took|i have it|have it|on it|i will(?! not\b)|i'll|i(?: a|')m(?! (?:unable|not|out of|sorry|afraid)\b)|starting|started|spawn(?:ed|ing)?|subagent|doing|picked up|unblock(?:ed|ing))\b/i;
-export const declinesHelp = text => {
+// What an asked bird's line says (osprey #32949). Only a listed way of saying "I have it" gives the bird the
+// card; a plain refusal passes the request on at once; anything else ("ok", a question, a line about other
+// work on that thread) is no answer yet, and the window runs on. A list of refusals alone kept leaking: the
+// lines it missed read as "has it", and the board then said somebody was on a card nobody had taken.
+const TAKE = /\b(?:taking (?:it|this|that|over|the)|i(?:'ll| will) take|(?:i|we)(?:'ve| have)? got (?:it|this)|got (?:it|this)|i have (?:it|this)|have it|on it|mine|will do|i(?:'ll| will) (?:do|handle|look|check|fix|unblock|spawn|put)|(?:i am|i'm) (?:on|taking|doing|looking|checking|fixing|handling|unblocking|spawning|putting|digging|starting)|looking (?:now|at|into)|checking|digging|investigating|fixing|unblock(?:ed|ing)|pick(?:ed|ing) (?:it|this) up|start(?:ed|ing)|spawn(?:ed|ing)|subagent (?:is )?on|put(?:ting)? a subagent)\b/i;
+// A take inside a clause that negates it ("I am unable to take it", "not taking this") is not a take.
+const NEGATED = /\b(?:cannot|can't|can not|couldn't|won't|will not|unable|not|no|never|don't|do not|didn't)\b/i;
+const REFUSES = /\b(?:(?:cannot|can't|can not|unable to|not able to|won't|will not)\s+(?:\w+\s+){0,2}?(?:tak|help|spar|do|handl|pick|get to|look|fix|check)\w*|not (?:taking|doing|looking|going to|free|available|on it)|can't (?:right )?now|cannot (?:right )?now|no time|busy|not now|nope|pass|not me|not mine|not something|ask (?:someone|somebody|another|a different|the lead)|someone else|another bird|out of (?:\w+ )?(?:capacity|context|quota|credits)|no access|(?:do not|don't) have|declin\w*)\b|^\W*(?:no|sorry)\b|^\W*(?:i\s+)?(?:cannot|can't|won't|will not)\W*$/i;
+/** 'take' | 'decline' | null (no answer yet), from the first line of what the bird wrote. */
+export function readAnswer(text) {
   const line = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').trim().split('\n')[0];
-  return DECLINES.test(line) && !TAKES.test(line);
-};
+  if (!line) return null;
+  const clauses = line.split(/[.;:,!?]|\s+(?:so|but|and)\s+|\s[-–—]\s/);
+  if (clauses.some(clause => TAKE.test(clause) && !NEGATED.test(clause))) return 'take';
+  return REFUSES.test(line) ? 'decline' : null;
+}
+export const declinesHelp = text => readAnswer(text) === 'decline';
 
 /** A claim the bird has already answered on its thread: the work is delivered or parked, the bird is not in the middle of it. */
 function answered(item, worker, events) {
@@ -417,6 +460,7 @@ export function planHelp(workers, requests, { lead = null, agents = [], events =
       const candidate = byHandle.get(handle);
       const provider = PROVIDER_NAMES[providerOf(agent, candidate)] || 'its harness';
       const why = past?.outcome === 'declined' ? 'said it cannot'
+        : past?.outcome === 'quiet' ? 'took it, then went quiet'
         : past ? 'asked, no answer'
           : agent.capacity?.state === 'exhausted' ? `out of ${provider} capacity${clock(agent.capacity.resetsAt) ? ` until ${clock(agent.capacity.resetsAt)}` : ''}`
             : stuck.has(handle) ? 'stuck itself'
@@ -450,24 +494,34 @@ export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) 
       changed = true;
       continue;
     }
-    if (item.ask.acceptedAt) continue;
     // A send whose delivery was never confirmed ("dispatching") has no reply to look for, but it does run out of time.
-    const reply = item.state !== 'claimed' ? null : events.find(ev => fromBird(ev, handle, item.assignedTarget) && ev.data.thread === item.thread
-      && (item.deliveryEventId ? ev.id > item.deliveryEventId : Date.parse(ev.ts) > Date.parse(at)));
-    if (reply && !declinesHelp(reply.data.text)) {
-      Object.assign(item.ask, { acceptedAt: reply.ts || new Date(now).toISOString(), says: cardGist(reply.data.text, 120) });
+    const lines = item.state !== 'claimed' ? [] : events.filter(ev => fromBird(ev, handle, item.assignedTarget) && ev.data.thread === item.thread
+      && (item.deliveryEventId ? ev.id > item.deliveryEventId : Date.parse(ev.ts) > Date.parse(at))).sort((a, b) => a.id - b.id);
+    const release = (outcome, excluded) => {
+      record(outcome);
+      if (excluded) item.excluded.push(handle);
+      Object.assign(item, { state: 'open', assignedTo: null });
+      delete item.ask;
+      delete item.error;
+      changed = true;
+    };
+    if (item.ask.acceptedAt) {
+      // It took the request. While the trouble stands (the item is not done) it has to show itself on the thread.
+      const lastAt = Math.max(Date.parse(item.ask.acceptedAt), ...lines.map(ev => Date.parse(ev.ts)).filter(Number.isFinite));
+      if (now - lastAt >= ASK_QUIET_LIMIT_MS) release('quiet', true);
+      continue;
+    }
+    // The first line that says something decides: a take gives it the card, a refusal passes the request on.
+    const answer = lines.map(ev => ({ ev, says: readAnswer(ev.data.text) })).find(entry => entry.says);
+    if (answer?.says === 'take') {
+      Object.assign(item.ask, { acceptedAt: answer.ev.ts || new Date(now).toISOString(), says: cardGist(answer.ev.data.text, 120) });
       changed = true;
       continue;
     }
-    if (!reply && now - Date.parse(at) < askWindow(mode)) continue;
-    if (reply) item.ask.says = cardGist(reply.data.text, 120);
-    record(reply ? 'declined' : 'silent');
+    if (!answer && now - Date.parse(at) < askWindow(mode)) continue;
+    if (answer) item.ask.says = cardGist(answer.ev.data.text, 120);
     // A busy bird that did not answer may be asked again once it is free; everyone else was asked for good.
-    if (reply || mode !== 'subagent') item.excluded.push(handle);
-    Object.assign(item, { state: 'open', assignedTo: null });
-    delete item.ask;
-    delete item.error;
-    changed = true;
+    release(answer ? 'declined' : 'silent', Boolean(answer) || mode !== 'subagent');
   }
   return changed;
 }
@@ -478,7 +532,7 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
   const tell = 'Say in one line here what you are doing, so the board shows it.';
   const rescue = item.takeover ? `the card is being worked on again` : `the work is moving again: unblock ${who} if you can, otherwise take the task and finish it`;
   const body = mode === 'free' ? item.body : item.body.replace(/^Do this work yourself\.\s*/m, '');
-  const history = (item.asked || []).map(entry => `@${entry.handle} ${entry.outcome === 'declined' ? 'said it cannot' : 'did not answer'}`).join(', ');
+  const history = (item.asked || []).map(entry => `@${entry.handle} ${entry.outcome === 'declined' ? 'said it cannot' : entry.outcome === 'quiet' ? 'took it and went quiet' : 'did not answer'}`).join(', ');
   const ending = mode === 'free'
     ? `Done means ${rescue}. ${tell} If you cannot, say so here and the next bird is asked.`
     : mode === 'subagent'
@@ -958,7 +1012,8 @@ export function workCards(entry, { now = Date.now() } = {}) {
   const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
   const working = new Set(entry.stage.agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id));
   const q = encodeURIComponent(entry.id || 'starling');
-  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human'))
+  // A plain ./starling ask has no card while birds are being asked; when nobody can take it, the rider has to see it.
+  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human' || item.nobody))
     .map(item => {
       const help = item.type !== 'human';
       const shortId = String(item.id || '').slice(0, 8);
@@ -995,7 +1050,9 @@ export function workCards(entry, { now = Date.now() } = {}) {
         : item.takeover ? 'Takeover' : 'Help item';
       return {
         id: `work-${item.id}`, workType: item.type, ...(item.reason ? { reason: item.reason } : {}),
-        thread: item.thread, title: cardText(item.title), detail: cardText(item.body),
+        thread: item.thread, title: cardText(item.title),
+        // What the bird that has it said, in its own words, under the request.
+        detail: [cardText(item.body), ...(help && item.ask?.acceptedAt && item.ask.says ? [`@${item.ask.handle}: "${cardText(item.ask.says)}"`] : [])].join('\n'),
         what: cardText(item.body || item.title || ''),
         // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
         label: item.type === 'human'
@@ -1003,6 +1060,8 @@ export function workCards(entry, { now = Date.now() } = {}) {
           : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
         requestedBy: item.requestedBy, lane: taken ? 'doing' : 'todo',
         badge: taken ? null : '?', ownerId,
+        // The words of the bird that has it, for the card's status line.
+        ...(help && item.ask?.acceptedAt && item.ask.says ? { said: `"${cardText(item.ask.says)}"` } : {}),
         // Who was asked and has not answered yet: the card waits on that bird, by name.
         ...(help ? { next: helpStatus(item, now), ...(item.ask && !taken ? { awaitingId: agents.get(item.ask.handle) || null, askedHandle: item.ask.handle } : {}) } : {}),
         ...source(kindLabel),

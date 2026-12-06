@@ -1116,10 +1116,11 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
   s.leave();
   // Taken.
-  s.update({ agents: birds, board: [help({ lane: 'doing', badge: null, ownerId: 'room/kite', next: '@kite is on it · subagent' })] });
+  s.update({ agents: birds, board: [help({ lane: 'doing', badge: null, ownerId: 'room/kite', next: '@kite is on it · subagent', said: '"Spawned one; it reads the log"' })] });
   tip = s.hover('Help · @demo');
   line = tip.join(' | ');
-  assert.ok(tip.some(t => /^Owner: Kite\b/.test(t)) && tip.includes('@kite is on it · subagent'), line);
+  // The tooltip wraps a long line; read it as one.
+  assert.ok(tip.some(t => /^Owner: Kite\b/.test(t)) && line.replace(/ \| /g, ' ').includes('@kite is on it · subagent · "Spawned one; it reads the log"'), `the owner, and its own words after the status: ${line}`);
   s.leave();
   // No bird was asked yet: nothing is claimed about one.
   s.update({ agents: birds, board: [help({ next: 'looking for a bird' })] });
