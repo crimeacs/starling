@@ -26,7 +26,7 @@ export function stopReportOrigin(entry, lead, events, target) {
   return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, getNativeStatus, refresh }) {
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
   const codex = createCodexCapacityReader();
   const store = createWorkStore(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
@@ -111,6 +111,29 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     }
   }
 
+  async function sendIntegrationReminder(entry, desc) {
+    const { handle, key } = entry.stage.integrator;
+    const agent = entry.stage.agents.find(agent => handleOf(agent.id) === handle);
+    const row = desc?.roster?.find(row => handleOf(row.base_name || row.name) === handle && liveStates.has(row.status)
+      && (row.tag === entry.id || (row.session_id && row.session_id === agent?.sessionId)));
+    const binding = desc?.sessions?.[handle];
+    const nativeTarget = binding?.swarm === entry.id && binding.relayIncoming === true ? handle : null;
+    const target = row?.name || nativeTarget;
+    if (!target) return;
+
+    const thread = `${entry.id}-integrate`;
+    const body = `The task cards are verified. Run the combined acceptance check against the room’s Finished means, then record the check and result with ./starling work integrate --swarm ${entry.id} -- "<check and result>".`;
+    const marker = store.mutate(items => {
+      if (items.some(item => item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === key)) return;
+      const item = createRequest({ swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: handle, thread, body, type: 'integration-reminder' });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: key });
+      items.push(item);
+      return item;
+    });
+    if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
+  }
+
   function project(swarms, descriptors, isCurrent) {
     let requests;
     try {
@@ -143,6 +166,13 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
       if (!runnable) continue;
+      if (remindIntegrator && entry.stage.lifecycle?.awaitingIntegration && !requests.some(item =>
+        item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === entry.stage.integrator.key)) {
+        queueMicrotask(() => {
+          if (canRun(entry) && isCurrent()) sendIntegrationReminder(entry, desc)
+            .catch(err => console.error('[starling-integration] could not notify the integrator:', err.message));
+        });
+      }
       const hasWork = entry.stage.work.requests.some(item => item.type !== 'human' && item.state !== 'done');
       const hasCapacity = workers.some(worker => worker.agent.capacity?.state === 'exhausted');
       if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;

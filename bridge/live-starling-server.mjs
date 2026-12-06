@@ -2930,6 +2930,7 @@ const orchestration = createOrchestration({
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
   getNativeStatus: conversationId => agyConvCache.get(conversationId),
+  remindIntegrator: sendOrchestrationMessage,
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;

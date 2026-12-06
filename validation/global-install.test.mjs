@@ -22,7 +22,7 @@ function fixture(t) {
   const paths = [
     'starling', 'start-swarm.sh', 'install.sh', 'install/hcom-release.sh', 'install/hcom-starling.patch',
     '.agents/skills/starling-swarm/SKILL.md', 'templates/PROJECT_ROOM.md',
-    'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs',
+    'bridge/doctor.mjs', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs',
   ];
   for (const path of paths) {
     const target = join(checkout, path);

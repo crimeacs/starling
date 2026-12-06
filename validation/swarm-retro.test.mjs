@@ -141,7 +141,7 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
     STARLING_RETRO_FIXTURE_FAIL: failureFlag,
   };
   const exec = promisify(execFile);
-  const end = () => exec(process.execPath, ['starling', 'end', '--swarm', swarmId], { cwd: root, env, timeout: 10000 });
+  const end = (...args) => exec(process.execPath, ['starling', 'end', '--swarm', swarmId, ...args], { cwd: root, env, timeout: 10000 });
   stage.lifecycle = { state: 'live', complete: false, awaitingIntegration: true, hint: 'Ask @worker to run the combined acceptance check.' };
   await assert.rejects(end(), /Ask @worker to run the combined acceptance check/);
   assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false, 'Done cards alone cannot close the goal');
@@ -155,6 +155,16 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Fixture retrospective/);
   assert.equal(git('branch', '--show-current'), 'main');
   assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
+
+  await end('--undo');
+  stage.lifecycle = { state: 'live', complete: false, awaitingIntegration: true, hint: 'Ask @worker to run the combined acceptance check.' };
+  await assert.rejects(end('--reason', 'abandon', '--with-retro'), /Ask @worker to run the combined acceptance check/);
+  await assert.rejects(exec(process.execPath, ['starling', 'retro', '--swarm', swarmId], { cwd: root, env, timeout: 10000 }),
+    /Ask @worker to run the combined acceptance check/);
+  const abandoned = JSON.parse((await end('--reason', 'abandon')).stdout);
+  assert.equal(abandoned.ended, true);
+  assert.equal(abandoned.record.reason, 'abandon · ended without the combined check');
+  assert.equal(abandoned.retrospective, undefined);
 });
 
 // The fixture reviewer is two node processes started one after the other, and the deadline runs

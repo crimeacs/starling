@@ -389,7 +389,7 @@ test('trajectory exhaustion grounds a parked Antigravity worker and reroutes its
   assert.deepEqual(sent.filter(message => message.kind === 'handoff').map(message => message.target), ['agy']);
 });
 
-test('mounted work board schedules scoped workers and Stop kills the selected harnesses and reports to the origin thread', { timeout: 22000 }, async t => {
+test('mounted work board requires a combined check, schedules scoped workers, and reports Stop to the origin thread', { timeout: 25000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-orchestration-'));
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const reviewer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -408,7 +408,7 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   mkdirSync(hcomDir, { recursive: true });
   mkdirSync(join(runtime, 'bin'));
   writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node\n(${hcomFixture})();\n`, { mode: 0o755 });
-  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\nVerify the orchestrator\n');
+  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\nVerify the orchestrator\n\n## Finished means\n- Reconnect delivers no duplicate events.\n\n## Participants\nIntegrator: @lead (QA)\n');
   const futureReset = Math.floor(Date.now() / 1000) + 600;
   const transcript = join(runtime, 'codex.jsonl');
   writeFileSync(transcript, [
@@ -430,10 +430,15 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
   writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify(rows));
-  const kickoff = { id: 1, ts: new Date().toISOString(), type: 'message', instance: 'lead', data: {
-    from: 'lead', intent: 'request', thread: 'original-room', delivered_to: ['kazu'], text: 'Verify the orchestrator',
-  } };
-  writeFileSync(file, JSON.stringify(kickoff) + '\n');
+  const taskEvents = [
+    { from: 'lead', intent: 'request', delivered_to: ['kazu'], text: '[task: Reconnect dedupe] Make reconnect idempotent so no event is delivered twice' },
+    { from: 'kazu', intent: 'inform', delivered_to: ['lead'], reply_to: '1', text: 'CANDIDATE: reconnect dedupe in bridge/reconnect.mjs, test/reconnect.test.mjs passes' },
+    { from: 'tern', intent: 'inform', delivered_to: ['lead', 'kazu'], reply_to: '1', text: 'VERDICT: ACCEPT — reran test/reconnect.test.mjs, 0 duplicates' },
+  ].map((data, index) => ({
+    id: index + 1, ts: new Date().toISOString(), type: 'message', instance: data.from,
+    data: { thread: 'original-room', ...data },
+  }));
+  writeFileSync(file, taskEvents.map(event => JSON.stringify(event)).join('\n') + '\n');
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, goal: 'Verify the orchestrator',
     handles: ['lead', 'kazu', 'tern'], lead: { handle: 'lead', provider: 'Claude Code', originThread: 'original-room', originReplyTo: '1' },
@@ -465,7 +470,22 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     assert.equal(res.status, 200, bridgeErrors);
     return res.json();
   }
-  const start = await snapshot();
+  const start = await eventually(async () => {
+    const snap = await snapshot();
+    return snap.stage.board.some(card => card.lane === 'done' && /reconnect/i.test(card.label)) ? snap : null;
+  });
+  assert.equal(start.stage.lifecycle.cardsReady, true, 'the mounted bridge must mark verified Done cards ready');
+  assert.equal(start.stage.lifecycle.awaitingIntegration, true);
+  assert.equal(start.stage.lifecycle.complete, false);
+  assert.match(start.stage.lifecycle.hint, /Ask @lead to run the combined acceptance check/);
+  assert.match(start.stage.integrator.warning, /Use Integrator: @handle/);
+  const readEvents = () => readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  const reminder = await eventually(() => readEvents().find(event => event.data?.from === 'starling-integration'));
+  assert.deepEqual(reminder.data.delivered_to, [`${swarm}-lead`]);
+  assert.match(reminder.data.text, /Run the combined acceptance check/);
+  assert.equal((await snapshot()).stage.lifecycle.awaitingIntegration, true);
+  await run('work', 'integrate', '--swarm', swarm, '--as', 'lead', '--', 'Reran the combined reconnect and scoped delivery checks. No duplicate events.');
+  assert.equal((await snapshot()).stage.lifecycle.complete, true);
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
   assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });
@@ -510,7 +530,8 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   assert.equal(reviewer.signalCode, 'SIGTERM');
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
-  const events = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  const events = readEvents();
+  assert.equal(events.filter(event => event.data?.from === 'starling-integration').length, 1);
   assert.ok(!events.some(event => [alert.item.thread, alias.item.thread].includes(event.data?.thread)), 'rider alerts never enter bird inboxes');
   const reports = events.filter(event => event.data?.from === 'starling-stop');
   assert.equal(reports.length, 1);

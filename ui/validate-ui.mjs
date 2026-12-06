@@ -809,6 +809,9 @@ test('a live swarm with all work verified offers explicit closure without ending
   assert.equal(pill.title, stage.lifecycle.hint);
   assert.equal(pill.dataset.stalled, 'false');
   assert.equal(page.stageUpdates.at(-1).model.agents[0].state, 'listening');
+  stage.integrator = { handle: 'lead', leadHandle: 'lead' };
+  page.send('snapshot', snap);
+  assert.equal(roles.textContent, 'Lead and integrator @lead');
   page.api.enterReplay(0);
   assert.doesNotMatch(pill.innerHTML, /All work done/);
 });

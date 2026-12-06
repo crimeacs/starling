@@ -15,9 +15,10 @@ export function projectIntegration(entry, { configured, lead, requests }) {
   const stage = entry.stage;
   const leadHandle = integratorHandle(lead?.handle || entry.lead?.agentId) || 'operator';
   const handle = integratorHandle(configured || entry.model?.room?.integrator) || leadHandle;
+  const warning = entry.model?.room?.integratorWarning;
   const ready = stage.lifecycle?.state === 'live' && stage.lifecycle.cardsReady === true
     && !(stage.work?.requests || []).some(item => item.state !== 'done');
-  const result = { handle, leadHandle, ready, key: null, check: null };
+  const result = { handle, leadHandle, ready, key: null, check: null, ...(warning ? { warning } : {}) };
   if (!ready) return result;
 
   // A receipt applies to this goal, its acceptance criteria and its card verdicts.

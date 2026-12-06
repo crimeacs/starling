@@ -277,7 +277,7 @@ export function createSwarmScheduler({ store, send, refresh }) {
 }
 
 export function projectWork({ entry, workers, requests }) {
-  const scoped = requests.filter(item => current(item, entry) && item.type !== 'integration');
+  const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
   return {
     requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall }) => ({
       id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,

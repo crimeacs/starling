@@ -641,6 +641,7 @@ function printHumanStatus(snap) {
   const leadLabel = `👑 Lead: ${leadName}`;
   console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
   if (snap.integrator?.handle) console.log(`Integrator: @${snap.integrator.handle}`);
+  if (snap.integrator?.warning) console.log(snap.integrator.warning);
   if (snap.lifecycle?.awaitingIntegration) console.log(snap.lifecycle.hint);
   if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
     const tabs = snap.swarms
@@ -1522,6 +1523,7 @@ async function cmdRetro(args) {
   }
   const swarmId = args[1];
   const snap = await loadStatusSnapshot(true, swarmId);
+  if (snap.lifecycle?.awaitingIntegration) throw new Error(snap.lifecycle.hint);
   console.log(JSON.stringify(await reviewGoal(swarmId, snap), null, 2));
 }
 
@@ -1608,7 +1610,8 @@ async function cmdEnd(args) {
     return;
   }
 
-  if (snap.lifecycle?.awaitingIntegration) throw new Error(snap.lifecycle.hint);
+  const endedWithoutCheck = snap.lifecycle?.awaitingIntegration === true;
+  if (endedWithoutCheck && (!reason || withRetro)) throw new Error(snap.lifecycle.hint);
 
   let retrospective = null;
   if (withRetro || snap.lifecycle?.complete === true) {
@@ -1632,7 +1635,7 @@ async function cmdEnd(args) {
     goalGen,
     endedAt: new Date().toISOString(),
     endedBy,
-    reason: reason || 'ended by operator',
+    reason: endedWithoutCheck ? `${reason} · ended without the combined check` : reason || 'ended by operator',
     source: 'operator',
     eventId: null,
     eventFence: Number.isFinite(Number(snap.cursor)) ? Number(snap.cursor) : 0,

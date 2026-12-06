@@ -313,11 +313,15 @@ function renderGoalClock(snap, rawGoal) {
   const details = worked || (elapsed ? `${elapsed} elapsed` : '');
   const setAgo = worked && elapsed ? ` · set ${elapsed} ago` : '';
   const integration = snap.stage?.integrator;
-  const roles = integration?.handle ? `Lead @${integration.leadHandle} · Integrator @${integration.handle}` : '';
-  if (goalPill) goalPill.title = rawGoal ? [rawGoal, roles, details].filter(Boolean).join(' · ') + setAgo : 'Click to set swarm goal';
+  let roles = '';
+  if (integration?.handle) {
+    roles = integration.handle === integration.leadHandle ? `Lead and integrator @${integration.handle}`
+      : `Lead @${integration.leadHandle} · Integrator @${integration.handle}`;
+  }
+  if (goalPill) goalPill.title = [rawGoal || 'Click to set swarm goal', roles, details, integration?.warning].filter(Boolean).join(' · ') + setAgo;
   if (goalHorizonEl) goalHorizonEl.textContent = horizon;
   if (goalRolesEl) goalRolesEl.textContent = roles;
-  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', roles, details].filter(Boolean).join(' · ');
+  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', roles, details, integration?.warning].filter(Boolean).join(' · ');
 }
 
 function renderGoalBanner(snap) {
