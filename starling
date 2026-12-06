@@ -2047,8 +2047,11 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
   const integrator = who(snap.integrator?.handle);
   const to = [integrator, lead].find(handle => handle && reachable.has(handle)) || '';
-  // No author to ask means no bird summary, so nothing for an outside bird to check.
-  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
+  // No author to ask means no bird summary, so nothing for an outside bird to check. A bird with a
+  // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
+  // nobody is asked, because Starling would be guessing who is outside the goal.
+  const ownerless = es.ownerlessCards(record.board).length;
+  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
   // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
   const deadline = Date.now() + SUMMARY_ASK_MS;
   const ask = async (target, body, label) => {
@@ -2076,7 +2079,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   if (to) {
     try {
       request = await ask(to, es.summaryRequest({ swarm: swarmId, to, facts }), 'Asking for the summary');
-      let unchecked = '';
+      let unchecked = ownerless ? `; nobody was asked to check it, because ${ownerless} ${ownerless === 1 ? 'card has' : 'cards have'} no owner and Starling cannot tell who worked on the goal` : '';
       if (judge) {
         try { checkRequest = await ask(judge, es.summaryCheckRequest({ swarm: swarmId, to: judge, author: to, facts }), 'Asking for the check'); }
         catch (err) { unchecked = `; @${judge} could not be asked to check it (${why(err)})`; }
@@ -2152,11 +2155,17 @@ async function cmdSummary(args) {
 
   if (opts.verdict) {
     if (writing) throw new Error('Check a summary or write one, not both in one command.');
-    const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, author: current.author, swarm: opts.swarm, aliases });
-    // Throws for the author, a contributor, or a summary whose citations do not resolve.
-    es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, aliases });
+    const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: current.author, swarm: opts.swarm, aliases });
+    // The birds Starling knows: this swarm's members, the bird it asked, and every bird running now.
+    const known = new Set(members);
+    if (current.checkRequest?.to) known.add(who(current.checkRequest.to));
+    for (const row of readRosterSafe()) for (const name of [row?.name, row?.base_name]) if (who(name)) known.add(who(name));
+    const check = { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, known, ownerless: es.ownerlessCards(record.board).length, aliases };
+    // Throws for a name Starling does not know, the author, a contributor, a board with ownerless
+    // work, or an accept of a summary that is Unverified. Nothing is sent before it passes.
+    es.recordOutsideCheck(current, check);
     const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
-    const checked = es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, aliases, eventId });
+    const checked = es.recordOutsideCheck(current, { ...check, eventId });
     await saveEndSummary(record, checked, facts);
     await nudgeBridge(opts.swarm);
     return show(checked, { checked: true });

@@ -185,6 +185,42 @@ export function parseEvidence(raw) {
 }
 
 const TEST_REPORT = /\b(?:pass(?:ed|es|ing)?|fail(?:ed|s|ing|ures?)?|green|tests?|suite|assert\w*|verified|\d+\s*\/\s*\d+)\b/i;
+const PASS_WORD = /\b(?:pass(?:ed|es|ing)?|green)\b/i;
+const FAIL_WORD = /\b(?:fail(?:ed|s|ing|ures?)?|red|broken|timed out|(?:not|n't)\s+pass(?:ed|ing)?)\b/i;
+const TEST_WORD = /\b(?:tests?|suites?|assert\w*|specs?|checks?|cases?)\b/i;
+const NO_FAILURES = /\b(?:0|no|zero|without)\s+(?:tests?\s+)?(?:fail(?:ed|s|ing|ures?)?|errors?)\b/gi;
+
+/**
+ * What a test report says happened: 'pass', 'fail' or 'unclear'. Starling did not run the tests;
+ * this reads the report's own words, and anything that says a test failed makes it 'fail'.
+ */
+export function testOutcome(body) {
+  let pass = false;
+  let fail = false;
+  const text = String(body || '').replace(NO_FAILURES, () => { pass = true; return ' '; });
+  // A ratio is read with the sentence it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
+  for (const sentence of text.split(/(?<=[.!?;])\s+|\n+/)) {
+    for (const m of sentence.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
+      if (CARD_NOUN.test(sentence.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
+      if (!PASS_WORD.test(sentence) && !FAIL_WORD.test(sentence) && !TEST_WORD.test(sentence)) continue;
+      const [n, of] = [Number(m[1]), Number(m[2])];
+      if (FAIL_WORD.test(sentence) && !PASS_WORD.test(sentence)) { if (n > 0) fail = true; else pass = true; }
+      else if (n < of) fail = true;
+      else if (of > 0) pass = true;
+    }
+  }
+  if (FAIL_WORD.test(text)) fail = true;
+  if (PASS_WORD.test(text)) pass = true;
+  return fail ? 'fail' : pass ? 'pass' : 'unclear';
+}
+
+/** The sentence of a report that carries its result, in the report's own words. */
+function reportLine(body) {
+  const lines = String(body || '').split(/\n+|(?<=[.!?])\s+/).map(clean).filter(Boolean);
+  const best = lines.find(line => FAIL_WORD.test(line) || PASS_WORD.test(line) || /\d\s*\/\s*\d/.test(line))
+    || lines.find(line => TEST_REPORT.test(line)) || lines[0] || '';
+  return clip(best, 90);
+}
 
 /**
  * Check typed evidence against the journal, the frozen board and git.
@@ -259,8 +295,8 @@ export function checkEvidence(items = [], ctx = {}) {
       const by = who(ev.data?.from || ev.instance);
       const body = String(ev.data?.text || '');
       if (!TEST_REPORT.test(body)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} does not report a test run`, href: href(ref) };
-      // Starling did not run it: the chip says who reported it.
-      return { kind, ref, ok: true, text: `@${by} reported a test run`, href: href(ref) };
+      // Starling did not run it: the chip says who reported it and what the report says.
+      return { kind, ref, ok: true, outcome: testOutcome(body), text: `@${by} reported: "${reportLine(body)}"`, href: href(ref) };
     }
     if (kind === 'commit') {
       let commit = null;
@@ -273,6 +309,7 @@ export function checkEvidence(items = [], ctx = {}) {
         const at = parseUtcMs(commit.at);
         if (!Number.isFinite(at)) return bad(`Starling cannot date commit ${short}, so it cannot be placed in this goal`);
         if (at < startMs) return bad(`commit ${short} was made before this goal started`);
+        if (Number.isFinite(endMs) && at > endMs) return bad(`commit ${short} was made after this swarm ended`);
       }
       const bird = who(commit.bird);
       if (bird && !members.size) return bad(`Starling has no member list for this swarm, so commit ${short} cannot be placed in it`);
@@ -350,9 +387,14 @@ export function countFlags(text, facts, { evidenceText = [] } = {}) {
   return flags;
 }
 
+// What can stand behind a conclusion: an acceptance that verified a card, a report that says the
+// tests passed, a commit. A card proves only that the card exists; a failing report proves the opposite.
+const backs = e => Boolean(e?.ok) && (e.kind === 'verdict' || e.kind === 'commit' || (e.kind === 'test' && e.outcome === 'pass'));
+const UNBACKED = 'No citation here shows a check that passed (an accepted verdict, a passing test report or a commit); a card, or a report of failing tests, does not.';
+
 function statusOf(summary) {
   if (summary.source === 'board') return 'board';
-  if (summary.flags.length || summary.evidence.some(e => !e.ok) || !summary.evidence.some(e => e.ok)) return 'unverified';
+  if (summary.flags.length || summary.evidence.some(e => !e.ok) || !summary.evidence.some(backs)) return 'unverified';
   if (summary.check?.verdict === 'reject') return 'rejected';
   if (summary.check?.verdict === 'accept') return 'checked';
   return 'cited';
@@ -403,19 +445,32 @@ export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}
   return finalize({
     v: 1, swarm, endedAt, source: 'bird', author: by, writtenAt: now(),
     parts: { ...text, next }, evidence: checked, flags, check: null, request, checkRequest: asked,
-    note: asked ? `@${handleOf(asked.to)} was asked to check it${asked.eventId ? ` (#${asked.eventId})` : ''}; no check yet.` : '',
+    // Every citation resolved and none backs the text: say why it is still Unverified.
+    note: checked.length && checked.every(row => row.ok) && !checked.some(backs) ? UNBACKED
+      : asked ? `@${handleOf(asked.to)} was asked to check it${asked.eventId ? ` (#${asked.eventId})` : ''}; no check yet.` : '',
   }, facts);
 }
 
-/** Everyone who worked on the goal: card owners and contributors, birds with merges, the author. */
-export function contributorsOf({ board = [], merges = [], author = null, swarm = '', aliases = null } = {}) {
+/**
+ * Cards somebody worked on that name no owner and no contributor. While there is one, Starling
+ * cannot tell who worked on the goal, so it cannot tell who is outside it. A card nobody started
+ * and a cancelled card hide no worker.
+ */
+export function ownerlessCards(board = []) {
+  return rows(board).filter(card => card && !card.workType && card.lane !== 'cancelled'
+    && !(card.lane === 'closed' && card.closedAs === 'not-started')
+    && ![card.ownerId, ...rows(card.contributors)].some(person => handleOf(person)));
+}
+
+/** Everyone who worked on the goal: card owners and contributors, birds with a branch (merged or not), the author. */
+export function contributorsOf({ board = [], merges = [], unmerged = [], author = null, swarm = '', aliases = null } = {}) {
   const who = v => birdHandle(v, { swarm, aliases });
   const out = new Set();
   for (const card of rows(board)) {
     if (!card || card.workType) continue;
     for (const person of [card.ownerId, ...rows(card.contributors)]) if (who(person)) out.add(who(person));
   }
-  for (const merge of rows(merges)) if (who(merge.bird)) out.add(who(merge.bird));
+  for (const branch of [...rows(merges), ...rows(unmerged)]) if (who(branch?.bird || branch?.handle)) out.add(who(branch.bird || branch.handle));
   if (who(author)) out.add(who(author));
   return out;
 }
@@ -424,11 +479,13 @@ export function contributorsOf({ board = [], merges = [], author = null, swarm =
  * The bird to ask for the outside check when a swarm ends: one that is running and did not work on
  * the goal. Never the author, a contributor or anyone in `exclude` (the lead and the integrator run
  * the goal). A bird that judged cards in this swarm comes first, the one with most verdicts ahead.
- * No such bird gives '': nobody is asked.
+ * No such bird gives '': nobody is asked. Nobody is asked either while a worked card names no owner:
+ * Starling would be guessing who is outside the goal.
  */
-export function pickOutsideJudge({ reachable = [], board = [], merges = [], author = null, exclude = [], swarm = '', aliases = null } = {}) {
+export function pickOutsideJudge({ reachable = [], board = [], merges = [], unmerged = [], author = null, exclude = [], swarm = '', aliases = null } = {}) {
   const who = v => birdHandle(v, { swarm, aliases });
-  const worked = contributorsOf({ board, merges, author, swarm, aliases });
+  if (ownerlessCards(board).length) return '';
+  const worked = contributorsOf({ board, merges, unmerged, author, swarm, aliases });
   for (const person of rows(exclude)) if (who(person)) worked.add(who(person));
   worked.add('room');
   const judged = new Map();
@@ -444,11 +501,13 @@ export function pickOutsideJudge({ reachable = [], board = [], merges = [], auth
 }
 
 /**
- * An outside bird's verdict on a bird-written summary. Refused for the author and for anyone who
- * worked on the goal, under any spelling of their name, and for a summary whose citations do not
- * resolve (fix those first).
+ * An outside bird's verdict on a bird-written summary. The judge must be a bird Starling knows
+ * (`known`: the swarm's members and the birds running now); a name on no list signs nothing.
+ * Refused for the author and for anyone who worked on the goal, under any spelling of their name;
+ * refused while `ownerless` worked cards name no owner (nobody can be shown to be outside the
+ * goal); and an accept is refused for a summary that is Unverified (fix that first).
  */
-export function recordOutsideCheck(summary, { judge, verdict, reason = '', contributors = new Set(), aliases = null, eventId = null, now = () => new Date().toISOString() }) {
+export function recordOutsideCheck(summary, { judge, verdict, reason = '', contributors = new Set(), known = null, ownerless = 0, aliases = null, eventId = null, now = () => new Date().toISOString() }) {
   const who = v => birdHandle(v, { swarm: summary?.swarm, aliases });
   const by = who(judge);
   const word = String(verdict || '').toLowerCase();
@@ -459,8 +518,16 @@ export function recordOutsideCheck(summary, { judge, verdict, reason = '', contr
   if (sameBird(by, author)) throw new Error(`@${author} wrote this summary and cannot check it.`);
   const worker = [...contributors].map(who).find(person => sameBird(by, person));
   if (worker) throw new Error(`@${worker} worked on this goal and cannot check its summary; ask a bird outside it.`);
+  const birds = new Set([...(known || [])].map(who).filter(Boolean));
+  if (!birds.size) throw new Error(`Starling has no list of birds for swarm "${summary.swarm || ''}", so it cannot tell whether @${by} is one; no check is recorded.`);
+  if (!birds.has(by)) throw new Error(`@${by} is not a bird Starling knows: it is not a member of swarm "${summary.swarm || ''}" and it is not running now. A check is signed by a real bird.`);
+  if (Number(ownerless) > 0) throw new Error(`${plural(Number(ownerless), 'card')} on this board ${Number(ownerless) === 1 ? 'has' : 'have'} no owner, so Starling cannot tell who worked on this goal and cannot record an outside check.`);
   if (word === 'reject' && !clean(reason)) throw new Error('A rejection needs its reason after --.');
-  if (word === 'accept' && summary.status === 'unverified') throw new Error('This summary has citations that do not resolve; it cannot be accepted until they are fixed.');
+  if (word === 'accept' && summary.status === 'unverified') {
+    throw new Error(summary.flags?.length || rows(summary.evidence).some(e => !e.ok)
+      ? 'This summary has citations that do not resolve; it cannot be accepted until they are fixed.'
+      : 'This summary cites nothing that shows a check passed; it cannot be accepted until it does.');
+  }
   const next = { ...summary, check: { by, verdict: word, reason: clip(reason, 240), at: now(), eventId: Number(eventId) || null },
     ...(summary.checkRequest ? { note: '' } : {}) }; // the "no check yet" line has been answered
   next.status = statusOf(next);

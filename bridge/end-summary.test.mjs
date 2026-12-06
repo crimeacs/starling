@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, gitReader, mechanicalSummary,
-  birdHandle, notVerifiedLine, parseEvidence, pickOutsideJudge, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
+  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
 } from './end-summary.mjs';
 import { settleBoard } from '../adapter/visual-beats.mjs';
 
@@ -39,6 +39,8 @@ const events = [
 const git = { commit: sha => (sha.startsWith('5257b35') ? { sha: '5257b35a9ff692ffc2be5cc2cc4a0b5a274bbacc', subject: 'merge bird/lark: 2 commit(s) from @lark', onMain: true, at: '2026-12-06T11:20:00.000Z', bird: 'lark' }
   : sha.startsWith('abc1234') ? { sha: 'abc1234'.padEnd(40, '0'), subject: 'item 4: help board', onMain: false, at: '2026-12-06T11:25:00.000Z', bird: null } : null) };
 const ctx = board => ({ swarm: 'release', board, events, goalStartedAt: START, members: new Set(['kite', 'lark', 'rook', 'tern']), git });
+// The birds Starling knows when a check is signed: the swarm's members and the birds running now.
+const KNOWN = new Set(['kite', 'lark', 'rook', 'tern', 'finch', 'hobo', 'wren', 'merl', 'moth']);
 const goodParts = {
   conclusion: 'The install script works on a fresh machine and the report confirms it.',
   means: 'A new rider can install Starling today; the rest of the release is not ready.',
@@ -116,7 +118,8 @@ test('a citation resolves only when the cited thing says what is claimed', () =>
   assert.match(check('verdict:#124').reason, /#124 is not a verdict/);
   assert.match(check('verdict:#121').reason, /@lark accepting its own work/);
 
-  assert.equal(check('test:#123').text, '@rook reported a test run');
+  assert.equal(check('test:#123').text, '@rook reported: "validation/global-install.test.mjs: 14/14 passed on a clean checkout."');
+  assert.equal(check('test:#123').outcome, 'pass');
   assert.match(check('test:#124').reason, /does not report a test run/);
   assert.match(check('test:#125').reason, /@hobo, who is not in this swarm/);
 
@@ -206,25 +209,25 @@ test('only a bird outside the goal can check a summary', () => {
   const contributors = contributorsOf({ board, merges: [{ bird: 'finch' }], author: cited.author });
   assert.deepEqual([...contributors].sort(), ['finch', 'lark', 'rook', 'tern']);
 
-  assert.throws(() => recordOutsideCheck(cited, { judge: 'lark', verdict: 'accept', contributors }), /@lark wrote this summary and cannot check it/);
-  assert.throws(() => recordOutsideCheck(cited, { judge: 'tern', verdict: 'accept', contributors }), /@tern worked on this goal and cannot check its summary/);
-  assert.throws(() => recordOutsideCheck(cited, { judge: 'finch', verdict: 'accept', contributors }), /@finch worked on this goal/);
-  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'maybe', contributors }), /accept or --verdict reject/);
-  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'reject', contributors }), /rejection needs its reason/);
-  assert.throws(() => recordOutsideCheck(mechanicalSummary(facts), { judge: 'hobo', verdict: 'accept', contributors }), /no bird-written summary to check/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'lark', verdict: 'accept', contributors }), /@lark wrote this summary and cannot check it/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'tern', verdict: 'accept', contributors }), /@tern worked on this goal and cannot check its summary/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'finch', verdict: 'accept', contributors }), /@finch worked on this goal/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'maybe', contributors }), /accept or --verdict reject/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'reject', contributors }), /rejection needs its reason/);
+  assert.throws(() => recordOutsideCheck(mechanicalSummary(facts), { known: KNOWN, judge: 'hobo', verdict: 'accept', contributors }), /no bird-written summary to check/);
 
   // COUNTERFACTUAL: the same call by a bird outside the goal is recorded.
-  const checked = recordOutsideCheck(cited, { judge: '@hobo', verdict: 'accept', reason: 'read the three citations', contributors, eventId: 140 });
+  const checked = recordOutsideCheck(cited, { known: KNOWN, judge: '@hobo', verdict: 'accept', reason: 'read the three citations', contributors, eventId: 140 });
   assert.equal(checked.status, 'checked');
   assert.equal(checked.statusLabel, 'Checked by @hobo');
   assert.equal(checked.check.eventId, 140);
-  const rejected = recordOutsideCheck(cited, { judge: 'hobo', verdict: 'reject', reason: 'the report is from before the fix', contributors });
+  const rejected = recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'reject', reason: 'the report is from before the fix', contributors });
   assert.equal(rejected.status, 'rejected');
   assert.equal(rejected.statusLabel, 'Rejected by @hobo');
 
   // A summary whose citations do not resolve cannot be accepted into "checked".
   const broken = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#124')], facts, ctx: ctx(board), swarm: 'release' });
-  assert.throws(() => recordOutsideCheck(broken, { judge: 'hobo', verdict: 'accept', contributors }), /citations that do not resolve/);
+  assert.throws(() => recordOutsideCheck(broken, { known: KNOWN, judge: 'hobo', verdict: 'accept', contributors }), /citations that do not resolve/);
 });
 
 // ---- The three holes judge @merl found in 1a7bd8c (event #28521). Each failed before its fix. ----
@@ -306,7 +309,7 @@ test('MERL-2: a bird is the same bird under its hcom name, its card id and its h
   const cited = birdSummary({ author: 'release-lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
   assert.equal(cited.author, 'lark', 'the author is stored once, under its handle');
   const contributors = contributorsOf({ board, author: cited.author });
-  const attempt = judge => () => recordOutsideCheck(cited, { judge, verdict: 'accept', contributors });
+  const attempt = judge => () => recordOutsideCheck(cited, { known: KNOWN, judge, verdict: 'accept', contributors });
   assert.throws(attempt('release-lark'), /@lark wrote this summary and cannot check it/);
   assert.throws(attempt('@RELEASE-LARK'), /@lark wrote this summary/);
   assert.throws(attempt('starling-release/lark'), /@lark wrote this summary/);
@@ -322,7 +325,7 @@ test('MERL-2: a bird is the same bird under its hcom name, its card id and its h
   // Journal authors and the people asked at the end go through the same door.
   const tagged = [message(123, 'release-rook', 'validation/global-install.test.mjs: 14/14 passed.'), message(121, 'release-lark', 'VERDICT: ACCEPT — my install script is fine.', { thread: 'install' })];
   const check = item => checkEvidence([parseEvidence(item)], { ...ctx(board), events: tagged })[0];
-  assert.equal(check('test:#123').text, '@rook reported a test run');
+  assert.equal(check('test:#123').text, '@rook reported: "validation/global-install.test.mjs: 14/14 passed."');
   assert.match(check('verdict:#121').reason, /#121 is @lark accepting its own work/);
   assert.equal(pickOutsideJudge({ reachable: ['release-lark', 'release-tern', 'release-wren'], board, author: 'release-tern', swarm: 'release' }), 'wren');
   assert.equal(pickOutsideJudge({ reachable: ['orbit-lark'], board, author: 'tern', swarm: 'release' }), '', 'an unknown tag on a worker is still that worker');
@@ -357,6 +360,108 @@ test('MERL-3: a count is the board\'s own or one Starling can find in a cited re
   assert.equal(build({ conclusion: 'Tests 10/10 done.' }, ['verdict:#120']).status, 'unverified');
   assert.equal(build({ why: 'The judge accepted the script and the install suite passed 14/14.' }, ['verdict:#120']).status, 'unverified', 'the report is not cited');
   assert.equal(build({ why: 'The judge accepted the script and the install suite passed 14/14.' }, ['verdict:#120', 'test:#123']).status, 'cited');
+});
+
+// ---- The three holes judge @osprey found in 717d897 (event #30247). Each failed before its fix. ----
+
+test('OSPREY-1: an outside check is signed by a bird Starling knows, never an invented name', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const cited = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  const contributors = contributorsOf({ board, author: 'lark' });
+  const known = new Set(['kite', 'lark', 'rook', 'tern', 'release-hobo']);
+  // The probe: a name nobody has, and the author's or a worker's name plus a digit.
+  for (const ghost of ['ghost', 'lark2', 'tern2', 'release-ghost', 'orbit-hobo2']) {
+    assert.throws(() => recordOutsideCheck(cited, { judge: ghost, verdict: 'accept', contributors, known }), /is not a bird Starling knows/, ghost);
+    assert.throws(() => recordOutsideCheck(cited, { judge: ghost, verdict: 'reject', reason: 'no', contributors, known }), /is not a bird Starling knows/, ghost);
+  }
+  // With no list of birds there is nothing to know a judge by: nothing is recorded.
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors }), /has no list of birds/);
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors, known: new Set() }), /has no list of birds/);
+  // COUNTERFACTUAL: a bird on the list is recorded, under either spelling of its name.
+  assert.equal(recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors, known }).statusLabel, 'Checked by @hobo');
+  assert.equal(recordOutsideCheck(cited, { judge: 'release-hobo', verdict: 'accept', contributors, known: ['hobo'] }).statusLabel, 'Checked by @hobo');
+});
+
+test('OSPREY-2: a bird with a branch worked on the goal, and with ownerless cards nobody is asked or taken as outside', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  // wren owns no card, but its branch has six commits that are not on main; auk's branch was merged.
+  const unmerged = [{ bird: 'release-wren', ahead: 6 }];
+  const merges = [{ bird: 'auk', sha: 'a'.repeat(40) }];
+  assert.deepEqual([...contributorsOf({ board, unmerged, merges, swarm: 'release' })].sort(), ['auk', 'lark', 'rook', 'tern', 'wren']);
+  assert.equal(pickOutsideJudge({ reachable: ['wren', 'auk', 'zed'], board, author: 'tern', unmerged, merges, swarm: 'release' }), 'zed');
+  assert.equal(pickOutsideJudge({ reachable: ['wren', 'auk'], board, author: 'tern', unmerged, merges, swarm: 'release' }), '', 'both worked: nobody is asked');
+  const cited = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  const known = ['wren', 'auk', 'zed', 'lark'];
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board, unmerged, merges, author: 'lark', swarm: 'release' }) }), /@wren worked on this goal/);
+  // COUNTERFACTUAL: with no branch of its own wren is outside the goal.
+  assert.equal(pickOutsideJudge({ reachable: ['wren'], board, author: 'tern' }), 'wren');
+  assert.equal(recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board, author: 'lark' }) }).statusLabel, 'Checked by @wren');
+
+  // A card somebody worked on that names no owner: Starling cannot tell who is outside the goal.
+  const orphaned = board.map(c => (c.id === 'u3' ? { ...c, ownerId: null, contributors: [] } : c));
+  assert.deepEqual(ownerlessCards(orphaned).map(c => c.id), ['u3']);
+  assert.equal(pickOutsideJudge({ reachable: ['kite', 'wren'], board: orphaned, author: 'tern' }), '', 'nobody is asked rather than guessed');
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board: orphaned, author: 'lark' }), ownerless: 1 }),
+    /1 card on this board has no owner, so Starling cannot tell who worked on this goal/);
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'reject', reason: 'no', known, contributors: new Set(), ownerless: 4 }), /4 cards on this board have no owner/);
+  // COUNTERFACTUAL: a card nobody ever started has no owner either, and that hides no worker.
+  assert.equal(board.find(c => c.id === 'n1').ownerId, null);
+  assert.deepEqual(ownerlessCards(board), []);
+  assert.equal(pickOutsideJudge({ reachable: ['kite', 'wren'], board, author: 'tern' }), 'kite');
+});
+
+test('OSPREY-3: a card citation alone or a failing test report is not "Citations check out"; the chip says what the report says', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const more = [...events,
+    message(126, 'rook', 'Ran the install suite. 3/14 failing, the suite is red.'),
+    message(127, 'rook', 'install suite: 11/14 passing'),
+    message(128, 'rook', 'install suite: 14/14 passed, 0 failed'),
+    message(129, 'rook', 'I ran the tests.'),
+    message(130, 'rook', 'Board is at 2 of 10 cards. The install suite is green, no failures.'),
+    message(131, 'rook', 'The install suite is green with the board at 2 of 10 cards')];
+  const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
+
+  // A card on the board proves the card exists, not that the conclusion holds.
+  const cardOnly = build('card:Help board');
+  assert.equal(cardOnly.evidence[0].ok, true);
+  assert.equal(cardOnly.status, 'unverified');
+  assert.equal(cardOnly.statusLabel, 'Unverified');
+  assert.match(cardOnly.note, /^No citation here shows a check that passed/);
+  assert.equal(build('card:Help board', 'card:Install script').status, 'unverified', 'two cards are no better, one of them verified');
+
+  // A report that says tests fail resolves, is quoted, and backs nothing.
+  const red = build('test:#126');
+  assert.deepEqual([red.evidence[0].ok, red.evidence[0].outcome], [true, 'fail']);
+  assert.equal(red.evidence[0].text, '@rook reported: "3/14 failing, the suite is red."');
+  assert.equal(red.status, 'unverified');
+  assert.match(red.note, /^No citation here shows a check that passed/);
+  assert.deepEqual([build('test:#127').evidence[0].outcome, build('test:#127').status], ['fail', 'unverified'], '11/14 passing is 3 failing');
+  assert.deepEqual([build('test:#129').evidence[0].outcome, build('test:#129').status], ['unclear', 'unverified'], 'a report with no result');
+  assert.equal(build('card:Help board', 'test:#126').status, 'unverified');
+  assert.throws(() => recordOutsideCheck(cardOnly, { judge: 'hobo', verdict: 'accept', known: KNOWN, contributors: new Set() }), /cites nothing that shows a check passed/);
+
+  // COUNTERFACTUAL: a passing report, an accepted verdict or a commit backs the same text.
+  const green = build('test:#128');
+  assert.deepEqual([green.evidence[0].outcome, green.status, green.note], ['pass', 'cited', '']);
+  assert.equal(green.evidence[0].text, '@rook reported: "install suite: 14/14 passed, 0 failed"');
+  assert.deepEqual([build('test:#130').evidence[0].outcome, build('test:#130').status], ['pass', 'cited'], 'a card count beside it is not a test result');
+  assert.deepEqual([build('test:#131').evidence[0].outcome, build('test:#131').status], ['pass', 'cited'], 'nor is one in the same sentence');
+  assert.equal(build('card:Help board', 'verdict:#120').status, 'cited');
+  assert.equal(build('card:Help board', 'commit:5257b35').status, 'cited');
+  assert.equal(build('test:#126', 'verdict:#120').status, 'cited', 'the failing report is still shown, in its own words');
+});
+
+test('a commit made after the swarm ended is not evidence for its goal', () => {
+  const board = releaseBoard();
+  const late = { commit: () => ({ sha: 'f'.repeat(40), subject: 'item 9: later work', onMain: true, at: '2026-12-06T13:00:00.000Z', bird: null }) };
+  const check = endedAt => checkEvidence([parseEvidence('commit:fffffff')], { ...ctx(board), git: late, endedAt })[0];
+  assert.equal(check('2026-12-06T12:00:00.000Z').ok, false);
+  assert.match(check('2026-12-06T12:00:00.000Z').reason, /commit fffffffff was made after this swarm ended/);
+  // COUNTERFACTUAL: the same commit inside the goal resolves.
+  assert.equal(check('2026-12-06T14:00:00.000Z').ok, true);
 });
 
 test('the bird asked to check at the end did not work on the goal, and a judge of the swarm comes first', () => {
@@ -395,11 +500,11 @@ test('a summary names the bird asked to check it until that bird answers', () =>
   assert.equal(asked.note, '@hobo was asked to check it (#140); no check yet.');
   assert.equal(asked.status, 'cited', 'being asked is not being checked');
   assert.ok(summaryLines(asked).some(line => line.includes('@hobo was asked to check it (#140); no check yet.')));
-  const done = recordOutsideCheck(asked, { judge: 'hobo', verdict: 'accept', reason: 'Opened #120.', contributors: contributorsOf({ board, author: 'lark' }) });
+  const done = recordOutsideCheck(asked, { known: KNOWN, judge: 'hobo', verdict: 'accept', reason: 'Opened #120.', contributors: contributorsOf({ board, author: 'lark' }) });
   assert.equal(done.statusLabel, 'Checked by @hobo');
   assert.equal(done.note, '', 'the pending line goes when the check lands');
   // The request does not make the asked bird the only one allowed to check.
-  assert.equal(recordOutsideCheck(asked, { judge: 'wren', verdict: 'accept', contributors: contributorsOf({ board, author: 'lark' }) }).statusLabel, 'Checked by @wren');
+  assert.equal(recordOutsideCheck(asked, { known: KNOWN, judge: 'wren', verdict: 'accept', contributors: contributorsOf({ board, author: 'lark' }) }).statusLabel, 'Checked by @wren');
   // COUNTERFACTUAL: nobody asked, nothing said; and an asked bird that writes the summary itself is not its own check.
   assert.equal(build('lark', null).note, '');
   assert.equal(build('lark', null).checkRequest, null);
