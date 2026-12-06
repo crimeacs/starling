@@ -66,10 +66,10 @@ command -v git >/dev/null || die "git not found."
 GIT_V="$(git --version | awk '{print $3}')"
 ver_ge "$GIT_V" 2.38 || die "git $GIT_V is too old; bird worktree merges need >= 2.38 (merge-tree --write-tree)."
 ok "git $GIT_V"
-if [[ -z "$(git -C "$ROOT" config --get user.email || true)" ]]; then
-  warn 'Git user.email is not set. Before merging bird branches, run:'
-  say 'git config --global user.email "you@example.com"'
+if ! git -C "$ROOT" var GIT_AUTHOR_IDENT >/dev/null 2>&1 || ! git -C "$ROOT" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
+  warn 'Git author or committer identity is incomplete. Before merging bird branches, run:'
   say 'git config --global user.name "Your Name"'
+  say 'git config --global user.email "you@example.com"'
 fi
 
 CLAUDE="$(command -v claude || true)"
