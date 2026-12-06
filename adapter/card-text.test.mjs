@@ -183,6 +183,15 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   // A [task: …] inside the assignment still names the card.
   const tasked = { ...message(1203, 'starling-work', `[starling-work:${id}] Backlog assignment\nSwarm q.\n[task: Chart palette] Rebuild the palette in ui/palette.css\n${envelope}`, 'riko', { intent: 'request', thread: 'palette', sender_kind: 'external' }), instance: 'ext_starling-work' };
   assert.equal(board([tasked])[0].what, 'Chart palette');
+  // R8 (osprey #33195): a bird is asked on a thread of the request's own. Its answers there open no card either:
+  // the request's card is the work queue's.
+  const asked = { ...message(1210, 'starling-work', `[starling-work:1b2c3d4e-0000-4000-8000-000000000001] @titan is stuck and needs a hand.\nIt was on "Parser fixtures" (#parser).\nDone means the work is moving again.\nAnswer on this thread (#help-titan-1b2c3d4e): it is for this request only.\nWhen it is done: ./starling work done 1b2c3d4e-0000-4000-8000-000000000001 --swarm q --as hone`, 'hone', { intent: 'request', thread: 'help-titan-1b2c3d4e', sender_kind: 'external' }), instance: 'ext_starling-work' };
+  const answers = [
+    message(1211, 'hone', 'Taking it: reading the parser log.', 'starling-work', { intent: 'ack', thread: 'help-titan-1b2c3d4e', reply_to_local: '1210' }),
+    message(1212, 'hone', 'Spawned a subagent on it; it reads the fixture loader in adapter/fixtures.mjs.', 'starling-work', { intent: 'inform', thread: 'help-titan-1b2c3d4e' }),
+    message(1213, 'hone', 'Giving it back: I have no access to that folder.', 'starling-work', { intent: 'inform', thread: 'help-titan-1b2c3d4e' }),
+  ];
+  assert.deepEqual(board([asked, ...answers]).map(c => [c.id, c.thread, c.label]), [], 'the ask and the answers to it open no card');
   // The same messages from a bird are ordinary requests: the rule is about the sender, not the words.
   assert.equal(board([{ ...help, id: 1204, instance: 'lead', data: { ...help.data, from: 'lead', sender_kind: 'instance' } }]).length, 1);
 }

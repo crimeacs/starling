@@ -825,7 +825,9 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
   // R8: a takeover is handed out before the queue's other work, so it goes to the first free Claude bird.
   assert.equal(takeovers()[0].assignedTo, 'yuri', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
   const dispatched = sent.find(message => message.body?.includes(opened.id));
-  assert.deepEqual([dispatched.target, dispatched.thread], ['r1-yuri', 'telemetry-noise']);
+  // R8 (osprey #33195): the bird is asked on a thread of the request's own; the text names the card's thread.
+  assert.deepEqual([dispatched.target, /^help-kira-[0-9a-f]{8}$/.test(dispatched.thread)], ['r1-yuri', true], dispatched.thread);
+  assert.match(dispatched.body, /thread #telemetry-noise/);
   assert.ok(dispatched.body.includes(assignment), 'the peer is handed the assignment itself');
   assert.deepEqual([notices[0].target, notices[0].sender, notices[0].intent, notices[0].thread], ['orion', 'starling-work', 'inform', 'telemetry-noise']);
   assert.match(notices[0].body, /^Work moved: @kira ran out of Codex capacity and cannot work until /);

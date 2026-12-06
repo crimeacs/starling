@@ -100,7 +100,7 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ./starling ask --thread <slice> -- "<what help is needed>"
      ```
      A bird that is stuck or goes silent gets one help card opened for it automatically. Starling asks one bird at a time: a free bird first, then a busy bird for a native subagent, then you, the lead. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
-     When a help request reaches you or a bird you lead, it comes before polishing other work: take it, or put a subagent on it rather than refuse, and say in one line on its thread what you took. A bird that cannot says so at once, and the next is asked.
+     When a help request reaches you or a bird you lead, it comes before polishing other work: take it, or put a subagent on it rather than refuse, and say in one line on the request's own thread (its message names it) what you took. A bird that cannot says so at once, and the next is asked.
    - **Tell the human (rider) directly — Humans Are First-Class Peers (Kokotajlo #506 Whistleblower & Impossible-Task Rule):** When a task is genuinely impossible within intended scope, requires out-of-scope access, involves suspected check/evaluator tampering, or needs a decision above the swarm's authority, NEVER work around the acceptance check — escalate to the human rider (treated as a valid completion, never penalized, and resolvable in 1 click from the Inspector Help Board):
      ```bash
      ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate

@@ -261,7 +261,9 @@ test('R7 incident: a dispatch that never arrives says "Could not deliver", the s
   assert.ok(takeover.body.includes(ASSIGNMENT), 'the takeover carries the assignment that never arrived');
   // R8: there is no other bird in this swarm, so the takeover comes to the lead, with the assignment in it.
   const asked = await eventually(() => bridge.journal().find(ev => ev.data.from === 'starling-work' && ev.data.text.startsWith(`[starling-work:${takeover.id}]`)), 'the lead is asked to take it');
-  assert.deepEqual([asked.data.delivered_to, asked.data.thread, asked.data.intent], [['lead'], 'slide-toolkit', 'request']);
+  // R8 (osprey #33195): asked on a thread of the request's own; the text names the card's thread.
+  assert.deepEqual([asked.data.delivered_to, /^help-neon-[0-9a-f]{8}$/.test(asked.data.thread), asked.data.intent], [['lead'], true, 'request'], asked.data.thread);
+  assert.match(asked.data.text, /thread #slide-toolkit/);
   assert.match(asked.data.text, /No bird could take this, so it comes to you\. Do it, put a subagent on it, or give it to a bird by name\./);
   assert.ok(asked.data.text.includes(ASSIGNMENT));
   await eventually(() => bridge.journal().some(ev => ev.data.from === 'starling-work' && /^Work offered: the assignment for .* never reached @neon/.test(ev.data.text)), 'the lead is told the card is offered');

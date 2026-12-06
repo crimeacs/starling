@@ -62,8 +62,11 @@ function world(t, others, { lead = bird('lead', 'active'), providers = {}, dir =
     },
     item: (id = null) => store.load().find(row => (id ? row.id === id : row.stall)),
     wait(ms) { state.now += ms; },
-    says(handle, text, thread = 'help-demo') {
-      state.events.push({ id: state.nextId++, type: 'message', ts: new Date(state.now).toISOString(), data: { from: handle === 'lead' ? 'lead' : `${SWARM}-${handle}`, thread, text } });
+    // A bird's line. With no thread given it is on the thread the bird was asked on (the request's own).
+    says(handle, text, thread = null, extra = {}) {
+      const asked = store.load().filter(row => row.askThread && (row.ask?.handle === handle || row.asked?.some(past => past.handle === handle))).at(-1);
+      state.events.push({ id: state.nextId++, type: 'message', ts: new Date(state.now).toISOString(),
+        data: { from: handle === 'lead' ? 'lead' : `${SWARM}-${handle}`, thread: thread ?? asked?.askThread ?? 'help-demo', text, ...extra } });
     },
     set(handle, patch) { Object.assign(state.agents.find(agent => agent.name === handle), patch); },
     cards() {
@@ -85,7 +88,17 @@ test('R8: a free bird is asked first, by itself, and the card says who was asked
   const item = await w.tick();
   assert.deepEqual(w.state.sent.map(m => [m.target, m.kind]), [['bain-kite', null]], 'one bird, not two; a free bird gets a plain request');
   assert.deepEqual([item.state, item.assignedTo, item.ask.handle, item.ask.mode], ['claimed', 'kite', 'kite', 'free']);
-  assert.match(w.state.sent[0].body, new RegExp(`^\\[starling-work:${id}\\] The export step fails on slide 4\\nDone means the work is moving again: unblock @demo if you can, otherwise take the task and finish it\\. Say in one line here what you are doing, so the board shows it\\. If you cannot, say so here and the next bird is asked\\.\\nWhen it is done: \\./starling work done ${id} --swarm bain --as kite$`));
+  // osprey #33195: the bird is asked on a thread that is the request's alone, and the message says so.
+  const own = `help-demo-${id.slice(0, 8)}`;
+  assert.deepEqual([w.state.sent[0].thread, item.askThread, item.thread], [own, own, 'help-demo']);
+  assert.equal(w.state.sent[0].body, [
+    `[starling-work:${id}] The export step fails on slide 4`,
+    'Done means the work is moving again: unblock @demo if you can, otherwise take the task and finish it.',
+    `Answer on this thread (#${own}): it is for this request only. One line on what you are doing puts it on the board; "I cannot" sends it to the next bird.`,
+    'While you have it, write here when something changes: after 30 minutes without a line from you it goes to the next bird. To give it back, say "giving it back".',
+    `When it is done: ./starling work done ${id} --swarm bain --as kite`,
+  ].join('\n'));
+  assert.equal(w.card().thread, 'help-demo', 'the card stays on the stuck card\'s thread');
   // Asked is not taken: no owner yet, the card waits on @kite by name.
   let card = w.card();
   assert.deepEqual([card.lane, card.ownerId, card.awaitingId, card.askedHandle, card.next], ['todo', null, 'bain/kite', 'kite', 'asked @kite · 0m']);
@@ -145,7 +158,7 @@ test('R8: when every peer is busy, a busy bird is asked to put a subagent on it 
   // @sora has no claim, so it is asked before @kite; both are busy, so it is a subagent ask that waits in the inbox.
   assert.deepEqual(w.state.sent.map(m => [m.target, m.kind]), [['bain-sora', 'ask']]);
   assert.deepEqual([item.ask.handle, item.ask.mode], ['sora', 'subagent']);
-  assert.match(w.state.sent[0].body, /\nYou are busy; keep that going\. Put a subagent on this now \(spawn_agent\) and give it this message as its brief\. Done means the work is moving again: unblock @demo if you can, otherwise take the task and finish it\. Say in one line here what you are doing, so the board shows it\. If you cannot spare one, say so here and the next bird is asked\.\n/);
+  assert.match(w.state.sent[0].body, /\nYou are busy; keep that going\. Put a subagent on this now \(spawn_agent\) and give it this message as its brief\. Done means the work is moving again: unblock @demo if you can, otherwise take the task and finish it\.\nAnswer on this thread \(#help-demo-[0-9a-f]{8}\): it is for this request only\. One line on what you are doing puts it on the board; "I cannot spare one" sends it to the next bird\.\n/);
   assert.equal(w.card().next, 'asked @sora for a subagent · 0m');
   // It cannot: the next bird is asked at once, not after the window.
   w.says('sora', 'Cannot spare one: I am out of Codex capacity until 6 pm.');
@@ -198,7 +211,8 @@ test('R8: the lead is asked last, once, and is told who was asked before it', as
   w.wait(ASK_BUSY_WINDOW_MS);
   const item = await w.tick();
   assert.deepEqual(w.state.sent.map(m => [m.target, m.kind]), [['bain-kite', null], ['bain-sora', 'ask'], ['lead', 'ask']], 'the lead comes after every bird');
-  assert.match(w.state.sent[2].body, /\nNo bird could take this \(@kite said it cannot, @sora did not answer\), so it comes to you\. Do it, put a subagent on it, or give it to a bird by name\. Done means the work is moving again: unblock @demo if you can, otherwise take the task and finish it\. Say in one line here what you are doing, so the board shows it\.\n/);
+  assert.match(w.state.sent[2].body, /\nNo bird could take this \(@kite said it cannot, @sora did not answer\), so it comes to you\. Do it, put a subagent on it, or give it to a bird by name\. Done means the work is moving again: unblock @demo if you can, otherwise take the task and finish it\.\nAnswer on this thread \(#help-demo-[0-9a-f]{8}\): it is for this request only\. One line on what you are doing puts it on the board; "I cannot" sends it to the rider\.\nWhile you have it, write here when something changes: after 30 minutes without a line from you it goes to the rider\./);
+  assert.equal(new Set(w.state.sent.map(m => m.thread)).size, 1, 'every bird is asked on the same thread');
   assert.match(w.state.sent[2].body, /--as lead$/);
   assert.deepEqual([item.ask.handle, item.ask.mode], ['lead', 'lead']);
   assert.equal(w.card().next, 'asked @lead · 0m');
@@ -263,7 +277,7 @@ test('R8 (osprey note): a plain ./starling ask that ends with nobody is a Rider 
   w.store.mutate(all => { all.push(item); return all; });
   await w.tick();
   assert.deepEqual(w.cards(), [], 'while a bird is asked it has no card of its own, as before');
-  w.says('kite', 'Nope.', 'parser');
+  w.says('kite', 'Nope.');
   await w.tick();
   w.wait(ASK_BUSY_WINDOW_MS);
   await w.tick();
@@ -306,8 +320,25 @@ const REFUSALS = ['Busy, can\'t right now.', 'Not now, I am mid-merge.', 'Nope.'
   // A way of saying "I have it" inside a clause that negates it.
   'I am not taking this one.', 'Won\'t be looking at it today.', 'Not on it, and I will not be.', 'I can\'t be fixing that now.'];
 const TAKES = ['No worries, I\'ve got this.', 'Sorry for the delay, looking now.', 'Not able to reproduce yet, still digging.', 'I can\'t see the card yet; checking.',
-  'Taking it now.', 'On it: reading the log.', 'I cannot fix the prompt, so I am taking the task myself.', 'Spawned a subagent on it; it is reading the export log.',
+  'Taking it now.', 'On it: reading the log.', 'Spawned a subagent on it; it is reading the export log.', 'Busy on R4, but I put a subagent on it.',
+  'Yes, on it.', 'I\'m on it now.', 'Still on it, step 2 of the export.', 'Got it.', 'Mine.', 'I have it.', 'I\'ll unblock demo.',
   'Looking at the export step.', 'No problem, I have it.', 'Taking it: the template path is wrong, fixing it now.', 'Will do.', '[phase: prove] I\'ll take this.'];
+// osprey #33195: a take phrase in a line that takes nothing. Its 17 lines, then mine. None may read as a take.
+const NOT_A_TAKE = ['I\'m on R4, ask someone else.', 'I am on another card right now.', 'Got it, but I can\'t today.', 'I\'ll take a look later, busy now.',
+  'I will look at it tomorrow.', 'Will do after R4 lands.', 'I have it on my list for next week.', 'Mine is the R4 card.', 'On it? No.',
+  'I\'ll check with the lead whether I may.', 'I am looking for the card, which one is it?', 'I\'m taking a break.', 'I was on it yesterday and gave up.',
+  'Who is on it?', 'Is anyone on it?', 'ibis is on it already.', 'The subagent tool is not available to me.',
+  'I\'m on the R4 merge right now, can\'t spare one.', 'I am on the R4 merge.', 'I have it merged: 79e6f53.', 'Will do the tag after lunch.',
+  'I cannot fix the prompt, so I am taking the task myself.', 'Taking it once R4 lands.', 'Got it merged.', 'The subagent is on R4.', 'On it in an hour.',
+  // A take phrase inside a clause that negates it, in a line that is no refusal.
+  'I never started on it.', 'Nobody is fixing it.', 'I don\'t know who is checking it.'];
+// Of those, the ones that say no: the request passes on at once.
+const NOT_A_TAKE_REFUSES = ['I\'m on R4, ask someone else.', 'Got it, but I can\'t today.', 'I\'ll take a look later, busy now.', 'The subagent tool is not available to me.',
+  'I\'m on the R4 merge right now, can\'t spare one.', 'I cannot: demo waits on a prompt.', 'Can\'t, sorry.', 'I won\'t be able to.'];
+// The asked bird's own work, written on the stuck card's thread (osprey's 10 lines).
+const OWN_WORK = ['Fixing the last R4 nit now.', 'Started the merge of bird/pipit.', 'Checking the CI run for R4.', 'Investigating the flaky test in R7.',
+  'Spawned a subagent for the R4 review.', 'Still digging into the relay timeout.', 'I am on the R4 merge.', 'I will do the changelog next.',
+  'I have it merged: 79e6f53.', 'Will do the tag after lunch.'];
 const NO_ANSWER = ['What is this about?', 'ok', 'VERDICT: ACCEPT. bird/pipit 4b88f95.', 'Deck v9 is exported, see artifact.', 'Which card is that?', '',
   'Thanks.', 'I can\'t see the card yet.'];
 
@@ -315,6 +346,131 @@ test('R8 (osprey 1): only a listed take is a take, a plain refusal is a refusal,
   for (const text of REFUSALS) assert.equal(readAnswer(text), 'decline', text);
   for (const text of TAKES) assert.equal(readAnswer(text), 'take', text);
   for (const text of NO_ANSWER) assert.equal(readAnswer(text), null, text);
+  for (const text of NOT_A_TAKE) assert.notEqual(readAnswer(text), 'take', text);
+  for (const text of NOT_A_TAKE_REFUSES) assert.equal(readAnswer(text), 'decline', text);
+  // A line that has "pass" in it is not a pass.
+  assert.equal(readAnswer('Pass me the logs and I will look.'), 'take');
+});
+
+test('R8 (osprey #33195): the asked bird\'s own work on the stuck card\'s thread is not an answer', async t => {
+  for (const text of OWN_WORK) {
+    const w = world(t, [bird('carto'), bird('judge')]);
+    w.ask();
+    await w.tick();
+    w.wait(MIN);
+    w.says('carto', text, 'help-demo');
+    await w.tick();
+    const card = w.card();
+    assert.deepEqual([w.state.sent.length, card.lane, card.ownerId, card.next], [1, 'todo', null, 'asked @carto · 1m'], `"${text}": not taken`);
+  }
+  // osprey's run: such a line a minute after the ask, then a line about R4 on that thread every 20 minutes for two hours.
+  const w = world(t, [bird('carto'), bird('judge')]);
+  w.ask();
+  await w.tick();
+  w.wait(MIN);
+  w.says('carto', 'Fixing the last R4 nit now.', 'help-demo');
+  await w.tick();
+  const seen = [];
+  for (let minute = 1; minute < 121; minute++) {
+    w.wait(MIN);
+    if (minute % 20 === 0) w.says('carto', `R4: nit ${minute / 20} is fixed, checking the next one.`, 'help-demo');
+    await w.tick();
+    seen.push(w.card().next);
+  }
+  assert.equal(seen.some(next => /@carto is on it/.test(next)), false, 'the board never says @carto has it');
+  assert.deepEqual(w.state.sent.map(m => m.target), ['bain-carto', 'bain-judge', 'lead'], 'the next bird was asked when its window ended, then the lead');
+  assert.deepEqual(w.item().asked.map(entry => [entry.handle, entry.outcome]), [['carto', 'silent'], ['judge', 'silent'], ['lead', 'silent']]);
+  assert.equal(seen[1], 'asked @judge · 0m', 'three minutes after the ask, not two hours');
+});
+
+test('R8 (osprey #33195): the thread\'s name is one the bridge can send on, whatever the stuck bird is called', async t => {
+  const w = world(t, [bird('kite')]);
+  const item = createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'ext_bird with spaces/and a very long name that goes on and on and on', thread: 'parser', body: 'Review the parser' });
+  w.store.mutate(all => { all.push(item); return all; });
+  await w.tick();
+  assert.match(w.state.sent[0].thread, /^help-[a-zA-Z0-9.-]{1,40}-[0-9a-f]{8}$/);
+  assert.ok(w.state.sent[0].thread.length <= 64);
+});
+
+test('R8 (osprey #33195): a busy bird that says what it is on and that it cannot spare a subagent has refused', async t => {
+  const w = world(t, [bird('carto', 'active'), bird('judge', 'active')]);
+  w.ask();
+  await w.tick();
+  assert.deepEqual(w.state.sent.map(m => [m.target, m.kind]), [['bain-carto', 'ask']]);
+  w.wait(MIN);
+  w.says('carto', 'I\'m on the R4 merge right now, can\'t spare one.');
+  const item = await w.tick();
+  assert.deepEqual(w.state.sent.map(m => m.target), ['bain-carto', 'bain-judge'], 'the next bird is asked at once');
+  assert.deepEqual(item.asked.map(entry => [entry.handle, entry.outcome, entry.says]), [['carto', 'declined', 'I\'m on the R4 merge right now, can\'t spare one']]);
+  assert.equal(w.card().next, 'asked @judge for a subagent · 0m');
+});
+
+test('R8 (osprey #33195): a reply to the ask counts wherever the bird put it; a line on another thread that is no reply does not', async t => {
+  const w = world(t, [bird('kite'), bird('sora')]);
+  w.ask();
+  let item = await w.tick();
+  w.says('kite', 'Taking it.', 'release-help');
+  await w.tick();
+  assert.equal(w.card().ownerId, null, 'another thread, no reply: not an answer');
+  w.says('kite', 'Taking it.', 'release-help', { reply_to_local: String(item.deliveryEventId) });
+  item = await w.tick();
+  assert.deepEqual([w.card().ownerId, w.card().next, item.ask.says], ['bain/kite', '@kite is on it', 'Taking it.']);
+});
+
+test('R8 (osprey #33195): a takeover is asked on its own thread too; once taken, the taker\'s lines on the card it took over count', async t => {
+  const w = world(t, [bird('kite'), bird('sora')]);
+  w.store.mutate(all => {
+    all.push({ ...createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'demo', thread: 'help-demo', body: 'Do this work yourself. @demo cannot go on.\nBuild the deck' }),
+      takeover: { card: 'Build the deck', cardId: 'c1' } });
+    return all;
+  });
+  await w.tick();
+  const taken = () => w.store.load().find(row => row.takeover);
+  const item = taken();
+  assert.deepEqual([w.state.sent[0].target, w.state.sent[0].thread], ['bain-kite', `help-demo-${item.id.slice(0, 8)}`]);
+  assert.match(w.state.sent[0].body, /\nWhile you have it, write here or on #help-demo when something changes: /);
+  // Before it has taken it, its lines on the card's thread are its own business there.
+  w.says('kite', 'Checking the deck fonts for my review.', 'help-demo');
+  await w.tick();
+  assert.equal(taken().ask.acceptedAt, undefined);
+  w.says('kite', 'Taking it over.');
+  await w.tick();
+  assert.equal(taken().ask.handle, 'kite');
+  assert.ok(taken().ask.acceptedAt);
+  // Now the card is its work: reports on the card's thread keep it.
+  for (let i = 0; i < 4; i++) { w.wait(20 * MIN); w.says('kite', `Deck: slide ${i + 1} rebuilt.`, 'help-demo'); await w.tick(); }
+  assert.deepEqual([taken().assignedTo, w.state.sent.length], ['kite', 1]);
+  w.wait(31 * MIN);
+  await w.tick();
+  assert.deepEqual(taken().asked.map(entry => [entry.handle, entry.outcome]), [['kite', 'quiet']]);
+});
+
+test('R8 (osprey #33195): after a take, only lines on the request\'s thread keep it; "giving it back" passes it on at once', async t => {
+  const w = world(t, [bird('kite'), bird('sora')]);
+  w.ask();
+  await w.tick();
+  w.says('kite', 'Taking it.');
+  await w.tick();
+  // Its own work on the stuck card's thread does not show that it still has the request.
+  for (let i = 0; i < 3; i++) { w.wait(10 * MIN); w.says('kite', `R4: step ${i + 1} is merged.`, 'help-demo'); await w.tick(); }
+  let item = w.item();
+  assert.deepEqual([item.asked.map(entry => [entry.handle, entry.outcome]), w.state.sent.map(m => m.target)], [[['kite', 'quiet']], ['bain-kite', 'bain-sora']]);
+  // The second bird takes it, reports, and then lets go of it.
+  w.says('sora', 'On it.');
+  await w.tick();
+  w.wait(5 * MIN);
+  w.says('sora', 'Can\'t reproduce it yet, still digging.');
+  await w.tick();
+  assert.equal(w.card().next, '@sora is on it', 'a report that has "can\'t" in it is not a give-back');
+  w.wait(5 * MIN);
+  w.says('sora', 'Giving it back: I have no access to the export folder.');
+  item = await w.tick();
+  assert.deepEqual(item.asked.map(entry => [entry.handle, entry.outcome]), [['kite', 'quiet'], ['sora', 'returned']]);
+  assert.deepEqual(w.state.sent.map(m => m.target), ['bain-kite', 'bain-sora', 'lead'], 'the lead is asked at once');
+  assert.match(w.state.sent[2].body, /No bird could take this \(@kite took it and went quiet, @sora took it and gave it back\)/);
+  w.wait(ASK_BUSY_WINDOW_MS);
+  await w.tick();
+  assert.match(w.card().detail, /@kite took it, then went quiet; @sora took it, then gave it back; @lead asked, no answer\./);
 });
 
 test('R8 (osprey 1): through the scheduler: a plain refusal passes the request on at once; a line that is no answer does not give the bird the card', async t => {
@@ -370,7 +526,9 @@ test('R8: what counts as "I cannot"', () => {
     'I am out of Codex capacity until 6 pm.', '[phase: prove] I can\'t take this']) {
     assert.equal(declinesHelp(text), true, text);
   }
-  for (const text of ['Taking it now.', 'On it: reading the log.', 'I cannot fix the prompt, so I am taking the task myself.', 'Spawned a subagent.',
+  // A refusal anywhere in the line beats a take in it (osprey #33195): this bird does the task, and one more is asked.
+  assert.equal(declinesHelp('I cannot fix the prompt, so I am taking the task myself.'), true);
+  for (const text of ['Taking it now.', 'On it: reading the log.', 'Spawned a subagent.',
     'Looking at the export step.', 'No problem, I have it.']) {
     assert.equal(declinesHelp(text), false, text);
   }
@@ -415,7 +573,7 @@ test('R8: the status line and the ask, case by case', () => {
   assert.equal(helpStatus({ ...item, assignedTo: 'kite' }, T0), '@kite is on it', 'a claim from before the ladder');
   // A takeover is not "unblock the bird": the card is what has to move.
   const takeover = { ...item, takeover: { card: 'Build the deck', cardId: 'c1' }, body: 'Do this work yourself. @demo cannot go on.\nBuild the deck' };
-  assert.match(askMessage(takeover, { mode: 'free', handle: 'kite' }), /\nDone means the card is being worked on again\. /);
+  assert.match(askMessage(takeover, { mode: 'free', handle: 'kite' }), /\nDone means the card is being worked on again\.\n/);
   assert.match(askMessage(takeover, { mode: 'free', handle: 'kite' }), /\] Do this work yourself\. @demo cannot go on\./);
   // A bird asked for a subagent is not told to do it itself.
   assert.doesNotMatch(askMessage(takeover, { mode: 'subagent', handle: 'kite', provider: 'antigravity' }), /Do this work yourself/);
@@ -431,9 +589,9 @@ test('R8 (osprey 2): one stall is one request across a frame without it: the bir
   const w = world(t, [bird('carto'), bird('judge')]);
   await w.frame([stallOf('demo')]);
   assert.deepEqual(w.state.sent.map(m => m.target), ['bain-carto']);
-  w.says('carto', 'Busy, can\'t right now.', w.items()[0].thread);
+  w.says('carto', 'Busy, can\'t right now.');
   await w.frame([stallOf('demo')]);
-  w.says('judge', 'Taking it: reading its last messages.', w.items()[0].thread);
+  w.says('judge', 'Taking it: reading its last messages.');
   await w.frame([stallOf('demo')]);
   assert.deepEqual(w.state.sent.map(m => m.target), ['bain-carto', 'bain-judge']);
   const before = w.items();
