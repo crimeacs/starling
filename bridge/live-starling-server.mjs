@@ -83,14 +83,16 @@ import {
 import {
   filterStageAgentsForEpoch,
   normalizeGoalKey,
+  parseUtcMs,
   resolveGoalEpoch,
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
-import { createStatusHistory, goalActiveTime } from './goal-clock.mjs';
+import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
+import { refreshLsCredentials } from './agy-ls.mjs';
 import { claudeAllowedTools, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -149,6 +151,15 @@ const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
 const getHomeRoomFile = () => homeRoomFile(ROOT, RUNTIME_DIR);
 const ROOM = 'starling-room';
 const PORT = Number(process.env.STARLING_PORT || 4399);
+const BRIDGE_STARTED_AT = new Date().toISOString();
+// Capture once: the checkout's HEAD may change while this process still serves older code.
+const BRIDGE_REVISION = (() => {
+  try {
+    return execFileSync('git', ['-C', ROOT, 'rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    }).trim() || null;
+  } catch { return null; }
+})();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
 const UI_VERSION = 'fable-meaningful-murmuration-v49';
 
@@ -430,17 +441,22 @@ function updateGoalInProjectRoom(
 
 mkdirSync(RUNTIME_DIR, { recursive: true });
 mkdirSync(HCOM_STATE_DIR, { recursive: true });
-try {
-  writeFileSync(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', { mode: 0o600 });
-  chmodSync(IPC_TOKEN_FILE, 0o600);
-} catch {}
 void initFastSqliteTailer();
 
-function writeJsonAtomic(filePath, value, mode = 0o644) {
+function writeAtomic(filePath, content, mode) {
   const tmp = `${filePath}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode });
-  try { chmodSync(tmp, mode); } catch {}
-  renameSync(tmp, filePath);
+  try {
+    writeFileSync(tmp, content, { mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+
+function writeJsonAtomic(filePath, value, mode = 0o644) {
+  writeAtomic(filePath, JSON.stringify(value, null, 2) + '\n', mode);
 }
 
 // Persist startup Antigravity LS credentials if launched from inside Antigravity
@@ -481,9 +497,10 @@ function getLsCredentials(force = false) {
       }
     } catch {}
   }
-  cachedLsCreds = creds;
+  // The LS moves when Antigravity restarts: follow its daemon files instead of a dead cached port (#14466).
+  cachedLsCreds = refreshLsCredentials(creds, { envFile: AGY_LS_ENV_FILE });
   cachedLsAt = Date.now();
-  return creds;
+  return cachedLsCreds;
 }
 
 function loadAgySessions() {
@@ -885,8 +902,6 @@ function startFollower() {
     }, wait);
   });
 }
-startFollower();
-
 let walFileWatcher = null;
 let dbFileWatcher = null;
 function attachSqliteFileWatchers() {
@@ -952,7 +967,7 @@ async function callConversationService(method, body) {
       if (res.status === 401 || res.status === 403) cachedLsAt = 0;
       return null;
     }
-    return res.json();
+    return await res.json();
   } catch {
     cachedLsAt = 0;
     return null;
@@ -1286,12 +1301,17 @@ async function enrichRoomMetadata(
 
 let cachedRoster = [];
 let cachedRosterAt = 0;
+const rosterStatusTimes = new WeakMap();
 let lastAgyRejoinAt = 0;
 let agyRejoinRunning = false;
 async function getRoster(force = false) {
   if (!force && Date.now() - cachedRosterAt < 12000 && cachedRoster.length) return cachedRoster;
   let { stdout } = await execHcomFastAsync(['list', '--json'], { timeout: 8000 });
   let list = JSON.parse(stdout).filter(r => r.tool !== 'antigravity');
+  const observedAt = Date.now();
+  for (const row of list) {
+    if (Number.isFinite(row.status_age_seconds)) rosterStatusTimes.set(row, observedAt - row.status_age_seconds * 1000);
+  }
   if (Date.now() - lastAgyRejoinAt > 15000) {
     const sessions = loadAgySessions();
     const present = new Set(list.map(r => r.base_name || r.name));
@@ -2005,31 +2025,54 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     });
   }
   // Item 14: stalled birds and fledglings are listed on the stage itself, not only in the
-  // Inspector. A bird's quiet time is its last hcom status event (database history, or the
-  // journal window while the history is not readable).
+  // Inspector. For a working bird, quiet time starts at its latest activity or when it
+  // entered Working, whichever came later.
   try {
+    const history = goalStatusEvents([]) !== null ? statusHistory : null;
     const lastInWindow = new Map();
     const lastActiveInWindow = new Map();
+    const workingSinceInWindow = new Map();
+    const replayed = new Set();
     for (const ev of desc.events) {
-      if (ev?.type !== 'status' || !ev.instance || /^deliver:/.test(ev.data?.context || '')) continue;
-      lastInWindow.set(ev.instance, ev.ts || ev.timestamp);
-      if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, ev.ts || ev.timestamp);
+      if (ev?.type !== 'status' || !ev.instance) continue;
+      // Replay only statuses that the database reader has not seen. A newer Listening row
+      // clears an old Working period even if the database cache is still on the prior period.
+      if (!history || ev.id > history.lastId) {
+        if (history && !replayed.has(ev.instance)) {
+          const started = history.workingSince(ev.instance);
+          if (Number.isFinite(started)) workingSinceInWindow.set(ev.instance, started);
+        }
+        replayed.add(ev.instance);
+        noteWorkingStatus(workingSinceInWindow, ev);
+      }
+      if (/^deliver:/.test(ev.data?.context || '')) continue;
+      const at = parseUtcMs(ev.ts || ev.timestamp);
+      if (!Number.isFinite(at)) continue;
+      lastInWindow.set(ev.instance, at);
+      if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, at);
     }
-    const historyOk = goalStatusEvents([]) !== null;
+    const liveByHandle = new Map(desc.roster.map(row => [row.base_name || row.name, row]));
+    const latest = (...times) => Math.max(-Infinity, ...times.filter(Number.isFinite));
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
     stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
       agents: stage.agents, board: stage.board,
+      workingSince: id => {
+        const raw = rawNameById.get(id);
+        return replayed.has(raw) ? workingSinceInWindow.get(raw) : history?.workingSince(raw);
+      },
       lastStatusAt: id => {
         const raw = rawNameById.get(id);
-        if (!raw) return null;
-        const fromDb = historyOk ? statusHistory.lastAt(raw, { skipDeliveries: true }) : NaN;
-        return Number.isFinite(fromDb) ? fromDb : lastInWindow.get(raw) ?? null;
+        const row = liveByHandle.get(raw);
+        const live = /^tool:/.test(row?.status_context || '') ? rosterStatusTimes.get(row) : undefined;
+        return latest(history?.lastAt(raw, { skipDeliveries: true }), lastInWindow.get(raw), live);
       },
       lastActiveAt: id => {
         const raw = rawNameById.get(id);
-        if (!raw) return null;
-        const fromDb = historyOk ? statusHistory.lastActiveAt(raw) : NaN;
-        return Number.isFinite(fromDb) ? fromDb : lastActiveInWindow.get(raw) ?? null;
+        return latest(history?.lastActiveAt(raw), lastActiveInWindow.get(raw));
+      },
+      workDeliveryAt: id => {
+        const row = liveByHandle.get(rawNameById.get(id));
+        if (row?.status_context === 'deliver:starling-work') return rosterStatusTimes.get(row);
       },
     });
   } catch (err) {
@@ -2962,7 +3005,7 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, root: ROOT, pid: process.pid, cursor: acc.cursor }));
+      res.end(JSON.stringify({ ok: true, root: ROOT, pid: process.pid, startedAt: BRIDGE_STARTED_AT, revision: BRIDGE_REVISION, cursor: acc.cursor }));
       return;
     }
 
@@ -4040,21 +4083,65 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+async function describeBindError(err) {
+  if (err.code !== 'EADDRINUSE') return `Cannot listen on port ${PORT} (${err.code || 'listen error'}). Set STARLING_PORT to a free port.`;
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/api/health`, {
+      signal: AbortSignal.timeout(800), redirect: 'error',
+    });
+    if (response.ok) {
+      const health = await response.json();
+      if (health?.ok && typeof health.root === 'string' && Number.isInteger(health.pid) && health.pid > 0) {
+        return `Port ${PORT} already serves a Starling bridge (pid ${health.pid}). Use ./starling down or set STARLING_PORT.`;
+      }
+    }
+  } catch {}
+  return `Port ${PORT} is already in use. Set STARLING_PORT to a free port.`;
+}
+
+try {
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(PORT, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+} catch (err) {
+  shuttingDown = true;
+  console.error(await describeBindError(err));
+  process.exit(1);
+}
+
+function removeOwnedToken() {
+  try {
+    if (readFileSync(IPC_TOKEN_FILE, 'utf8').trim() === CSRF_TOKEN) unlinkSync(IPC_TOKEN_FILE);
+  } catch {}
+}
+
+try {
+  writeAtomic(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', 0o600);
   let lstart = '';
   try {
     lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 2000 }).trim();
   } catch {}
-  writeJsonAtomic(PID_FILE, { pid: process.pid, lstart, root: ROOT });
-  const { lsAddress } = getLsCredentials();
-  console.log(JSON.stringify({
-    listening: `http://127.0.0.1:${PORT}`,
-    pid: process.pid,
-    initialCursor: acc.cursor,
-    agyLsConnected: Boolean(lsAddress),
-  }));
-  scheduleBoardSync(null);
-});
+  writeJsonAtomic(PID_FILE, { pid: process.pid, port: server.address().port, startedAt: BRIDGE_STARTED_AT, lstart, root: ROOT });
+} catch (err) {
+  removeOwnedToken();
+  console.error(`Cannot publish bridge startup files (${err.code || 'write error'}). Check ${RUNTIME_DIR}.`);
+  process.exit(1);
+}
+
+startFollower();
+const { lsAddress } = getLsCredentials();
+console.log(JSON.stringify({
+  listening: `http://127.0.0.1:${PORT}`,
+  pid: process.pid,
+  revision: BRIDGE_REVISION,
+  initialCursor: acc.cursor,
+  agyLsConnected: Boolean(lsAddress),
+}));
+scheduleBoardSync(null);
 
 function shutdown() {
   if (shuttingDown) return;
@@ -4082,10 +4169,15 @@ function shutdown() {
     try { res.end(); } catch {}
   }
   sseClients.clear();
-  try { unlinkSync(PID_FILE); } catch {}
-  try { unlinkSync(IPC_TOKEN_FILE); } catch {}
+  removeOwnedToken();
   server.closeAllConnections?.();
-  server.close(() => process.exit(0));
+  server.close(() => {
+    try {
+      const record = JSON.parse(readFileSync(PID_FILE, 'utf8'));
+      if (record.pid === process.pid && record.startedAt === BRIDGE_STARTED_AT) unlinkSync(PID_FILE);
+    } catch {}
+    process.exit(0);
+  });
   setTimeout(() => process.exit(0), 1500).unref();
 }
 

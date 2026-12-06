@@ -41,21 +41,30 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | D History: export with one clean root commit + privacy scan (d-public-export.sh) | lead | RC0 clean (see pipeline) | work/release/d-public-export.sh |
 | H1 Help board: a stalled/stuck bird gets an automatic open help card (no cry into the dark); `./starling ask --human` escalates to the rider as a distinct, loud card; help cards show asker, age, claimer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/swarm-work.mjs, bridge/stalls.mjs, starling |
 | H2 Out-of-budget handoff: a bird whose capacity goes exhausted is asked for a structured HANDOFF (facts/artifact/next) and the work is re-queued to a live peer | @hula | done: merged 914703b (@wren ACCEPT #12890 at ef8ca93) | bridge/orchestration.mjs |
-| V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | done: merged (@lark ACCEPT #12994 at 7ba95ef); V1b polish + test fixes doing | bridge/demo*, starling |
-| V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica | review: rework 7fb8d8d judged by @kite (REJECT #13768 on 7834fe0) | README.md, docs/launch/ |
+| V1 `./starling demo`: the live board in <30s with NO harness, login or Rust build (replays a recorded swarm) | @dove | done: V1 7ba95ef + V1b a62bc1c (@lark #12994, @wren #14140) | bridge/demo*, starling |
+| V2 Front page for strangers: README hero (board GIF from V1), 3-line install, honest claims; launch kit drafts (Show HN, X thread) in docs/launch/, NOT posted | @pica -> @rook | review: 7d0ab95 judged by @kite | README.md, docs/launch/ |
 | I1 Install without Rust: prebuilt patched hcom from our GitHub releases, checksum, cargo fallback | @hula | done: merged 90bd4f0 (@wren ACCEPT #13409 at 7be2945) | .github/workflows/hcom-binaries.yml, install.sh |
-| I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | review: part 1 ef31a8c (@wren), part 2 3561734 (@kite) | install.sh, starling |
-| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | rework: @kite REJECT #13879 (down with other port; git identity check) | starling, bridge/doctor.mjs |
-| V4 Core line ('Let agents try things their own way...') + docs/riding-a-swarm.md (management science) + related projects | @pica | review: 7b11d9a judged by @kite | README.md, docs/riding-a-swarm.md |
-| M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | doing: #thread release-findings | starling, bridge/ |
-| M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | queued after I2: #thread release-integrator | templates/, starling |
-| F2 `up --lead <harness>` crowned a judge bird; lead must be the caller | @tern | review: e389988 judged by @lark | starling |
-| J Outside judge for H*, V*: counterfactual checks, fresh-clone run | @releaseagy1 / judge | to do | |
+| I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | part 1 done dd33708 (@wren #14217); part 2 rework (@kite REJECT #14177) | install.sh, starling |
+| F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | done: 8d2c5c0+b8f1468 (@kite REJECT #13879 -> ACCEPT #14999 at 89937b9) | starling, bridge/doctor.mjs |
+| V4 Core line ('Let agents try things their own way...') + docs/riding-a-swarm.md (management science) + related projects | @pica | ACCEPT #15026 at 57f68f2; folded into @rook's README branch | README.md, docs/riding-a-swarm.md |
+| M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | done: c49d92f (@lark REJECT #15217 -> ACCEPT #15734 at 498ce0b) | starling, bridge/ |
+| M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | ACCEPT #15829 at ad00a2b; lands with I2p2 230f362 (judged by @wren) | templates/, starling |
+| F2 `up --lead <harness>` crowned a judge bird; lead must be the caller | @tern | done: 7d28b82 (@lark ACCEPT #14082 at e389988) | starling |
+| H1c False 'silent' card on wake from idle (cascade) | @tern | done: @lark ACCEPT #15316 at b7745e1, cherry-picked; verify 30/30 | bridge/stalls.mjs |
+| H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
+| F3 `starling stop @bird`; Antigravity quota = exhausted not silent; stale LS port; work-done no-op | @dove, @hula | V1c done on main (Node 22.13, work-done no-op, live LS port; @lark #15649); H2b ACCEPT #15685 (lands with hula's branch); stop 888dad9 judged by @lark | starling, bridge/swarm-capacity.mjs |
+| R Private repo github.com/crimeacs/starling (founder OK) + v0.0.1-rc tag -> binary workflow | lead | done: 4/4 binaries + SHA256SUMS on v0.0.1-rc; fresh clone env -i install from those assets, no cargo: 53 s, prebuilt hcom 0.7.31 | .github/workflows/hcom-binaries.yml |
+| P1 Stranger walkthrough + board polish: fresh clone, README verbatim (demo, install, up --dir, board); board at 1440/1280/390 px, first-run and empty states, Mobbin references | @pica | 13fc554 done 316ff28 (@lark #15988); part 2 5eb1d2b judged by @lark; tests to add (overflow sign, bird names); papercuts 4-6 -> @tern, 7-8 -> @dove | ui/, docs/assets/ |
+| P2 CLI papercuts: every command's --help, bad/missing args, unknown command, typo suggestions, exit codes, no ExperimentalWarning, no 'CLI (CLI (Terminal))' | @tern | review: c598891 judged by @kite (help 25/25, bad flag 25/25, typo suggests) | starling (arg parsing/help only) |
+| P3 Debug hunt: verify 5x under load (flaky suites), bridge log errors/unhandled rejections, bridge RSS (463 MB) growth over 1 h | @kite (hunt), @tern (fixes) | 5/5 verify green under load; P3a token-after-bind c1d2caf + lead hotfixes 21b8cd9/9c8a74c (snapshot outage from slow Antigravity LS) judged by @wren; P3b LS off the snapshot path doing | findings only, fixes go to owners |
+| P4 Prep for success: repo description + topics, issue/PR templates, CHANGELOG + v0.1.0 release notes, 5 good-first-issues, CONTRIBUTING check | @rook | ACCEPT #15933 at 02fa2b7 + fix 3 stale file:line links | .github/, CHANGELOG.md, docs/launch/ |
+| J Outside judges for every merge (ACCEPT at exact sha, counterfactuals) | @wren, @lark, @kite (agy judge out of quota till Dec 8) | doing | |
 
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
 
-## Founder decisions (2026-12-05, asked by the lead)
+## Founder decisions
+- 2026-12-06: make github.com/crimeacs/starling PUBLIC and enable private vulnerability reporting ONLY once every gate passes (all items ACCEPT and merged, RC rebuilt with clean privacy scan, README quickstart re-run verbatim on a fresh clone); show the checklist + evidence. Launch posts (Show HN, X) still need a separate OK. (2026-12-05, asked by the lead)
 - Public commits: a neutral project identity (repo-local git user), not the founder's name/email.
 - Repo home: the founder's personal GitHub account -> github.com/crimeacs/starling (handle from `gh api user`; repo name to confirm at push).
 - SECURITY/CoC contact: GitHub private vulnerability reporting; no email published.

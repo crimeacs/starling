@@ -985,6 +985,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let boardLanes = LANES;
   let explicitSummary = null;
   let hiddenCards = 0;
+  let hiddenOpen = 0;       // of those, still To do, Doing or Review
   let explicitAms = null;   // the room's AMS record (phase, topology, risks) when the snapshot has one
   let animatedMasterPct = null;
   let masterPctFrom = 0;
@@ -1008,6 +1009,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let pctZone = null;       // overall "77%" header figure hit box
   let doneFracZone = null;  // "✓ 5/10" header counter hit box
   let doneMoreZone = null;  // "+N" overflow pill under Done
+  let hiddenMoreZone = null; // "+N" pill for cards past the board's cap
   let cellZones = [];       // master progress bar segments [{ x0, x1, y0, y1, cardId }]
   // Lanes are as wide as their cards need (see planLanes); they glide between plans with the cards.
   let lanesFrom = null;
@@ -1165,7 +1167,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const compact = isCompact();
     const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
     const usable = Math.max(60, width - margin * 2);
-    const floor = height - 86; // keep clear of the dock
+    // Keep clear of the dock and, below 900 px wide, of the harness filters that sit above it
+    // (ui/swarm-ui.css #flock-badges: bottom 72 px up to 900 px wide, 108 px up to 620).
+    const floor = height - (width <= 620 ? 152 : width <= 900 ? 118 : 86);
     const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
     const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
     const scales = peers.map(modelSizeScale);
@@ -1809,6 +1813,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     explicitSummary = timelineEvent?.summary || model?.summary || null;
     hiddenCards = replay ? 0 : wholeCount(model?.hidden?.count);
+    hiddenOpen = replay ? 0 : Math.min(hiddenCards, wholeCount(model?.hidden?.open));
     explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
 
     if (resetEdges || stageEnded) {
@@ -1984,7 +1989,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const seedHit = !replayHold && Math.abs(mx - x) <= 23 && Math.abs(my - foodY(n, y)) <= 6;
       if (Math.hypot(mx - x, my - y) <= radius || seedHit) {
         const mark = computeBirdMark(id, n, now);
-        return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y };
+        return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y, zone: seedHit && Math.hypot(mx - x, my - y) > radius ? 'seeds' : null };
       }
     }
     const childList = [...childNodes.entries()];
@@ -2012,6 +2017,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     else if (pctZone && mx >= pctZone.x0 && mx <= pctZone.x1 && my >= pctZone.y0 && my <= pctZone.y1) zone = 'pct';
     else if (doneFracZone && mx >= doneFracZone.x0 && mx <= doneFracZone.x1 && my >= doneFracZone.y0 && my <= doneFracZone.y1) zone = 'done-frac';
     else if (doneMoreZone && mx >= doneMoreZone.x0 && mx <= doneMoreZone.x1 && my >= doneMoreZone.y0 && my <= doneMoreZone.y1) zone = 'done-more';
+    else if (hiddenMoreZone && mx >= hiddenMoreZone.x0 && mx <= hiddenMoreZone.x1 && my >= hiddenMoreZone.y0 && my <= hiddenMoreZone.y1) zone = 'hidden-more';
     if (!zone && cellZones.length) {
       const cz = cellZones.find(c => mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1);
       if (cz && cz.cardId) zone = `cell:${cz.cardId}`;
@@ -2963,6 +2969,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     // Lanes: recessed wells, each headed by its stage disc, quiet label (when wide enough), and count.
     const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => cs.lane));
+    // A lane never reads 0 over a card it shows: rider alerts and help cards sit in lanes but are not tasks.
+    const onShow = {};
+    for (const cs of cardStates.values()) if (!cs.hidden) onShow[cs.lane] = (onShow[cs.lane] || 0) + 1;
     lanes.forEach((at, i) => {
       const lane = boardLanes[i];
       const zone = `lane:${lane.id}`;
@@ -2970,7 +2979,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillStyle = t.well;
       roundRect(ctx, at.x, g.wellY, at.w, g.wellH, 11);
       ctx.fill();
-      const cnt = sum[lane.id] || 0;
+      const cnt = Math.max(sum[lane.id] || 0, onShow[lane.id] || 0);
       const hy = g.wellY + LANE_H / 2 + 1;
       const hx = at.x + Math.min(narrow ? 12 : 16, at.w / 2 - 4);
       const showLaneLabel = at.w >= 96;
@@ -3005,6 +3014,30 @@ export function mountFlockStage(canvas, callbacks = {}) {
       drawFigures(ctx, String(cnt), tx, hy + 0.5);
     });
 
+    // First run: an empty board says what will fill it instead of showing four blank wells.
+    if (!stageEnded && cardStates.size === 0 && !(sum.total > 0)) {
+      const cx = br.x + br.w / 2;
+      const cy = g.wellY + g.wellH / 2;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const sub = ellipsizeSingleLine('The lead\'s first task appears in To do', `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`, br.w - 64);
+      const chipW = Math.min(br.w - 32, ctx.measureText(sub).width + 44);
+      ctx.fillStyle = t.board;
+      roundRect(ctx, cx - chipW / 2, cy - 30, chipW, 58, 14);
+      ctx.fill();
+      ctx.strokeStyle = t.boardEdge;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.font = `600 ${narrow ? 13 : 14}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink2;
+      ctx.fillText('No tasks yet', cx, cy - 10);
+      ctx.font = `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink3;
+      ctx.fillText(sub, cx, cy + 12);
+      ctx.restore();
+    }
+
     // Finished cards not on show: a quiet "+N" under the Done stack.
     doneMoreZone = null;
     donePill.alpha += ((donePill.n > 0 ? 1 : 0) - donePill.alpha) * (reducedMotion?.matches ? 1 : 0.2);
@@ -3027,13 +3060,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
       drawFigures(ctx, label, px, donePill.y + 0.5, 'center');
       ctx.restore();
     }
+    // Cards past the board's cap: the same quiet "+N" pill as Done's, in the board's corner.
+    hiddenMoreZone = null;
     if (hiddenCards > 0) {
+      const label = `+${hiddenCards}`;
       ctx.save();
-      ctx.font = `600 10px ${FONT_UI}`;
-      ctx.textAlign = 'right';
+      ctx.font = `700 11px ${FONT_NUM}`;
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = t.ink2;
-      ctx.fillText(`+${hiddenCards} more`, br.x + br.w - padX, br.y + br.h - 11);
+      const pw = Math.max(30, ctx.measureText(label).width + 16);
+      const px = br.x + br.w - padX - pw / 2;
+      const py = br.y + br.h - 11;
+      hiddenMoreZone = { x0: px - pw / 2 - 3, x1: px + pw / 2 + 3, y0: py - PILL_H / 2 - 2, y1: py + PILL_H / 2 + 2, cx: px, cy: py };
+      ctx.fillStyle = hoveredZone === 'hidden-more' ? `rgba(${t.inkRgb},0.16)` : t.track;
+      roundRect(ctx, px - pw / 2, py - PILL_H / 2, pw, PILL_H, PILL_H / 2);
+      ctx.fill();
+      ctx.fillStyle = hoveredZone === 'hidden-more' ? t.ink : t.ink2;
+      drawFigures(ctx, label, px, py + 0.5, 'center');
       ctx.restore();
     }
   }
@@ -3263,6 +3305,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.stroke();
     }
 
+    // M1: a bird shared what it found on this card's thread. A filled diamond is a FINDING (it carries
+    // evidence); an outline is a GUESS. Bottom-left corner, under the owner chip; the text is on hover.
+    const shared = Array.isArray(cs.source?.findings) ? cs.source.findings : [];
+    if (shared.length && cs.lane !== 'closed') {
+      const proven = shared.some(f => f?.kind === 'finding');
+      const mx = x0 + 6.5, my = y0 + ch - 6.5, r = tiny ? 2.6 : 3;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - r); ctx.lineTo(mx + r, my); ctx.lineTo(mx, my + r); ctx.lineTo(mx - r, my); ctx.closePath();
+      if (proven) { ctx.fillStyle = isHi ? t.ink : t.ink2; ctx.fill(); }
+      else { ctx.strokeStyle = t.ink2; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
     const textR = textEnd(Boolean(slot) || (bounces > 0 && !tiny));
     const textW = Math.max(10, textR - textX);
     const hairline = cs.lane === 'doing';
@@ -3405,6 +3459,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return `${ell}…`;
   }
 
+  /** What birds and people type for a bird (@kavi); the display name is the harness's ("Codex #1"). */
+  function birdHandle(id, a) {
+    const handle = (plainText(a?.handle) || plainText(id).split('/').pop()).trim().replace(/^@/, '');
+    return handle ? `@${handle}` : '';
+  }
+
   function agentCleanName(a) {
     if (!a) return '';
     return (plainText(a.name) || plainText(a.provider) || plainText(a.id)).replace(/\s*\([^)]+\)\s*$/, '').trim();
@@ -3431,6 +3491,20 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (cur) lines.push(cur);
     if (lines.length > maxLines) lines.splice(maxLines - 1, lines.length, lines.slice(maxLines - 1).join(' · '));
     return lines.map(line => ellipsizeSingleLine(line, font, maxW));
+  }
+
+  // M1: the newest FINDING or GUESS on the card's thread, its evidence and what would disprove it.
+  function findingLine(list) {
+    const shared = Array.isArray(list) ? list.filter(f => f && hasText(f.claim)) : [];
+    if (!shared.length) return '';
+    const f = shared[0];
+    const by = hasText(f.by) ? ` @${String(f.by).trim()}` : '';
+    const head = f.kind === 'finding' ? `◆ Finding${by}: ` : `◇ Guess${by} (no evidence): `;
+    const parts = [head + plainText(f.claim).trim()];
+    if (f.kind === 'finding' && hasText(f.evidence)) parts.push(`Evidence: ${plainText(f.evidence).trim()}`);
+    if (hasText(f.doubt)) parts.push(`Could be wrong if: ${plainText(f.doubt).trim()}`);
+    if (shared.length > 1) parts.push(`+${shared.length - 1} more on #thread`);
+    return parts.join(' · ');
   }
 
   function buildCardHoverTooltip(cs, anchorX, aboveY, belowY, hues) {
@@ -3533,6 +3607,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
       hintTone,
       extra: next,
+      finding: findingLine(cs.source?.findings),
     };
   }
 
@@ -3621,6 +3696,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ? wrapMetaLines(tip.meta, metaFont, maxInnerW, tip.metaLines)
       : [ellipsizeSingleLine(tip.meta, metaFont, maxInnerW)].filter(Boolean);
     const extraLines = tip.extra ? wrapTextLines(tip.extra, metaFont, maxInnerW, 3) : [];
+    const findingLines = tip.finding ? wrapTextLines(tip.finding, metaFont, maxInnerW, 5) : [];
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
     const tokenLine = tip.tokens?.line ? ellipsizeSingleLine(tip.tokens.line, metaFont, maxInnerW) : '';
     const tokenSegs = tokenLine && Array.isArray(tip.tokens.segs) ? tip.tokens.segs : [];
@@ -3630,7 +3706,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of [...metaLines, ...extraLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [...metaLines, ...extraLines, ...findingLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
@@ -3638,6 +3714,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
+    if (findingLines.length) innerH += 5 + 14 * findingLines.length;
     // Key: a dot and "Label NN%" for every category in the bar, wrapped to the card width.
     const keyRows = [];
     if (tokenKey.length) {
@@ -3742,6 +3819,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.font = metaFont;
       ctx.fillStyle = t.ink2;
       for (const line of extraLines) {
+        cy += 7;
+        ctx.fillText(line, x + padX, cy);
+        cy += 7;
+      }
+    }
+    if (findingLines.length) {
+      cy += 5;
+      ctx.font = metaFont;
+      ctx.fillStyle = dark ? 'rgba(244,240,234,0.86)' : 'rgba(29,26,38,0.8)';
+      for (const line of findingLines) {
         cy += 7;
         ctx.fillText(line, x + padX, cy);
         cy += 7;
@@ -4176,6 +4263,19 @@ export function mountFlockStage(canvas, callbacks = {}) {
         };
       } else if (hoveredZone === 'ams' && amsZone) {
         hoverTooltip = buildAmsHoverTooltip(t);
+      } else if (hoveredZone === 'hidden-more' && hiddenMoreZone) {
+        hoverTooltip = {
+          x: hiddenMoreZone.cx,
+          aboveY: hiddenMoreZone.y0 - 6,
+          belowY: hiddenMoreZone.y1 + 8,
+          title: `+${hiddenCards} more ${hiddenCards === 1 ? 'card' : 'cards'} off the board`,
+          pill: hiddenOpen ? `${hiddenOpen} open` : 'All settled',
+          pillTone: hiddenOpen ? 'amber' : 'neutral',
+          body: `The board shows the cards that matter most right now. ${hiddenOpen
+            ? `${hiddenOpen} of the ${hiddenCards} it leaves out ${hiddenOpen === 1 ? 'is' : 'are'} still open and still count against completion.`
+            : 'The ones it leaves out are finished or closed.'}`,
+          hint: 'Use Find to look one up',
+        };
       } else if (hoveredZone === 'done-more' && doneMoreZone) {
         const hiddenCards = [...cardStates.values()].filter(cs => cs.lane === 'done' && cs.hidden);
         const allAccepted = hiddenCards.every(cs => cs.badge === '✓');
@@ -4314,6 +4414,27 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.restore();
 
       if (!replayHold && grounded > 0.2) drawFood(n, px, foodY(n, py), size, t);
+      // Who is who: each bird's name, always on a wide screen with a small flock, otherwise when pointed at.
+      if (grounded > 0.2 && (isHovered || isSelected || (width >= 1280 && !compact))) {
+        // The handle is what birds and people type (@kavi); the display name is the harness's.
+        const name = birdHandle(id, a) || agentCleanName(a);
+        if (name) {
+          ctx.save();
+          ctx.font = `600 ${compact ? 10 : 11}px ${FONT_UI}`;
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = isHovered || isSelected ? t.ink : t.ink2;
+          if (a.isLead) {
+            // The lead perches on the board's edge: its name sits beside it, clear of the board header.
+            ctx.textAlign = 'left';
+            ctx.fillText(ellipsizeSingleLine(name, ctx.font, 140), px + size * 0.62, py - size * 0.18);
+          } else {
+            ctx.textAlign = 'center';
+            const y = (replayHold ? py + size * 0.63 : foodY(n, py)) + 13;
+            ctx.fillText(ellipsizeSingleLine(name, ctx.font, Math.max(60, size + 30)), px, y);
+          }
+          ctx.restore();
+        }
+      }
       if (mark && grounded > 0.2) {
         if (spark?.until > now && state !== 'asking' && state !== 'grounded') {
           drawFirstSpark(spark, n, size, t, now, allowMotion);
@@ -4502,6 +4623,26 @@ export function mountFlockStage(canvas, callbacks = {}) {
       }
     }
 
+    // The five seeds under a bird are its harness's weekly quota: say so when they are the thing pointed at.
+    if (hoveredZone === 'seeds' && hoveredId && nodes.has(hoveredId) && !hoveredCardId) {
+      const n = nodes.get(hoveredId);
+      const a = n.agent;
+      const { pct } = weeklyCapacity(a.capacity);
+      const y = foodY(n, n.drawY ?? n.y);
+      hoverTooltip = {
+        x: n.drawX ?? n.x,
+        aboveY: y - 10,
+        belowY: y + 10,
+        preferBelow: n.row < 0,
+        hue: hues[a.variant] || t.ink2,
+        title: `${birdHandle(hoveredId, a) || agentCleanName(a) || 'Bird'} · weekly quota`,
+        pill: pct === null ? 'Not reported' : `${pct}% left`,
+        pillTone: pct !== null && pct <= 20 ? 'amber' : 'neutral',
+        body: 'The five seeds show how much of the harness\'s weekly limit is left: each filled seed is a fifth. Dashed seeds: the harness has not reported it.',
+        bodyLines: 4,
+        meta: weeklyCapacityLabel(a),
+      };
+    }
     if (hoverTooltip) drawTooltip(hoverTooltip, t);
 
     ctx.restore();

@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { whoKnows } from '../adapter/findings.mjs';
+
+const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { antigravityCapacityError, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
@@ -34,6 +39,26 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   const quotaFailures = new Map();
   const stopReceipts = new Map();
   let pendingWork = false;
+  // M1 "whom do I ask?" for the Inspector: git flight's attributions, refreshed at most once a minute
+  // in a child process (about a second of git on a real repo), never on the frame's event loop. The
+  // frame uses the last good list; a hung git is killed at the deadline.
+  const flight = { at: 0, commits: [], running: false };
+  function flightNow() {
+    if (!flight.running && Date.now() - flight.at > 60_000) {
+      flight.running = true;
+      execFile(process.execPath, [FLIGHT_CLI, 'commits', '--json', '--root', join(runtimeDir, '..')], {
+        timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' },
+      }, (err, stdout) => {
+        flight.running = false;
+        flight.at = Date.now();
+        if (err) return console.error('[starling-who] git flight unavailable:', String(err.message).split('\n')[0]);
+        try { flight.commits = JSON.parse(stdout).commits || []; refresh?.(); }
+        catch (parseErr) { console.error('[starling-who] git flight output unreadable:', parseErr.message); }
+      });
+    }
+    return flight.commits;
+  }
   function readStopReceipt(id) {
     if (!stopReceipts.has(id)) {
       try {
@@ -125,6 +150,11 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
       }
       entry.stage.work = projectWork({ entry, workers, requests });
+      // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
+      if (entry.model) {
+        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
+        catch (err) { console.error('[starling-who]', err.message); }
+      }
       if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }

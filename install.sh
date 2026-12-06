@@ -5,30 +5,34 @@
 #   ./install.sh --hcom-bin PATH  use an existing hcom binary without downloading or building one
 #   ./install.sh --rebuild-hcom   rebuild hcom-swarm/ from the pinned commit + the current patch
 #                                 (after a Starling update changed install/hcom-starling.patch)
+#   ./install.sh --no-link        skip the ~/.local/bin/starling link
+#   ./install.sh --no-skill       skip the per-user starling-swarm skill links
 #   ./install.sh --no-verify      skip ./starling verify at the end
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
-# Needs: macOS or Linux, Node >= 22.5, git >= 2.38, and at least one harness (Claude Code `claude` or
+# Needs: macOS or Linux, Node >= 22.13 (built-in node:sqlite), git >= 2.38, and at least one harness (Claude Code `claude` or
 # Codex `codex`). Matching release binaries need curl; the source fallback needs Rust (`cargo`).
 # STARLING_RELEASE_URL may override the base URL of the release's assets (including SHA256SUMS).
 # Antigravity is optional and only ever runs inside Google's official app (never wrapped by hcom).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")" && pwd -P)"
 HCOM_SRC="$ROOT/hcom-swarm"
 # shellcheck source=install/hcom-release.sh
 source "$ROOT/install/hcom-release.sh"
 
-DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0
+DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0; LINK_CLI=1; LINK_SKILL=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --no-verify) VERIFY=0 ;;
+    --no-link) LINK_CLI=0 ;;
+    --no-skill) LINK_SKILL=0 ;;
     --hcom-bin)
       [[ -n "${2:-}" ]] || { echo "--hcom-bin needs a path" >&2; exit 2; }
       HCOM_BIN="$2"; shift ;;
     --rebuild-hcom) REBUILD=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '/^# /s/^# //p; /^set -euo pipefail/q' "$0"; exit 0 ;;
     *) echo "unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -53,15 +57,23 @@ PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/runtime/bin/\{0,1\}$' | pa
 
 # 1. Tools ---------------------------------------------------------------------------------------
 NODE="$(command -v node || true)"
-[[ -n "$NODE" ]] || die "Node.js not found. Install Node >= 22.5 (https://nodejs.org or 'brew install node')."
+[[ -n "$NODE" ]] || die "Node.js not found. Install Node >= 22.13 (https://nodejs.org, 'brew install node' or 'nvm install 22')."
 NODE_V="$("$NODE" -p 'process.versions.node')"
-ver_ge "$NODE_V" 22.5 || die "Node $NODE_V is too old; Starling needs >= 22.5 (built-in node:sqlite)."
+# node:sqlite loads without a flag from 22.13 (not in 22.12, nor in 23.0-23.3), so ask Node itself too.
+if ! ver_ge "$NODE_V" 22.13 || ! "$NODE" -e "process.exit(process.getBuiltinModule?.('node:sqlite')?.DatabaseSync ? 0 : 1)" 2>/dev/null; then
+  die "Node $NODE_V has no built-in node:sqlite; Starling needs Node >= 22.13 (22 LTS or 24+). Try 'nvm install 22' or https://nodejs.org."
+fi
 ok "node $NODE_V ($NODE)"
 
 command -v git >/dev/null || die "git not found."
 GIT_V="$(git --version | awk '{print $3}')"
 ver_ge "$GIT_V" 2.38 || die "git $GIT_V is too old; bird worktree merges need >= 2.38 (merge-tree --write-tree)."
 ok "git $GIT_V"
+if ! git -C "$ROOT" var GIT_AUTHOR_IDENT >/dev/null 2>&1 || ! git -C "$ROOT" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
+  warn 'Git author or committer identity is incomplete. Before merging bird branches, run:'
+  say 'git config --global user.name "Your Name"'
+  say 'git config --global user.email "you@example.com"'
+fi
 
 CLAUDE="$(command -v claude || true)"
 CODEX="$(command -v codex || true)"
@@ -216,7 +228,53 @@ EOF
 fi
 run chmod +x "$ROOT/starling"
 
-# 4. Prove it ------------------------------------------------------------------------------------
+# 4. Optional per-user links ----------------------------------------------------------------------
+user_link() {
+  local target="$1" destination="$2"
+  if [[ -L "$destination" && "$(readlink "$destination")" == "$target" ]]; then
+    ok "already linked: $destination"
+    return 0
+  fi
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    warn "leaving existing entry at $destination"
+    return 1
+  fi
+  if [[ $DRY == 1 ]]; then
+    say "would link $destination -> $target"
+    return 0
+  fi
+  # symlinkSync fails if anything claims the destination, including a directory.
+  if mkdir -p "$(dirname "$destination")" && "$NODE" -e '
+    try { require("node:fs").symlinkSync(process.argv[1], process.argv[2]); }
+    catch (error) { console.error(error.message); process.exit(1); }
+  ' "$target" "$destination"; then
+    ok "linked $destination -> $target"
+  else
+    warn "could not link $destination"
+    return 1
+  fi
+}
+
+if [[ $LINK_CLI == 1 ]] && user_link "$ROOT/starling" "$HOME/.local/bin/starling"; then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) ;;
+    *) say 'Add this to your shell startup file to run starling from any directory:'
+       say 'export PATH="$HOME/.local/bin:$PATH"' ;;
+  esac
+fi
+
+if [[ $LINK_SKILL == 1 ]]; then
+  skill="$ROOT/.agents/skills/starling-swarm"
+  if [[ -f "$skill/SKILL.md" ]]; then
+    user_link "$skill" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/starling-swarm" || true
+    user_link "$skill" "$HOME/.agents/skills/starling-swarm" || true
+    user_link "$skill" "$HOME/.gemini/config/skills/starling-swarm" || true
+  else
+    warn "starling-swarm skill missing at $skill"
+  fi
+fi
+
+# 5. Prove it ------------------------------------------------------------------------------------
 if [[ $DRY == 0 ]]; then
   "$ROOT/runtime/hcom-env.sh" hcom --version >/dev/null || die "hcom does not run through runtime/hcom-env.sh"
   ok "hcom runs: $("$ROOT/runtime/hcom-env.sh" hcom --version)"
@@ -241,6 +299,7 @@ if [[ $DRY == 0 ]]; then
     ' "$ROOT/runtime/install-verify.json" "$ROOT/runtime/bridge-ipc.token" || die "./starling verify failed (details: runtime/install-verify.json)."
     ok "verify passed"
   fi
+  "$NODE" "$ROOT/starling" doctor || true
 fi
 
 cat <<EOF
@@ -248,6 +307,6 @@ cat <<EOF
 Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
-  ./starling board                                           # open the stage (http://127.0.0.1:4399)
-  ./starling demo                                            # just looking? a recorded swarm on the same stage, no harness needed
+  ./starling board                                           # open the stage (http://127.0.0.1:${STARLING_PORT:-4399})
+  ./starling demo                                            # just looking? a scripted swarm on the same stage, no harness needed
 EOF

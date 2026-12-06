@@ -144,6 +144,22 @@
       }
     },
     {
+      "at": 8.0,
+      "msg": {
+        "ref": "r-guess",
+        "from": "remo",
+        "to": [
+          "lead",
+          "kavi",
+          "tula",
+          "jori"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "GUESS: a three-way merge on paragraphs will beat a CRDT here, because notes are short and rarely edited on two devices at once. [doubt: long notes edited on both devices for days would favour the CRDT]"
+      }
+    },
+    {
       "at": 9.5,
       "status": {
         "who": "tula",
@@ -165,7 +181,7 @@
         ],
         "thread": "storage",
         "intent": "request",
-        "text": "OPEN HELP REQUEST: Safari evicts IndexedDB after 7 days without a visit, so the offline cache vanishes. Who knows a storage API that persists?"
+        "text": "OPEN HELP REQUEST: Safari wipes the cache. It evicts IndexedDB after 7 days without a visit, so offline notes vanish. Who knows a storage API that persists?"
       }
     },
     {
@@ -222,6 +238,22 @@
         "status": "active",
         "context": "tool:Edit",
         "detail": "three-way merge wins over CRDT"
+      }
+    },
+    {
+      "at": 18.0,
+      "msg": {
+        "ref": "k-find",
+        "from": "kavi",
+        "to": [
+          "lead",
+          "remo",
+          "tula",
+          "jori"
+        ],
+        "thread": "storage",
+        "intent": "inform",
+        "text": "FINDING: Safari 17 keeps IndexedDB past 7 days once navigator.storage.persist() is granted, and it grants it to an installed web app. [evidence: test/storage.spec.ts persists across a simulated 8-day gap in Safari 17.4] [doubt: a plain Safari tab that was never installed may still be evicted]"
       }
     },
     {
@@ -325,9 +357,9 @@
       "at": 30.0,
       "status": {
         "who": "jori",
-        "status": "listening",
-        "context": "",
-        "detail": ""
+        "status": "blocked",
+        "context": "waiting for the rider",
+        "detail": "product call: delete vs edit"
       }
     },
     {
@@ -337,6 +369,14 @@
         "status": "active",
         "context": "tool:Edit",
         "detail": "fixing delete-vs-edit"
+      }
+    },
+    {
+      "at": 30.8,
+      "rider": {
+        "who": "jori",
+        "thread": "conflicts",
+        "text": "Product call for the rider: when one device deletes a paragraph that another device edited offline, should we keep both and flag it, or let the delete win? The merge can do either; the tests cannot decide it."
       }
     },
     {
@@ -354,12 +394,28 @@
       }
     },
     {
+      "at": 32.2,
+      "quiet": {
+        "who": "remo",
+        "minutes": 12
+      }
+    },
+    {
       "at": 32.5,
       "status": {
         "who": "kavi",
         "status": "listening",
         "context": "",
         "detail": ""
+      }
+    },
+    {
+      "at": 33.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "looking at remo's stuck test run"
       }
     },
     {
@@ -373,7 +429,7 @@
         "thread": "cache",
         "intent": "request",
         "replyTo": "d-tula",
-        "text": "HANDOFF: offline cache is ready for review: 500 notes readable with the network off, kept by persist() from kavi's handoff. [artifact: src/store/cache.ts] [next: airplane mode, reload, count the notes]"
+        "text": "HANDOFF: offline cache is ready for review: 500 notes readable with the network off, kept by persist(), per kavi's finding {#k-find}. [artifact: src/store/cache.ts] [next: airplane mode, reload, count the notes]"
       }
     },
     {
@@ -392,6 +448,67 @@
         "status": "active",
         "context": "tool:Bash",
         "detail": "checking the sync queue and cache"
+      }
+    },
+    {
+      "at": 34.8,
+      "msg": {
+        "ref": "unstick",
+        "from": "kavi",
+        "to": [
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "Your test watcher hung on the 10k-line fixture and swallowed every status update. I killed it; rerun case 41 and you should be moving again."
+      }
+    },
+    {
+      "at": 35.2,
+      "status": {
+        "who": "remo",
+        "status": "active",
+        "context": "tool:Bash",
+        "detail": "rerunning case 41"
+      }
+    },
+    {
+      "at": 35.6,
+      "status": {
+        "who": "kavi",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 36.0,
+      "msg": {
+        "ref": "rider-call",
+        "from": "lead",
+        "to": [
+          "jori",
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "The rider's call: keep both paragraphs and flag the conflict for the user. Nothing is deleted silently."
+      }
+    },
+    {
+      "at": 36.2,
+      "riderDone": {
+        "who": "jori",
+        "by": "lead"
+      }
+    },
+    {
+      "at": 36.4,
+      "status": {
+        "who": "jori",
+        "status": "listening",
+        "context": "",
+        "detail": ""
       }
     },
     {

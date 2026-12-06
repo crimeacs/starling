@@ -148,6 +148,8 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   const exists = p => p.endsWith('hcom-env.sh') || p === '/x/rooms/council';
   const good = {
     'git --version': { stdout: 'git version 2.39.5\n' },
+    'git -C /x/starling var GIT_AUTHOR_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    'git -C /x/starling var GIT_COMMITTER_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
     'hcom-env.sh hcom --version': { stdout: 'hcom 0.7.31\n' },
     'hcom-env.sh hcom claude --help': { stdout: '--instance-name <name>  Name the new agent\n' },
     'claude --version': { stdout: '2.1.337 (Claude Code)\n' },
@@ -161,6 +163,8 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   let checks = runDoctor({ root, exec: fake(good), nodeVersion: '24.4.1', home: '/h', swarms, readConfig: () => trusted, exists });
   const by = name => checks.find(c => c.name === name);
   assert.equal(by('node').level, 'ok');
+  assert.equal(by('git identity').level, 'ok');
+  assert.ok(!JSON.stringify(checks).includes('configured@example.invalid'));
   assert.equal(by('hcom').level, 'ok');
   assert.equal(by('Claude Code login').detail, 'logged in (claude.ai)');
   assert.ok(!JSON.stringify(checks).includes('someone@example.com'), 'no e-mail in the report');
@@ -172,9 +176,19 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
 
   const bad = { ...good, 'claude auth status': { stdout: JSON.stringify({ loggedIn: false }) }, 'hcom-env.sh hcom claude --help': { stdout: 'old help\n' } };
   delete bad['codex --version'];
+  bad['git -C /x/starling var GIT_COMMITTER_IDENT'] = { status: 128, stderr: 'Author identity unknown' };
   checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
   assert.equal(by('node').level, 'fail');
-  assert.match(by('node').fix, /Node >= 22\.5/);
+  assert.match(by('git identity').fix, /git config --global user.email/);
+  assert.match(by('node').fix, /Node >= 22\.13/);
+  // 22.12 has node:sqlite only behind a flag; 23.3 is new enough by number but still lacks it unflagged.
+  for (const [nodeVersion, hasSqlite] of [['22.12.0', false], ['23.3.0', false], ['22.13.0', true]]) {
+    checks = runDoctor({ root, exec: fake(good), nodeVersion, hasSqlite, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+    assert.equal(by('node').level, hasSqlite ? 'ok' : 'fail', nodeVersion);
+  }
+  checks = runDoctor({ root, exec: fake(good), nodeVersion: '22.13.0', hasSqlite: false, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+  assert.match(by('node').detail, /no built-in node:sqlite/);
+  checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
   assert.equal(by('hcom').level, 'warn');
   assert.match(by('hcom').fix, /--rebuild-hcom/);
   assert.equal(by('Claude Code login').level, 'fail');
@@ -239,6 +253,17 @@ try {
   cpSync(join(SRC, 'starling'), join(root, 'starling'));
   const rt = join(root, 'runtime');
   mkdirSync(join(rt, 'hcom-state'), { recursive: true });
+  mkdirSync(join(rt, 'bin'));
+  writeFileSync(join(rt, 'bin', 'claude'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'Claude Code fixture'; exit 0; fi
+if [ "$FAKE_HARNESS_LOGGED_OUT" = "claude" ]; then echo '{"loggedIn":false}'; exit 1; fi
+echo '{"loggedIn":true,"authMethod":"fixture"}'
+`, { mode: 0o755 });
+  writeFileSync(join(rt, 'bin', 'codex'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'Codex fixture'; exit 0; fi
+if [ "$FAKE_HARNESS_LOGGED_OUT" = "codex" ]; then echo 'Not logged in' >&2; exit 1; fi
+echo 'Logged in using fixture' >&2
+`, { mode: 0o755 });
   writeFileSync(join(rt, 'fake-hcom.mjs'), FAKE_HCOM);
   writeFileSync(join(rt, 'hcom-env.sh'), `#!/usr/bin/env bash\nexec "${process.execPath}" "${join(rt, 'fake-hcom.mjs')}" "$@"\n`, { mode: 0o755 });
   const roomOut = join(base, 'rooms', 'council');
@@ -262,13 +287,32 @@ try {
   const env = { ...process.env, HOME: home, FAKE_RT: rt, FAKE_BLOCKED_TEXT: ROMI_BLOCKED };
   for (const k of Object.keys(env)) if (/^(HCOM_|CLAUDECODE|CLAUDE_CODE_|ANTIGRAVITY_)/.test(k)) delete env[k];
   const logFile = join(rt, 'fake-hcom.log');
-  const starling = (args, scenario = 'ready') => {
+  const starling = (args, scenario = 'ready', loggedOut = '') => {
     writeFileSync(logFile, '');
-    const r = spawnSync(process.execPath, [join(root, 'starling'), ...args], { env: { ...env, FAKE_HCOM_SCENARIO: scenario }, encoding: 'utf-8', timeout: 60000 });
+    const r = spawnSync(process.execPath, [join(root, 'starling'), ...args], {
+      env: { ...env, FAKE_HCOM_SCENARIO: scenario, FAKE_HARNESS_LOGGED_OUT: loggedOut }, encoding: 'utf-8', timeout: 60000,
+    });
     const calls = readFileSync(logFile, 'utf-8').split('\n').filter(Boolean).map(l => JSON.parse(l));
     return { ...r, out: `${r.stdout}\n${r.stderr}`, calls, launch: calls.find(c => c[1] === '1') || null, kills: calls.filter(c => c[1] === 'kill') };
   };
   const argAfter = (argv, flag) => (argv && argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+
+  cliCase('launch refuses a logged-out harness before HCOM and allows the same harness after login', () => {
+    const denied = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council'], 'ready', 'codex');
+    assert.equal(denied.status, 1, denied.out);
+    assert.match(denied.stderr, /Codex is not logged in: run codex login, then spawn again/);
+    assert.deepEqual(denied.calls, []);
+    const accepted = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
+    assert.equal(accepted.status, 0, accepted.out);
+    assert.ok(accepted.launch);
+    assert.doesNotMatch(accepted.stderr, /SQLite is an experimental feature/);
+
+    const claude = starling(['spawn', 'claude', '--trust', '--swarm', 'council'], 'ready', 'claude');
+    assert.equal(claude.status, 1, claude.out);
+    assert.match(claude.stderr, /Claude Code is not logged in/);
+    assert.deepEqual(claude.calls, []);
+    assert.equal(existsSync(claudeJson), false, 'login refusal happens before recording trust');
+  });
 
   cliCase('(1) untrusted folder without --trust: not launched, says what to do, trusts nothing', () => {
     setTrust({});
