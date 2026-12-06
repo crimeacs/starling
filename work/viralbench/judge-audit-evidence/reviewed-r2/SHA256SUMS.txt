@@ -1,0 +1,8 @@
+7175486741c1  docs/benchmark-results.md  (r1: 4b140711241a)  12:00:46
+1470788405a2  docs/benchmark-stage1-results.json  (r1: db06620f8dd1)  12:01:26
+2b0c04510250  docs/benchmark-plan.md  (r1: 2b0c04510250)  11:49:33
+e46860f6a1c6  docs/launch/show-hn.md  (r1: 7272f178c2c2)  12:01:24
+1433f5e6de5f  docs/launch/x-thread.md  (r1: 1433f5e6de5f)  11:49:33
+455bb7b498c6  README.md  (r1: ec8bdb21a784)  12:01:23
+a8ed57ef2c01  bench/verify_stage1.py  (r1: c138aa0c146f)  12:01:55
+aa9e0fae1288  bench/score_commit0.py  (r1: aa9e0fae1288)  11:49:33

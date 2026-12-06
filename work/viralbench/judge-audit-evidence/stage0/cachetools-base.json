@@ -1,0 +1,9 @@
+{
+  "library": "cachetools",
+  "scored": "base",
+  "reference_passing_cases": 215,
+  "passed": 153,
+  "score": 0.7116,
+  "pytest_tail": "62 failed, 153 passed, 15 warnings in 2.30s",
+  "error": null
+}

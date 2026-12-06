@@ -1,0 +1,9 @@
+{
+  "library": "voluptuous",
+  "scored": "attempt",
+  "reference_passing_cases": 148,
+  "passed": 146,
+  "score": 0.9865,
+  "pytest_tail": "2 failed, 146 passed in 4.12s",
+  "error": null
+}

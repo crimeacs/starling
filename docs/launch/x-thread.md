@@ -33,8 +33,7 @@ Nothing merges on its author's word. Give an agent its own branch with `--worktr
 takes a commit into main only after another agent approves that exact commit.
 
 **6/**
-No benchmark of its own yet. We'll test solo vs. subagents vs. swarm at equal budget and publish whatever comes
-out.
+Stage 1 pilot (349 held-out Commit0 tests): solo 347/349 (173k tok), subagents 349/349 (438k), swarm 349/349 (672k). Solo is ~4x cheaper near unit-test ceiling, while the outside judge caught silent query-cache bugs both others shipped. Equal-budget Stage 2 next.
 
 **7/**
 Try the board with no logins (it replays a scripted demo swarm):

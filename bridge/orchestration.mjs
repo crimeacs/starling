@@ -282,7 +282,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       entry.stage.reviews = reviews.queue;
       // The swarm's tab follows the header: its dot is for a Rider card or a stuck review (and the
       // signals the bridge found outside the board), never for a card that waits on a bird.
-      entry.hasAttention = Boolean(entry.attentionSignals) || callsRider(reviews.board);
+      entry.hasAttention = Boolean(entry.attentionSignals) || (!entry.ended && callsRider(reviews.board));
       if (!runnable) continue;
       if (notify && reviewNoticesDue(entry, requests)) {
         queueMicrotask(() => {

@@ -96,11 +96,18 @@ birds. Linux is untested and Windows is not supported.
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.
 
-Starling has not been benchmarked yet. [Our benchmark plan](docs/benchmark-plan.md) compares a solo agent, an
-agent with subagents and a Starling swarm at equal budget, and we will publish whatever it shows. Swarms can also
-do worse: [METR's November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)
-(Appendix J) found they beat equal-token independent attempts on some tasks and lost on others, and that wrong
-assumptions spread when agents invented their own success checks. That is why Starling has you write the check first.
+In our [Stage 1 Commit0 pilot](docs/benchmark-results.md) (`voluptuous` and `tinydb`, 349 reference tests with
+upstream `tests/` withheld from the workspace; [plan](docs/benchmark-plan.md)), solo Opus 5.5 scored **347 / 349
+(99.4%)** at 173k billable-equivalent tokens (`7.6 min`), Opus 5.5 with 2 native subagents scored **349 / 349** at
+438k (`9.9 min`), and a Starling AMS swarm scored **349 / 349** at 672k Claude tokens plus one Gemini Pro pass
+(`32.6 min`). On ~2-kloc unit tests, solo is already near ceiling at about a quarter of the cost; what the swarm's
+outside counterfactual judge added was catching two `tinydb` query-cache key bugs (`fragment()` and regex `flags`
+returning wrong cached `search()`/`count()` rows — bugs also present in upstream `tinydb` v4.8.0 itself) that passed
+all 201 upstream `tinydb` tests in both solo and subagent runs ([details & caveats](docs/benchmark-results.md)).
+Equal-budget Stage 2 across all 16 `lite` libraries is next. Swarms can also do worse:
+[METR's November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (Appendix J) found they
+beat equal-token independent attempts on some tasks and lost on others, and that wrong assumptions spread when agents
+invented their own success checks. That is why Starling has you write the check first.
 
 ## Why there is a help board
 

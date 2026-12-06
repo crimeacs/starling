@@ -1,0 +1,117 @@
+Starling README release check
+Source c1e690b0a1997d99facfd5295b02748c435adfaf (main after V2 and P4)
+
+Environment
+
+macOS arm64, Node 24.4.1, Git 2.39.5, Claude Code 2.1.337, Codex 0.174.0. Each phase used env -i, a fresh temporary HOME and an isolated hcom database. Cold and replay bridges used ports 4687 and 4688. The verbatim demo picked 4398 because 4397 was occupied. The R-check made no connections to port 4399. The test PATH recorded local browser-open requests. HTTP probes checked the board separately. Neither harness had a login in the temporary HOME. No provider credentials or real agent sessions were used.
+
+The first clone used the local main instead of the private GitHub URL. The replay used the same source commit and a mirror of the actual v0.0.1-rc Darwin arm64 archive and SHA256SUMS. The replay also supplied the README's Git identity prerequisite and a small ordinary Git project at ~/code/myapp. It later added PROJECT_ROOM.md as a separate diagnostic.
+
+Quickstart
+
+- git clone <local main> starling && cd starling
+  Exit 0, checkout c1e690b. This is the authorized local substitution for the private clone URL.
+
+- ./starling demo
+  Started a board at http://127.0.0.1:4398/. Page and /api/health both returned HTTP 200 and health reported demo=true. The second run described a roughly 54-second scripted swarm. The browser opener received the URL.
+
+- ./install.sh
+  Cold pass detected the versions above, warned about unset Git identity and reported "no GitHub release source for origin". It took the documented source fallback and exited 1 because Cargo was absent from the clean PATH. This fallback is attributable to the local clone substitution.
+  The exact command with the RC mirror downloaded and verified hcom 0.7.31 and created the local wrapper and all three skill links. It exited 1 at verification, 31/32, while disk was severely constrained. git/flight.test.mjs reported spawnSync git ETIMEDOUT in git status --porcelain=v1 --untracked-files=all. There was no checksum or hcom startup failure.
+
+- ./starling doctor
+  Cold exit 1, three blocking problems: hcom wrapper missing and both harnesses logged out. After the mirror run, hcom 0.7.31 and Git identity passed and doctor correctly reported both logins missing. It also reported the untrusted scratch Claude folder. Exit 1 was expected in both cases.
+
+- ./starling up --swarm darkmode --dir ~/code/myapp --goal "Dark mode toggle, persisted, tested"
+  In the ordinary Git project it warned about both logins, registered darkmode on disk, then exited 1 with Unknown swarm id: darkmode. The associated HTTP snapshot returned 404. The diagnostic with --lead cli --claude 0 --codex 0 --antigravity 0 did the same without login warnings.
+  The bridge omits a non-default registered swarm when it has neither an outer member nor a PROJECT_ROOM.md. Adding that file in the scratch project made the unchanged README up exit 0. The darkmode snapshot returned 200 and displayed the exact requested goal. Zero real birds appeared, as expected without logins. A logged-in mixed-harness launch remains untested.
+
+- ./starling board --swarm darkmode
+  Exit 0 and sent http://127.0.0.1:4688/?swarm=darkmode to the opener both before and after the named swarm became available. The URL alone did not prove health. The snapshot changed from 404 to 200 as described above.
+
+- ./starling board --url
+  Exit 0 and printed http://127.0.0.1:4688/?swarm=starling without invoking the browser opener.
+
+- claude (from ~/code/myapp)
+  The non-interactive run exited 1 and said it needed input or a prompt argument. The interactive signup, login and trust flow could not be exercised under the isolated home. The installer put the swarm skill links in the temporary Claude, Codex and Antigravity skills folders. The in-agent prompt was not submitted without a session.
+
+- ssh -L 4399:127.0.0.1:4399 host
+  Checked with ssh -G -F /dev/null and the exact forwarding arguments. OpenSSH parsed the forwarding directive. No remote host was contacted and no listener was opened on 4399.
+
+Reference commands
+
+- ./starling status and ./starling board
+  Offline status showed zero collaborators before hcom was installed. The live replay status showed SSE at 4688, eight local ad-hoc collaborators, one open broadcast and two rider alerts. Bare board opened the default swarm URL via the recorded opener.
+
+- ./starling ask --swarm darkmode -- "Help with a failing test"
+  Before a bridge existed: exit 1, local bridge must be running. With the named project registered but absent from the live partition: exit 1, Unknown swarm. After adding the room file: exit 0, an open help item in darkmode. There were no real peers available to claim it.
+
+- ./starling ask --swarm darkmode -- "<blocker>" and ./starling ask --swarm id -- "help wanted"
+  Exit 0 with open help items on the corresponding named test swarms after the room file was present. Before that, both refused the unknown swarm.
+
+- ./starling ask --human -- "Need a decision" and ./starling escalate -- "Need a decision"
+  Without a bridge they failed. Both returned exit 0 on the default scratch swarm, producing separate open items with type human and no assignee. Status showed both as rider alerts.
+
+- ./starling ask -- "help wanted"
+  Exit 0 and delivered an open help broadcast to eight local ad-hoc actors. It appeared under Open Help Requests in status.
+
+- ./starling ams explore @a @b --thread t -- "<problem>"
+  Exit 0, separate dispatch receipts to a and b. The command reference form sent separate receipts to bird and peer.
+
+- ./starling ams prove @c --thread t --candidate "<idea>" -- "<brief>"
+  Exit 0, coupled dispatch to c. The reference form delivered to bird.
+
+- ./starling ams judge @d --thread t --check "<test command>" -- "<what to check>"
+  Exit 0 with independent=true and a delivery receipt to d. The reference form delivered to judge. These were routing checks using ad-hoc actors.
+
+- ./starling handoff @e --thread t --facts "..." --next "..." -- "<summary>"
+  Exit 0 with a delivery receipt to e. The reference form delivered to bird.
+
+- ./starling dispatch @bird --thread t -- "task"
+  Exit 0 and delivered to scratch actor bird.
+
+- ./starling ams redelegate --thread t -- "<brief>", and ./starling ams status
+  With no peers, redelegate gave a useful no-eligible-substitute error. With scratch actors it delivered to a, with amsPhase backtrack. AMS status then showed the backtrack phase.
+
+- ./starling spawn codex --name c --worktree
+  Exit 1 with Codex is not logged in. The optional spawn and up synopsis lines describe argument choices rather than shell commands to paste literally. An instantiated up synopsis with zero workers and a named project without a room reproduced the named-swarm error. The Git review and merge checks below used actual fixture commits without touching other worktrees.
+
+- ./starling git status, ./starling git review @bird
+  Git status exited 0 and reported no bird worktrees. Git review refused the missing branch in the cold pass. It then printed the SHA and a clean-merge review once a synthetic bird branch existed in the isolated checkout.
+
+- ./starling git merge @c --approved-by @d --sha "<sha>", and the @bird/@judge variant
+  The exact placeholder forms in the cold environment failed with No branch bird/c or bird/bird. After providing the reviewed SHA as the README instructs, both merged successfully in the scratch checkout. Synthetic commits changed no source files, and git diff c1e690b HEAD remained empty.
+
+- ./starling wait --from bird --thread t
+  In the cold pass it returned timedOut=true in about 30 seconds. With a fresh test message from bird on thread t it exited 0, matched the message and returned in 652 ms.
+
+- ./starling models --task "...", and ./starling models
+  Both exited 0 and printed the local catalog and coding-task recommendations for Claude Code, Codex and Antigravity.
+
+- ./starling end --swarm id
+  Refused the unknown id in the cold pass. After the isolated registered room was eligible, the exact command exited 0 with ended=true and stillRunning=[].
+
+Standalone verification and cleanup
+
+- ./starling verify
+  Verbatim run on the same checkout after disk recovery exited 0.
+  PASS: All 32/32 Starling verification suites passed in 104866ms.
+  git/flight.test.mjs passed all 13 checks in 19019 ms. The live-room suite reported its expected skip because the live release-room members were absent. The substantive acceptance suite passed.
+
+Source cross-check
+
+At c1e690b, bridge/multi-swarm.mjs:762–763 filters empty non-default rooms unless their PROJECT_ROOM.md exists. This matches the named-swarm 404 and the successful room-file probe. Also, starling:743–745 places a first-time no-dir home swarm under ~/.starling/rooms/starling. The README says omitting --dir uses the checkout. This second discrepancy is from source inspection.
+
+Installer retry and cleanup
+
+- ./install.sh
+  After disk recovery the exact command reused the checksum-verified cached hcom, passed verification and exited 0.
+  PASS: All 32/32 Starling verification suites passed in 82365ms.
+  It printed "Ready. Next:" and the board URL used port 4688. Doctor still correctly reported the two missing logins.
+
+- ./starling down
+  The cold scratch listener on 4687 stopped, and its remaining runtime was removed. The replay cleanup hit the sandbox's signal restriction (kill EPERM) on its own listener, port 4688, PID 10915. I reported that isolated process for steward cleanup.
+
+Release gate
+
+The demo, verified-binary install retry, all 32 suites and fixture-backed CLI commands passed. A fresh shell with no enrolled workers surfaced a named-swarm 404 until the project gained a room file, and real logged-in Claude Code/Codex startup remains outside the demonstrated run.

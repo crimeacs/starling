@@ -84,9 +84,16 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ```
    - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
      ```bash
-     ./starling wait --after <event_id> --from <handle1,handle2> --thread <slice> --timeout 90
+     ./starling wait --after <event_id> --from <handle1,handle2> --thread <slice> --timeout 1800
+     ./starling wait --after <event_id> --from <handle1,handle2> --all --timeout 1800   # until EVERY listed bird has replied
      ```
-     *(In Antigravity, launch `./starling wait ...` via `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 90` — the command exits `0` the exact millisecond a peer replies, waking you up immediately with zero wasted timer slack!)*
+     `--timeout` is honoured in full (the CLI chains 120 s bridge polls), so give the slice its real horizon, not 90 s.
+     *(In Antigravity, launch `./starling wait ...` via `run_command` with `WaitMsBeforeAsync: 5000` and `NotificationTimeoutSeconds` set to the timeout + 10. It exits the moment a peer replies and wakes you up.)*
+    - **Keep every bird busy: the lead must never be the bottleneck.** A bird that has replied sits `listening` until you act, and your own turn can end or be interrupted at any time. So:
+      - Arm a `./starling wait` for every outstanding slice before ending your turn, every time. A turn that ends with work out and no wait armed leaves the swarm idle until the human pokes you.
+      - Read each reply and give that bird its next slice in the same turn. Do not hold decisions until everyone is done when one bird is already free.
+      - Dispatch slices that do not depend on each other at the same time (e.g. a source check in parallel with drafting, fixes prepared while the judge reads), and queue follow-ups with `./starling work add` so a free bird can pull them without you.
+      - Spawn the outside judge while work is still in flight, so judging starts the moment a candidate lands.
    - Broadcast an **Open Help Request** when any available collaborator can claim it:
      ```bash
      ./starling ask --thread <slice> -- "<what help is needed>"

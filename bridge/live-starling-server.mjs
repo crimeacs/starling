@@ -165,7 +165,75 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v54';
+const UI_VERSION = 'fable-review-queue-v55';
+
+// Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
+// so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
+const sqliteEventMetaCache = new Map();
+function lookupEventMeta(gen, eventId, ramById) {
+  if (!Number.isSafeInteger(eventId) || eventId <= 0) return null;
+  const inRam = ramById?.get(eventId);
+  if (inRam) {
+    const ms = parseUtcMs(inRam.ts || inRam.timestamp);
+    return {
+      ts: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+      from: inRam.data?.from || inRam.instance || null,
+      text: typeof inRam.data?.text === 'string' ? inRam.data.text : '',
+    };
+  }
+  const cacheKey = `${gen}:${eventId}`;
+  if (sqliteEventMetaCache.has(cacheKey)) return sqliteEventMetaCache.get(cacheKey) || null;
+  let found = null;
+  try {
+    const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+    const ev = existsSync(dbPath) ? readSqliteEventsFromPathSync(dbPath, eventId - 1, 1)?.events?.find(e => e?.id === eventId) : null;
+    if (ev) {
+      const ms = parseUtcMs(ev.ts || ev.timestamp);
+      found = {
+        ts: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+        from: ev.data?.from || ev.instance || null,
+        text: typeof ev.data?.text === 'string' ? ev.data.text : '',
+      };
+    }
+  } catch {}
+  if (sqliteEventMetaCache.size >= 4096) sqliteEventMetaCache.delete(sqliteEventMetaCache.keys().next().value);
+  sqliteEventMetaCache.set(cacheKey, found || false);
+  return found;
+}
+
+function checkCardArtifactOnDisk(rawArtifact, swarmDir) {
+  const first = String(rawArtifact || '')
+    .replace(/^[`'"\s]+|[`'"\]\s]+$/g, '')
+    .split(/\s*(?:[,;|]|\s+\+)\s*/)[0]
+    .trim();
+  if (!first || /^https?:\/\//i.test(first) || /[*?<>|]/.test(first)) return null;
+  if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
+  const bases = [...new Set([swarmDir, ROOT].filter(Boolean).map(p => resolve(p)))];
+  const within = (cand, base) => cand === base || cand.startsWith(`${base}/`);
+  let hasAllowedCandidate = false;
+  for (const base of bases) {
+    const abs = resolve(base, first);
+    if (!within(abs, base) && !within(abs, ROOT)) continue;
+    hasAllowedCandidate = true;
+    try {
+      const st = statSync(abs);
+      if (st.isFile() || st.isDirectory()) {
+        const rel = relative(swarmDir ? resolve(swarmDir) : ROOT, abs) || basename(abs);
+        return {
+          path: rel.startsWith('..') ? (relative(ROOT, abs) || basename(abs)) : rel,
+          exists: true,
+          modifiedAt: st.mtime.toISOString(),
+          sizeBytes: st.isFile() ? st.size : null,
+        };
+      }
+    } catch {}
+  }
+  // Only flag missing when an explicit relative path (`dir/file.ext`) was claimed and not found.
+  if (hasAllowedCandidate && /[\\/]/.test(first)) {
+    return { path: first, exists: false, modifiedAt: null, sizeBytes: null };
+  }
+  return null;
+}
 
 let cachedEarliestJournalTs = null;
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
@@ -1800,11 +1868,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
         promotedOwnerIds.add(c.ownerId);
         activeCardByAgent.set(c.ownerId, c.id);
         promotedAny = true;
-        return {
-          ...c,
-          lane: 'doing',
-          progress: Math.max(Number.isFinite(Number(c.progress)) ? Number(c.progress) : 0, 35),
-        };
+        return visualBeatsMod.startedCard(c);
       }
       return c;
     });
@@ -2112,8 +2176,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     finishedMeans: Array.isArray(model.room?.finishedMeans) ? model.room.finishedMeans : [],
     startedAt: epoch.startedAt || resolveSwarmStartedAt(desc.events, desc.id),
   };
-  // Item 15: every card links to its exact source (/api/source) and says whether a bird on it
-  // is working right now; a Work row with no journal event dates from its room file's last edit.
+  // Item 15: every card links to its exact source (/api/source), says whether a bird on it
+  // is working right now, resolves SQLite timestamps past the RAM window, and checks claimed
+  // deliverable paths on disk.
   if (Array.isArray(stage.board)) {
     const roomRel = desc.roomFile ? relative(ROOT, desc.roomFile) : null;
     let roomEditedAt = null;
@@ -2122,24 +2187,60 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const q = encodeURIComponent(desc.id);
     const eventById = new Map();
     for (const ev of acc.events) if (ev && Number.isSafeInteger(ev.id)) eventById.set(ev.id, ev);
+    const roomRows = Array.isArray((withRoom.room || model.room)?.work) ? (withRoom.room || model.room).work : [];
+    const normMatch = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     stage.board = stage.board.map(card => {
-      const p = card?.provenance;
+      let p = card?.provenance || null;
+      const lastId = Number.isSafeInteger(card?.freshness?.lastEventId)
+        ? card.freshness.lastEventId
+        : (Number.isSafeInteger(card?.updatedSeq) && card.updatedSeq > 0 ? card.updatedSeq : null);
+      const evMeta = lastId ? lookupEventMeta(genSnap, lastId, eventById) : null;
+      let matchedRow = p?.kind === 'work-row' && Number.isSafeInteger(p.id) ? roomRows[p.id - 1] || null : null;
+      if ((!p || p.kind === 'unknown') && roomRows.length) {
+        const cLabel = normMatch(card?.label);
+        const cTitle = normMatch(card?.title);
+        const idx = roomRows.findIndex(r => {
+          const rt = normMatch(r?.task);
+          return rt && ((cLabel && (rt === cLabel || rt.startsWith(cLabel) || cLabel.startsWith(rt))) || (cTitle && rt === cTitle));
+        });
+        if (idx >= 0) {
+          matchedRow = roomRows[idx];
+          p = { kind: 'work-row', id: idx + 1, label: `Work row ${idx + 1}` };
+        }
+      }
+      if ((!p || p.kind === 'unknown') && lastId && evMeta) {
+        const who = evMeta.from ? ` from @${String(evMeta.from).replace(/^@/, '')}` : '';
+        p = { kind: 'message', id: lastId, label: `Message #${lastId}${who}` };
+      }
       if (!p) return card;
       const href = p.kind === 'message' ? `/api/source?swarm=${q}&event=${p.id}`
-        : p.kind === 'work-row' ? `/api/source?swarm=${q}&row=${p.id}` : null;
+        : p.kind === 'work-row' ? `/api/source?swarm=${q}&row=${p.id}`
+        : p.kind === 'work-item' && p.id ? `/api/source?swarm=${q}&work=${encodeURIComponent(p.id)}`
+        : null;
       // Idempotent: a frozen or re-projected board may pass through here again.
-      const base = String(p.label || '').split(' · ')[0];
+      const base = p.kind === 'work-item' ? String(p.label || '') : String(p.label || '').split(' · ')[0];
       const label = p.kind === 'work-row' && roomRel ? `${base} · ${roomRel}` : base;
       const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null];
-      const live = ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
-      const freshness = { ...card.freshness, live };
+      const live = !swarmEnded && ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
+      const freshness = { ...card.freshness, ...(lastId && !card.freshness?.lastEventId ? { lastEventId: lastId } : {}), live };
       if (!freshness.lastEventAt && freshness.lastEventId) {
-        const ev = eventById.get(freshness.lastEventId);
-        const ms = ev ? Date.parse(String(ev.ts || ev.timestamp || '').replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')) : NaN;
-        if (Number.isFinite(ms)) freshness.lastEventAt = new Date(ms).toISOString();
+        const meta = freshness.lastEventId === lastId ? evMeta : lookupEventMeta(genSnap, freshness.lastEventId, eventById);
+        if (meta?.ts) freshness.lastEventAt = meta.ts;
       }
-      if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
-      return { ...card, provenance: { ...p, label, ...(href ? { href } : {}) }, freshness };
+      if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) {
+        Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
+      }
+      const explicitArtifact = card.artifact
+        || matchedRow?.artifact
+        || /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(`${card.detail || ''}\n${evMeta?.text || ''}`)?.[1]
+        || (card.deliverable && /[\\/]/.test(card.deliverable) ? card.deliverable : '');
+      const artifactCheck = explicitArtifact ? checkCardArtifactOnDisk(explicitArtifact, desc.directory) : null;
+      return {
+        ...card,
+        provenance: { ...p, label, ...(href ? { href } : {}) },
+        freshness,
+        ...(artifactCheck ? { artifactCheck } : {}),
+      };
     });
   }
   // Item 14: stalled birds and fledglings are listed on the stage itself, not only in the
@@ -2173,7 +2274,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const latest = (...times) => Math.max(-Infinity, ...times.filter(Number.isFinite));
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
     stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
-      agents: stage.agents, board: stage.board,
+      agents: stage.agents, board: stage.board, room: model?.room || null,
       workingSince: id => {
         const raw = rawNameById.get(id);
         return replayed.has(raw) ? workingSinceInWindow.get(raw) : history?.workingSince(raw);
@@ -2294,8 +2395,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       ended: swarmEnded ? { endedAt: stage.lifecycle.endedAt, source: stage.lifecycle.source } : null,
       subagentCount,
       activeCount,
-      hasAttention,
-      attentionSignals: hasAttention,
+      // A stall the board shows lights the tab too (main, 495e36d); an ended swarm never does.
+      hasAttention: !swarmEnded && (hasAttention || Boolean(stage?.stalls?.length)),
+      attentionSignals: !swarmEnded && (hasAttention || Boolean(stage?.stalls?.length)),
     },
     nextMemo,
     nextLookup,
@@ -2640,6 +2742,12 @@ async function runSerializedBroadcast() {
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
           s.stage?.integrator,
+          s.stage?.stalls,
+          (s.stage?.board || []).map(c => [
+            c.id, c.lane, c.badge, c.progress, c.ownerId, c.reviewerId, c.label,
+            c.freshness?.live, c.freshness?.lastEventId, c.freshness?.lastEventAt,
+            c.artifactCheck?.exists, c.artifactCheck?.modifiedAt,
+          ]),
           (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId, x.capacity, x.modelTier]),
         ]),
       });
@@ -2671,22 +2779,36 @@ function scheduleBroadcast(force = false) {
   }, delay);
 }
 
-// Rebind the room watcher when the registry changes, including when a running bridge sees a move.
-let watchedHomeRoom = null;
-let homeRoomWatcher = null;
-function watchHomeRoom() {
-  const next = getHomeRoomFile();
-  if (next === watchedHomeRoom) return;
-  homeRoomWatcher?.close();
-  if (watchedHomeRoom) unwatchFile(watchedHomeRoom);
-  watchedHomeRoom = next;
-  try { homeRoomWatcher = watch(next, () => scheduleBroadcast(true)).on('error', () => {}); } catch {}
-  watchFile(next, { interval: 2000 }, () => scheduleBroadcast(true));
+// Rebind room watchers across home + all registered secondary swarms when swarms.json changes.
+const roomWatchers = new Map();
+function syncRoomWatchers() {
+  const wanted = new Set([getHomeRoomFile()].filter(Boolean));
+  try {
+    const reg = loadSwarmsRegistry(RUNTIME_DIR)?.swarms || {};
+    for (const sw of Object.values(reg)) {
+      const rf = sw?.roomFile || (sw?.directory ? join(sw.directory, 'PROJECT_ROOM.md') : null);
+      if (rf) wanted.add(resolve(rf));
+    }
+  } catch {}
+  for (const [file, handle] of roomWatchers) {
+    if (!wanted.has(file)) {
+      handle?.close?.();
+      unwatchFile(file);
+      roomWatchers.delete(file);
+    }
+  }
+  for (const file of wanted) {
+    if (roomWatchers.has(file)) continue;
+    let w = null;
+    try { w = watch(file, () => scheduleBroadcast(true)).on('error', () => {}); } catch {}
+    watchFile(file, { interval: 2000 }, () => scheduleBroadcast(true));
+    roomWatchers.set(file, w);
+  }
 }
-watchHomeRoom();
+syncRoomWatchers();
 try {
   watch(RUNTIME_DIR, (_evt, fname) => {
-    if (fname === 'swarms.json') watchHomeRoom();
+    if (fname === 'swarms.json') syncRoomWatchers();
     if (['swarms.json', 'antigravity-sessions.json', 'swarm-lead.json'].includes(fname)) scheduleBroadcast(true);
   }).on('error', () => {});
 } catch {}
@@ -3120,7 +3242,7 @@ const orchestration = createOrchestration({
   kill: async worker => {
     const rows = await getRoster(true);
     const current = rows.find(row => row.name === worker.target);
-    if (current?.session_id !== worker.sessionId || current.process_bound !== true || current.parent_name) {
+    if ((current?.session_id || null) !== (worker.sessionId || null) || !current || current.process_bound !== true || current.parent_name) {
       return { stopped: false, error: 'Worker session changed before termination' };
     }
     const { stdout } = await execHcomFastAsync(['kill', worker.target, '--json'], { timeout: 8000 });
@@ -3139,10 +3261,34 @@ const orchestration = createOrchestration({
     return { stopped: false, error: 'Harness process still present after termination signal' };
   },
   report: async ({ entry, lead, events, summary, leadHandle }) => {
+    // An Antigravity lead does not read its hcom inbox (relayIncoming: false keeps peers from
+    // injecting into the human's conversation), so an hcom-only report reached `orion` on paper and
+    // never appeared in the thread that started the swarm. The board operator explicitly asked for
+    // this report, so it also goes into that conversation through the official agentapi.
+    const binding = leadHandle ? loadAgySessions()[leadHandle] : null;
+    let native = null;
+    if (binding?.conversationId) {
+      try {
+        const { agentApi, lsAddress, csrfToken } = getLsCredentials();
+        // Same invocation as relayToOfficialAntigravity: the app may name language_server itself.
+        const prefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
+        await execFileAsync(agentApi, [
+          ...prefix, 'send-message', `--title=Starling: swarm ${entry.label || entry.id} stopped`, '--', binding.conversationId,
+          `[Starling stop report]\n${summary}\n\n(Sent because the swarm was stopped from the Starling board.)`,
+        ], { timeout: 10000, env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' } });
+        native = { delivered: true, channel: 'antigravity', conversationId: binding.conversationId };
+      } catch (err) {
+        native = { delivered: false, channel: 'antigravity', error: String(err?.message || err).split('\n')[0] };
+      }
+    }
     const origin = stopReportOrigin(entry, lead, events, leadHandle);
-    if (!origin) return { delivered: false, error: 'Calling inbox could not be verified. The stop report was saved locally.' };
+    if (!origin) {
+      return native?.delivered ? native : { delivered: false, error: native?.error || 'Calling inbox could not be verified. The stop report was saved locally.' };
+    }
     const receipt = await sendOrchestrationMessage({ ...origin, sender: 'starling-stop', intent: 'inform', body: summary });
     const delivered = Boolean(receipt.event_id && receipt.delivered_to?.some(target => target === origin.target || target.endsWith(`-${origin.target}`)));
+    // For an Antigravity lead only the native delivery proves the human's thread got it.
+    if (native) return native.delivered ? { ...native, ...(delivered ? { eventId: receipt.event_id } : {}) } : native;
     return delivered ? { delivered, eventId: receipt.event_id } : { delivered, error: 'Calling inbox delivery could not be verified' };
   },
 });
@@ -3260,10 +3406,25 @@ const server = createServer(async (req, res) => {
       if (!chosen) return reply(404, { ok: false, error: `Unknown swarm id: ${swarmId}` });
       const eventId = Number(url.searchParams.get('event'));
       const rowNumber = Number(url.searchParams.get('row'));
-      const kind = Number.isSafeInteger(eventId) && eventId > 0 ? 'message' : Number.isSafeInteger(rowNumber) && rowNumber > 0 ? 'work-row' : null;
-      const id = kind === 'message' ? eventId : rowNumber;
+      const workId = (url.searchParams.get('work') || '').trim();
+      const kind = Number.isSafeInteger(eventId) && eventId > 0 ? 'message'
+        : Number.isSafeInteger(rowNumber) && rowNumber > 0 ? 'work-row'
+        : workId ? 'work-item' : null;
+      const id = kind === 'message' ? eventId : kind === 'work-row' ? rowNumber : workId;
       const card = (chosen.stage?.board || []).find(c => c?.provenance?.kind === kind && c.provenance.id === id);
       if (!kind || !card) return reply(404, { ok: false, error: 'No card on this board comes from that source' });
+      if (kind === 'work-item') {
+        let items = [];
+        try { items = JSON.parse(readFileSync(join(RUNTIME_DIR, 'work-requests.json'), 'utf-8')) || []; } catch {}
+        const item = Array.isArray(items) ? items.find(r => r?.id === workId && r?.swarm === chosen.id) : null;
+        if (!item) return reply(404, { ok: false, error: `Work item ${workId} is not in work-requests.json` });
+        return reply(200, {
+          ok: true, kind, card: card.id, id: workId, swarm: item.swarm, type: item.type || 'work',
+          state: item.state || 'open', requestedBy: item.requestedBy || null, assignedTo: item.assignedTo || null,
+          thread: item.thread || null, createdAt: item.createdAt || null, claimedAt: item.claimedAt || null,
+          title: item.title || '', body: item.body || '',
+        });
+      }
       if (kind === 'message') {
         let ev = acc.events.find(e => e?.id === eventId);
         if (!ev) ev = readSqliteEventsFromPathSync(join(HCOM_STATE_DIR, 'hcom.db'), eventId - 1, 1).events.find(e => e.id === eventId);
@@ -4323,6 +4484,11 @@ function shutdown() {
   clearInterval(tidyInterval);
   clearTimeout(tidyFirst);
   clearInterval(pingInterval);
+  for (const [f, h] of roomWatchers) {
+    try { h?.close?.(); } catch {}
+    try { unwatchFile(f); } catch {}
+  }
+  roomWatchers.clear();
   if (walWatcher) {
     try { walWatcher.close(); } catch {}
   }
