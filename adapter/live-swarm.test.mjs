@@ -95,6 +95,18 @@ rule(4, () => {
   const peer = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
     { ...event(33486), id: 34201, instance: 'btcrypto', data: { ...event(33486).data, from: 'btcrypto', thread: 'bt-quake' } }] });
   assert.equal(peer.find(c => key(c) === 'post-34201'), undefined);
+  // The lead's request that reads as a fix order ("fix the restart path") is a request all the same: the
+  // bird it went to holds its card. Shape of #23871, which fell on the thread's only card and made the lead its owner.
+  const order = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
+    { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'bt-quake', delivered_to: ['btquake'], mentions: ['btquake'],
+      text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @btquake now patch the executor so the day maximum survives a restart, then resubmit.' } }] });
+  const orderEvent = { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'bt-quake', delivered_to: ['btquake'], mentions: ['btquake'],
+    text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @btquake now patch the executor so the day maximum survives a restart, then resubmit.' } };
+  assert.equal(classifyMessageBeat(orderEvent, { idByHandle }).beatKind, 'fix', 'the control reads as a fix report, as #23871 did');
+  const fixCard = order.find(c => key(c) === 'post-34202');
+  assert.ok(fixCard, "the lead's fix order has a card");
+  assert.deepEqual([fixCard.lane, fixCard.ownerId], ['todo', id('btquake')]);
+  assert.ok(order.every(c => c.ownerId !== leadId || key(c) === 'post-34202'), 'no card is handed to the lead by its own request');
 });
 
 // 5. The lead's next request to the same bird on the thread retires the answered one (never Done).
@@ -120,6 +132,10 @@ rule(6, () => {
   assert.equal(progress.next, 'In progress · @btwx');
   assert.match(progress.label, /follow-ups/i, `named from what the bird is on now: "${progress.label}"`);
   assert.equal(classifyMessageBeat(event(33694), { idByHandle }).beatKind, 'progress');
+  // The lead's older request to this bird on this thread (#28183, acknowledged, never reported on) does not
+  // catch the report: the lead has asked this bird for something else since. It is retired, not Doing.
+  const stale = card(28183);
+  assert.deepEqual([stale.lane, stale.retiredAs, stale.updatedSeq < 33694], ['cancelled', 'answered', true], 'the older request is retired, untouched by the progress report');
   // Control: the lead's own progress note opens no card.
   const own = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
     { ...event(34182), id: 34400, instance: 'claudelead', data: { ...event(34182).data, from: 'claudelead', delivered_to: ['btwx'], mentions: ['btwx'] } }] });
@@ -282,6 +298,47 @@ rule(13, () => {
   // Only this swarm's journal counts: a request to a bird that is not in the swarm is not a wait here.
   const foreign = { ...event(33486), id: 34500, data: { ...event(33486).data, delivered_to: ['lark'], mentions: ['lark'] } };
   assert.deepEqual(leadWaiting({ events: [foreign], leadId, idByHandle, working: new Set() }).waitingOn, []);
+});
+
+// 14. An announcement is not a card, and a decline is not a hand-in (lead #35757, from ibis #35752). The
+// texts are the release swarm's own: #35634 became a To do card, was auto-assigned, the decline #35665 moved
+// it to Review "Changes requested", and a judge item was filed for it.
+rule(14, () => {
+  const birds = ['claudelead', 'pipit', 'wren', 'dipper', 'ibis'];
+  const ids = new Map(birds.map(handle => [handle, `starling-release/${handle}`]));
+  const flock = birds.map(handle => ({ id: ids.get(handle), name: handle, ...(handle === 'claudelead' ? { isLead: true } : {}) }));
+  const say = (seq, from, to, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: '2026-12-06T22:10:00.000000+00:00',
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread: 'release-help',
+      ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  const board = journal => distillBoardCards({ room: null, agents: flock, events: journal, idByHandle: ids, leadId: ids.get('claudelead'), maxCards: 1000 });
+  const announcement = '[task: dipper-r8 merged] bird/dipper-r8 bc1832c is on main as 7a07921 (ibis ACCEPT #35588); the live bridge runs it. pipit, wren: merge main before your next hand-in. dipper: thank you, you are done; stand by.\nAssignment template: /Users/anovosel/Documents/starling/templates/ASSIGNMENT.md';
+  const decline = 'Nothing to take here (work bd403c80, auto-assigned): #35634 is an announcement, with tasks for pipit and wren only. Checked while here: main 7a07921 contains bc1832c, and the six files of that branch are byte for byte as I judged them. Closing the item.';
+  const noVerdict = 'No verdict (work 96c33f1a): there is nothing to judge. The card is your announcement #35634 "Dipper-r8 merged". Closing the item.';
+  // The announcement, as sent (a request to three birds) and as an inform: no card either way.
+  for (const intent of ['request', 'inform']) {
+    assert.deepEqual(board([say(35634, 'claudelead', ['pipit', 'wren', 'dipper'], intent, announcement)]).map(key), [], `no card for the announcement sent as ${intent}`);
+  }
+  for (const title of ['R4 is on main', 'stand by', 'FYI: bridge restarted', 'ui v70 released']) {
+    assert.deepEqual(board([say(35634, 'claudelead', ['pipit', 'wren'], 'request', `[task: ${title}] Nothing to do for now.`)]).map(key), [], `"${title}" announces`);
+  }
+  // Counterfactual: a task that asks for something is a card, whatever word it ends on.
+  for (const title of ['merge dipper-r8', 'get R4 merged', 'R12 addition: an announcement is not a card', 'check what is on main']) {
+    assert.equal(board([say(35634, 'claudelead', ['pipit', 'wren'], 'request', `[task: ${title}] Do it and report.`)]).length, 1, `"${title}" is a task`);
+  }
+  // A decline moves no card: unlinked on the thread (as ibis sent it), and as a reply to the request.
+  const task = say(35600, 'claudelead', ['ibis'], 'request', '[task: Close tab on the first click] [artifact: ui/tabs.mjs] Fix it and hand in.');
+  const before = board([task])[0];
+  assert.deepEqual([before.lane, before.ownerId], ['todo', ids.get('ibis')]);
+  for (const [text, replyTo] of [[decline, 0], [decline, 35600], [noVerdict, 0], [noVerdict, 35600], ['Nothing to do here: this is already on main.', 35600]]) {
+    const after = board([task, say(35665, 'ibis', ['claudelead'], 'ack', text, replyTo)]);
+    assert.equal(after.length, 1, 'a decline opens no card');
+    assert.ok(['todo', 'cancelled'].includes(after[0].lane), `a decline is not a hand-in: lane ${after[0].lane} after ${JSON.stringify(text.slice(0, 40))}`);
+    assert.notEqual(after[0].waitingOn, 'rework');
+    assert.ok(!['handoff', 'candidate', 'finding', 'verified', 'fix'].includes(classifyMessageBeat(say(35665, 'ibis', ['claudelead'], 'ack', text, replyTo), { idByHandle: ids }).beatKind));
+  }
+  // Counterfactual: a hand-in that happens to hold the words is still a hand-in.
+  const handed = board([task, say(35665, 'ibis', ['claudelead'], 'inform', 'HANDOFF: ui/tabs.mjs fixed at 1a2b3c4; there was nothing to take out of the old handler. Tests pass.', 35600)]);
+  assert.equal(handed[0].lane, 'review');
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }

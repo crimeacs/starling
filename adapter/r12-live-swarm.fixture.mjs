@@ -1,4 +1,4 @@
-// R12 fixture: a slice of a live swarm's journal on 2026-12-06 (events #27401..#34182), in shapes only.
+// R12 fixture: a slice of a live swarm's journal on 2026-12-06 (events #22641..#34182, 52 messages), in shapes only.
 // Kept from the journal: event ids, UTC times, handles, threads, intents and reply links. Every text is
 // written for this file: Starling's own judge template and markers (VERDICT:, Progress:, [submit: …]) with
 // neutral words around them. No path, branch, number or sentence of the other swarm's work is in here.
@@ -32,9 +32,16 @@ const accept = what => `VERDICT: ACCEPT — ${what}. Every claim checks out on a
 
 export const events = [
   // Older reviews: the lead asks the judge, the judge accepts. These are the Done cards that held nine seats.
+  m(22641, '06:25:47', 'claudelead', ['btjudge'], 'bt-wx', 'request', 0, judge('bt-wx', 'docs/area-d/price/RESULT.md', 'branch at 9c1d2e3; the replay of one week',
+    '@btwx Price study: one table, no change proposed. Reply VERDICT.')),
+  m(24266, '14:25:38', 'btjudge', ['claudelead'], 'bt-wx', 'ack', 22641, accept('price study at 9c1d2e3')),
   m(27401, '16:26:21', 'claudelead', ['btjudge'], 'bt-quake', 'request', 0, judge('bt-quake', 'tools/watch/executor.py', 'branch at 73c7b04; replay of the host log',
     '@btquake Executor fixes: the day maximum is restored after a restart. Reply VERDICT.')),
   m(27709, '16:44:58', 'btjudge', ['claudelead'], 'bt-quake', 'ack', 27401, accept('executor fixes at 73c7b04')),
+  // An older request of the lead to the same bird on the same thread, acknowledged and never reported on.
+  // On the real journal this request (#28183) was still open at 20:59, and the bird's progress report landed on it.
+  m(28183, '17:06:54', 'claudelead', ['btwx'], 'bt-wx', 'request', 0, '@btwx take the grid study next: the same inputs as the calendar study, one table of results.'),
+  m(28200, '17:07:09', 'btwx', ['claudelead'], 'bt-wx', 'ack', 28183, 'Understood. I start on the grid study now.'),
   m(28796, '17:35:20', 'claudelead', ['btjudge'], 'bt-econ', 'request', 0, judge('bt-econ', 'docs/area-b/README.md', 'branch at 1a2b3c4; offline run with the shuffle flag',
     '@btecon Calendar study: proposes no change. Reply VERDICT.')),
   m(28863, '17:39:04', 'claudelead', ['btjudge'], 'bt-wx', 'request', 0, judge('bt-wx', 'docs/area-d/RESULT.md', 'branch at 52a0441; inputs as in the earlier message',
