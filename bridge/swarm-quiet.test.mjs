@@ -13,7 +13,7 @@ import { settleBoard } from '../adapter/visual-beats.mjs';
 import { createOrchestration } from './orchestration.mjs';
 import { closeOutsideWork, createJournalMessages, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd } from './swarm-end.mjs';
 import { FINISHED_LABEL_AFTER_MS, IDLE_END_AFTER_MS, idleEndReopens, lastSignOfWork, leftoverLine, outsideWork, readQuiet } from './swarm-quiet.mjs';
-import { createWorkStore } from './swarm-work.mjs';
+import { createRequest, createWorkStore } from './swarm-work.mjs';
 import { idleNotice } from './work-watch.mjs';
 
 const NOW = Date.parse('2026-12-06T20:40:00Z');
@@ -81,6 +81,11 @@ test('2. mmofstrat stays live while a judge holds a review; with the hold gone i
   assert.equal(read(fx), null, 'a Review card a live judge holds is in flight');
   fx.entry.stage.board.find(c => c.id === 'v9b').reviewerId = 's/neon';
   assert.equal(read(fx)?.state, 'finished', 'a judge whose conversation is parked holds nothing');
+  // A Review card handed to a judge outside the swarm is in flight as well.
+  fx.entry.stage.board.find(c => c.id === 'v9b').outsideTo = ['ibis'];
+  assert.equal(read(fx), null, 'an outside judge holds the review');
+  delete fx.entry.stage.board.find(c => c.id === 'v9b').outsideTo;
+  assert.equal(read(fx)?.state, 'finished');
   // A claimed work item is in flight too; done, it is not.
   fx.requests.push({ id: 'w1', swarm: 'slide', startedAt: START, type: 'backlog', state: 'claimed', assignedTo: 'judge', thread: 'work-w1' });
   assert.equal(read(fx), null);
@@ -104,6 +109,11 @@ test('3. a lead cut short mid-turn is not a finished lead; with an answer as its
   assert.equal(read(fx), null, 'the lead is in a turn');
   lead.state = 'unknown';
   assert.equal(read(fx), null, 'a lead whose state cannot be read is not known to have finished');
+  lead.state = 'blocked';
+  assert.equal(read(fx), null, 'a lead that waits at a permission prompt is in a turn that is not over');
+  lead.capacity = { state: 'exhausted' };
+  assert.equal(read(fx)?.state, 'finished', 'a lead out of capacity has stopped; its turn will not go on');
+  delete lead.capacity;
   // The lead's own last step is a sign of work: a lead that answered 3 minutes ago is idle, not finished.
   lead.state = 'listening';
   lead.turn = { lastStep: 'answer', lastStepAt: at(3) };
@@ -430,4 +440,71 @@ test('11. the end record lists the birds tied to the goal once, and a card they 
   const none = resolve(null);
   assert.equal('goalBirds' in none.record, false);
   assert.deepEqual(closeOutsideWork(bare.board, undefined), bare.board);
+});
+
+test('12. what hcom shows for a bird counts only if the bird can work: bainintro\'s out-of-capacity bird was "active" inside a delivery for hours', async t => {
+  // Unit: the row of bainintro-zumi at 20:40Z was status active, context deliver:<lead>, 16769 s old, 16 unread.
+  // confirmedWorkers turns that into a worker in state "active".
+  const fx = slide();
+  const agent = id => fx.entry.stage.agents.find(a => a.id === id);
+  const worker = (id, state) => ({ handle: id.split('/').pop(), state, agent: agent(id) });
+  assert.equal(read(fx, { workers: [worker('s/zumi', 'active')] }).state, 'finished', 'out of capacity: not working, whatever hcom shows');
+  // Counterfactuals: the same row for a bird that can work is a working bird, and so is a listening bird with unread messages.
+  assert.equal(read(fx, { workers: [worker('s/carto', 'active')] }), null);
+  agent('s/zumi').capacity = { state: 'available' };
+  assert.equal(read(fx, { workers: [worker('s/zumi', 'active')] }), null, 'with capacity, the same row means a bird at work');
+  agent('s/zumi').capacity = { state: 'exhausted' };
+  assert.equal(read(fx, { workers: [worker('s/zumi', 'active')], unable: new Map([['s/carto', 'undelivered']]) }).state, 'finished');
+  assert.equal(read(fx, { workers: [worker('s/carto', 'active')], unable: new Map([['s/carto', 'waits on a prompt']]) }).state, 'finished',
+    'a bird that waits on a prompt nobody answers cannot work either');
+
+  // Through the orchestration, with the real row and a Codex transcript that ended on the usage limit.
+  const run = async exhausted => {
+    const { runtimeDir, sent, orch } = harness(t);
+    const fr = frame();
+    const path = join(runtimeDir, 'zumi-rollout.jsonl');
+    const stamp = new Date(Date.now() - 280 * 60000).toISOString();
+    const line = payload => JSON.stringify({ timestamp: stamp, type: 'event_msg', payload });
+    writeFileSync(path, [line({ type: 'task_started', turn_id: 't' }), line({ type: 'task_complete', turn_id: 't', last_agent_message: exhausted ? null : 'Done.',
+      ...(exhausted ? { error: { message: "You've hit your usage limit. Visit the usage page to purchase more credits or try again at Jan 1st, 2099 3:28 AM.", codex_error_info: 'usage_limit_exceeded' } } : {}) })].join('\n') + '\n');
+    Object.assign(fr.desc.roster.find(row => row.base_name === 'zumi'), { status: 'active', status_context: 'deliver:lead', status_age_seconds: 16769, unread_count: 16, transcript_path: path });
+    createWorkStore(runtimeDir).mutate(items => items.push(...fr.requests));
+    orch.project([fr.entry], [fr.desc], () => true);
+    await delay(30);
+    return { fr, sent, end: loadSwarmEnds(runtimeDir).swarms.slide, items: createWorkStore(runtimeDir).load() };
+  };
+  const real = await run(true);
+  assert.equal(real.fr.entry.stage.agents.find(a => a.id === 's/zumi').capacity.state, 'exhausted', 'read from the bird\'s own transcript');
+  assert.equal(real.fr.entry.stage.quiet.state, 'finished');
+  assert.deepEqual([real.end?.source, real.sent.length, real.items.length, real.fr.entry.stage.stalls.length], ['idle', 0, 2, 0],
+    'the founder\'s frame ends by itself: no message, no stall help');
+  // Counterfactual: the same row on a bird whose last Codex turn ended cleanly is a bird at work. Nothing ends.
+  const able = await run(false);
+  assert.equal(able.fr.entry.stage.quiet, null);
+  assert.equal(able.end, undefined);
+  assert.equal(able.fr.entry.stage.stalls.length, 1, 'and the stall stays on the stage');
+});
+
+test('13. while a swarm reads "Finished?" nothing is handed out from the queue; under 10 minutes it still is', async t => {
+  const run = async quietMin => {
+    const { runtimeDir, sent, orch } = harness(t);
+    const fr = frame();
+    const shift = (54 - quietMin) * 60000;
+    for (const ev of fr.desc.events) ev.ts = new Date(Date.parse(ev.ts) + shift).toISOString();
+    for (const c of fr.entry.stage.board) c.freshness.lastEventAt = new Date(Date.parse(c.freshness.lastEventAt) + shift).toISOString();
+    // No unowned card on the board: what could be handed out is the one item the lead queued.
+    fr.entry.stage.board = fr.entry.stage.board.filter(c => c.lane !== 'todo');
+    createWorkStore(runtimeDir).mutate(items => items.push(createRequest({ swarm: 'slide', startedAt: START, requestedBy: 'lead', body: 'Proofread the speaker notes', type: 'backlog' })));
+    orch.project([fr.entry], [fr.desc], () => true);
+    await delay(60);
+    return { quiet: fr.entry.stage.quiet, dispatched: sent.filter(m => m.kind === 'dispatch').map(m => m.target), item: createWorkStore(runtimeDir).load()[0], end: loadSwarmEnds(runtimeDir).swarms.slide };
+  };
+  const finished = await run(20);
+  assert.deepEqual([finished.quiet.state, finished.quiet.line, finished.dispatched, finished.item.state, finished.end],
+    ['finished', '1 never judged, 1 queued item never taken', [], 'open', undefined]);
+  // Counterfactual: 3 minutes quiet is "Idle": the queue still goes to a free bird, as before R10.
+  const idle = await run(3);
+  assert.equal(idle.quiet.state, 'idle');
+  assert.ok(['dispatching', 'claimed'].includes(idle.item.state), `the queued item is given to a free bird (${idle.item.state})`);
+  assert.ok(idle.dispatched.length >= 1);
 });

@@ -113,7 +113,7 @@ export function lastSignOfWork({ events = [], board = [], agents = [], lead = ''
  * What is left on a board nobody works on. `outside` maps a card id to the handles, not members of this
  * swarm, that posted on its thread: their work happened, so the card is not "never started".
  */
-export function leftovers({ board = [], riderItems = [], outside = new Map() } = {}) {
+export function leftovers({ board = [], riderItems = [], outside = new Map(), queued = [] } = {}) {
   const cards = board.filter(card => card && !card.workType);
   const todo = cards.filter(card => card.lane === 'todo');
   const elsewhere = todo.filter(card => outside.get(card.id)?.length);
@@ -123,6 +123,7 @@ export function leftovers({ board = [], riderItems = [], outside = new Map() } =
     neverJudged: cards.filter(card => card.lane === 'review').length,
     unfinished: cards.filter(card => card.lane === 'doing').length,
     decisions: riderItems.length,
+    queued: queued.length,
   };
 }
 
@@ -135,6 +136,7 @@ export function leftoverLine(left) {
   if (left.unfinished) bits.push(`${left.unfinished} left unfinished`);
   if (left.neverJudged) bits.push(`${left.neverJudged} never judged`);
   if (left.decisions) bits.push(`${plural(left.decisions, 'decision')} never answered`);
+  if (left.queued) bits.push(`${plural(left.queued, 'queued item')} never taken`);
   return bits.join(', ');
 }
 
@@ -157,7 +159,10 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
   const agents = (stage.agents || []).filter(agent => agent?.id);
   const byId = new Map(agents.map(agent => [agent.id, agent]));
   const isLead = agent => agent.isLead === true || (lead && handleOf(agent.id) === lead);
-  const busyWorkers = new Set(workers.filter(worker => WORKING.has(worker.state)).map(worker => worker.agent?.id));
+  // hcom's own row for a bird (confirmedWorkers): working, or listening with messages it has not read yet.
+  // It counts only for a bird that can work. A bird out of capacity stays "active" in hcom for hours, inside
+  // the delivery of a message it never read (bainintro: `active`, `deliver:<lead>`, 16769 s old, 16 unread).
+  const busyWorkers = new Set(workers.filter(worker => WORKING.has(worker.state) && canWork(worker.agent, unable)).map(worker => worker.agent?.id));
 
   // 1. Nobody works.
   for (const agent of agents) {
@@ -165,9 +170,11 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
     if (WORKING.has(agent.state) || busyWorkers.has(agent.id)) return null;
     if ((agent.children || []).some(child => child && WORKING.has(child.state))) return null;
   }
-  // 2. The lead's turn is over. A lead whose state is not known is not known to have finished.
+  // 2. The lead's turn is over. A lead whose state is not known is not known to have finished, and a turn
+  // that waits at a permission prompt is not over.
   for (const agent of agents.filter(isLead)) {
     if (WORKING.has(agent.state) || agent.state === 'unknown') return null;
+    if (agent.state === 'blocked' && agent.capacity?.state !== 'exhausted') return null;
     if ((agent.children || []).some(child => child && WORKING.has(child.state))) return null;
     if (agent.turn && agent.turn.lastStep !== 'answer') return null;
   }
@@ -206,7 +213,9 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
   const asked = open.filter(item => !moot(item));
   const at = Number.isFinite(since) ? Math.min(since, now) : now;
   const idleMs = now - at;
-  const left = leftovers({ board, riderItems: open.filter(moot), outside });
+  // What the lead or a bird put in the queue and no bird took: left like a card nobody started.
+  const queued = mine.filter(item => item.type === 'backlog' && item.state === 'open' && !item.autoWork);
+  const left = leftovers({ board, riderItems: open.filter(moot), outside, queued });
   const line = leftoverLine(left);
   const base = { since: new Date(at).toISOString(), idleMs, left, line, endDue: false, endsInMs: null };
   if (asked.length) {
