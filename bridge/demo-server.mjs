@@ -38,6 +38,7 @@ import { findStalls } from './stalls.mjs';
 import { birdSummary, boardFacts, mechanicalSummary, parseEvidence } from './end-summary.mjs';
 import { whoKnows } from '../adapter/findings.mjs';
 import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
+import { callsRider, projectReviews } from './swarm-review.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_FIXTURE = join(ROOT, 'bridge', 'demo-fixture.json');
@@ -272,8 +273,12 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo', ende
   // and stall help and rider alerts lead the board.
   const stage = { ...base.stage, stalls, work: projectWork({ entry, workers, requests: items }) };
   stage.board = [...workCards({ stage }), ...base.stage.board];
-  const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0
-    || items.some(item => item.type === 'human' && item.state !== 'done') };
+  // As orchestration.mjs does (R4): each waiting card says where its review stands, and the queue is
+  // counted. The recording names its own judges, so nothing here is invited by Starling.
+  const reviews = projectReviews({ ...entry, stage }, items);
+  stage.board = reviews.board;
+  stage.reviews = reviews.queue;
+  const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0 || callsRider(stage.board) };
   return { ...base, uiVersion: version, gen, swarms: [swarm], stage };
 }
 
@@ -482,7 +487,8 @@ function baseSnapshot(compiled, k) {
     ams: ams || null, model, stage, ended: false,
     subagentCount: agents.reduce((n, a) => n + (Array.isArray(a.children) ? a.children.length : 0), 0),
     activeCount: agents.filter(a => a.state === 'active').length,
-    hasAttention: (summary?.blocked || 0) > 0 || (model.room?.openRequests || []).some(r => r.status === 'open'),
+    // As on the bridge (R4): a card that waits on a bird does not light the tab; buildDemoSnapshot adds what calls the rider.
+    hasAttention: false,
   };
   const cursor = events.at(-1)?.id || 0;
   compiled.memo.base[k] = {

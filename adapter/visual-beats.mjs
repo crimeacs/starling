@@ -1,6 +1,6 @@
 import { buildMessageThreads, optionOnlyHelp } from './project-hcom.mjs';
 import { declinesReview } from './room-brief.mjs';
-import { authoredLines, parseAmsSignal } from './ams.mjs';
+import { authoredLines, parseAmsSignal, verdictLine } from './ams.mjs';
 import { findingsForThread, findingsIn, parseFinding } from './findings.mjs';
 
 // Replay labels come exclusively from this vocabulary. Message prose never goes on screen.
@@ -63,10 +63,104 @@ function reviewOnlyRequest(body) {
 // These are reports made by speakers. A request to verify, or a description of a test
 // case in a task assignment, does not itself establish an outcome.
 const deliveryReport = { test: prose => /^(?:item\s+\d+[a-z]?\s+done\b|done\s*:)/i.test(prose) || /^DONE\b/.test(prose) };
+
+// R4 (founder, 2026-12-06: reviews are the swarm's job). A commit a bird names on its own branch
+// ("22f825d on bird/wick", "Commit 99d7ec4 on bird/sable") is the head it hands back for a verdict.
+// Such a reply is a delivery whatever else it says ("Two issues remain" lists the issues left in a
+// file, it is nobody's objection), and a verdict that names the head judges that card on any thread.
+const SHA = '[0-9a-f]{7,40}';
+const shaTokens = text => String(text || '').toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? [];
+const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a));
+const deliveryLead = /\b(?:done|delivered|ready|landed|pushed|shipped|committed)\b/i;
+function deliveredHead(message) {
+  if (message.head !== undefined) return message.head;
+  const text = String(message.text || '').replace(/[`*]/g, '');
+  const self = String(message.from || '').toLowerCase();
+  const mine = handle => Boolean(self) && (self === handle || self.endsWith('-' + handle));
+  // The author's own branch, or a second branch of its own: "bird/dipper-r8" is dipper's.
+  const own = branch => { const b = branch.toLowerCase(); return mine(b) || [...b.matchAll(/-/g)].some(dash => mine(b.slice(0, dash.index))); };
+  let head = null;
+  message.headBranch = null;
+  // "216edd9 on bird/wick", "bird/wick 216edd9", "bird/wick at 216edd9", "bird/wick is 216edd9".
+  for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))) {
+    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); message.headAt = m.index; break; }
+  }
+  if (!head && message.intent !== 'request') {
+    const opening = text.slice(0, 400);
+    const commit = new RegExp(`\\bcommit(?:ted)?(?:\\s+(?:is|as|at))?\\s*:?\\s*(${SHA})\\b`, 'i').exec(opening);
+    if (commit && deliveryLead.test(opening.split(/(?<=[.!?:])\s/, 1)[0])) head = commit[1].toLowerCase();
+  }
+  return (message.head = head);
+}
+// R4 (judge ibis #35614, lead #35652): naming a commit is not handing it in. A message that names a
+// commit on its author's own branch hands it in for a verdict when it says so, in its first line or
+// in the sentence that names the commit; when it is a reply (the answer to "reply with the sha",
+// rework handed back to a judge); or when it goes to two birds or more (its judge together with
+// whoever asked). It never does when its first line is headed as a status, progress or interim
+// report or a question, when its opening or the commit's sentence says the work is held back, or
+// when the commit's sentence is itself a question. A commit named to one bird outside a reply,
+// with none of those words, is information. Measured on the 209 such messages in the journal of
+// 2026-12-06: work/release/evidence/R4/round8-handin-fit.txt.
+const HANDS_IN = /\b(?:ready|candidate|verified|(?:re)?submit(?:ted|s|ting)?|(?:re)?submission|delta|addendum|correction|for (?:judging|review|a verdict|merge)|to (?:judge|merge)|hand(?:ed|ing|s)?[- ]?(?:it |this )?in|done|delivered|landed|shipped|finished|built|final|committed|applied|updated|fixed)\b/i;
+const HELD_BACK = /\b(?:wip|work in progress|in progress|not (?:yet )?(?:ready|done|finished|final|complete)|(?:do not|don't|dont|not to|no need to) (?:judge|review|merge)|not for (?:judging|review|merge)|not (?:yet )?hand(?:ing|ed)?(?:\s+\w+){0,2}[- ]in|before (?:any|a|the|my|i) [^.\n]{0,40}hand(?:ed|ing|s)?[- ]?(?:it |this )?in|still (?:failing|fails?|to do|to go|open|missing|working)|more to come|to follow|so far)\b/i;
+const STATUS_HEADING = /^(?:\[[^\]]*\]\s*)?(?:[#@\w-]+:?\s+){0,2}(?:status|progress|interim|question|heads[- ]up|fyi)\b/i;
+function handsIn(message) {
+  if (message.handsIn !== undefined) return message.handsIn;
+  if (!deliveredHead(message)) return (message.handsIn = false);
+  const text = String(message.text || '').replace(/[`*]/g, '');
+  const first = text.trimStart().split('\n', 1)[0].slice(0, 300);
+  const opening = first.split(/(?<=[.!?])\s/, 1)[0];
+  // The sentence that names the commit (the first line when the head was read from "commit <sha>").
+  const at = message.headAt ?? 0;
+  const from = text.lastIndexOf('\n', at) + 1;
+  const to = text.indexOf('\n', at);
+  let offset = from;
+  const sentence = text.slice(from, to < 0 ? text.length : to).split(/(?<=[.!?])\s/)
+    .find(part => { const hit = at < offset + part.length + 1; offset += part.length + 1; return hit; }) || first;
+  if (STATUS_HEADING.test(first) || HELD_BACK.test(opening) || HELD_BACK.test(sentence) || /\?\s*$/.test(sentence)) return (message.handsIn = false);
+  return (message.handsIn = HANDS_IN.test(first) || HANDS_IN.test(sentence) || Boolean(message.hasReplyTo || message.hasReplyToLocal)
+    || (message.deliveredTo?.length ?? 0) >= 2);
+}
+// The heads a verdict names on its own line: "VERDICT: REJECT — bird/wick 216edd9 (follow-up on b7b4694)".
+// Only the authored line the verdict itself was read from counts: a quoted "> VERDICT: … <sha>" above
+// it, or a sha elsewhere in the message, names nothing.
+function verdictHeads(message) {
+  return message.verdictHeads ??= shaTokens(verdictLine(String(message.text || '')));
+}
+// The heads a judge dispatch names in its own words ("[phase: judge] Judge bird/wick 4a65840 against main 5257b35").
+function judgedHeads(message) {
+  return message.judgedHeads ??= shaTokens([...authoredLines(String(message.text || ''))].join('\n'));
+}
+// A person's judge dispatch that names a card's submitted head seats its recipients on that card:
+// the delivery waits for their verdict, and the dispatch is not a card of its own. Never a bird
+// that worked on the card, and never Starling's own invitation (that one names its card).
+const seatsJudge = (slot, message, beat) => Boolean(message.judgeRequest && !message.reviewRequest && beat.toIds.length
+  && slot.card.head && slot.card.ownerId && (slot.card.lane === 'review' || slot.card.lane === 'doing')
+  && (!slot.origin || slot.origin < beat.seq) && !beat.toIds.some(id => slot.contributors.has(id))
+  && judgedHeads(message).some(token => sameHead(token, slot.card.head)));
+// A verdict line can also name its card outright ("VERDICT: ACCEPT — post-27593"): the way to judge
+// a delivery that has no head, and the answer to Starling's "which card did you mean?".
+function verdictCards(message) {
+  return message.verdictCards ??= verdictLine(String(message.text || '')).toLowerCase().match(/\b[a-z]+-[a-z0-9]+\b/g) ?? [];
+}
+const namesHead = (slot, message) => Boolean(message.ams?.verdict) && (
+  Boolean(slot.card.head) && verdictHeads(message).some(token => sameHead(token, slot.card.head))
+  || verdictCards(message).includes(slot.card.id.split('.')[0].toLowerCase()));
+// Starling's own review request (bridge/swarm-review.mjs): it names the card and the head it invites a judge for.
+const starlingReview = /^\[starling-work:[0-9a-f-]+\]\s+Review request\b[^\n]*?\[card:\s*([\w-]+)\](?:[^\n]*?\[head:\s*([0-9a-f]{7,40})\])?/i;
 function classify(message, idByHandle) {
   const prose = (message.prose ??= authoredProse(message.text)).replace(/^(?:\[phase:\s*(?:explore|prove|build|judge|backtrack)\]\s*)+/i, '');
   // A swarm lifecycle marker (`./starling end`) is bookkeeping: it never moves or creates a card.
   if (SWARM_LIFECYCLE_MARKER.test(prose)) return 'sync';
+  // R4: Starling invites this message's recipient to judge one card at one head.
+  const invitation = message.from === 'starling-work' && message.senderKind !== 'instance' ? starlingReview.exec(message.text) : null;
+  if (invitation) {
+    message.judgeRequest = true;
+    message.reviewRequest = { card: invitation[1], head: invitation[2]?.toLowerCase() || null };
+    return 'handoff';
+  }
+  // Starling passing a verdict on, or asking for a merge, reports nothing of its own: it moves no card.
+  if (message.from === 'starling-work' && message.senderKind !== 'instance' && /^\[starling-work:[0-9a-f-]+\]\s+Review notice\b/i.test(message.text)) return 'sync';
   // A FINDING or GUESS (`./starling finding`) is shared evidence for whoever reads it. Its words
   // ("fails", "bug") are not an objection to anyone's card, so it never moves or creates one.
   const shared = parseFinding(message.text);
@@ -110,6 +204,9 @@ function classify(message, idByHandle) {
   // it moves no card to Review, whatever it says it checked along the way.
   if (!signal?.verdict && !signal?.candidate && !signal?.objection && !message.judgeRequest
     && (announces(message.text) || declinesWork.test(prose))) return 'sync';
+  // R4: a commit on the speaker's own branch is handed back for a verdict; its words object to nothing.
+  // (Naming a commit is not handing it in: handsIn.)
+  if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
   if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
@@ -296,7 +393,7 @@ function replayJournal(events, idByHandle) {
     if (kind) {
       const peerParent = replyParents.get(message.id);
       let ownParent;
-      if (!peerParent && (message.judgeRequest || message.ams?.verdict === 'REJECT')) {
+      if (!peerParent && (message.judgeRequest || message.ams?.verdict)) {
         const ref = boardReplyReference(message);
         const parent = typeof ref === 'number' ? evidence.get(ref) : origin.get(ref);
         if (isOwnReviewReply(message, parent)) ownParent = parent.message.id;
@@ -410,12 +507,15 @@ function isOwnRetirement(message, prior) {
     && (!message.displayThread || !parent.displayThread || message.displayThread === parent.displayThread));
 }
 
-// A judge can withdraw their decision, and a coordinator can update their own review assignment.
+// A judge can withdraw their decision, a coordinator can update their own review assignment, and
+// the bird that asked for work can answer its own assignment with its verdict on what came back
+// (whether anything did is checked on the card: requesterVerdict).
 function isOwnReviewReply(message, prior) {
   const parent = prior?.message;
   const reassigns = message.judgeRequest && (parent?.judgeRequest || prior?.kind === 'dispatch');
   const withdraws = message.ams?.verdict === 'REJECT' && parent?.ams?.verdict === 'ACCEPT';
-  if ((!reassigns && !withdraws) || !message.replyId || !parent.replyId || message.senderKind !== 'instance' || message.author !== parent.author
+  const decides = Boolean(message.ams?.verdict) && !message.judgeRequest && prior?.kind === 'dispatch';
+  if ((!reassigns && !withdraws && !decides) || !message.replyId || !parent.replyId || message.senderKind !== 'instance' || message.author !== parent.author
     || message.foreign !== parent.foreign || parent.id >= message.id
     || (message.displayThread && parent.displayThread && message.displayThread !== parent.displayThread)) return false;
   const target = parent.relay?.id ?? parent.id;
@@ -694,7 +794,8 @@ export function summarizeBoardProgress(cards = []) {
     if (!['todo', 'doing', 'review', 'done'].includes(card.lane)) continue;
     summary.total++;
     summary[card.lane]++;
-    if (card.badge === '?' || card.badge === '!') summary.blocked++;
+    // Waiting for a verdict (or for the merge) is the review queue, not a block (R4).
+    if (card.badge === '?' || (card.badge === '!' && !['review', 'merge'].includes(card.waitingOn))) summary.blocked++;
     sum += Number.isFinite(card.progress) ? card.progress : cardProgress(card, card.fixed);
   }
   const ended = rows(cards).some(card => card?.settled === true);
@@ -714,7 +815,9 @@ export const SWARM_LIFECYCLE_MARKER = /^\s*SWARM-(?:END|REOPEN)\s*:/i;
  * stay cancelled; every other card closes visibly: review/doing as unverified, todo as not
  * started. Nothing is ever promoted to done. Returns new card objects; input is untouched. */
 export function settleBoard(cards = []) {
-  return rows(cards).map(card => {
+  // Where a review stood (bridge/swarm-review.mjs projectReviews) is a live fact: a settled card keeps its own words.
+  const plain = card => { if (!card?.review) return card; const { review, ...rest } = card; return { ...rest, next: review.plainNext }; };
+  return rows(cards).map(plain).map(card => {
     if (!card || typeof card !== 'object') return card;
     if (card.lane === 'closed') return { ...card, settled: true };
     if (card.lane === 'done' || card.lane === 'cancelled') return { ...card, settled: true };
@@ -873,7 +976,8 @@ function handInOnOwnCard(slots, record, parent, ctx) {
   if (parent.card.ownerId === beat.fromId || parent.ask?.to === beat.fromId || parent.judgeIds?.some(id => beat.toIds.includes(id))) return null;
   const held = slots.filter(slot => slot !== parent && slot.card.thread === message.displayThread && slot.card.ownerId === beat.fromId
     && slot.card.lane !== 'cancelled' && slot.origin < beat.seq && !slot.movedOn && slot.judgeIds?.some(id => beat.toIds.includes(id)));
-  return held.length === 1 && isResubmission(held[0], record, ctx) ? held[0] : null;
+  // (With R4 such a message is a hand-in when it names its head; the note it answers is one sent to several birds.)
+  return held.length === 1 && (isResubmission(held[0], record, ctx) || (beat.beatKind === 'handoff' && parent.card.sentTo?.length > 1)) ? held[0] : null;
 }
 
 /** The card a "Progress:" report is about: one its sender holds in To do or Doing (the replied-to one first). */
@@ -1067,6 +1171,8 @@ function boardSlot(card, { historical = false } = {}) {
     resubmittedSeq: historical ? 0 : card.replay?.resubmittedSeq ?? 0,
     amsActive: !historical && Boolean(card.replay?.amsActive || card.candidates?.length || card.counterfactuals),
     judgeIds: !historical && Array.isArray(card.replay?.judgeIds) ? card.replay.judgeIds : null,
+    autoReview: !historical && Boolean(card.replay?.autoReview),
+    handedTo: !historical && Array.isArray(card.replay?.handedTo) ? card.replay.handedTo : null,
     submissionReviewers: historical ? null : Array.isArray(card.replay?.submissionReviewers) ? card.replay.submissionReviewers : previousAudience,
     reviewClaimants: historical ? [] : rows(card.replay?.reviewClaimants),
     counterfactualSeqs: historical ? [] : rows(card.replay?.counterfactualSeqs),
@@ -1151,29 +1257,52 @@ function archiveEvidence(slot, message, beat, subject) {
   return Boolean(candidate || counterfactual || rejected || slot.contributors.size !== initialContributors);
 }
 
-function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, parentKind }, subject) {
+// The bird that asked for the work answers its own assignment with a verdict once the work is
+// delivered ("VERDICT: ACCEPT — re-run and verified by @nano"). It did not do the work, so that is a
+// verdict on the card: before the delivery it is only a remark on the plan.
+const requesterVerdict = (slot, { message, beat, parentSeq, ownReviewReply }) => Boolean(ownReviewReply && message.ams?.verdict
+  && !message.judgeRequest && beat.fromId && parentSeq && parentSeq === slot.origin && slot.submissionSeq > parentSeq
+  && slot.card.ownerId && !slot.contributors.has(beat.fromId) && slot.card.lane === 'review' && slot.card.waitingOn === 'review');
+
+function applyBoardMove(slot, record, subject) {
+  const { message, beat, parentSeq, reviewOnlyClaim, parentKind } = record;
   const card = slot.card;
   const kind = beat.beatKind;
   const note = kind === 'counterfactual' || (kind === 'sync' && message.ams?.phase);
   const submission = kind === 'candidate' || kind === 'handoff';
   if ((!lanes[kind] && !note) || card.lane === 'cancelled' || beat.seq <= card.updatedSeq) return null;
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
+  // (R4: the pass's nudge to resume joins its card and changes nothing on it.)
+  if (resumeNudge(message)) return null;
   if (card.lane === 'done' && message.judgeRequest && beat.toIds.length && beat.toIds.every(id => slot.contributors.has(id))) return null;
   if (kind === 'help' && card.lane !== 'todo' && card.lane !== 'doing') return null;
   // R12: a progress report moves only a card its sender holds, and only one that is not delivered yet.
   if (kind === 'progress' && (!beat.fromId || !['todo', 'doing'].includes(card.lane) || (card.ownerId && card.ownerId !== beat.fromId))) return null;
+  // R4: Starling's invitation is for one head, while that head still waits for its verdict, and
+  // never to a bird that worked on the card.
+  if (message.reviewRequest) {
+    if (card.lane !== 'review' || card.waitingOn === 'merge' || !beat.toIds.length || beat.toIds.some(id => slot.contributors.has(id))
+      || (message.reviewRequest.head && card.head && !sameHead(message.reviewRequest.head, card.head))) return null;
+  }
+  // R4: a verdict that names this card's submitted head judges this card, whatever message it
+  // answers and on whatever thread; only a bird that did not work on the card can give it.
+  const byHead = Boolean(beat.fromId) && !slot.contributors.has(beat.fromId) && namesHead(slot, message);
   // A review may be requested against the original assignment or the current revision.
-  if (message.judgeRequest && (message.hasReplyTo || message.hasReplyToLocal)) {
+  if (message.judgeRequest && (message.hasReplyTo || message.hasReplyToLocal) && !seatsJudge(slot, message, beat)) {
     if (!parentSeq || (parentKind !== 'dispatch' && parentSeq < slot.submissionSeq)) return null;
   }
   // A stale or declined invitation grants neither review authority nor the right to reassign it.
-  if (parentKind === 'judge' && (message.judgeRequest || message.ams?.verdict) && parentSeq !== slot.reviewSeq) return null;
+  // (A judge item no card owns is not an invitation to another card: its verdict is placed like a floating one.)
+  const floated = Boolean(record.unowned && message.ams?.verdict && parentSeq > slot.reviewSeq);
+  if (!byHead && !floated && parentKind === 'judge' && (message.judgeRequest || message.ams?.verdict) && parentSeq !== slot.reviewSeq) return null;
   const reviewsSubmission = parentSeq === slot.submissionSeq && slot.judgeIds?.includes(beat.fromId);
-  if (parentSeq && ((kind === 'verified' && parentSeq < slot.reviewSeq && !reviewsSubmission) ||
+  if (!byHead && !requesterVerdict(slot, record) && parentSeq && ((kind === 'verified' && parentSeq < slot.reviewSeq && !reviewsSubmission) ||
       (kind === 'finding' && parentSeq < slot.submissionSeq))) return null;
   if (kind === 'verified' && (!beat.fromId || (card.verifiedBy === 'room' && beat.fromId === card.ownerId))) return null;
   if ((note || kind === 'candidate') && !beat.fromId) return null;
-  const invited = slot.judgeIds ?? slot.submissionReviewers;
+  // Judges a person chose stay the only judges; an invitation Starling made on its own does not
+  // shut out another outside bird that names the head.
+  const invited = byHead && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
     if (message.authoredWork) addContributor(slot, beat.fromId);
@@ -1206,13 +1335,18 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   }
   // A standalone invitation has no known implementer. Its addressed reviewers
   // can report a verdict without turning its requester or reviewer into an owner.
-  const peerReport = Boolean(beat.fromId && beat.fromId !== card.ownerId && (card.ownerId || invited?.includes(beat.fromId)));
+  const peerReport = Boolean(beat.fromId && beat.fromId !== card.ownerId && (card.ownerId || invited?.includes(beat.fromId) || byHead));
   const selfReport = !peerReport || slot.contributors.has(beat.fromId);
   // Self-acceptance must not displace the submission an outside judge is reviewing.
   if (kind === 'verified' && message.ams?.verdict === 'ACCEPT' && slot.contributors.has(beat.fromId)) return null;
+  // R4 (lead #32999): for one head, the latest verdict by a bird that did not work on the card
+  // decides. An ACCEPT that names the head another bird rejected accepts it, while the owner has
+  // not delivered again.
+  const acceptsRejected = byHead && message.ams?.verdict === 'ACCEPT' && card.lane === 'doing' && card.waitingOn === 'rework';
   if (kind === 'verified' && peerReport) {
     if (selfReport && (card.lane === 'review' || card.lane === 'done')) return null;
-    if (!selfReport && (card.lane !== 'review' || slot.needsHandoff)) return null;
+    if (!selfReport && (card.lane !== 'review' || slot.needsHandoff) && !acceptsRejected) return null;
+    if (acceptsRejected) slot.needsHandoff = false;
   }
   const recipient = new Set(message.deliveredTo).size === 1 ? unique(beat.toIds) : null;
   let lane = lanes[kind];
@@ -1244,8 +1378,18 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
     slot.reviewSeq = beat.seq;
     // Another invitation changes who reviews this revision, not which revision they review.
     if (!message.judgeRequest || !slot.submissionSeq) slot.submissionSeq = beat.seq;
+    // R4: the head this delivery names is what a verdict has to name; one review per head.
+    // (R12: a report on a request is no hand-in: it names no head to judge and is handed to no judge.)
+    if (!record.report && !message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
+      const head = deliveredHead(message);
+      if (head) { card.head = head; card.headBranch = message.headBranch || null; slot.headSeq = beat.seq; }
+      // The birds the owner handed this delivery to. One of them that did not work on the card
+      // has it in front of it: the review queue asks nobody else meanwhile (release #33150).
+      slot.handedTo = submission ? beat.toIds.filter(id => id !== card.ownerId) : slot.handedTo;
+    }
     if (submission) {
       if (message.judgeRequest) {
+        slot.autoReview = Boolean(message.reviewRequest);
         slot.judgeIds = beat.toIds;
         slot.judgeAsker = beat.fromId;
       } else if (kind === 'candidate' || slot.submissionReviewers) slot.submissionReviewers = beat.toIds;
@@ -1259,7 +1403,10 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   } else if (kind === 'finding') {
     if (peerReport) card.reviewerId = beat.fromId;
     const reopened = card.lane === 'done';
-    const withdrawn = reopened && card.judgedBy === beat.fromId && message.ams?.verdict === 'REJECT';
+    // A REJECT of an accepted card sends it back to its owner: by the bird that accepted it, or
+    // (R4, the latest verdict decides) by any other bird that did not work on the card.
+    const withdrawn = reopened && message.ams?.verdict === 'REJECT'
+      && (card.judgedBy === beat.fromId || (peerReport && !slot.contributors.has(beat.fromId)));
     if (peerReport && (card.lane === 'review' || slot.needsHandoff || withdrawn)) {
       if (card.lane === 'review' || withdrawn) card.reworkCount++;
       lane = 'doing';
@@ -1300,6 +1447,31 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   return lane;
 }
 
+// R4: an ACCEPT can name a head before any card has it: the judge was asked through a work item
+// and read the commit from the branch, and the owner's report of that head came later (release R9,
+// 2026-12-06: #29909, then #29996). The delivery that then submits that head is already judged, by
+// a bird that did not work on the card, in a verdict given after the card was assigned.
+// A REJECT given that way counts the same (judge ibis, #32993): the latest of those verdicts
+// decides, and a rejected delivery goes to its owner as rework without waiting for a judge.
+function judgeEarlier(slot, early, seq) {
+  const card = slot?.card;
+  if (!card?.head || card.lane !== 'review' || card.waitingOn !== 'review' || slot.reviewSeq !== seq) return;
+  const verdict = early.findLast(item => item.heads.some(token => sameHead(token, card.head))
+    && !slot.contributors.has(item.by) && item.by !== card.ownerId && slot.origin > 0 && item.seq > slot.origin);
+  if (!verdict) return;
+  if (verdict.verdict === 'REJECT') {
+    Object.assign(card, { lane: 'doing', badge: badges.finding, waitingOn: 'rework', awaitingId: card.ownerId,
+      reviewerId: verdict.by, verifiedBy: null, judgedBy: null, reworkCount: (card.reworkCount || 0) + 1 });
+    card.progress = cardProgress(card);
+    slot.needsHandoff = true;
+    return;
+  }
+  Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
+    reviewerId: verdict.by, verifiedBy: verdict.by, judgedBy: verdict.by });
+  card.progress = cardProgress(card);
+  slot.acceptedSeq = verdict.seq;
+}
+
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
 function boardOutcome(slot, record, subject, ctx = {}) {
@@ -1332,9 +1504,11 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   // reviewer has it, a report to the requester changes nothing.
   if (slot.ask && beat.fromId === slot.ask.to && ['finding', 'verified'].includes(beat.beatKind) && !message.ams?.verdict && isOpen(card)) {
     if (card.lane === 'review' && card.reviewerId && card.reviewerId !== slot.ask.by) return null;
-    const lane = applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'handoff' } }, subject);
+    const lane = applyBoardMove(slot, { ...record, report: true, beat: { ...beat, beatKind: 'handoff' } }, subject);
     if (!lane) return null;
     card.reviewerId = card.awaitingId = slot.ask.by;
+    // (R4: the owner's own report of an open issue keeps its "!"; the card waits, nothing is blocked.)
+    if (beat.beatKind === 'finding') card.badge = badges.finding;
     // A report is not a hand-in: it waits for the one who asked to read it. Nothing in it is a candidate for
     // an outside judge (kite #36087: "there is nothing to judge"), so the utilization pass leaves it alone.
     if (card.replay) card.replay.report = beat.seq;
@@ -1345,8 +1519,12 @@ function boardOutcome(slot, record, subject, ctx = {}) {
     if (message.ams?.phase) applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'sync' } }, subject);
     return { cardId: slot.card.id, beatKind: 'sync', label: labels.sync };
   }
+  const wasDone = card.lane === 'done';
   const targetLane = applyBoardMove(slot, record, subject);
   if (targetLane === 'done' && message.ams?.verdict === 'ACCEPT') slot.acceptedSeq = beat.seq;
+  // R12: the owner hands in again on its accepted card (a next commit). The earlier ACCEPT judged the earlier
+  // revision; it does not close this one (rule 16, #37157 after ACCEPT #36713).
+  if (wasDone && targetLane === 'review' && ['handoff', 'candidate'].includes(beat.beatKind) && beat.fromId && beat.fromId === card.ownerId) slot.resubmittedSeq = beat.seq;
   // Something was handed in after the report (HANDOFF:, CANDIDATE:): the card is a review like any other.
   if (targetLane && (['handoff', 'candidate'].includes(beat.beatKind) || message.judgeRequest) && card.replay?.report) delete card.replay.report;
   return targetLane ? { cardId: slot.card.id, targetLane } : null;
@@ -1387,6 +1565,66 @@ function canRouteReport(message, kind, parentSeq, audience) {
   return Boolean(parentSeq && (!audience || (message.senderKind === 'instance' && audience.includes(message.from))));
 }
 
+// R4: the cards a verdict judges without help from a reply link. First, every card whose submitted
+// head the verdict line names (first-named first). Otherwise, for a verdict that replies to nothing:
+// the one card in Review that invited this bird, or, on a thread several cards share, the one card
+// of that thread that waits in Review.
+function headTargets(slots, record) {
+  const { message, beat } = record;
+  if (!message.ams?.verdict || !beat.fromId) return [];
+  const heads = verdictHeads(message);
+  if (!heads.length && !verdictCards(message).length) return [];
+  const rank = slot => { const at = heads.findIndex(token => sameHead(token, slot.card.head)); return at < 0 ? heads.length : at; };
+  return slots.filter(slot => slot.card.lane !== 'cancelled' && (!slot.origin || slot.origin <= beat.seq)
+    && !slot.contributors.has(beat.fromId) && namesHead(slot, message)).sort((a, b) => rank(a) - rank(b));
+}
+function judgeTargets(slots, record) {
+  const { message, beat } = record;
+  if (!message.judgeRequest || message.reviewRequest || !beat.toIds.length || !judgedHeads(message).length) return [];
+  const rank = slot => judgedHeads(message).findIndex(token => sameHead(token, slot.card.head));
+  return slots.filter(slot => seatsJudge(slot, message, beat)).sort((a, b) => rank(a) - rank(b));
+}
+// A verdict that answers a message this swarm cannot see (a note to a bird of another swarm, an id
+// outside the bridge's window) has no parent to follow: it is read like one that replies to nothing.
+// So is one that answers a judge item no card owns (`record.unowned`, set in the replay): a work
+// item that asked for a verdict and named no head (bainintro #32369).
+const unanchoredVerdict = ({ message, beat, parentSeq, unowned }) => Boolean(message.ams?.verdict && beat.fromId && (!parentSeq || unowned)
+  && (message.hasReplyTo || message.hasReplyToLocal));
+// A verdict with no head on its line and no parent this swarm can follow is "floating": the one card
+// it can only mean (target), or the cards it could mean when that is in doubt. In doubt it judges
+// nothing (judge merl, #28645):
+//   - the cards that wait for a verdict are counted across every owner, the author's own included,
+//     before the author's card is set aside: two waiting cards on a thread are two candidates;
+//   - an invitation counts only on the thread the verdict was posted on;
+//   - a verdict line that names some other head is about that head, not about a card found by thread.
+function floatingVerdict(slots, record) {
+  const { message, beat } = record;
+  const none = { target: null, doubt: [] };
+  if (!message.ams?.verdict || !beat.fromId) return none;
+  const unanchored = unanchoredVerdict(record);
+  if ((message.hasReplyTo || message.hasReplyToLocal) && !unanchored) return none;
+  const thread = message.displayThread;
+  // An unowned judge item is about what waited when it was sent, never about a later delivery.
+  const waiting = slots.filter(slot => slot.card.lane === 'review' && slot.card.waitingOn === 'review' && slot.card.ownerId
+    && (!slot.origin || slot.origin <= beat.seq) && !(record.unowned && slot.reviewSeq > record.parentSeq));
+  const scope = thread ? waiting.filter(slot => slot.card.thread === thread) : waiting;
+  const otherHead = verdictHeads(message).length > 0;
+  const can = slot => !slot.contributors.has(beat.fromId) && !(otherHead && slot.card.head);
+  const invited = scope.filter(slot => can(slot) && slot.judgeIds?.includes(beat.fromId));
+  if (invited.length === 1) return { target: invited[0], doubt: [] };
+  if (invited.length > 1) return { target: null, doubt: invited };
+  if (!thread || !scope.length) return none;
+  if (scope.length > 1) return { target: null, doubt: scope.filter(can) };
+  const shared = slots.filter(slot => slot.card.thread === thread && slot.card.lane !== 'cancelled').length > 1;
+  return can(scope[0]) && (unanchored || shared) ? { target: scope[0], doubt: [] } : none;
+}
+function verdictTargets(slots, record) {
+  const named = headTargets(slots, record);
+  if (named.length) return named;
+  const { target } = floatingVerdict(slots, record);
+  return target ? [target] : [];
+}
+const verdictDoubt = (slots, record) => (headTargets(slots, record).length ? [] : floatingVerdict(slots, record).doubt);
 /** The task inside Starling's "Backlog assignment" message, without the control tag, the requester line and the closing instructions. */
 function backlogTask(text) {
   const head = /^\s*\[starling-work:[^\]]+\]\s*Backlog assignment\b\s*/.exec(String(text || ''));
@@ -1399,6 +1637,9 @@ function backlogTask(text) {
   if (/^(?:\[phase:\s*judge\]|Complete independent Judge review for\b)/i.test(task)) return '';
   return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
 }
+
+const resumeNudge = message => message.from === 'starling-work' && message.senderKind !== 'instance'
+  && /^\s*\[starling-work:[^\]]+\]\s*Backlog assignment\b[\s\S]{0,200}?^Resume active slice\b/im.test(String(message.text || ''));
 
 // R12 (rule 16): the lead's judge request names the hand-in it sends to the judge ("dipper #36385") without
 // replying to it, and may name another file. It is that hand-in's review: it belongs to the card the hand-in
@@ -1420,10 +1661,25 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   if (record.ownReviewReply) {
     if (!parent || (record.message.displayThread && parent.card.thread && record.message.displayThread !== parent.card.thread)
       || (subject.explicitFiles && !subject.pathKeys.every(key => parent.pathKeys.includes(key)))) return null;
-    if (record.message.judgeRequest) return parent;
+    if (record.message.judgeRequest || requesterVerdict(parent, record)) return parent;
     return parent.acceptedSeq === record.parentSeq && parent.card.lane === 'done'
       && parent.card.judgedBy === record.beat.fromId ? parent : null;
   }
+  // R4: Starling's review request names its card; it never opens one.
+  if (record.message.reviewRequest) return slots.find(slot => slot.card.id.split('.')[0] === record.message.reviewRequest.card) || null;
+  // R4: nor does the utilization pass's nudge to resume a Doing card ('Resume active slice "<title>" (#thread)').
+  // It joins the card it names, the open card of its recipient on that thread, so the owner's reply is that
+  // card's delivery. As a card of its own it went to Review on the reply while the verdicts went to the
+  // real card, and a judge was invited for work already accepted (swarmblog #34619).
+  if (resumeNudge(record.message)) {
+    const thread = record.message.displayThread || '';
+    return unique(slots.filter(slot => slot.card.thread === thread && record.beat.toIds.includes(slot.card.ownerId)
+      && !['done', 'cancelled'].includes(slot.card.lane) && (!slot.origin || slot.origin < record.beat.seq))) || null;
+  }
+  const judged = verdictTargets(slots, record)[0] || judgeTargets(slots, record)[0];
+  if (judged) return judged;
+  // In doubt between cards, a verdict lands on none of them (not on the nearest one by thread or file either).
+  if (verdictDoubt(slots, record).length) return null;
   const ask = isLeadAsk(record, ctx);
   // R12: the lead's next request to the same bird on the thread replaces its earlier one there, and the
   // progress card that bird opened there: the lead moved on. Marked in journal order, so nothing after
@@ -1431,8 +1687,10 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   if (ask) {
     for (const slot of slots) {
       const holder = slot.ask?.to || slot.progressBy;
+      // Not a card with a commit handed in or a verdict on it (R4): delivered work stays open until it is judged.
       if (!slot.movedOn && slot.origin && slot.origin < record.beat.seq && holder === record.beat.toIds[0]
-        && slot.card.thread === record.message.displayThread && (!slot.ask || slot.ask.by === record.beat.fromId)) slot.movedOn = record.beat.seq;
+        && slot.card.thread === record.message.displayThread && (!slot.ask || slot.ask.by === record.beat.fromId)
+        && !slot.card.head && !['rework', 'merge'].includes(slot.card.waitingOn)) slot.movedOn = record.beat.seq;
     }
   }
   const match = handInOnOwnCard(slots, record, parent, ctx) || findBoardCard(slots, record, subject, parent, { ...ctx, ask }) || ownSubmission(slots, record, ctx);
@@ -1520,6 +1778,12 @@ function applyCheckpoint(slot, point, live) {
   if (lane === 'done' && point.judgedBy) card.judgedBy = point.judgedBy;
   if (point.retiredAs) card.retiredAs = point.retiredAs;
   if (point.mergedInto) card.mergedInto = point.mergedInto;
+  if (point.coveredBy) { card.coveredBy = point.coveredBy; card.coveredHead = point.coveredHead || null; }
+  if (point.acceptedBy) card.acceptedBy = point.acceptedBy;
+  else if (card.acceptedBy) delete card.acceptedBy;
+  // A merge receipt closes the card for the head that is in main; any later move takes it off.
+  if (lane === 'done' && point.mergedHead) Object.assign(card, { mergedHead: point.mergedHead, mergeApprovedBy: point.mergeApprovedBy || null });
+  else if (card.mergedHead) { delete card.mergedHead; delete card.mergeApprovedBy; }
   card.verifiedBy = lane === 'done' ? card.judgedBy || 'room' : null;
   if (lane === 'done' || lane === 'cancelled') card.ideaBasinRisk = false;
   card.hasDeliverable ||= Boolean(point.hasDeliverable);
@@ -1609,13 +1873,19 @@ function settleAnsweredRequests(slots, records, linked) {
     }
     // A verdict or report the replay placed on another card answers that card, not this one.
     const ours = answers.filter(record => !linked.get(record.beat.seq) || linked.get(record.beat.seq) === slot);
-    const verdict = ours.filter(record => record.message.ams?.verdict).at(-1);
+    // The requester's verdict on its own assignment is placed by the replay, and only once work
+    // came back (requesterVerdict): here it would close a card nothing was delivered on.
+    const verdict = ours.filter(record => record.message.ams?.verdict && !(record.ownReviewReply && record.parentSeq === slot.origin)).at(-1);
     const judge = verdict?.beat.fromId;
     // A review request is accepted by its reviewer; assigned work by someone other than its assignee.
     const independent = judge && judge !== card.ownerId
       && (origin.message.judgeRequest || kind === 'handoff' ? recipients.has(judge) : !recipients.has(judge));
+    // R4, the latest verdict decides whether or not it replies to anything: a REJECT the replay put
+    // on this card after that ACCEPT stands (release #34247: the ACCEPT was a reply, the REJECT was not).
+    const rejectedSince = card.waitingOn === 'rework' && slot.reviewSeq > (verdict?.beat.seq || 0)
+      && bySeq.get(slot.reviewSeq)?.message.ams?.verdict === 'REJECT';
     // R12: a verdict older than the latest resubmission judged an earlier revision (#27709 against #33700).
-    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && verdict.beat.seq > (slot.resubmittedSeq || 0)) {
+    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && !rejectedSince && verdict.beat.seq > (slot.resubmittedSeq || 0)) {
       close(slot, { seq: Math.max(card.updatedSeq, verdict.beat.seq), lane: 'done', badge: '✓', judgedBy: judge });
       continue;
     }
@@ -1630,10 +1900,16 @@ function settleAnsweredRequests(slots, records, linked) {
     const own = ours.filter(record => recipients.has(record.beat.fromId) && (!slot.ask || record.beat.toIds.includes(slot.ask.by)));
     // A card that waits for the judge the requester sent it to is not "answered, nothing left" (rule 16).
     if (card.lane === 'review' && slot.judgeIds?.length && card.reviewerId && slot.judgeIds.includes(card.reviewerId) && card.reviewerId !== slot.ask?.by) continue;
-    // A CANDIDATE is delivered work too (rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
-    if (own.some(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind))) continue;
-    const latest = new Map(own.map(record => [record.beat.fromId, record]));
-    if (latest.size === recipients.size && [...latest.values()].every(record => !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
+    // A CANDIDATE is delivered work too (R12 rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
+    if (own.some(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind)
+      // (R4: nor is the work answered by its owner saying where its branch stands while holding it back.)
+      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message)))) continue;
+    // R4: a recipient's verdict that the replay placed on the card it judged (by its head) is this
+    // request's answer all the same: "judge wick's head" is answered by the verdict, ACCEPT or REJECT.
+    const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict
+      && linked.get(record.beat.seq) && linked.get(record.beat.seq) !== slot));
+    const latest = new Map([...own, ...elsewhere].sort((a, b) => a.beat.seq - b.beat.seq).map(record => [record.beat.fromId, record]));
+    if (latest.size === recipients.size && [...latest.values()].every(record => elsewhere.has(record) || !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
       close(slot, { seq: Math.max(card.updatedSeq, ...[...latest.values()].map(record => record.beat.seq)), lane: 'cancelled', badge: null, retiredAs: 'answered' });
     }
   }
@@ -1727,6 +2003,184 @@ function closeAcceptedRounds(slots, records, linked) {
   }
 }
 
+// R4: every bird commits on its own branch, so a later head contains the earlier ones. An ACCEPT
+// of an owner's later head therefore covers that owner's earlier deliveries on the same thread that
+// are still open (round 1 under round 2, a fix-up under the final head). Another thread is other
+// work the judge may not have read: it stays open.
+function coverEarlierHeads(slots, records) {
+  const bySeq = new Map(records.map(record => [record.beat.seq, record]));
+  const accepted = slots.filter(slot => slot.card.lane === 'done' && slot.card.head && slot.card.ownerId && slot.card.thread
+    && slot.card.judgedBy && slot.card.judgedBy !== 'room' && bySeq.get(slot.card.updatedSeq)?.message.ams?.verdict === 'ACCEPT')
+    .sort((a, b) => a.card.updatedSeq - b.card.updatedSeq);
+  for (const top of accepted) {
+    const { judgedBy, updatedSeq: seq, ownerId, thread, id } = top.card;
+    for (const slot of slots) {
+      const { card } = slot;
+      if (slot === top || !card.replay || card.ownerId !== ownerId || card.thread !== thread || !['doing', 'review'].includes(card.lane)) continue;
+      if (!card.head || !slot.submissionSeq || slot.submissionSeq >= top.submissionSeq || card.updatedSeq >= seq || slot.contributors.has(judgedBy)) continue;
+      // The covering head travels with the card: the card that carries it may not be on the board (it shows ten).
+      const point = { seq, lane: 'done', badge: '✓', judgedBy, coveredBy: id, coveredHead: top.card.head };
+      card.replay.checkpoints.push(point);
+      applyCheckpoint(slot, point, true);
+    }
+  }
+}
+
+// R4 (lead #30409): a bird commits on one branch, so its later head contains its earlier ones. A
+// card that still waits for a verdict at a head its owner has since moved past is judged with the
+// later head: it is marked `supersededBy` and asks for no judge of its own
+// (bridge/swarm-review.mjs needsReviewer). A verdict that names the earlier head still judges it.
+// The later head counts wherever its owner named it: on another card, or in a message that sits
+// on no card ("for judging: bird/dipper-r8 481385e", release #32770). One line of heads per
+// branch: a head on the owner's second branch supersedes nothing on its first.
+const headLine = (ownerId, branch) => {
+  const owner = String(ownerId).split('/').pop().toLowerCase();
+  return `${ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
+};
+// Every head a bird reported on a branch of its own, per line, in journal order (a head reported without a branch is on its own).
+function headReports(records) {
+  const reports = new Map();
+  for (const { message, beat } of records) {
+    if (!beat.fromId || message.ams?.verdict) continue;
+    const head = deliveredHead(message);
+    if (!head) continue;
+    const key = headLine(beat.fromId, message.headBranch);
+    if (!reports.has(key)) reports.set(key, []);
+    const list = reports.get(key);
+    // A head named again is the report it first was: mentioning an old head moves nothing.
+    if (!list.some(report => sameHead(report.head, head))) list.push({ seq: beat.seq, head });
+  }
+  return reports;
+}
+function markSuperseded(slots, records = []) {
+  const at = slot => slot.submissionSeq || slot.reviewSeq || 0;
+  const reports = headReports(records);
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!card.replay || !card.head || !card.ownerId || card.lane !== 'review' || card.waitingOn !== 'review' || !at(slot)) continue;
+    const later = (reports.get(headLine(card.ownerId, card.headBranch)) || []).findLast(report => report.seq > at(slot) && !sameHead(report.head, card.head));
+    if (later) card.supersededBy = later.head;
+  }
+}
+
+// R4: one head, one judge. The birds its owner handed a head to have it in front of them wherever
+// that hand-in sits: on this card, on another card of the owner, or on no card. (release #36555:
+// a new head handed to its judge on the R10 thread; the owner's answer on the next task then named
+// the same head, #36556, and that card asked for a second judge.)
+function shareHandIns(slots, records = []) {
+  const handed = new Map();
+  for (const { message, beat } of records) {
+    if (!beat.fromId || message.ams?.verdict || message.judgeRequest || !handsIn(message)) continue;
+    const key = headLine(beat.fromId, message.headBranch);
+    if (!handed.has(key)) handed.set(key, []);
+    handed.get(key).push({ head: message.head, to: (beat.toIds || []).filter(id => id !== beat.fromId) });
+  }
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!card.head || !card.ownerId || card.lane !== 'review' || card.waitingOn !== 'review') continue;
+    const to = (handed.get(headLine(card.ownerId, card.headBranch)) || []).filter(entry => sameHead(entry.head, card.head)).flatMap(entry => entry.to);
+    if (to.length) slot.handedTo = [...new Set([...(slot.handedTo || []), ...to])];
+  }
+}
+
+// R4: an ACCEPT of work on a bird branch is half of Done; the other half is the merge. `merged`
+// answers for a head: true (in main), false (not yet), null (not a commit this checkout knows, so
+// nothing to wait for); undefined means not looked up yet and holds the card like false, so a card
+// never shows Done and then takes it back. A Set lists the merged heads; a Map gives each answer.
+//
+// The other way round (judge merl, #27494): a head that is already in main was reviewed by whoever
+// merged it, whatever lane its card is in and whether or not a VERDICT was ever posted. That card is
+// Done by its merge receipt: `approver(head)` names the bird in the merge's Approved-by trailer, when
+// there is one. While the answer is on its way the card is marked `mergeUnknown`, so nobody is
+// invited to review work that may already be in main.
+//
+// The lookup is asked for the head with its owner's handle, and may answer 'untracked': the head is
+// not in main, and Starling cannot merge it (it is not on the owner's bird branch in the swarm's
+// repo, or that repo merges its own way). Then the ACCEPT alone closes the card (`mergeUntracked`).
+function holdForMerge(slots, merged, approver = null, resolve = () => null) {
+  if (merged == null) return;
+  const handle = id => String(id || '').split('/').pop();
+  const lookup = typeof merged === 'function' ? merged : head => {
+    for (const [key, value] of merged instanceof Map ? merged : [...merged].map(key => [key, true])) {
+      if (sameHead(String(key).toLowerCase(), head)) return value;
+    }
+    return merged instanceof Map ? undefined : false;
+  };
+  const byId = new Map(slots.map(slot => [slot.card.id, slot]));
+  for (const slot of slots) {
+    const { card } = slot;
+    if (card.replay && card.head && card.ownerId && (card.lane === 'review' || card.lane === 'doing')) {
+      const state = lookup(card.head, handle(card.ownerId));
+      if (state === true) {
+        const handle = String((typeof approver === 'function' && approver(card.head)) || '').replace(/^@/, '').toLowerCase();
+        const by = handle ? resolve(handle) : null;
+        const approved = by && by !== card.ownerId;
+        const point = { seq: card.updatedSeq, lane: 'done', badge: '✓', judgedBy: approved ? by : 'room', mergedHead: card.head,
+          ...(approved ? { mergeApprovedBy: handle } : {}) };
+        card.replay.checkpoints.push(point);
+        applyCheckpoint(slot, point, true);
+      } else if (state === undefined && card.lane === 'review' && card.waitingOn === 'review') card.mergeUnknown = true;
+      continue;
+    }
+    if (card.lane !== 'done' || !card.replay || !card.judgedBy || card.judgedBy === 'room') continue;
+    const head = card.coveredBy ? card.coveredHead || byId.get(card.coveredBy)?.card.head : card.head;
+    if (!head) continue;
+    const state = lookup(head, handle(card.ownerId));
+    if (state === 'untracked') card.mergeUntracked = true;
+    if (state === true || state === null || state === 'untracked') continue;
+    const point = { seq: card.updatedSeq, lane: 'review', badge: null, waitingOn: 'merge', reviewerId: card.judgedBy, acceptedBy: card.judgedBy };
+    card.replay.checkpoints.push(point);
+    applyCheckpoint(slot, point, true);
+    // Held only because git has not answered yet: nobody is told to merge it meanwhile.
+    if (state === undefined) card.mergeUnknown = true;
+  }
+}
+
+// R4: a bird commits on one branch, so its latest accepted head contains the earlier ones. Of an
+// owner's cards that wait for the merge on one branch, the one delivered last names the head to
+// merge; the others carry it (`mergeWith`, and who accepted it), so one command goes out for one
+// head even when that card is not among those the board shows (release, after #33320).
+function mergeWithLatest(slots, records = []) {
+  // When the owner reported the head (a verdict moves reviewSeq, so that is not it).
+  const at = slot => slot.headSeq || slot.submissionSeq || slot.reviewSeq || 0;
+  const line = card => headLine(card.ownerId, card.headBranch);
+  const waiting = slots.filter(slot => slot.card.replay && slot.card.lane === 'review' && slot.card.waitingOn === 'merge' && slot.card.head && slot.card.ownerId);
+  const latest = new Map();
+  for (const slot of waiting) {
+    const top = latest.get(line(slot.card));
+    if (!top || at(slot) > at(top)) latest.set(line(slot.card), slot);
+  }
+  for (const slot of waiting) {
+    const top = latest.get(line(slot.card));
+    if (top === slot || sameHead(top.card.head, slot.card.head)) continue;
+    slot.card.mergeWith = top.card.head;
+    slot.card.mergeWithBy = top.card.acceptedBy || top.card.judgedBy || null;
+  }
+  // Lead #34336: an accepted head its owner has since moved past is no longer the tip of the branch
+  // (`./starling git merge` refuses it): nobody is told to merge it. It is Done when main has it.
+  const reports = headReports(records);
+  // A head another bird's verdict line gives for that branch ("VERDICT: REJECT — bird/wick 0f58b30")
+  // is a head of the branch too: the judge read it from the branch before its owner reported it.
+  // Only a head the owner never reported counts: a late verdict on an earlier round moves nothing.
+  const judged = (key, top) => {
+    const branch = top.card.headBranch || String(top.card.ownerId).split('/').pop().toLowerCase();
+    const known = [...(reports.get(key) || []).map(report => report.head), ...waiting.map(slot => slot.card.head)];
+    const named = new RegExp(`\\bbird/${branch.replace(/[^\w-]/g, '')}\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'i');
+    for (const { message, beat } of records.toReversed()) {
+      if (beat.seq <= at(top)) break;
+      if (!message.ams?.verdict || !beat.fromId || beat.fromId === top.card.ownerId) continue;
+      const head = named.exec(verdictLine(String(message.text || '')).replace(/[`*]/g, ''))?.[1].toLowerCase();
+      if (head && !known.some(other => sameHead(other, head))) return { seq: beat.seq, head };
+    }
+    return null;
+  };
+  for (const [key, top] of latest) {
+    const later = (reports.get(key) || []).findLast(report => report.seq > at(top) && !sameHead(report.head, top.card.head)) || judged(key, top);
+    if (!later) continue;
+    for (const slot of waiting) if (line(slot.card) === key) slot.card.mergeMoved = later.head;
+  }
+}
+
 function replayBoard(records, cards, { create = false, live = create, frames = [], ctx = null } = {}) {
   const retired = rows(cards[0]?.replay?.retired);
   const definitions = [...cards, ...retired].filter(card => typeof card?.id === 'string');
@@ -1762,13 +2216,24 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     }
   }
   const framesBySeq = new Map(frames.map(frame => [frame.seq, frame]));
+  const early = [];   // verdicts whose line names a head no card had submitted yet (judgeEarlier)
   for (const record of records) {
     const { message, beat, parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
     senders.set(seq, beat.fromId);
+    if (message.ams?.verdict && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
+      early.push({ seq, by: beat.fromId, heads: verdictHeads(message), verdict: message.ams.verdict });
+    }
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
-    if (canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
+    record.unowned = Boolean(message.ams?.verdict && parentSeq && record.parentKind === 'judge' && !linked.get(parentSeq));
+    const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
+    // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
+    if (!named.length && message.ams?.verdict) {
+      for (const slot of verdictDoubt(slots, record)) slot.doubt = { seq, by: beat.fromId, verdict: message.ams.verdict };
+    }
+    // An unanchored verdict is routed only when it has exactly one card to judge.
+    if (named.length || (unanchoredVerdict(record) && verdictTargets(slots, record).length) || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
       const cited = citedHandIn(record, linked, senders);
       const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), cited ? { ...ctx, cited } : ctx);
@@ -1776,6 +2241,9 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
         linked.set(seq, slot);
         const result = boardOutcome(slot, record, subject, ctx);
         if (result && (create || result.beatKind || visible.has(slot.card.id))) moves.set(seq, result);
+        // R4: a verdict line (or a judge dispatch) that names several submitted heads reaches each of those cards.
+        for (const other of named) if (other !== slot) boardOutcome(other, record, subject);
+        if (early.length) judgeEarlier(slot, early, seq);
       }
     }
     // An explicit room checkpoint attests to the state at the end of its event.
@@ -1946,6 +2414,8 @@ function cardNext(card, row, labelOf) {
   const waiting = card.awaitingId ? who(card.awaitingId) : '';
   switch (card.lane) {
     case 'done': {
+      if (card.mergeUntracked && card.judgedBy && card.judgedBy !== 'room') return `Accepted by ${who(card.judgedBy)} · no Starling merge to wait for`;
+      if (card.mergedHead) return `Done · merged into main${card.mergeApprovedBy ? ` · approved by @${card.mergeApprovedBy}` : ''}`;
       const by = card.judgedBy || card.verifiedBy;
       if (by && by !== 'room') return `Done · verified by ${who(by)}`;
       return row?.receipt ? `Done · receipt #${row.receipt} in the room` : 'Done';
@@ -1960,17 +2430,22 @@ function cardNext(card, row, labelOf) {
   }
   if (/^blocked\b/i.test(state)) return clipWords(`Blocked: ${state.replace(/^blocked\s*:?\s*/i, '') || 'no reason given'}`, 120);
   if (card.waitingOn === 'input') return `Waiting for ${waiting || 'a reply'} to answer`;
-  // R12: who has to make the changes, and who asked for them. awaitingId on a rework card is the owner.
-  if (card.waitingOn === 'rework') {
-    const by = card.reviewerId || rows(card.objections).at(-1)?.by;
-    return `Changes requested${card.ownerId ? ` of ${who(card.ownerId)}` : ''}${by && by !== card.ownerId ? ` by ${who(by)}` : ''}${card.ownerId ? '' : ' · nobody assigned'}`;
+  // R4: changes are requested by the bird that gave the REJECT (the card waits on its owner), and
+  // only then. "!" on a card that waits for its verdict is its owner's own report of an open issue.
+  // R12: a rework card with no owner says so (it is shown in To do, for the utilization pass to hand out).
+  if (card.waitingOn === 'rework' || (card.badge === '!' && card.waitingOn !== 'review')) {
+    const asked = card.reviewerId || (card.waitingOn === 'rework' ? rows(card.objections).at(-1)?.by : null);
+    const by = asked && asked !== card.ownerId ? who(asked) : '';
+    return `Changes requested${by ? ` by ${by}` : ''}${card.ownerId ? ` · ${who(card.ownerId)} to fix` : card.waitingOn === 'rework' ? ' · nobody assigned' : ''}`;
   }
-  if (card.badge === '!') return `Changes requested${waiting ? ` by ${waiting}` : ''}`;
+  if (card.waitingOn === 'merge') return `Accepted by ${who(card.acceptedBy) || 'a judge'} · waiting for the merge into main`;
   if (card.lane === 'review') {
     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
     const reviewer = card.reviewerId || card.awaitingId;
+    if (card.supersededBy && card.waitingOn === 'review') return `Waiting with the later head ${card.supersededBy}`;
     // R12: the bird reported back on a request; the one who asked has it to read. No verdict is owed.
     if (card.replay?.report && reviewer) return `Reported · waiting for ${who(reviewer)}`;
+    if (card.badge === '!' && !reviewer) return `${who(card.ownerId) || 'Its owner'} reported an open issue · waiting for a verdict`;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
     if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')}'s verdict (outside this swarm)`;
     const proposals = rows(card.candidates).length;
@@ -2083,7 +2558,7 @@ function selectBoard(ranked, limit) {
 
 /** Derive the shared pinboard independently of the replay budget. Only named work
  * or an observed post can introduce a card; an idle participant never completes one. */
-export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6, leadId: namedLead = null, workItems = null } = {}) {
+export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6, mergedHeads = null, mergeApprover = null, leadId: namedLead = null, workItems = null } = {}) {
   const limit = Number.isFinite(maxCards) ? Math.max(0, Math.floor(maxCards)) : 6;
   if (!limit) return [];
   const ids = new Map();
@@ -2201,6 +2676,11 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   }
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
+  coverEarlierHeads(slots, records);
+  markSuperseded(slots, records);
+  shareHandIns(slots, records);
+  holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
+  mergeWithLatest(slots, records);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
   const shared = findingsIn(events);
@@ -2213,15 +2693,19 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, submissionReviewers, reviewClaimants, counterfactualSeqs, judgeAsker, resubmittedSeq }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, judgeAsker, resubmittedSeq }) => {
     if (judgeAsker) card.replay.judgeAsker = judgeAsker;
     if (resubmittedSeq) card.replay.resubmittedSeq = resubmittedSeq;
+    // Still waiting at the delivery the verdict was about: the question is open.
+    if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
     if (submissionSeq !== reviewSeq) card.replay.submissionSeq = submissionSeq;
     if (needsHandoff) card.replay.needsHandoff = true;
     if (contributors.size) card.replay.contributors = [...contributors];
     if (amsActive) card.replay.amsActive = true;
     if (judgeIds) card.replay.judgeIds = [...judgeIds];
+    if (autoReview) card.replay.autoReview = true;
+    if (handedTo?.length) card.replay.handedTo = [...handedTo];
     if (submissionReviewers) card.replay.submissionReviewers = [...submissionReviewers];
     if (reviewClaimants.length) card.replay.reviewClaimants = reviewClaimants;
     if (counterfactualSeqs.length) card.replay.counterfactualSeqs = counterfactualSeqs;

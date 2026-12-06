@@ -174,7 +174,7 @@ rule(8, () => {
   const owned = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000,
     events: [event(30929), event(31926), { ...event(32070), id: 32071, data: { ...event(32070).data, delivered_to: ['btwx'], mentions: ['btwx'], reply_to: '31926', reply_to_local: 31926 } }] })[0];
   assert.deepEqual([owned.lane, owned.ownerId], ['doing', id('btwx')]);
-  assert.equal(owned.next, 'Changes requested of @btwx by @btjudge');
+  assert.equal(owned.next, 'Changes requested by @btjudge · @btwx to fix');
 });
 
 // 9. Titles come from the task, never from a file name or an id (items 5, 6).
@@ -235,11 +235,11 @@ rule(10, () => {
   const rejected = build([...journal, reject], [item]);
   assert.equal(rejected.length, 1, 'the verdict opens no second card');
   assert.deepEqual([rejected[0].id, rejected[0].lane, rejected[0].ownerId, rejected[0].reworkCount], [reviewedId, 'doing', ids.get('muse'), 1]);
-  assert.equal(rejected[0].next, 'Changes requested of @muse by @nano');
+  assert.equal(rejected[0].next, 'Changes requested by @nano · @muse to fix');
   assert.equal(rejected[0].label, 'Literary panel pass 1');
   // A verdict posted on the item's thread without a reply link lands there too.
   const loose = build([...journal, { ...reject, data: { ...reject.data, reply_to: undefined, reply_to_local: undefined } }].map(e => JSON.parse(JSON.stringify(e))), [item]);
-  assert.deepEqual([loose.length, loose[0].lane, loose[0].next], [1, 'doing', 'Changes requested of @muse by @nano']);
+  assert.deepEqual([loose.length, loose[0].lane, loose[0].next], [1, 'doing', 'Changes requested by @nano · @muse to fix']);
   // An ACCEPT closes the reviewed card, verified by the judge.
   const accepted = build([...journal, msg(34139, 'nano', ['muse', 'lead'], 'work-8a114b3b', 'ack',
     'VERDICT: ACCEPT — part 3 matches the table.\nCOUNTERFACTUAL: changed one number and the check caught it.', 34022)], [item]);
@@ -430,9 +430,14 @@ rule(16, () => {
   assert.deepEqual(state(at(37326)), [['post-36029', 'done', 'dipper', 'Done · verified by @ibis']]);
   // The lead's "merged" note and the bird's plan for what is next leave it closed.
   assert.deepEqual(state(at(37410)), [['post-36029', 'done', 'dipper', 'Done · verified by @ibis']]);
-  // Counterfactual: a judge request that cites no hand-in and names its own file is a card of its own, as before.
-  const uncited = journal.map(event => event.id === 37174 ? { ...event, data: { ...event.data, text: event.data.text.replace(/dipper #37157, /, '').replace(/#36713/, 'last verdict') } } : event);
-  assert.equal(at(37174, uncited).length, 2, 'no citation: the judge request stands alone');
+  // Main's R4 finds the card by the head the request names ("bird/dipper-r8 4a0da5d"). The citation alone is enough
+  // when the request names no head; with neither, the judge request is a card of its own, as before.
+  const rewrite = change => journal.map(event => event.id === 37174 ? { ...event, data: { ...event.data, text: change(event.data.text) } } : event);
+  const noHead = text => text.replace(/bird\/dipper-r8 4a0da5d/g, 'the second commit').replace(/1a6a241/g, 'the first');
+  const noCitation = text => text.replace(/dipper #37157, /, '').replace(/#36713/, 'last verdict');
+  assert.ok(!noHead(journal.find(event => event.id === 37174).data.text).includes('4a0da5d'), 'the rewritten request names no head');
+  assert.deepEqual(state(at(37174, rewrite(noHead))), [['post-36029', 'review', 'dipper', "Waiting for @ibis's verdict"]], 'cited, no head: still the hand-in\'s card');
+  assert.equal(at(37174, rewrite(text => noCitation(noHead(text)))).length, 2, 'no citation and no head: the judge request stands alone');
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
