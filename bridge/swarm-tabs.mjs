@@ -12,7 +12,71 @@ export function loadSwarmTabs(file) {
     hidden: idsFrom(value?.hidden),
     order: idsFrom(value?.order),
     revision: Number.isSafeInteger(value?.revision) && value.revision >= 0 ? value.revision : 0,
+    auto: stamps(value?.auto),
+    kept: stamps(value?.kept),
   };
+}
+
+// { id: ISO time } maps: `auto` = tabs Starling archived itself (and when), `kept` = tabs the rider restored.
+function stamps(value) {
+  const out = {};
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [id, at] of Object.entries(value)) if (idPattern.test(id) && Number.isFinite(Date.parse(at))) out[id] = at;
+  }
+  return out;
+}
+
+function save(file, next) {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(next) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return next;
+}
+
+export const AUTO_ARCHIVE_ENDED_MS = 60 * 60 * 1000;
+export const AUTO_ARCHIVE_IDLE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Arc-style tidying: archive a tab an hour after its swarm ended, or after 12 h with no beat and no active
+ * bird. A tab Starling archived comes back when its swarm is active again; a tab the rider closed is
+ * never reopened, and one the rider restored gets a fresh idle period. At least one tab stays open.
+ * `swarms` are snapshot swarms. Returns the new state, or null when nothing changed.
+ */
+export function autoArchiveSwarmTabs(file, swarms, now = Date.now()) {
+  const state = loadSwarmTabs(file);
+  const hidden = new Set(state.hidden);
+  const auto = { ...state.auto };
+  const kept = state.kept;
+  const ms = value => { const t = Date.parse(value); return Number.isFinite(t) ? t : 0; };
+  const ended = sw => sw.ended || sw.stage?.lifecycle?.state === 'ended';
+  const lastActive = sw => Math.max(ms(sw.stage?.lastBeatAt), ms(sw.goal?.startedAt), ms(kept[sw.id]));
+  let changed = false;
+  for (const sw of swarms) {
+    if (!idPattern.test(sw.id || '') || !Object.hasOwn(auto, sw.id) || !hidden.has(sw.id) || ended(sw)) continue;
+    if (lastActive(sw) > ms(auto[sw.id]) || Number(sw.activeCount) > 0) {
+      hidden.delete(sw.id);
+      delete auto[sw.id];
+      changed = true;
+    }
+  }
+  const open = swarms.filter(sw => idPattern.test(sw.id || '') && !hidden.has(sw.id));
+  const stale = open.filter(sw => (ended(sw)
+    ? now - Math.max(ms(sw.stage?.lifecycle?.endedAt), ms(kept[sw.id])) >= AUTO_ARCHIVE_ENDED_MS
+    : !(Number(sw.activeCount) > 0) && now - lastActive(sw) >= AUTO_ARCHIVE_IDLE_MS));
+  if (stale.length && stale.length === open.length) {
+    stale.splice(stale.indexOf(stale.reduce((best, sw) => (lastActive(sw) > lastActive(best) ? sw : best))), 1);
+  }
+  for (const sw of stale) {
+    hidden.add(sw.id);
+    auto[sw.id] = new Date(now).toISOString();
+    changed = true;
+  }
+  if (!changed) return null;
+  return save(file, { hidden: [...hidden], order: state.order, revision: state.revision + 1, auto, kept });
 }
 
 export function updateSwarmTabs(file, { action, id, direction }, knownIds) {
@@ -39,13 +103,10 @@ export function updateSwarmTabs(file, { action, id, direction }, knownIds) {
     return state;
   }
 
-  const next = { hidden: [...hidden], order, revision: state.revision + 1 };
-  const tmp = `${file}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(next) + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-  return next;
+  // A rider's hide is theirs to undo; a rider's restore starts a fresh idle period before tidying again.
+  const auto = { ...state.auto };
+  const kept = { ...state.kept };
+  if (action === 'hide') delete auto[id];
+  if (action === 'show') { delete auto[id]; kept[id] = new Date().toISOString(); }
+  return save(file, { hidden: [...hidden], order, revision: state.revision + 1, auto, kept });
 }

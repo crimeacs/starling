@@ -92,7 +92,7 @@ import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-c
 import { findStalls } from './stalls.mjs';
 import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
-import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
+import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
@@ -2680,6 +2680,19 @@ watchFile(AGY_SESSIONS_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 watchFile(SWARM_LEAD_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 
 // Periodic lightweight check for external ConversationService / Codex rollout updates when SSE clients exist
+// Tidy the tab strip for the rider (Arc-style): stale swarm tabs go to Archived, and come back when active.
+async function tidySwarmTabs() {
+  if (shuttingDown) return;
+  try {
+    const snap = await buildSnapshot(false);
+    if (autoArchiveSwarmTabs(SWARM_TABS_FILE, snap.swarms || [])) { swarmTabPreferences(); scheduleBroadcast(true); }
+  } catch (err) { console.error(`[bridge] tab tidy: ${err.message}`); }
+}
+const tidyFirst = setTimeout(tidySwarmTabs, 30000);
+const tidyInterval = setInterval(tidySwarmTabs, 5 * 60 * 1000);
+tidyFirst.unref?.();
+tidyInterval.unref?.();
+
 const pollInterval = setInterval(() => {
   if (sseClients.size > 0 || orchestration.hasPendingWork()) scheduleBroadcast(false);
 }, 2500);
@@ -4290,6 +4303,8 @@ function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(pollInterval);
+  clearInterval(tidyInterval);
+  clearTimeout(tidyFirst);
   clearInterval(pingInterval);
   if (walWatcher) {
     try { walWatcher.close(); } catch {}

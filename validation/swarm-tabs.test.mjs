@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadSwarmTabs, updateSwarmTabs } from '../bridge/swarm-tabs.mjs';
+import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from '../bridge/swarm-tabs.mjs';
 import { saveSwarmEnd } from '../bridge/swarm-end.mjs';
 
 const rootSource = fileURLToPath(new URL('..', import.meta.url));
@@ -137,10 +137,10 @@ test('tab preferences are durable, move past hidden tabs, and allow restoration 
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, 'swarm-tabs.json');
   const known = ['qa-first', 'qa-retired', 'qa-last'];
-  assert.deepEqual(loadSwarmTabs(path), { hidden: [], order: [], revision: 0 });
+  assert.deepEqual(loadSwarmTabs(path), { hidden: [], order: [], revision: 0, auto: {}, kept: {} });
   updateSwarmTabs(path, { action: 'hide', id: 'qa-retired' }, known);
   updateSwarmTabs(path, { action: 'move', id: 'qa-last', direction: 'earlier' }, known);
-  assert.deepEqual(loadSwarmTabs(path), { hidden: ['qa-retired'], order: ['qa-last', 'qa-retired', 'qa-first'], revision: 2 });
+  assert.deepEqual(loadSwarmTabs(path), { hidden: ['qa-retired'], order: ['qa-last', 'qa-retired', 'qa-first'], revision: 2, auto: {}, kept: {} });
   assert.equal(updateSwarmTabs(path, { action: 'show', id: 'qa-retired' }, []).hidden.length, 0);
   assert.throws(() => updateSwarmTabs(path, { action: 'hide', id: 'foreign' }, known), /Unknown swarm/);
 });
@@ -264,4 +264,33 @@ test('Chrome tab management and counterfactual capture', { skip: !process.env.ST
   await shot('05-narrow-overflow.png');
   assert.equal((await fixture.get('/api/snapshot?swarm=qa-other')).stage.lifecycle.state, 'live');
   assert.deepEqual(errors, []);
+});
+
+test('stale tabs tidy themselves away (Arc-style) and come back when their swarm is active again', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-tab-tidy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'swarm-tabs.json');
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const ago = h => new Date(now - h * 3600_000).toISOString();
+  const live = (id, beatHoursAgo, activeCount = 0) => ({ id, activeCount, goal: { startedAt: ago(48) }, stage: { lastBeatAt: ago(beatHoursAgo) } });
+  const done = (id, endedHoursAgo) => ({ id, ended: true, goal: { startedAt: ago(48) }, stage: { lastBeatAt: ago(endedHoursAgo), lifecycle: { state: 'ended', endedAt: ago(endedHoursAgo) } } });
+  let swarms = [live('busy', 0.1, 2), live('quiet', 13), live('recent', 2), done('shipped', 2), done('justdone', 0.5), live('closed', 30)];
+  updateSwarmTabs(path, { action: 'hide', id: 'closed' }, swarms.map(s => s.id)); // the rider's own close
+  const tidy = autoArchiveSwarmTabs(path, swarms, now);
+  assert.deepEqual(tidy.hidden.sort(), ['closed', 'quiet', 'shipped'], 'idle 12 h and ended 1 h go; active, recent and just-ended stay');
+  assert.deepEqual(Object.keys(tidy.auto).sort(), ['quiet', 'shipped'], 'the rider\'s own close is not Starling\'s');
+  assert.equal(autoArchiveSwarmTabs(path, swarms, now), null, 'nothing more to tidy');
+  // 'quiet' wakes up: its tab comes back. 'closed' wakes up too, but the rider closed it: it stays closed.
+  swarms = swarms.map(s => (s.id === 'quiet' || s.id === 'closed') ? live(s.id, 0, 1) : s);
+  const woke = autoArchiveSwarmTabs(path, swarms, now + 60_000);
+  assert.ok(!woke.hidden.includes('quiet'), 'an auto-archived swarm that is active again is back');
+  assert.ok(woke.hidden.includes('closed'), 'a tab the rider closed is never reopened by Starling');
+  // A tab the rider restores gets a fresh idle period, then is tidied again.
+  updateSwarmTabs(path, { action: 'show', id: 'shipped' }, swarms.map(s => s.id));
+  assert.equal(autoArchiveSwarmTabs(path, swarms, Date.now() + 30 * 60_000)?.hidden?.includes('shipped') ?? false, false, 'restored: left alone for an hour');
+  assert.ok(autoArchiveSwarmTabs(path, swarms, Date.now() + 61 * 60_000).hidden.includes('shipped'), 'then tidied again');
+  // Never an empty strip: when every open tab is stale, the most recently active one stays.
+  const lonely = join(dir, 'lonely.json');
+  const allStale = [live('old', 40), live('older', 50), done('gone', 5)];
+  assert.deepEqual(autoArchiveSwarmTabs(lonely, allStale, now).hidden.sort(), ['old', 'older'], 'gone (ended 5 h ago) is the most recent and stays');
 });
