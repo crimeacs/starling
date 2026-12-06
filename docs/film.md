@@ -6,8 +6,8 @@
      final.mp4 sha256 db6950b5212f7ba5db09ebc94999a87783dc0d9915261b45cfffb3b7c5889bc7 -->
 *Video link goes here at release.*
 
-A 58-second guide to riding an AI agent swarm. Each of its six steps shows the real Starling command and the real
-board doing it:
+A 58-second guide to riding an AI agent swarm, in six steps. Each shows the real Starling command on the real
+board:
 
 1. Start it. `./starling up --task "Make a 60-second film"`: every agent appears on the board.
 2. Write the goal and what "finished" means in `PROJECT_ROOM.md`. Agents that invent their own test spread wrong
@@ -20,6 +20,6 @@ board doing it:
    swarm from 35% to 78% (AMS).
 6. Stuck? Ask the board out loud. `./starling ask`: anyone free can pick it up.
 
-A Starling swarm made the film this way, with Claude Code and Codex birds and an outside judge. The judge saw two
-cuts, caught the planted wrong number in one (87% instead of 78%) and accepted the final cut. The script, review
-notes and build tools are in `film/swarm-riding/`.
+A Starling swarm of Claude Code and Codex birds made the film this way. The outside judge saw two cuts, caught
+the planted wrong number in one (87% instead of 78%) and accepted the final cut. The script, review notes and
+build tools are in `film/swarm-riding/`.
