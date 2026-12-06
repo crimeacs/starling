@@ -101,6 +101,15 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
       await invalid([group, action, '--bad-flag'], /Unknown option "--bad-flag"/);
     });
   }
+  probes.push(async () => {
+    // `ams` alone is its usage. It used to print a telemetry panel about a swarm that a fresh clone does not have.
+    const bare = await cli('ams');
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(bare.stderr, '');
+    assert.equal(bare.stdout, (await cli('ams', '--help')).stdout);
+    assert.doesNotMatch(bare.stdout, /Telemetry|Active phase/);
+    await invalid(['ams', '--', 'stray words'], /Missing ams action/);
+  });
   for (let i = 0; i < probes.length; i += 6) await Promise.all(probes.slice(i, i + 6).map(probe => probe()));
   assert.equal(existsSync(join(code, 'runtime')), false, 'help and invalid arguments never initialize a runtime');
 });
