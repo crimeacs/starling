@@ -33,6 +33,46 @@ const gitTopVia = exec => dir => {
   return r.ok && r.out.trim() ? dirname(r.out.trim()) : null;
 };
 
+const HARNESSES = {
+  claude: { label: 'Claude Code', pkg: '@anthropic-ai/claude-code' },
+  codex: { label: 'Codex', pkg: '@openai/codex' },
+};
+
+function inspectLogin(harness, { root, exec, exists }) {
+  const { label, pkg } = HARNESSES[harness];
+  const linked = join(root, 'runtime', 'bin', harness);
+  const cmd = exists(linked) ? linked : harness;
+  const version = run(exec, cmd, ['--version']);
+  const installation = version.ok
+    ? { name: label, level: 'ok', detail: `${version.out.trim().split('\n')[0]} (${cmd})` }
+    : { name: label, level: 'warn', detail: 'not found', fix: `npm i -g ${pkg}, then rerun ./install.sh` };
+  const name = `${label} login`;
+  if (!version.ok) return { installation };
+  if (harness === 'claude') {
+    const result = run(exec, cmd, ['auth', 'status']);
+    let status = null;
+    try { status = JSON.parse(result.out); } catch {}
+    if (status?.loggedIn === true) return { installation, login: { name, level: 'ok', detail: `logged in (${status.authMethod || 'unknown method'})` } };
+    const fix = 'run claude and log in (/login), then spawn again.';
+    return { installation, login: status?.loggedIn === false
+      ? { name, level: 'fail', detail: 'not logged in', fix }
+      : { name, level: 'warn', detail: 'could not read `claude auth status`', fix } };
+  }
+  const result = run(exec, cmd, ['login', 'status']);
+  const status = `${result.out}\n${result.err}`;
+  return { installation, login: result.ok && /logged in/i.test(status) && !/not logged in/i.test(status)
+    ? { name, level: 'ok', detail: status.trim().split('\n')[0] }
+    : { name, level: 'fail', detail: 'not logged in', fix: 'run codex login, then spawn again.' } };
+}
+
+export function harnessLaunchProblem(harness, { root, exec = spawnSync, exists = existsSync } = {}) {
+  const { installation, login } = inspectLogin(harness, { root, exec, exists });
+  if (!login) return `${installation.name} is not installed: ${installation.fix}`;
+  if (login.level === 'ok') return '';
+  const issue = login.level === 'fail' ? `${installation.name} is ${login.detail}` : `Could not verify ${installation.name} login`;
+  return `${issue}: ${login.fix}`;
+}
+
 /**
  * @returns {{ name: string, level: 'ok'|'warn'|'fail', detail: string, fix?: string }[]}
  * level 'fail' means a spawn cannot work; 'warn' means part of Starling will not (e.g. one harness missing).
@@ -51,7 +91,6 @@ export function runDoctor({
   const checks = [];
   const add = (name, level, detail, fix) => checks.push({ name, level, detail, ...(fix ? { fix } : {}) });
   const hcomEnv = join(root, 'runtime', 'hcom-env.sh');
-  const bin = name => join(root, 'runtime', 'bin', name);
 
   const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
   add('node', nodeOk ? 'ok' : 'fail', `node ${nodeVersion}${nodeOk || !versionAtLeast(nodeVersion, NODE_MIN) ? '' : ' (no built-in node:sqlite)'}`,
@@ -62,6 +101,13 @@ export function runDoctor({
   if (!git.ok) add('git', 'fail', 'git not found', 'Install git >= 2.38.');
   else add('git', versionAtLeast(gitV, GIT_MIN) ? 'ok' : 'fail', `git ${gitV}`,
     versionAtLeast(gitV, GIT_MIN) ? '' : `Bird worktree merges need git >= ${GIT_MIN} (merge-tree --write-tree); upgrade git.`);
+  if (git.ok) {
+    const hasIdentity = ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].every(name =>
+      run(exec, 'git', ['-C', root, 'var', name]).ok);
+    if (hasIdentity) add('git identity', 'ok', 'Git author and committer identities are available');
+    else add('git identity', 'warn', 'Git author or committer identity is incomplete',
+      'Set `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`.');
+  }
 
   if (!exists(hcomEnv)) {
     add('hcom', 'fail', 'runtime/hcom-env.sh is missing (Starling is not installed in this checkout)', 'Run ./install.sh');
@@ -77,40 +123,20 @@ export function runDoctor({
   }
 
   // Harnesses: the links install.sh made, else the user's PATH.
-  const found = {};
-  for (const [key, label, fix] of [
-    ['claude', 'Claude Code', 'npm i -g @anthropic-ai/claude-code, then rerun ./install.sh'],
-    ['codex', 'Codex', 'npm i -g @openai/codex, then rerun ./install.sh'],
-  ]) {
-    const cmd = exists(bin(key)) ? bin(key) : key;
-    const r = run(exec, cmd, ['--version']);
-    found[key] = r.ok ? cmd : null;
-    add(label, r.ok ? 'ok' : 'warn', r.ok ? `${r.out.trim().split('\n')[0]} (${cmd})` : 'not found', r.ok ? '' : fix);
-  }
-  if (!found.claude && !found.codex) {
+  const claude = inspectLogin('claude', { root, exec, exists });
+  const codex = inspectLogin('codex', { root, exec, exists });
+  checks.push(claude.installation, codex.installation);
+  if (!claude.login && !codex.login) {
     add('harness', 'fail', 'neither Claude Code nor Codex is installed; no bird can be spawned', 'Install at least one harness, log in to it, then rerun ./install.sh');
   }
   const agentapi = process.env.ANTIGRAVITY_AGENTAPI_EXE || join(home, '.gemini', 'antigravity', 'bin', 'agentapi');
   add('Antigravity', 'ok', exists(agentapi) ? 'agentapi found (runs only inside the official app)' : 'not installed (optional)');
 
   // Logins. Only the login state and method are shown: never the account's e-mail or organisation.
-  if (found.claude) {
-    const r = run(exec, found.claude, ['auth', 'status']);
-    let status = null;
-    try { status = JSON.parse(r.out); } catch {}
-    if (status?.loggedIn === true) add('Claude Code login', 'ok', `logged in (${status.authMethod || 'unknown method'})`);
-    else if (status) add('Claude Code login', 'fail', 'not logged in', 'Run `claude` once and log in (/login), then spawn again.');
-    else add('Claude Code login', 'warn', 'could not read `claude auth status`', 'Run `claude` once and check that it starts without asking you to log in.');
-  }
-  if (found.codex) {
-    const r = run(exec, found.codex, ['login', 'status']);
-    const text = `${r.out}\n${r.err || ''}`;
-    if (r.ok && /logged in/i.test(text) && !/not logged in/i.test(text)) add('Codex login', 'ok', text.trim().split('\n')[0]);
-    else add('Codex login', 'fail', 'not logged in', 'Run `codex login`, then spawn again.');
-  }
+  for (const harness of [claude, codex]) if (harness.login) checks.push(harness.login);
 
   // Claude Code folder trust: the Starling folder and every registered swarm's directory.
-  if (found.claude) {
+  if (claude.login) {
     const config = readConfig();
     if (config === null) add('Claude Code trust', 'warn', '~/.claude.json is not valid JSON', 'Run `claude` once; it rewrites the file.');
     else {

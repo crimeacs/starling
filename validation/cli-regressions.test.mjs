@@ -1,21 +1,41 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const exec = promisify(execFile);
 
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   mkdirSync(join(fixture, 'bridge'));
-  mkdirSync(join(fixture, 'runtime'));
-  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs']) {
+  mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
+  writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh
+case "$1" in
+  --version) echo 'Claude Code fixture';;
+  auth) echo '{"loggedIn":true}';;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(fixture, 'runtime/bin/codex'), `#!/bin/sh
+case "$1" in
+  --version) echo 'Codex fixture';;
+  login) echo 'Logged in using fixture' >&2;;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
   const callsPath = join(fixture, 'hcom-calls.jsonl');
   writeFileSync(join(fixture, 'runtime/hcom-env.sh'), `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -84,4 +104,81 @@ test('spawn uses the selected swarm tag and project directory', t => {
   assert.deepEqual(official, { name: 'scope-reviewer', directory: tools });
   const registry = JSON.parse(readFileSync(join(fixture, 'runtime/swarms.json'), 'utf-8'));
   assert.deepEqual(registry.swarms.tools.handles, ['scope-reviewer']);
+});
+
+test('doctor checks the effective Git identity even when user.email is configured', t => {
+  const { fixture, run } = cliFixture(t);
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, env, stdio: 'pipe' });
+  git('init', '-q');
+  git('config', 'user.useConfigOnly', 'true');
+  git('config', 'user.email', 'fixture@example.invalid');
+  const identity = () => JSON.parse(run('doctor', '--json')).checks.find(check => check.name === 'git identity');
+  assert.throws(() => git('var', 'GIT_COMMITTER_IDENT'), error => error.status === 128);
+  assert.equal(identity().level, 'warn');
+  assert.match(identity().fix, /git config --global user.name/);
+  git('config', 'user.name', 'Fixture');
+  assert.equal(identity().level, 'ok');
+});
+
+test('down uses the recorded bridge endpoint and keeps its PID file on identity mismatch', async t => {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-down-')));
+  const runtime = join(fixture, 'runtime');
+  const pidFile = join(runtime, 'live-starling-bridge.pid');
+  const home = join(fixture, 'home');
+  mkdirSync(home);
+  mkdirSync(join(runtime, 'hcom-state'), { recursive: true });
+  mkdirSync(join(runtime, 'bin'));
+  for (const path of ['starling', 'adapter', 'bridge', 'ui']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  writeFileSync(join(runtime, 'bin/hcom'), '#!/bin/sh\nif [ "$1" = list ]; then echo "[]"; fi\n', { mode: 0o755 });
+  const port = async () => {
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    await new Promise(resolve => server.close(resolve));
+    return String(address.port);
+  };
+  const bridgePort = await port();
+  const shellPort = await port();
+  assert.notEqual(bridgePort, shellPort);
+  const env = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, STARLING_PORT: bridgePort };
+  const child = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: fixture, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = once(child, 'exit');
+  let errorText = '';
+  child.stderr.setEncoding('utf8').on('data', data => { errorText += data; });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await exited;
+    rmSync(fixture, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout });
+  const startup = setTimeout(() => child.kill('SIGTERM'), 8000);
+  try {
+    for await (const line of lines) if (line.includes('"listening":')) break;
+  } finally {
+    clearTimeout(startup);
+    lines.close();
+    child.stdout.resume();
+  }
+  assert.equal(child.exitCode, null, errorText);
+  const saved = readFileSync(pidFile, 'utf8');
+  const record = JSON.parse(saved);
+  assert.equal(record.port, Number(bridgePort));
+  assert.equal(record.pid, child.pid);
+  assert.ok(record.startedAt);
+  const down = () => exec(process.execPath, ['starling', 'down'], {
+    cwd: fixture, timeout: 8000, env: { ...env, STARLING_PORT: shellPort },
+  });
+  const ambiguous = JSON.stringify({ ...record, startedAt: 'a different bridge start' });
+  writeFileSync(pidFile, ambiguous);
+  await assert.rejects(down(), error => /verify.*bridge/i.test(error.stderr));
+  assert.equal(readFileSync(pidFile, 'utf8'), ambiguous);
+  const url = `http://127.0.0.1:${bridgePort}/api/health`;
+  assert.equal((await fetch(url)).status, 200);
+
+  writeFileSync(pidFile, saved);
+  assert.match((await down()).stdout, /Starling bridge stopped/);
+  await exited;
+  assert.equal(existsSync(pidFile), false);
+  await assert.rejects(fetch(url, { signal: AbortSignal.timeout(1000) }));
 });
