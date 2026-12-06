@@ -638,13 +638,30 @@ function renderTimelineScrubber(snap, activeIdx) {
     const shortAge = ms => (ms === null ? '' : ms < 60000 ? 'now' : ms < 3600000 ? Math.floor(ms / 60000) + 'm' : Math.floor(ms / 3600000) + 'h');
     const ageLabel = shortAge(beatAgeMs);
     const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
-    const isStalled = !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
+    // R10: a swarm nobody works on, with nothing in flight, is idle, "Finished?" or waiting for the rider
+    // (bridge/swarm-quiet.mjs reads it). It is not stalled. The age counts on from the server's `since`.
+    const quiet = !replaying && !ended && !complete && !awaitingIntegration && activeCount === 0
+      && ['idle', 'finished', 'waiting'].includes(stg.quiet?.state) ? stg.quiet : null;
+    const quietMs = quiet && Number.isFinite(Date.parse(quiet.since)) ? Math.max(0, Date.now() - Date.parse(quiet.since)) : null;
+    const quietAge = quietMs === null ? '' : quietMs < 3600000 ? Math.floor(quietMs / 60000) + 'm'
+      : Math.floor(quietMs / 3600000) + 'h' + (Math.floor(quietMs / 60000) % 60 ? ' ' + (Math.floor(quietMs / 60000) % 60) + 'm' : '');
+    const quietLeft = quiet?.line ? String(quiet.line) : '';
+    const quietWord = !quiet ? '' : quiet.state === 'waiting' ? 'Waiting for you · ' + quietAge
+      : quiet.state === 'finished' ? 'Finished? idle ' + quietAge : 'Idle ' + quietAge;
+    const quietHint = !quiet ? '' : quiet.state === 'waiting'
+      ? `Nobody is working and nothing is in flight. ${quiet.asked === 1 ? 'A decision waits' : (quiet.asked || 'Some') + ' decisions wait'} for you on the board. The swarm does not end by itself while it waits.`
+      : quiet.state === 'finished'
+        ? `Nobody has worked or posted for ${quietAge} and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ' Nothing is left open.'} ${Number.isFinite(quiet.endsInMs) && quiet.endsInMs > 0 ? `The swarm ends by itself in ${Math.max(1, Math.ceil(quiet.endsInMs / 60000))} min` : 'The swarm ends by itself shortly'}; a new dispatch keeps it open. To end it now: ./starling end --swarm ${snap.activeSwarmId || snap.defaultSwarmId || '<slug>'}`
+        : `Nobody is working and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ''}`;
+    const isStalled = !quiet && !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
     const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : LIVE_WORD;
     const where = replaying
       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
       : ended ? 'Ended'
       : complete ? 'All work done · ./starling end'
       : awaitingIntegration ? pendingCheck
+      : quiet
+        ? '<span class="live-dot is-idle"></span>' + escHtml(quietWord) + (quiet.state === 'finished' && quietLeft ? '<span class="tp-left"> · ' + escHtml(quietLeft) + '</span>' : '')
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
@@ -652,6 +669,7 @@ function renderTimelineScrubber(snap, activeIdx) {
           : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' free' : '') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
     timePill.dataset.live = String(!replaying);
     timePill.dataset.stalled = String(isStalled);
+    timePill.dataset.quiet = quiet ? quiet.state : '';
     const finalResult = num(shownTotal) > 0
       ? `${num(shownDone)} of ${num(shownTotal)} verified (${num(shownPct)}%) · ${num(liveSum.unverified)} closed unverified · ${num(liveSum.notStarted)} closed unstarted`
       : 'No board cards';
@@ -659,6 +677,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
       : complete || awaitingIntegration ? completionHint
+      : quiet ? quietHint
       : isStalled
         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'}${utilSummary} — Click to inspect blockers`
         : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${utilSummary}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
@@ -666,6 +685,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
       : complete ? completionHint
+      : quiet ? `${quietWord}${quiet.state === 'finished' && quietLeft ? `. Left: ${quietLeft}` : ''}. ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`
       : isStalled
         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
         : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);

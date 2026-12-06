@@ -18,6 +18,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleOf } from './swarm-work.mjs';
+import { IDLE_END_AFTER_MS } from './swarm-quiet.mjs';
 
 // A prompt someone is answering clears within seconds. One that stands for 20 s is waiting for nobody.
 export const APPROVAL_NOTICE_AFTER_MS = 20 * 1000;
@@ -275,6 +276,8 @@ export function idleNotice(idle, entry) {
       `- @${item.handle}: "${item.title}"${item.thread ? ` #${item.thread}` : ''}${item.quietFor === null ? '' : `, untouched for ${minutes(item.quietFor)}`}`));
   }
   lines.push(`Give the waiting work to a free bird, or say on this thread why it should wait. Starling says this once; it speaks again only after your next dispatch in swarm ${entry.id} is followed by another quiet spell.`);
+  // R10: a lead that has told the rider the goal is done often forgets to end the swarm.
+  lines.push(`If the goal is done, run ./starling end --swarm ${entry.id}. A swarm nobody works on reads "Finished?" on the board and ends by itself after ${minutes(IDLE_END_AFTER_MS)} of quiet.`);
   return lines.join('\n');
 }
 

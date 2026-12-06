@@ -46,6 +46,8 @@ If your capacity is running out or someone asks for a handoff, reply on the work
 
 Keep internal child work inside your native harness unless cross-agent work needs it. Make completion and blockers clear, and do not claim another agent received a message because you wrote it.
 
+If you lead the swarm: when you tell the rider the goal is done, run `./starling end --swarm <id>` in the same turn. A swarm that nobody ends reads "Finished?" on the board once it has been quiet for 10 minutes, and ends by itself after 45.
+
 If you are the integrator, run the combined acceptance check once the cards are Done, and record the command or evidence and its result with `starling work integrate`.
 
 Use the communication mechanism the environment actually has; this brief does not define a new messaging API.
