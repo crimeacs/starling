@@ -144,6 +144,22 @@
       }
     },
     {
+      "at": 8.0,
+      "msg": {
+        "ref": "r-guess",
+        "from": "remo",
+        "to": [
+          "lead",
+          "kavi",
+          "tula",
+          "jori"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "GUESS: a three-way merge on paragraphs will beat a CRDT here, because notes are short and rarely edited on two devices at once. [doubt: long notes edited on both devices for days would favour the CRDT]"
+      }
+    },
+    {
       "at": 9.5,
       "status": {
         "who": "tula",
@@ -222,6 +238,22 @@
         "status": "active",
         "context": "tool:Edit",
         "detail": "three-way merge wins over CRDT"
+      }
+    },
+    {
+      "at": 18.0,
+      "msg": {
+        "ref": "k-find",
+        "from": "kavi",
+        "to": [
+          "lead",
+          "remo",
+          "tula",
+          "jori"
+        ],
+        "thread": "storage",
+        "intent": "inform",
+        "text": "FINDING: Safari 17 keeps IndexedDB past 7 days once navigator.storage.persist() is granted, and it grants it to an installed web app. [evidence: test/storage.spec.ts persists across a simulated 8-day gap in Safari 17.4] [doubt: a plain Safari tab that was never installed may still be evicted]"
       }
     },
     {
@@ -397,7 +429,7 @@
         "thread": "cache",
         "intent": "request",
         "replyTo": "d-tula",
-        "text": "HANDOFF: offline cache is ready for review: 500 notes readable with the network off, kept by persist() from kavi's handoff. [artifact: src/store/cache.ts] [next: airplane mode, reload, count the notes]"
+        "text": "HANDOFF: offline cache is ready for review: 500 notes readable with the network off, kept by persist(), per kavi's finding {#k-find}. [artifact: src/store/cache.ts] [next: airplane mode, reload, count the notes]"
       }
     },
     {

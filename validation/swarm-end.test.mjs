@@ -98,7 +98,7 @@ test('a listening member keeps an orbit-shaped board live; explicit closure surv
   const root = mkdtempSync(join(tmpdir(), 'starling-swarm-end-'));
   let bridge;
   t.after(async () => { await stopBridge(bridge); rmSync(root, { recursive: true, force: true }); });
-  for (const file of ['starling', 'adapter', 'bridge', 'ui']) cpSync(join(source, file), join(root, file), { recursive: true });
+  for (const file of ['starling', 'adapter', 'bridge', 'ui', 'git']) cpSync(join(source, file), join(root, file), { recursive: true });
   const runtime = join(root, 'runtime');
   const hcomDir = join(runtime, 'hcom-state');
   const rosterFile = join(hcomDir, 'fixture-roster.json');

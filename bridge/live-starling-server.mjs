@@ -92,6 +92,7 @@ import { findStalls } from './stalls.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
+import { refreshLsCredentials } from './agy-ls.mjs';
 import { claudeAllowedTools, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -496,9 +497,10 @@ function getLsCredentials(force = false) {
       }
     } catch {}
   }
-  cachedLsCreds = creds;
+  // The LS moves when Antigravity restarts: follow its daemon files instead of a dead cached port (#14466).
+  cachedLsCreds = refreshLsCredentials(creds, { envFile: AGY_LS_ENV_FILE });
   cachedLsAt = Date.now();
-  return creds;
+  return cachedLsCreds;
 }
 
 function loadAgySessions() {
@@ -965,7 +967,7 @@ async function callConversationService(method, body) {
       if (res.status === 401 || res.status === 403) cachedLsAt = 0;
       return null;
     }
-    return res.json();
+    return await res.json();
   } catch {
     cachedLsAt = 0;
     return null;

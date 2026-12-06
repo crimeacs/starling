@@ -1165,7 +1165,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const compact = isCompact();
     const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
     const usable = Math.max(60, width - margin * 2);
-    const floor = height - 86; // keep clear of the dock
+    // Keep clear of the dock and, below 900 px wide, of the harness filters that sit above it
+    // (ui/swarm-ui.css #flock-badges: bottom 72 px up to 900 px wide, 108 px up to 620).
+    const floor = height - (width <= 620 ? 152 : width <= 900 ? 118 : 86);
     const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
     const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
     const scales = peers.map(modelSizeScale);
@@ -2963,6 +2965,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     // Lanes: recessed wells, each headed by its stage disc, quiet label (when wide enough), and count.
     const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => cs.lane));
+    // A lane never reads 0 over a card it shows: rider alerts and help cards sit in lanes but are not tasks.
+    const onShow = {};
+    for (const cs of cardStates.values()) if (!cs.hidden) onShow[cs.lane] = (onShow[cs.lane] || 0) + 1;
     lanes.forEach((at, i) => {
       const lane = boardLanes[i];
       const zone = `lane:${lane.id}`;
@@ -2970,7 +2975,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillStyle = t.well;
       roundRect(ctx, at.x, g.wellY, at.w, g.wellH, 11);
       ctx.fill();
-      const cnt = sum[lane.id] || 0;
+      const cnt = Math.max(sum[lane.id] || 0, onShow[lane.id] || 0);
       const hy = g.wellY + LANE_H / 2 + 1;
       const hx = at.x + Math.min(narrow ? 12 : 16, at.w / 2 - 4);
       const showLaneLabel = at.w >= 96;
@@ -3004,6 +3009,30 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillStyle = cnt > 0 ? t.ink : t.ink3;
       drawFigures(ctx, String(cnt), tx, hy + 0.5);
     });
+
+    // First run: an empty board says what will fill it instead of showing four blank wells.
+    if (!stageEnded && cardStates.size === 0 && !(sum.total > 0)) {
+      const cx = br.x + br.w / 2;
+      const cy = g.wellY + g.wellH / 2;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const sub = ellipsizeSingleLine('The lead\'s first task appears in To do', `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`, br.w - 64);
+      const chipW = Math.min(br.w - 32, ctx.measureText(sub).width + 44);
+      ctx.fillStyle = t.board;
+      roundRect(ctx, cx - chipW / 2, cy - 30, chipW, 58, 14);
+      ctx.fill();
+      ctx.strokeStyle = t.boardEdge;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.font = `600 ${narrow ? 13 : 14}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink2;
+      ctx.fillText('No tasks yet', cx, cy - 10);
+      ctx.font = `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink3;
+      ctx.fillText(sub, cx, cy + 12);
+      ctx.restore();
+    }
 
     // Finished cards not on show: a quiet "+N" under the Done stack.
     doneMoreZone = null;
@@ -3263,6 +3292,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.stroke();
     }
 
+    // M1: a bird shared what it found on this card's thread. A filled diamond is a FINDING (it carries
+    // evidence); an outline is a GUESS. Bottom-left corner, under the owner chip; the text is on hover.
+    const shared = Array.isArray(cs.source?.findings) ? cs.source.findings : [];
+    if (shared.length && cs.lane !== 'closed') {
+      const proven = shared.some(f => f?.kind === 'finding');
+      const mx = x0 + 6.5, my = y0 + ch - 6.5, r = tiny ? 2.6 : 3;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - r); ctx.lineTo(mx + r, my); ctx.lineTo(mx, my + r); ctx.lineTo(mx - r, my); ctx.closePath();
+      if (proven) { ctx.fillStyle = isHi ? t.ink : t.ink2; ctx.fill(); }
+      else { ctx.strokeStyle = t.ink2; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
     const textR = textEnd(Boolean(slot) || (bounces > 0 && !tiny));
     const textW = Math.max(10, textR - textX);
     const hairline = cs.lane === 'doing';
@@ -3433,6 +3474,20 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return lines.map(line => ellipsizeSingleLine(line, font, maxW));
   }
 
+  // M1: the newest FINDING or GUESS on the card's thread, its evidence and what would disprove it.
+  function findingLine(list) {
+    const shared = Array.isArray(list) ? list.filter(f => f && hasText(f.claim)) : [];
+    if (!shared.length) return '';
+    const f = shared[0];
+    const by = hasText(f.by) ? ` @${String(f.by).trim()}` : '';
+    const head = f.kind === 'finding' ? `◆ Finding${by}: ` : `◇ Guess${by} (no evidence): `;
+    const parts = [head + plainText(f.claim).trim()];
+    if (f.kind === 'finding' && hasText(f.evidence)) parts.push(`Evidence: ${plainText(f.evidence).trim()}`);
+    if (hasText(f.doubt)) parts.push(`Could be wrong if: ${plainText(f.doubt).trim()}`);
+    if (shared.length > 1) parts.push(`+${shared.length - 1} more on #thread`);
+    return parts.join(' · ');
+  }
+
   function buildCardHoverTooltip(cs, anchorX, aboveY, belowY, hues) {
     if (!cs) return null;
     const owner = cs.ownerId ? nodes.get(cs.ownerId) : null;
@@ -3533,6 +3588,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       hint: !next || lastObjection || cs.ideaBasinRisk ? hint : '',
       hintTone,
       extra: next,
+      finding: findingLine(cs.source?.findings),
     };
   }
 
@@ -3621,6 +3677,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ? wrapMetaLines(tip.meta, metaFont, maxInnerW, tip.metaLines)
       : [ellipsizeSingleLine(tip.meta, metaFont, maxInnerW)].filter(Boolean);
     const extraLines = tip.extra ? wrapTextLines(tip.extra, metaFont, maxInnerW, 3) : [];
+    const findingLines = tip.finding ? wrapTextLines(tip.finding, metaFont, maxInnerW, 5) : [];
     const hintLine = tip.hint ? ellipsizeSingleLine(tip.hint, hintFont, maxInnerW) : '';
     const tokenLine = tip.tokens?.line ? ellipsizeSingleLine(tip.tokens.line, metaFont, maxInnerW) : '';
     const tokenSegs = tokenLine && Array.isArray(tip.tokens.segs) ? tip.tokens.segs : [];
@@ -3630,7 +3687,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of [...metaLines, ...extraLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [...metaLines, ...extraLines, ...findingLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
@@ -3638,6 +3695,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
+    if (findingLines.length) innerH += 5 + 14 * findingLines.length;
     // Key: a dot and "Label NN%" for every category in the bar, wrapped to the card width.
     const keyRows = [];
     if (tokenKey.length) {
@@ -3742,6 +3800,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.font = metaFont;
       ctx.fillStyle = t.ink2;
       for (const line of extraLines) {
+        cy += 7;
+        ctx.fillText(line, x + padX, cy);
+        cy += 7;
+      }
+    }
+    if (findingLines.length) {
+      cy += 5;
+      ctx.font = metaFont;
+      ctx.fillStyle = dark ? 'rgba(244,240,234,0.86)' : 'rgba(29,26,38,0.8)';
+      for (const line of findingLines) {
         cy += 7;
         ctx.fillText(line, x + padX, cy);
         cy += 7;
