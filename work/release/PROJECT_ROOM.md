@@ -47,7 +47,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | I2 `starling` on PATH; `starling up` in any repo targets it; skill install explicit | @hula | part 1 done dd33708 (@wren #14217); part 2 rework (@kite REJECT #14177) | install.sh, starling |
 | F1 First-run failures from C: login preflight in up/spawn, git identity, warnings, `starling down` | @tern | done: 8d2c5c0+b8f1468 (@kite REJECT #13879 -> ACCEPT #14999 at 89937b9) | starling, bridge/doctor.mjs |
 | V4 Core line ('Let agents try things their own way...') + docs/riding-a-swarm.md (management science) + related projects | @pica | ACCEPT #15026 at 57f68f2; folded into @rook's README branch | README.md, docs/riding-a-swarm.md |
-| M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | review: a8d78d5 judged by @lark | starling, bridge/ |
+| M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | rework: @lark REJECT #15217 (who credits merged-in files to the merger) | starling, bridge/ |
 | M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | review: 00286b1 judged by @wren | templates/, starling |
 | F2 `up --lead <harness>` crowned a judge bird; lead must be the caller | @tern | done: 7d28b82 (@lark ACCEPT #14082 at e389988) | starling |
 | H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
