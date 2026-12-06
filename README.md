@@ -29,7 +29,7 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 [Codex](https://github.com/openai/codex).
 
 ```bash
-./install.sh             # checks tools, installs hcom, runs a short smoke check: about a minute
+./install.sh             # checks tools, installs hcom, runs a short smoke check: under a minute
 ./starling doctor        # Node, git, hcom, each harness's login and folder trust: what is missing and how to fix it
 ```
 
