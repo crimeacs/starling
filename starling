@@ -111,17 +111,30 @@ const readHomeRoom = () => {
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
-function cmdBoard(args) {
-  let swarm = 'starling';
+async function cmdBoard(args) {
+  let swarm = '';
   let urlOnly = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--swarm' && args[i + 1]) swarm = args[++i];
     else if (args[i] === '--url') urlOnly = true;
     else throw new Error('Usage: ./starling board [--swarm <id>] [--url]');
   }
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(swarm)) throw new Error('Invalid swarm id');
+  if (swarm) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(swarm)) throw new Error('Invalid swarm id. Run ./starling board --help for usage.');
+    let knownIds = ['starling', ...Object.keys(loadSwarmsRegistry(RUNTIME_DIR).swarms)];
+    try {
+      const response = await fetch(`${BASE_URL}/api/swarm-tabs`, { signal: AbortSignal.timeout(2500) });
+      if (response.ok) {
+        const { swarms } = await response.json();
+        if (Array.isArray(swarms)) knownIds = swarms.map(entry => entry.id);
+      }
+    } catch {} // An offline --url can still use ids registered in this checkout.
+    if (!knownIds.includes(swarm)) {
+      throw new Error(`Unknown swarm id: ${swarm}. Known swarms: ${[...new Set(knownIds)].sort().join(', ') || 'none'}.`);
+    }
+  }
   const url = new URL(BASE_URL);
-  url.searchParams.set('swarm', swarm);
+  url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);
   if (urlOnly) return;
   if (process.platform === 'darwin') execFileSync('open', [url.href]);
@@ -785,6 +798,26 @@ async function cmdUp(args) {
     writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
   }
 
+  const detectedLead = boundMyHandle && callerLead.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID
+    ? { ...callerLead, handle: boundMyHandle }
+    : callerLead;
+  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread) {
+    upsertSwarmSession(RUNTIME_DIR, {
+      id: effectiveSwarmId,
+      label: swarmLabel || undefined,
+      goal: swarmGoal || undefined,
+      directory: targetDir,
+      ...(!isSecondarySwarm && swarms.starling?.roomFile && resolve(swarms.starling.directory || ROOT) !== targetDir
+        ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
+      lead: {
+        ...detectedLead,
+        conversationId: detectedLead.conversationId || null,
+        ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
+      },
+      handles: boundMyHandle ? [boundMyHandle] : [],
+    });
+  }
+
   const matchesSwarmRow = r => {
     if (r.parent_name) return false;
     if (isSecondarySwarm) {
@@ -806,8 +839,8 @@ async function cmdUp(args) {
   const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
   const claudeProblem = addClaude > 0 && harnessLaunchProblem('claude', { root: ROOT });
   const codexProblem = addCodex > 0 && harnessLaunchProblem('codex', { root: ROOT });
-  if (claudeProblem) console.error(`Skipping ${addClaude} Claude Code worker(s).\n${claudeProblem}`);
-  if (codexProblem) console.error(`Skipping ${addCodex} Codex worker(s).\n${codexProblem}`);
+  const launchProblems = [claudeProblem, codexProblem].filter(Boolean);
+  let startedBird = false;
 
   if (addClaude > 0 && !claudeProblem) {
     const chosenClaude = !claudeModel || claudeModel === 'auto' ? autoRec.claude.model : claudeModel;
@@ -819,17 +852,18 @@ async function cmdUp(args) {
     const upArgs = args.filter(a => a !== '--trust').map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
     const untrusted = await claudeTrustGate(targetDir, { trust, spawnArgs: upArgs, command: 'up' });
     if (untrusted) {
-      console.error(`Skipping ${addClaude} Claude Code worker(s).\n${untrusted}`);
+      launchProblems.push(untrusted);
     } else {
       console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
       const { claudeAllowedTools } = await import('./bridge/spawn-launch.mjs');
       try {
-        await launchHcomBirds({
+        const { names, result } = await launchHcomBirds({
           harness: 'claude', directory: targetDir, command: 'up',
           argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath)],
         });
+        startedBird ||= names.length > 0 || result?.launched > 0;
       } catch (err) {
-        console.error(err.message);
+        launchProblems.push(err.message);
       }
     }
   }
@@ -843,18 +877,15 @@ async function cmdUp(args) {
     ];
     console.log(`Launching ${addCodex} Codex worker(s) [swarm=${effectiveSwarmId}${chosenCodex ? `, model=${chosenCodex}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
     try {
-      await launchHcomBirds({
+      const { names, result } = await launchHcomBirds({
         harness: 'codex', directory: targetDir, command: 'up',
         argv: [String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', ...modelFlags],
       });
+      startedBird ||= names.length > 0 || result?.launched > 0;
     } catch (err) {
-      console.error(err.message);
+      launchProblems.push(err.message);
     }
   }
-
-  const detectedLead = boundMyHandle && callerLead.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID
-    ? { ...callerLead, handle: boundMyHandle }
-    : callerLead;
 
   // If Claude Code or Codex is leading from an interactive session not yet registered in hcom, bind its adhoc handle
   if ((detectedLead.handle === 'claudelead' || detectedLead.handle === 'codexlead') && !roster.some(r => (r.base_name || r.name) === detectedLead.handle)) {
@@ -888,30 +919,19 @@ async function cmdUp(args) {
       execFileSync(process.execPath, [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), name, chosenAgy], {
         stdio: 'ignore',
       });
+      startedBird = true;
     } catch (err) {
-      console.warn(`Note: could not spawn Antigravity peer (${err.message}); continuing with active roster.`);
+      launchProblems.push(`Could not spawn an Antigravity peer (${err.message}). Check the official app or run ./starling doctor.`);
     }
   }
 
-  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread) {
-    upsertSwarmSession(RUNTIME_DIR, {
-      id: effectiveSwarmId,
-      label: swarmLabel || undefined,
-      goal: swarmGoal || undefined,
-      directory: targetDir,
-      ...(!isSecondarySwarm && swarms.starling?.roomFile && resolve(swarms.starling.directory || ROOT) !== targetDir
-        ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
-      lead: {
-        ...detectedLead,
-        conversationId: detectedLead.conversationId || null,
-        ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
-      },
-      handles: boundMyHandle ? [boundMyHandle] : [],
-    });
-  }
   if (!isSecondarySwarm) {
     saveSwarmLead(detectedLead);
   }
+  if (launchProblems.length && !startedBird && !haveClaude && !haveCodex && !haveRelayedAgyPeer && !boundMyHandle) {
+    throw new Error(`No bird could start: ${launchProblems.join(' ').replace(/\s+/g, ' ').trim()}`);
+  }
+  for (const problem of launchProblems) console.error(problem);
   await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
   const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');
@@ -1637,7 +1657,8 @@ async function cmdVerify(args) {
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
-    ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
+    // The CLI and installer fixtures exercise startup in fresh processes.
+    ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/stall-wake.test.mjs', join(ROOT, 'validation', 'stall-wake.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
@@ -2823,7 +2844,7 @@ async function runStarling() {
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
-  else if (sub === 'board') cmdBoard(rest);
+  else if (sub === 'board') await cmdBoard(rest);
   else if (sub === 'board-sync') {
     const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
     console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));

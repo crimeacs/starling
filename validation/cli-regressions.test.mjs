@@ -202,6 +202,79 @@ test('doctor checks the effective Git identity even when user.email is configure
   assert.equal(identity().level, 'ok');
 });
 
+test('up registers a new swarm and reports why its requested birds could not start', async t => {
+  const { fixture } = cliFixture(t);
+  for (const path of ['adapter', 'bridge', 'ui']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  const directory = join(fixture, 'project');
+  mkdirSync(directory);
+  const registry = join(fixture, 'runtime', 'swarms.json');
+  const probe = join(fixture, 'login-saw-swarm');
+  writeFileSync(join(fixture, 'runtime/bin/codex'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const command = process.argv[2];
+if (command === '--version') console.log('Codex fixture');
+else if (command === 'login') {
+  if (fs.existsSync(${JSON.stringify(registry)})) fs.copyFileSync(${JSON.stringify(registry)}, ${JSON.stringify(probe)});
+  console.error('Not logged in');
+  process.exitCode = 1;
+} else process.exitCode = 1;
+`, { mode: 0o755 });
+  const server = createHttpServer((req, response) => {
+    if (req.url === '/api/health') response.end(JSON.stringify({ ok: true, root: fixture }));
+    else { response.statusCode = 404; response.end('{}'); }
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  await assert.rejects(exec(process.execPath, ['starling', 'up', '--swarm', 'darkmode', '--dir', directory,
+    '--goal', 'Support dark mode', '--claude', '0', '--codex', '1', '--antigravity', '0'], { cwd: fixture, env, timeout: 8500 }), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /No bird could start: Codex is not logged in: run codex login/);
+    assert.doesNotMatch(error.stderr, /Unknown swarm id/);
+    return true;
+  });
+  const swarm = JSON.parse(readFileSync(probe, 'utf8')).swarms.darkmode;
+  assert.equal(swarm.directory, directory);
+  assert.equal(swarm.goal, 'Support dark mode');
+});
+
+test('board refuses an unknown swarm before printing or opening its URL', async t => {
+  const { fixture } = cliFixture(t);
+  const server = createHttpServer((_req, response) => {
+    response.end(JSON.stringify({ ok: true, defaultSwarmId: 'starling', swarms: [{ id: 'starling' }, { id: 'darkmode' }] }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  const board = swarm => exec(process.execPath, ['starling', 'board', '--swarm', swarm, '--url'], { cwd: fixture, env, timeout: 8500 });
+  await assert.rejects(board('unknown'), error => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, '');
+    assert.match(error.stderr, /Unknown swarm id: unknown\. Known swarms: darkmode, starling\./);
+    return true;
+  });
+  assert.equal((await board('darkmode')).stdout.trim(), `http://127.0.0.1:${server.address().port}/?swarm=darkmode`);
+});
+
+test('install gives demo and repair guidance when doctor finds a spawn blocker', async t => {
+  const { fixture } = cliFixture(t);
+  for (const path of ['install.sh', 'start-swarm.sh', 'install']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  const tools = join(fixture, 'tools');
+  mkdirSync(tools);
+  const codex = join(tools, 'codex');
+  const hcom = join(tools, 'hcom');
+  writeFileSync(codex, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Codex fixture"; else echo "Not logged in" >&2; exit 1; fi\n', { mode: 0o755 });
+  writeFileSync(hcom, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hcom fixture"; else echo "--instance-name <name>"; fi\n', { mode: 0o755 });
+  const env = { PATH: `${tools}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: '1' };
+  const install = () => exec('/bin/bash', ['install.sh', '--hcom-bin', hcom, '--no-link', '--no-skill', '--no-verify'], { cwd: fixture, env, timeout: 8500 });
+  const { stdout } = await install();
+  assert.match(stdout, /1 problem\(s\) stop a spawn/);
+  assert.match(stdout, /Installed\. Fix the 1 problem above before up\/spawn\. \.\/starling demo works now\./);
+  assert.doesNotMatch(stdout, /Ready\. Next:/);
+  writeFileSync(codex, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Codex fixture"; else echo "Logged in using fixture"; fi\n');
+  assert.match((await install()).stdout, /Ready\. Next:/);
+});
+
 test('down uses the recorded bridge endpoint and keeps its PID file on identity mismatch', async t => {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-down-')));
   const runtime = join(fixture, 'runtime');

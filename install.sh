@@ -296,7 +296,25 @@ if [[ $DRY == 0 ]]; then
     ' "$ROOT/runtime/install-verify.json" "$ROOT/runtime/bridge-ipc.token" || die "./starling verify failed (details: runtime/install-verify.json)."
     ok "verify passed"
   fi
-  "$NODE" "$ROOT/starling" doctor || true
+  doctor_report="$("$NODE" "$ROOT/starling" doctor --json)" || true
+  doctor_status=0
+  "$NODE" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { pathToFileURL } from "node:url";
+    const root = process.argv[1];
+    const { formatDoctor } = await import(pathToFileURL(join(root, "bridge", "doctor.mjs")).href);
+    const { checks } = JSON.parse(readFileSync(0, "utf8"));
+    console.log(`Starling doctor (${root})\n${formatDoctor(checks)}`);
+    const failures = checks.filter(check => check.level === "fail").length;
+    if (failures) {
+      const problems = failures === 1 ? "problem" : "problems";
+      console.log(`\nInstalled. Fix the ${failures} ${problems} above before up/spawn. ./starling demo works now.`);
+      process.exitCode = 2;
+    }
+  ' "$ROOT" <<< "$doctor_report" || doctor_status=$?
+  if [[ $doctor_status == 2 ]]; then exit 0; fi
+  [[ $doctor_status == 0 ]] || die 'Doctor could not finish. Run ./starling doctor before up/spawn.'
 fi
 
 cat <<EOF
