@@ -206,8 +206,62 @@ function assignCardTags(cards, titles) {
 function cardWait(card) {
   if (!card || card.lane === 'done' || card.lane === 'closed') return null;
   if (card.waitingOn === 'input' || card.badge === '?') return 'input';
+  // A card the board says waits for a verdict or for its merge does so even under a "!" its owner raised.
+  if (card.waitingOn === 'review' || card.waitingOn === 'merge') return card.waitingOn;
   if (card.waitingOn === 'rework' || card.badge === '!') return 'rework';
-  return card.waitingOn === 'review' ? 'review' : null;
+  return null;
+}
+
+/**
+ * R4: the rider decides two things only: a Rider card (`ask --human`, `escalate`) and a review that
+ * no bird of the swarm can take. Every other waiting card waits on a bird.
+ */
+function cardNeedsRider(card) {
+  if (!card || card.lane === 'done' || card.lane === 'closed' || card.lane === 'cancelled') return false;
+  const source = card.source || card;
+  return source.workType === 'human' || source.review?.state === 'stuck';
+}
+
+/** How a card waits inside the swarm: 'reply', 'fix', 'merge' or 'review'; null when it does not, or waits on the rider. */
+function swarmWait(card) {
+  if (!card || cardNeedsRider(card)) return null;
+  const wait = cardWait(card);
+  if (wait === 'input') return 'reply';
+  if (wait === 'rework') return 'fix';
+  if (wait === 'merge') return 'merge';
+  return wait === 'review' || card.lane === 'review' ? 'review' : null;
+}
+
+/** A card named in a sentence: its own title (the face label, else what it asks), never its one-word tag. */
+function cardSentenceTitle(card) {
+  const source = card?.source || card || {};
+  const full = plainText(card?.label || source.label || source.what || source.detail || source.title || card?.title || 'Task').replace(/\s+/g, ' ').trim();
+  return full.length > 46 ? `${full.slice(0, 45).trimEnd()}…` : full;
+}
+
+/** The swarm's own queue in one line: "9 in review · 3 with @vire · 6 unassigned · 1 waiting for a reply". */
+function swarmQueueLine(cards) {
+  const count = { review: 0, merge: 0, reply: 0, fix: 0 };
+  const withBird = new Map();
+  let unassigned = 0;
+  for (const card of cards) {
+    const kind = swarmWait(card);
+    if (!kind) continue;
+    count[kind]++;
+    if (kind !== 'review') continue;
+    const review = (card.source || card).review;
+    const bird = review?.state === 'queued' ? '' : plainText(review?.reviewer || String(card.reviewerId || card.awaitingId || '').split('/').pop());
+    if (bird) withBird.set(bird, (withBird.get(bird) || 0) + 1);
+    else unassigned++;
+  }
+  const parts = [];
+  if (count.review + count.merge) parts.push(`${count.review + count.merge} in review`);
+  for (const [bird, n] of [...withBird].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) parts.push(`${n} with @${bird}`);
+  if (unassigned) parts.push(`${unassigned} unassigned`);
+  if (count.merge) parts.push(`${count.merge} accepted, waiting for the merge`);
+  if (count.reply) parts.push(`${count.reply} waiting for a reply`);
+  if (count.fix) parts.push(`${count.fix} being fixed`);
+  return parts.join(' · ');
 }
 
 /** Amber: somebody has to act before this card moves again. */
@@ -308,7 +362,7 @@ function readOpenQuestions(room) {
 
 function cardNeedsAttention(card) {
   const wait = cardWait(card);
-  return wait === 'input' || wait === 'rework';
+  return wait === 'input' || wait === 'rework' || cardNeedsRider(card);
 }
 
 function inferCardProgress(card) {
@@ -1015,7 +1069,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
   // Focus narrows the board to one thing (a bird, a card, a lane, a harness, or what is stuck);
   // every other card and tether recedes to DIM. { kind, key } or null.
   let focus = null;
-  let stuckZone = null;     // where the attention counter (cue and count) was last painted, for the pointer
+  let stuckZone = null;     // where the rider's counter (warning cue and count) was last painted, for the pointer
+  let queueZone = null;     // where the swarm's own queue counter (plain colour) was last painted
+  let takeovers = new Set(); // 'agentId\ncardId' of work a peer is asked to take over from a bird out of capacity (R1)
   let amsZone = null;       // AMS phase capsule hit box (null while it is not painted)
   let pctZone = null;       // overall "77%" header figure hit box
   let doneFracZone = null;  // "✓ 5/10" header counter hit box
@@ -1363,7 +1419,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     });
 
     // A counter's focus ends when nothing is left to show for it.
-    if ((focus?.kind === 'stuck' || focus?.kind === 'lane') && ![...cardStates.values()].some(cardInFocus)) setFocus(null);
+    if (['stuck', 'rider', 'queue', 'lane'].includes(focus?.kind) && ![...cardStates.values()].some(cardInFocus)) setFocus(null);
 
     const sum = explicitSummary || computeSummaryFromCards([...cardStates.values()], stageEnded);
     if (stageEnded || animatedMasterPct === null || !animateMove || reducedMotion?.matches) {
@@ -1719,7 +1775,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         label: plainText(c.label).replace(/\s+/g, ' ').trim(),
         thread: c.thread ? String(c.thread) : '',
         closedAs: lane === 'closed' ? c.closedAs : null,
-        waitingOn: c.waitingOn === 'input' || c.waitingOn === 'review' || c.waitingOn === 'rework' ? c.waitingOn : null,
+        waitingOn: ['input', 'review', 'rework', 'merge'].includes(c.waitingOn) ? c.waitingOn : null,
         awaitingId: c.awaitingId || null,
         reworkCount: wholeCount(c.reworkCount),
         hasDeliverable: Boolean(c.hasDeliverable),
@@ -1825,6 +1881,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
         : stageEnded ? [] : synthesizeFallbackBoard(agents, effectiveRoom);
 
     explicitSummary = timelineEvent?.summary || model?.summary || null;
+    takeovers = new Set((replay || !Array.isArray(model?.work?.requests) ? [] : model.work.requests)
+      .filter(item => isRecord(item) && isRecord(item.takeover) && !item.takeover.endedAt && item.state !== 'done')
+      .map(item => `${item.takeover.agentId}\n${item.takeover.cardId}`));
     hiddenCards = replay ? 0 : wholeCount(model?.hidden?.count);
     hiddenOpen = replay ? 0 : Math.min(hiddenCards, wholeCount(model?.hidden?.open));
     explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
@@ -2026,6 +2085,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     // Board header & lane zones: every counter, bar segment, lane header (even empty!), and "+N" pill explains itself on hover.
     let zone = null;
     if (stuckZone && mx >= stuckZone.x0 && mx <= stuckZone.x1 && my >= stuckZone.y0 && my <= stuckZone.y1) zone = 'stuck';
+    else if (queueZone && mx >= queueZone.x0 && mx <= queueZone.x1 && my >= queueZone.y0 && my <= queueZone.y1) zone = 'queue';
     else if (amsZone && mx >= amsZone.x0 && mx <= amsZone.x1 && my >= amsZone.y0 && my <= amsZone.y1) zone = 'ams';
     else if (pctZone && mx >= pctZone.x0 && mx <= pctZone.x1 && my >= pctZone.y0 && my <= pctZone.y1) zone = 'pct';
     else if (doneFracZone && mx >= doneFracZone.x0 && mx <= doneFracZone.x1 && my >= doneFracZone.y0 && my <= doneFracZone.y1) zone = 'done-frac';
@@ -2046,7 +2106,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   const sameFocus = (a, b) => (a && b ? a.kind === b.kind && a.key === b.key : !a && !b);
   const FOCUS_FIELD = { agent: 'agentId', card: 'cardId', lane: 'lane', variant: 'variant' };
-  const describeFocus = f => (!f ? null : f.kind === 'stuck' ? { stuck: true } : { [FOCUS_FIELD[f.kind]]: f.key });
+  const describeFocus = f => (!f ? null : ['stuck', 'rider', 'queue'].includes(f.kind) ? { [f.kind]: true } : { [FOCUS_FIELD[f.kind]]: f.key });
 
   function parseFocus(what) {
     if (!what || typeof what !== 'object') return null;
@@ -2055,6 +2115,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (boardLanes.some(l => l.id === what.lane)) return { kind: 'lane', key: what.lane };
     if (VARIANTS.includes(what.variant)) return { kind: 'variant', key: what.variant };
     if (what.stuck) return { kind: 'stuck', key: true };
+    if (what.rider) return { kind: 'rider', key: true };
+    if (what.queue) return { kind: 'queue', key: true };
     return null;
   }
 
@@ -2071,6 +2133,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (focus.kind === 'card') return cs.id === focus.key;
     if (focus.kind === 'lane') return cs.lane === focus.key;
     if (focus.kind === 'stuck') return cardNeedsAttention(cs);
+    if (focus.kind === 'rider') return cardNeedsRider(cs);
+    if (focus.kind === 'queue') return Boolean(swarmWait(cs));
     const birds = [cs.ownerId, cs.reviewerId, cs.awaitingId].filter(Boolean);
     if (focus.kind === 'agent') return birds.includes(focus.key);
     return birds.some(id => nodes.get(id)?.agent?.variant === focus.key);
@@ -2088,7 +2152,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   const isInteractiveZone = z => {
     if (!z) return false;
-    if (z === 'stuck' || z === 'done-more' || z.startsWith('cell:')) return true;
+    if (z === 'stuck' || z === 'queue' || z === 'done-more' || z.startsWith('cell:')) return true;
     if (z.startsWith('lane:')) {
       const lid = z.slice(5);
       return [...cardStates.values()].some(cs => cs.lane === lid);
@@ -2155,8 +2219,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         setFocus(sameFocus(focus, next) ? null : next);
         return;
       }
-      if (hit.zone === 'stuck') {
-        const next = { kind: 'stuck', key: true };
+      if (hit.zone === 'stuck' || hit.zone === 'queue') {
+        const next = { kind: hit.zone === 'stuck' ? 'rider' : 'queue', key: true };
         setFocus(sameFocus(focus, next) ? null : next);
         return;
       }
@@ -2568,6 +2632,27 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return figure;
   }
 
+  /**
+   * R1/R4: a blocked bird that is out of capacity is the swarm's to handle when every open card it
+   * holds has a takeover request and some other bird still has capacity. With no such bird, or a
+   * held card nobody is asked to take, it still calls on the rider.
+   */
+  function coveredByTakeover(agent) {
+    if (agent.capacity?.state !== 'exhausted') return false;
+    const able = agents.some(other => isRecord(other) && other.id !== agent.id && other.capacity?.state !== 'exhausted'
+      && !['inactive', 'disconnected', 'error'].includes(other.state));
+    if (!able) return false;
+    for (const cs of cardStates.values()) {
+      if (cs.source?.workType || !['todo', 'doing', 'review'].includes(cs.lane)) continue;
+      const held = cs.awaitingId === agent.id || (cs.ownerId === agent.id && cs.lane !== 'review');
+      // A verdict this bird owed is back in the review queue (R4): another bird is, or will be, asked for it.
+      const requeued = cs.lane === 'review' && cs.ownerId !== agent.id && ['queued', 'with'].includes(cs.source?.review?.state)
+        && cs.source.review.reviewer !== plainText(agent.id).split('/').pop();
+      if (held && !requeued && !takeovers.has(`${agent.id}\n${cs.id}`)) return false;
+    }
+    return true;
+  }
+
   function captureMeaningfulSignals() {
     const inputKeys = new Set();
     for (const q of openQuestions) {
@@ -2576,7 +2661,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     for (const a of agents) {
       if (isRecord(a) && a.state === 'blocked') {
         const aid = plainText(a.id);
-        if (aid) inputKeys.add(`b:${aid}`);
+        // A bird out of capacity whose work a peer is asked to take over needs nothing from the rider.
+        if (aid && !coveredByTakeover(a)) inputKeys.add(`b:${aid}`);
       }
     }
     for (const cs of cardStates.values()) {
@@ -2913,26 +2999,45 @@ export function mountFlockStage(canvas, callbacks = {}) {
     doneFracZone = { x0: rx - 10, x1: doneRightEdge + 4, y0: baseY - 19, y1: baseY + 5 };
     rx -= 22;
     stuckZone = null;
-    if (!stageEnded && sum.blocked > 0) {
-      // Attention counter + filter: a calm studio disc ('💬' when all waiting on reply, else '⚠️') + figure.
-      const attnCards = [...cardStates.values()].filter(cardNeedsAttention);
-      const allAsking = attnCards.length > 0
-        ? attnCards.every(c => cardWait(c) === 'input')
-        : openQuestions.length > 0;
-      const attnEmoji = allAsking ? CUE.asking : CUE.attention;
-      const bw = ctx.measureText('0').width * String(sum.blocked).length;
+    queueZone = null;
+    const headerCards = stageEnded ? [] : [...cardStates.values()];
+    const riderCount = headerCards.filter(cardNeedsRider).length;
+    if (riderCount > 0) {
+      // The rider's counter + filter: amber and the warning cue, only for what the rider has to
+      // decide (a Rider card, or a review no bird can take). Its hover says what the decision is.
+      const bw = ctx.measureText('0').width * String(riderCount).length;
       const x1 = rx + 7, x0 = rx - bw - 13 - 8 - 6;
       stuckZone = { x0, x1, y0: baseY - 19, y1: baseY + 5 };
-      const lit = focus?.kind === 'stuck' ? 0.24 : hoveredZone === 'stuck' ? 0.13 : 0;
+      const lit = focus?.kind === 'rider' ? 0.24 : hoveredZone === 'stuck' ? 0.13 : 0;
       if (lit) {
         ctx.fillStyle = `rgba(${t.amberRgb},${lit})`;
         roundRect(ctx, x0, baseY - 18, x1 - x0, 23, 11.5);
         ctx.fill();
       }
       ctx.fillStyle = t.amberInk || t.amber;
-      drawFigures(ctx, String(sum.blocked), rx, baseY - 1, 'right');
+      drawFigures(ctx, String(riderCount), rx, baseY - 1, 'right');
       rx -= bw + 11;
-      drawEmoji(ctx, rx, baseY - 6.5, attnEmoji, 12.5);
+      drawEmoji(ctx, rx, baseY - 6.5, CUE.attention, 12.5);
+      rx -= 22;
+    }
+    const queueCards = headerCards.filter(swarmWait);
+    if (queueCards.length > 0) {
+      // The swarm's own queue + filter, in the board's plain ink: cards that wait on a bird (a
+      // verdict, a merge, a reply, a fix). Nothing here asks for the rider.
+      const bw = ctx.measureText('0').width * String(queueCards.length).length;
+      const x1 = rx + 7, x0 = rx - bw - 13 - 8 - 6;
+      queueZone = { x0, x1, y0: baseY - 19, y1: baseY + 5 };
+      const lit = focus?.kind === 'queue' ? 0.16 : hoveredZone === 'queue' ? 0.09 : 0;
+      if (lit) {
+        ctx.fillStyle = `rgba(${t.inkRgb},${lit})`;
+        roundRect(ctx, x0, baseY - 18, x1 - x0, 23, 11.5);
+        ctx.fill();
+      }
+      ctx.fillStyle = t.ink2;
+      drawFigures(ctx, String(queueCards.length), rx, baseY - 1, 'right');
+      rx -= bw + 11;
+      if (queueCards.every(c => swarmWait(c) === 'reply')) drawEmoji(ctx, rx, baseY - 6.5, CUE.asking, 12.5);
+      else drawStageGlyph(ctx, rx, baseY - 6.5, 6.5, 'review', t.ink2, t.board);
     }
 
     // AMS phase: one quiet capsule left of the counters, painted only when the room reports a phase
@@ -2945,7 +3050,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.font = `600 11px ${FONT_UI}`;
       const dotW = ams.risk ? 10 : 0;
       const pw = Math.ceil(ctx.measureText(ams.title).width) + 20 + dotW;
-      const x1 = (stuckZone ? stuckZone.x0 + 6 : doneFracZone.x0 + 3) - 12; // 12px clear of the next glyph
+      const x1 = (queueZone ? queueZone.x0 + 6 : stuckZone ? stuckZone.x0 + 6 : doneFracZone.x0 + 3) - 12; // 12px clear of the next glyph
       const x0 = x1 - pw;
       if (x0 >= pctZone.x1 + 6) {
         const cy = baseY - 6.5;
@@ -4432,27 +4537,50 @@ export function mountFlockStage(canvas, callbacks = {}) {
           body: 'Tasks only reach Done after independent peer acceptance or a room receipt (no self-certification).',
         };
       } else if (hoveredZone === 'stuck' && stuckZone) {
-        const inForce = focus?.kind === 'stuck';
-        const attnCards = cardsArr.filter(cardNeedsAttention);
-        const allAsking = attnCards.length > 0
-          ? attnCards.every(c => cardWait(c) === 'input')
-          : openQuestions.length > 0;
-        const cue = allAsking ? CUE.asking : CUE.attention;
-        const attnSummary = attnCards
-          .slice(0, 3)
-          .map(c => `${c.tag} (${cardWait(c) === 'input' ? 'needs reply' : 'changes requested'})`)
-          .join(' · ');
+        // The rider's counter says what the rider has to decide, card by card, by the card's own title.
+        const inForce = focus?.kind === 'rider';
+        const riderCards = cardsArr.filter(cardNeedsRider);
+        const decisions = riderCards.slice(0, 2).map(c => {
+          const review = c.source?.review;
+          if (review?.state === 'stuck') return [plainText(review.text), plainText(review.decide)].filter(Boolean).join(' ');
+          // The question itself, whole: this is the one text the rider has to read.
+          const from = plainText(c.source?.requestedBy);
+          const asked = plainText(c.source?.detail || c.source?.title || '').replace(/\s+/g, ' ').trim() || cardSentenceTitle(c);
+          return `${from ? `@${from} asks you: ` : ''}${asked.length > 260 ? `${asked.slice(0, 259).trimEnd()}…` : asked}`;
+        });
+        if (riderCards.length > 2) decisions.push(`+${riderCards.length - 2} more`);
         hoverTooltip = {
           x: (stuckZone.x0 + stuckZone.x1) / 2,
           aboveY: stuckZone.y0 - 6,
           belowY: stuckZone.y1 + 10,
           hue: t.amber,
-          title: `${cue} Needs Attention`,
-          pill: `${sum.blocked} waiting`,
+          title: `${CUE.attention} Your decision`,
+          pill: `${riderCards.length} for you`,
           pillTone: 'amber',
-          body: attnSummary || 'Tasks waiting on an answer to an open question or rework from peer review.',
-          hint: inForce ? 'Showing stuck tasks only · Click to clear filter' : 'Click to filter board to stuck tasks',
+          body: decisions.join(' · '),
+          bodyLines: 7,
+          hint: inForce ? 'Showing only these cards · Click to clear filter' : 'Click to filter board to these cards',
           hintTone: 'amber',
+        };
+      } else if (hoveredZone === 'queue' && queueZone) {
+        // The swarm's queue: who each waiting card is with, and (by title) what waits. Plain colour.
+        const inForce = focus?.kind === 'queue';
+        const queueCards = cardsArr.filter(swarmWait);
+        const WAITS = { review: 'in review', merge: 'waiting for the merge', reply: 'needs reply', fix: 'changes requested' };
+        const named = queueCards.slice(0, 3).map(c => `${cardSentenceTitle(c)} (${WAITS[swarmWait(c)]})`);
+        if (queueCards.length > 3) named.push(`+${queueCards.length - 3} more`);
+        hoverTooltip = {
+          x: (queueZone.x0 + queueZone.x1) / 2,
+          aboveY: queueZone.y0 - 6,
+          belowY: queueZone.y1 + 10,
+          title: 'Waiting in the swarm',
+          pill: `${queueCards.length} waiting`,
+          pillTone: 'neutral',
+          body: swarmQueueLine(queueCards),
+          bodyLines: 3,
+          meta: named.join(' · '),
+          metaLines: 3,
+          hint: inForce ? 'Showing only these cards · Click to clear filter' : 'The birds handle these · Click to filter',
         };
       } else if (hoveredZone === 'ams' && amsZone) {
         hoverTooltip = buildAmsHoverTooltip(t);
