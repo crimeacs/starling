@@ -1030,6 +1030,26 @@ rule('one merge command per owner and branch, for the latest accepted head, also
     const sent = claimReviewNotices(rounds.store, rounds.entry, { events: rounds.events, lead: 'lead', repoRoot: () => '/repo' });
     assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'ccccccc']]);
   } finally { rounds.close(); }
+  // Judge ibis #35614: one thread, two branches. bird/wick aaaaaaa is rejected, then bird/wick-r8 bbbbbbb
+  // is accepted on the same thread and covers the earlier card. The two cards are on different
+  // branches, so the covered card carries no mergeWith: only its coveredHead keeps the command
+  // from naming the rejected head.
+  const branches = swarm();
+  try {
+    const first = branches.say('lead', 'wick', '[task: Round 1] Reply with the sha.', { thread: 'te', intent: 'request' });
+    branches.say('wick', 'lead', 'READY: bird/wick is aaaaaaa.', { thread: 'te', replyTo: first });
+    branches.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick aaaaaaa\nCOUNTERFACTUAL: mutant survives.', { thread: 'te', intent: 'ack' });
+    const second = branches.say('lead', 'wick', '[task: R8] Reply with the sha.', { thread: 'te', intent: 'request' });
+    branches.say('wick', 'lead', 'READY: bird/wick-r8 is bbbbbbb.', { thread: 'te', replyTo: second });
+    branches.setMerged(new Set());
+    branches.frame();
+    branches.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick-r8 bbbbbbb\nCOUNTERFACTUAL: mutant caught.', { thread: 'te', intent: 'ack' });
+    branches.frame();
+    assert.deepEqual([first, second].map(task => [branches.card(task).waitingOn, branches.card(task).head, branches.card(task).coveredHead || null, branches.card(task).mergeWith || null]),
+      [['merge', 'aaaaaaa', 'bbbbbbb', null], ['merge', 'bbbbbbb', null, null]]);
+    const sent = claimReviewNotices(branches.store, branches.entry, { events: branches.events, lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'bbbbbbb']], 'never the rejected head');
+  } finally { branches.close(); }
   // An earlier head accepted after its owner delivered a later one: that head is no longer the branch
   // tip, so no command for it (lead #34336). The later head gets the command when it is accepted.
   const early = swarm();
@@ -1131,6 +1151,29 @@ rule('no merge command for a head that was rejected since, replaced by a later h
     assert.equal(merged.card(asked).lane, 'done');
     assert.deepEqual(told(merged), []);
   } finally { merged.close(); }
+});
+
+// Judge ibis #35614, lead #35652: heron's status reply (#35329) named its branch head and a restart
+// would have invited a judge. Through the queue: no review item and nobody invited, while a
+// hand-in on the same card then opens one.
+rule('a status line that names the branch head opens no review item; the hand-in after it does', async s => {
+  const task = s.say('lead', 'wick', '[task: R11: the final card answers the goal first] This is now the bar for R11. Reply with where R11 stands and the before/after render before you hand in a sha.', { thread: 'r11', intent: 'request' });
+  s.say('wick', 'lead', `R11 status, before any sha is handed in. Brief read at 66b1deb3 (hash checked).
+
+Where it stands
+- bird/wick c55245f = main 447e7c7 + acec3a9 (first cut: fallback names the goal's object and files). validation/end-summary 9/9, unit 48/48 when I ran them.
+- It does NOT meet the new bar. I am not handing that in.`, { thread: 'r11', replyTo: task });
+  s.setMerged(new Set());
+  const status = s.frame();
+  assert.equal(s.card(task).head, undefined);
+  assert.equal(needsReviewer(s.card(task), { agents: new Map(s.entry.stage.agents.map(agent => [agent.id, agent])), lead: 'lead' }), false);
+  assert.deepEqual(status.reviews, [], 'no review item for a status');
+  assert.deepEqual(planAssignments(s.workers, status.requests).filter(assignment => assignment.item.review), [], 'nobody is invited');
+  s.say('wick', 'lead', 'READY: bird/wick is d0d0d0d. It meets the new bar; before/after render attached.', { thread: 'r11', replyTo: task });
+  const handed = s.frame();
+  assert.deepEqual([s.card(task).lane, s.card(task).head], ['review', 'd0d0d0d']);
+  assert.deepEqual(handed.reviews.map(item => item.review.head), ['d0d0d0d']);
+  assert.equal(planAssignments(s.workers, handed.requests).filter(assignment => assignment.item.review).length, 1, 'a bird is invited for the hand-in');
 });
 
 for (const [name, check] of rules) {

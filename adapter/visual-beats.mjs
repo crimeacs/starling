@@ -82,7 +82,7 @@ function deliveredHead(message) {
   message.headBranch = null;
   // "216edd9 on bird/wick", "bird/wick 216edd9", "bird/wick at 216edd9", "bird/wick is 216edd9".
   for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))) {
-    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); break; }
+    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); message.headAt = m.index; break; }
   }
   if (!head && message.intent !== 'request') {
     const opening = text.slice(0, 400);
@@ -90,6 +90,35 @@ function deliveredHead(message) {
     if (commit && deliveryLead.test(opening.split(/(?<=[.!?:])\s/, 1)[0])) head = commit[1].toLowerCase();
   }
   return (message.head = head);
+}
+// R4 (judge ibis #35614, lead #35652): naming a commit is not handing it in. A message that names a
+// commit on its author's own branch hands it in for a verdict when it says so, in its first line or
+// in the sentence that names the commit; when it is a reply (the answer to "reply with the sha",
+// rework handed back to a judge); or when it goes to two birds or more (its judge together with
+// whoever asked). It never does when its first line is headed as a status, progress or interim
+// report or a question, when its opening or the commit's sentence says the work is held back, or
+// when the commit's sentence is itself a question. A commit named to one bird outside a reply,
+// with none of those words, is information. Measured on the 209 such messages in the journal of
+// 2026-12-06: work/release/evidence/R4/round8-handin-fit.txt.
+const HANDS_IN = /\b(?:ready|candidate|verified|(?:re)?submit(?:ted|s|ting)?|(?:re)?submission|delta|addendum|correction|for (?:judging|review|a verdict|merge)|to (?:judge|merge)|hand(?:ed|ing|s)?[- ]?(?:it |this )?in|done|delivered|landed|shipped|finished|built|final|committed|applied|updated|fixed)\b/i;
+const HELD_BACK = /\b(?:wip|work in progress|in progress|not (?:yet )?(?:ready|done|finished|final|complete)|(?:do not|don't|dont|not to|no need to) (?:judge|review|merge)|not for (?:judging|review|merge)|not (?:yet )?hand(?:ing|ed)?(?:\s+\w+){0,2}[- ]in|before (?:any|a|the|my|i) [^.\n]{0,40}hand(?:ed|ing|s)?[- ]?(?:it |this )?in|still (?:failing|fails?|to do|to go|open|missing|working)|more to come|to follow|so far)\b/i;
+const STATUS_HEADING = /^(?:\[[^\]]*\]\s*)?(?:[#@\w-]+:?\s+){0,2}(?:status|progress|interim|question|heads[- ]up|fyi)\b/i;
+function handsIn(message) {
+  if (message.handsIn !== undefined) return message.handsIn;
+  if (!deliveredHead(message)) return (message.handsIn = false);
+  const text = String(message.text || '').replace(/[`*]/g, '');
+  const first = text.trimStart().split('\n', 1)[0].slice(0, 300);
+  const opening = first.split(/(?<=[.!?])\s/, 1)[0];
+  // The sentence that names the commit (the first line when the head was read from "commit <sha>").
+  const at = message.headAt ?? 0;
+  const from = text.lastIndexOf('\n', at) + 1;
+  const to = text.indexOf('\n', at);
+  let offset = from;
+  const sentence = text.slice(from, to < 0 ? text.length : to).split(/(?<=[.!?])\s/)
+    .find(part => { const hit = at < offset + part.length + 1; offset += part.length + 1; return hit; }) || first;
+  if (STATUS_HEADING.test(first) || HELD_BACK.test(opening) || HELD_BACK.test(sentence) || /\?\s*$/.test(sentence)) return (message.handsIn = false);
+  return (message.handsIn = HANDS_IN.test(first) || HANDS_IN.test(sentence) || Boolean(message.hasReplyTo || message.hasReplyToLocal)
+    || (message.deliveredTo?.length ?? 0) >= 2);
 }
 // The heads a verdict names on its own line: "VERDICT: REJECT — bird/wick 216edd9 (follow-up on b7b4694)".
 // Only the authored line the verdict itself was read from counts: a quoted "> VERDICT: … <sha>" above
@@ -166,7 +195,8 @@ function classify(message, idByHandle) {
   // describe the delivery and are never an objection (lead #10308).
   if (deliveryReport.test(prose)) return 'handoff';
   // R4: a commit on the speaker's own branch is handed back for a verdict; its words object to nothing.
-  if (!signal?.verdict && !signal?.objection && !signal?.candidate && deliveredHead(message)) return 'handoff';
+  // (Naming a commit is not handing it in: handsIn.)
+  if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
   if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
@@ -1558,7 +1588,9 @@ function settleAnsweredRequests(slots, records, linked) {
     const own = ours.filter(record => recipients.has(record.beat.fromId));
     // (R4: so is a CANDIDATE that names a head on its author's branch.)
     if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind)
-      || (record.beat.beatKind === 'candidate' && record.beat.fromId === card.ownerId && deliveredHead(record.message)))) continue;
+      || (record.beat.beatKind === 'candidate' && record.beat.fromId === card.ownerId && deliveredHead(record.message))
+      // (R4: nor is the work answered by its owner saying where its branch stands while holding it back.)
+      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message)))) continue;
     // R4: a recipient's verdict that the replay placed on the card it judged (by its head) is this
     // request's answer all the same: "judge wick's head" is answered by the verdict, ACCEPT or REJECT.
     const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict

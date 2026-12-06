@@ -633,6 +633,79 @@ rule('a later REJECT decides over an earlier ACCEPT whichever of the two was a r
   assert.deepEqual([cardOf(board(events, { mergedHeads: () => 'untracked' }), task).lane, cardOf(board(events, { mergedHeads: () => 'untracked' }), task).judgedBy], ['done', id('vire')]);
 });
 
+// release, 2026-12-06 (judge ibis #35614, lead #35652): the lead asked heron (#35219) to "reply with
+// where R11 stands … before you hand in a sha". heron's reply (#35329) named its branch head in a
+// status list, the card went to Review at that head, and a restart would have invited a judge
+// (main's utilization pass did: lark declined, "there is no head to judge").
+// Naming a commit is not handing it in. The line: a message that names a commit on its author's
+// own branch hands it in when it says so (READY, done, submission, for judging, … in its first line
+// or in the sentence that names the commit) or when it is a reply; and never when its first line is
+// headed status / progress / interim / question, when its opening or the commit's sentence says it
+// is held back (WIP, not ready, do not judge, before any sha is handed in), or when the commit's
+// sentence is a question.
+rule('naming a commit is not handing it in: a status line, work in progress or a question opens no review', () => {
+  const TASK = "[task: R11: the final card answers the goal first] New founder report on the ended card. This is now the bar for R11. Reply with where R11 stands and the before/after render before you hand in a sha.";
+  // heron's #35329 as sent, to its second list item; only the branch name is the fixture bird's.
+  const HERON = `R11 status, before any sha is handed in. Brief read at 66b1deb3 (hash checked).
+
+Where it stands
+- bird/wick c55245f = main 447e7c7 + acec3a9 (first cut: fallback names the goal's object and files, whole sentences of at most 140 characters, request with four questions and a good/bad example, who is asked incl. Antigravity lead, panel never cuts a line). validation/end-summary 9/9, unit 48/48 when I ran them.
+- Goal ties on the summary side (your "go"): built, uncommitted. End-to-end test of the edit shape passes and four single-line mutants are caught.
+- It does NOT meet the new bar. On the real bainintro record line one is "Partly verified: a standout Bain New Hire_IntroSlide.pptx, with 8 of 10 cards verified." A count, no version, no verdict. I am not handing that in.`;
+  const reply = (text, intent = 'inform') => {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', TASK, { thread: 'r11', intent: 'request' });
+    say('wick', 'lead', text, { thread: 'r11', replyTo: task, intent });
+    return cardOf(board(events), task);
+  };
+  for (const [name, text, intent] of [
+    ["heron's #35329", HERON],
+    ['work in progress', 'WIP, do not judge yet: bird/wick ccccccc.'],
+    ['not ready', 'Not ready: bird/wick ccccccc, two tests still fail.'],
+    ['a question', 'Question before I go on: bird/wick is ccccccc, should the doc go in the same commit?', 'request'],
+    ['a question without the heading', 'One thing first. Should the doc go into bird/wick ccccccc as well, or into a second commit?', 'request'],
+    ['so far', 'bird/wick is ccccccc so far. The doc comes next.'],
+    ['held back in the opening, the commit named later', 'Not handing anything in yet.\nWhere the branch is: bird/wick ccccccc, on top of main.'],
+    ['held back in the commit\'s own sentence', 'Two things. bird/wick is ccccccc now, work in progress.'],
+    ['progress', 'Progress: bird/wick is ccccccc, the second half follows tonight.'],
+  ]) {
+    const card = reply(text, intent);
+    assert.ok(card, name);
+    assert.equal(card.head, undefined, `${name}: the card waits at no head`);
+    // ("two tests still fail" reads as the owner's own finding, as on main: Review with no head, and no review item.)
+    assert.ok(name === 'not ready' ? card.lane === 'review' : ['todo', 'doing'].includes(card.lane), `${name}: the work stays with its owner, not answered and not handed in (${card.lane})`);
+    assert.equal(card.ownerId, id('wick'), name);
+  }
+  // A hand-in still is one: in words, or as a plain reply to "reply with the sha".
+  for (const text of ['READY: bird/wick is ccccccc. Suites pass.', 'bird/wick is ccccccc.', '[R11 round 2] bird/wick ccccccc. Main 4038c47 is merged in.',
+    'Done as asked: ccccccc on bird/wick. Two issues remain in the list, which is fine.', 'For judging: bird/wick ccccccc, one commit on main.']) {
+    const card = reply(text);
+    assert.deepEqual([card.lane, card.waitingOn, card.head], ['review', 'review', 'ccccccc'], text);
+  }
+  // Outside a reply: words hand in, and so does a commit sent to two birds (the judge and whoever asked).
+  // A commit named to one bird with neither is information and moves nothing.
+  const outside = (to, text) => {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+    say('wick', to, text, { thread: 'te' });
+    const card = cardOf(board(events), task);
+    return [card.lane === 'review' && card.waitingOn === 'review', card.head];
+  };
+  assert.deepEqual(outside('tarn', 'wick, for your merge: bird/wick ccccccc touches two places you also edit.'), [false, undefined]);
+  assert.deepEqual(outside('lead', 'Judge ACCEPT #33830 for both unit lines with the flags kept (bird/wick ccccccc; runbooks now at a9a0213).'), [false, undefined]);
+  assert.deepEqual(outside('lead', 'For judging: bird/wick ccccccc, one commit on main.'), [true, 'ccccccc']);
+  // lark's #35896 as sent (to its judge and the lead, no reply): "R10 built: bird/lark 72791b1. …".
+  assert.deepEqual(outside(['vire', 'lead'], 'R10: bird/wick ccccccc. It is bf8b921, a merge of main 7a07921 and one fix.'), [true, 'ccccccc']);
+  assert.deepEqual(outside('lead', 'R10 built: bird/wick ccccccc. It is bf8b921, a merge of main 7a07921 and one fix.'), [true, 'ccccccc']);
+  assert.deepEqual(outside(['vire', 'lead'], 'Status: bird/wick ccccccc, not for judging.'), [false, undefined]);
+  // After a hand-in, a status line that names a later commit hands nothing in: the card keeps its head.
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+  say('wick', 'lead', 'READY: bird/wick is ccccccc.', { thread: 'te', replyTo: task });
+  say('wick', 'lead', 'Status: bird/wick is ddddddd, not ready, one test still fails.', { thread: 'te', replyTo: task });
+  assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).head], ['review', 'ccccccc']);
+});
+
 rule('"bird/<owner>-<suffix> is <sha>" is a head; a later head on another branch supersedes nothing', () => {
   for (const [text, head] of [['READY: bird/wick-r8 is bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: bbbbbbb on bird/wick-r8. Suites pass.', 'bbbbbbb'],
     ['CANDIDATE: R8 is on bird/wick-r8 at bbbbbbb. Suites pass.', 'bbbbbbb'], ['CANDIDATE: R8 is on bird/wick at bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: merged bird/sable-r8 bbbbbbb into my tree, no sha of mine yet.', undefined],
