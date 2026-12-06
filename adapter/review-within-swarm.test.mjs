@@ -694,6 +694,9 @@ Where it stands
   assert.deepEqual(outside('tarn', 'wick, for your merge: bird/wick ccccccc touches two places you also edit.'), [false, undefined]);
   assert.deepEqual(outside('lead', 'Judge ACCEPT #33830 for both unit lines with the flags kept (bird/wick ccccccc; runbooks now at a9a0213).'), [false, undefined]);
   assert.deepEqual(outside('lead', 'For judging: bird/wick ccccccc, one commit on main.'), [true, 'ccccccc']);
+  // The word is in the first line only; the sentence that names the commit has none (ibis #38111: this mutant passed).
+  assert.deepEqual(outside('lead', 'READY, round 2.\nThe branch after main came in: bird/wick ccccccc, suites 12/12.'), [true, 'ccccccc']);
+  assert.deepEqual(outside('lead', 'Round 2.\nThe branch after main came in: bird/wick ccccccc, suites 12/12.'), [false, undefined]);
   // lark's #35896 as sent (to its judge and the lead, no reply): "R10 built: bird/lark 72791b1. …".
   assert.deepEqual(outside(['vire', 'lead'], 'R10: bird/wick ccccccc. It is bf8b921, a merge of main 7a07921 and one fix.'), [true, 'ccccccc']);
   assert.deepEqual(outside('lead', 'R10 built: bird/wick ccccccc. It is bf8b921, a merge of main 7a07921 and one fix.'), [true, 'ccccccc']);
@@ -732,8 +735,112 @@ Keep the work within the request's file ownership and acceptance checks.`, { thr
   say('wick', 'lead', 'READY: companion essay rewritten to the brief, bird/wick is ccccccc.', { thread: 'companion', replyTo: nudge, intent: 'ack' });
   assert.deepEqual(onThread().map(card => [card.id.split('.')[0], card.lane, card.waitingOn, card.head]), [[`post-${task}`, 'review', 'review', 'ccccccc']], 'the delivery is on the card the nudge names');
   say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick ccccccc (revision 2)\nCOUNTERFACTUAL: the old sentence fails the check.', { thread: 'companion' });
+  // A card of the same bird on that thread that is Done is not the card a nudge names (ibis #38111: this
+  // mutant passed). With a Done card and an open one, the nudge is about the open one.
+  {
+    const { events, say } = journal();
+    const first = say('lead', 'wick', '[task: Companion, part one] Write part one and reply with the sha.', { thread: 'companion', intent: 'request' });
+    say('wick', 'lead', 'READY: part one, bird/wick is aaaaaaa.', { thread: 'companion', replyTo: first });
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa\nCOUNTERFACTUAL: reverted, the check fails.', { thread: 'companion' });
+    const second = say('lead', 'wick', '[task: Companion, part two] Write part two and reply with the sha.', { thread: 'companion', intent: 'request' });
+    const merged = new Set(['aaaaaaa']);
+    assert.equal(cardOf(board(events, { mergedHeads: merged }), first).lane, 'done');
+    const nudge = say('starling-work', 'wick', `[starling-work:5ff7391b-9b07-4f9a-97ea-a5c2cd2dc179] Backlog assignment
+Requested by @lead in swarm starling-edit.
+Resume active slice "Companion, part two" (#companion): you own this Doing card and are currently idle.
+Task: Write part two and reply with the sha.`, { thread: 'companion', intent: 'request', external: true });
+    say('wick', 'lead', 'READY: part two, bird/wick is bbbbbbb.', { thread: 'companion', replyTo: nudge, intent: 'ack' });
+    const cards = board(events, { mergedHeads: merged });
+    assert.deepEqual([cardOf(cards, second).lane, cardOf(cards, second).head], ['review', 'bbbbbbb'], 'the reply to the nudge is the open card\'s delivery');
+    assert.deepEqual([cardOf(cards, first).lane, cardOf(cards, first).head], ['done', 'aaaaaaa'], 'the Done card is left alone');
+  }
   assert.deepEqual(board(events).filter(card => card.lane === 'review').map(card => card.id.split('.')[0]), [], 'nothing waits for a judge');
   assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).judgedBy], ['done', id('vire')]);
+});
+
+// swarmblog, 2026-12-06 (ibis #38111, point 2; my trace on f153ea8): lozi's CANDIDATE #36753 went to its
+// lead. The lead gave nano a judge task (#36822), main's utilization pass gave muse a judge item
+// (#36910); neither has a card. Both answered with an ACCEPT (#36935, #37000) and both verdicts were
+// placed on lozi's card, the one card waiting on that thread. The card turned them away: its hand-in
+// had gone to the lead, so only the lead could judge it, unless the verdict named a commit. An essay
+// has no commit. A restart would have invited a third judge.
+rule('a verdict that answers a judge request no card owns counts on the one waiting card of its thread, also when the hand-in went to the lead', () => {
+  const shape = () => {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+    say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words, all three checks exit 0.\n\nsha256\n- docs/blog/short-essay.md 80a9d7de43fbaeb79bb5df179e81a61401d3a5ad786d6d3f715c24ebbe38fbaf', { thread: 'distill', replyTo: task, intent: 'ack' });
+    // The lead's first judge request names the file by its full path: it gets a card of its own, with no owner (as on main).
+    say('lead', 'vire', '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: /Users/someone/starling/docs/blog/short-essay.md]\n[artifact-sha256: 80a9d7de43fbaeb79bb5df179e81a61401d3a5ad786d6d3f715c24ebbe38fbaf]\nDecisive & Counterfactual Check: node check-1000w.mjs\nYou are an independent outside Judge (zero overlap with #distill contributors).', { thread: 'distill', intent: 'request' });
+    const gate = say('lead', 'vire', `[task: Outside judge + counterfactual on the short essay] [phase: judge] INDEPENDENT OUTSIDE JUDGE GATE on docs/blog/short-essay.md (sha256 80a9d7de…, synthesized by @wick in #${task + 1}; you have zero authorship on this synthesis). Read it cold and verify every claim.`, { thread: 'distill', intent: 'request' });
+    const item = say('starling-work', 'sable', `[starling-work:c662e213-c6ef-4390-a9c5-1b88d2f47e81] Backlog assignment
+Requested by @wick in swarm starling-edit.
+[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Synthesize the short essay" (#distill).
+You have zero contributor overlap with this card. Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual mutation/edge check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #distill.`, { thread: 'distill', intent: 'request', external: true });
+    return { events, say, task, gate, item };
+  };
+  const state = (events, task) => { const card = cardOf(board(events), task); return [card.lane, card.waitingOn, card.judgedBy]; };
+  // The lead's judge answers the lead's judge task.
+  let s = shape();
+  assert.deepEqual(state(s.events, s.task), ['review', 'review', null]);
+  s.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — docs/blog/short-essay.md at sha256 f565d54739401a654b6355715bdb3edc3b78abe50009deedb6f8be81ab236f95, which is what is on disk now. This is not the hash in your request: 80a9d7de… was replaced during my review.\nCOUNTERFACTUAL: I changed "four times" to "twice" in a scratch copy and the check failed.', { thread: 'distill', replyTo: s.gate, intent: 'ack' });
+  assert.deepEqual(state(s.events, s.task), ['done', null, id('vire')], "the lead's judge decides the card");
+  // The judge main's pass asked answers main's item.
+  s = shape();
+  s.say('sable', ['wick', 'lead'], 'VERDICT: ACCEPT — the short essay says nothing the data does not support. Judged at docs/blog/short-essay.md sha256 f565d547…36f95.\nCOUNTERFACTUAL (six planted changes on scratch copies): all six caught.', { thread: 'distill', replyTo: s.item, intent: 'ack' });
+  assert.deepEqual(state(s.events, s.task), ['done', null, id('sable')], "the judge main's pass asked decides the card");
+  // A REJECT given that way sends the card back to its owner.
+  s = shape();
+  s.say('vire', ['wick', 'lead'], 'VERDICT: REJECT — one sentence says more than the data.\nCOUNTERFACTUAL: with the sentence fixed the check passes.', { thread: 'distill', replyTo: s.gate, intent: 'ack' });
+  assert.deepEqual(state(s.events, s.task).slice(0, 2), ['doing', 'rework']);
+  // Not from a bird nobody asked: a verdict that answers nothing is no judge request's answer.
+  s = shape();
+  s.say('tarn', ['wick', 'lead'], 'VERDICT: ACCEPT — reads fine to me.\nCOUNTERFACTUAL: none run.', { thread: 'distill' });
+  assert.deepEqual(state(s.events, s.task), ['review', 'review', null], 'the hand-in went to the lead: a bird nobody asked does not decide it');
+});
+
+// swarmblog, 2026-12-06 (lead #38199): the lead fanned an explore round out to three writers. rafa's
+// #37614 and vero's #37604 came back as CANDIDATEs, and the review queue would have invited a judge
+// for each. A proposal waits for the lead's choice; the chosen one is reviewed once built and handed in.
+rule('what comes back in an explore round is a proposal: it waits for the choice of whoever asked, not for a verdict', () => {
+  const { events, say } = journal();
+  const two = say('lead', 'wick', '[task: Anti-boredom rewrite 2: pure PG narrative momentum (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
+  const three = say('lead', 'tarn', '[task: Anti-boredom rewrite 3: visceral story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
+  say('tarn', 'lead', 'CANDIDATE: work/blog/rewrite/3-story-first.md. BRIEF.md read first; rewrite/1-* and rewrite/2-* not opened.\n\nWord count: 785 whitespace tokens, 777 prose words by check-1000w.mjs. Inside 650-820.', { thread: 'rewrite-3', replyTo: three, intent: 'ack' });
+  say('wick', 'lead', 'CANDIDATE: work/blog/rewrite/2-pg-essay.md\n\nWord count: 675 whitespace tokens, 672 prose words (check-1000w.mjs). sha256 3f6d5dc05ee454d37758afce8ccf2b7abaeafed1705c0b18a544764b7cc610e1.', { thread: 'rewrite-2', replyTo: two, intent: 'ack' });
+  for (const origin of [two, three]) {
+    const card = cardOf(board(events), origin);
+    assert.deepEqual([card.lane, card.waitingOn, card.proposal], ['review', 'review', true], `#${origin} is a proposal`);
+    assert.equal(card.next, "Proposal · waiting for @lead's choice", 'the card says what it waits for');
+  }
+  // Chosen, built in a prove round and handed in: that delivery is one to review.
+  const build = say('lead', 'wick', '[phase: prove] Rewrite 2 is the one. Build it into docs/blog/short-essay.md and post a CANDIDATE.', { thread: 'rewrite-2', replyTo: two + 3, intent: 'request' });
+  say('wick', 'lead', 'CANDIDATE: docs/blog/short-essay.md is rewrite 2, built and checked: 672 words, links resolve.', { thread: 'rewrite-2', replyTo: build, intent: 'ack' });
+  const cards = board(events);
+  const built = cards.filter(card => card.thread === 'rewrite-2' && card.lane === 'review');
+  assert.deepEqual(built.map(card => [card.waitingOn, Boolean(card.proposal)]), [['review', false]], 'the built one waits for a verdict');
+  assert.equal(cardOf(cards, three).proposal, true, 'the other proposal still waits for the choice');
+  // A candidate that says itself it is an exploration is a proposal too, whatever it answers.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Title for the essay] Come back with options.', { thread: 'title', intent: 'request' });
+    say('wick', 'lead', '[phase: explore] CANDIDATE: three titles in work/blog/titles.md, my pick is the second.', { thread: 'title', replyTo: task, intent: 'ack' });
+    assert.equal(cardOf(board(events), task).proposal, true);
+  }
+  // The owner's own request for ideas from a peer does not turn its card into an explore round.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md from the three drafts.', { thread: 'distill', intent: 'request' });
+    say('wick', 'vire', '[phase: explore] vire, two variants of the closing line for docs/blog/short-essay.md, please.', { thread: 'distill', replyTo: task, intent: 'request' });
+    say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+    assert.equal(Boolean(cardOf(board(events), task).proposal), false);
+  }
+  // Outside an explore round a CANDIDATE is a delivery, as before.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md from the three drafts.', { thread: 'distill', intent: 'request' });
+    say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+    assert.equal(Boolean(cardOf(board(events), task).proposal), false);
+  }
 });
 
 rule('"bird/<owner>-<suffix> is <sha>" is a head; a later head on another branch supersedes nothing', () => {

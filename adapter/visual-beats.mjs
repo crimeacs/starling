@@ -1076,6 +1076,8 @@ function applyBoardMove(slot, record, subject) {
   const note = kind === 'counterfactual' || (kind === 'sync' && message.ams?.phase);
   const submission = kind === 'candidate' || kind === 'handoff';
   if ((!lanes[kind] && !note) || card.lane === 'cancelled' || beat.seq <= card.updatedSeq) return null;
+  // The round the card is in: the phase of the latest request or phase note on it (never a judge request).
+  if (message.ams?.phase && message.ams.phase !== 'judge' && !message.judgeRequest && (kind === 'dispatch' || kind === 'sync')) slot.roundPhase = message.ams.phase;
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
   // (R4: the pass's nudge to resume joins its card and changes nothing on it.)
   if (resumeNudge(message)) return null;
@@ -1105,7 +1107,10 @@ function applyBoardMove(slot, record, subject) {
   if ((note || kind === 'candidate') && !beat.fromId) return null;
   // Judges a person chose stay the only judges; an invitation Starling made on its own does not
   // shut out another outside bird that names the head.
-  const invited = byHead && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
+  // Nor does the audience of the hand-in shut out a bird that was asked for this verdict by a judge
+  // request no card owns (the lead's judge task, a judge item of main's utilization pass): lozi's essay
+  // went to its lead, nano and muse were each asked to judge it, and neither ACCEPT counted (swarmblog #36935, #37000).
+  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
     if (message.authoredWork) addContributor(slot, beat.fromId);
@@ -1188,6 +1193,10 @@ function applyBoardMove(slot, record, subject) {
       // The birds the owner handed this delivery to. One of them that did not work on the card
       // has it in front of it: the review queue asks nobody else meanwhile (release #33150).
       slot.handedTo = submission ? beat.toIds.filter(id => id !== card.ownerId) : slot.handedTo;
+      // R4 (lead #38199): what a bird sends back while its card is in an explore round, or marks as
+      // an exploration itself, is a proposal. It waits for the lead's choice, not for a verdict; the
+      // chosen one is reviewed once it is built and handed in (a later prove or build request ends the round).
+      if (submission) card.proposal = slot.roundPhase === 'explore' || message.ams?.phase === 'explore';
     }
     if (submission) {
       if (message.judgeRequest) {
@@ -2121,6 +2130,7 @@ function cardNext(card, row, labelOf) {
     const reviewer = card.reviewerId || card.awaitingId;
     if (card.supersededBy && card.waitingOn === 'review') return `Waiting with the later head ${card.supersededBy}`;
     if (card.badge === '!' && !reviewer) return `${who(card.ownerId) || 'Its owner'} reported an open issue · waiting for a verdict`;
+    if (card.proposal && card.waitingOn === 'review') return `Proposal · waiting for ${reviewer ? `${who(reviewer)}'s` : "the lead's"} choice`;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
     if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')}'s verdict (outside this swarm)`;
     const proposals = rows(card.candidates).length;
