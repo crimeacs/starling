@@ -11,6 +11,17 @@
 
 export const IDLE_CAP_MS = 10 * 60 * 1000;
 
+// A delivery can start a Working period. Further deliveries during that period do not
+// move its start, and lastActiveAt still requires activity from the bird itself.
+export function noteWorkingStatus(starts, event) {
+  if (!['active', 'launching'].includes(event.data?.status)) {
+    starts.delete(event.instance);
+  } else if (!starts.has(event.instance)) {
+    const at = event.ms ?? parseMs(event.ts || event.timestamp);
+    if (Number.isFinite(at)) starts.set(event.instance, at);
+  }
+}
+
 // The bridge's journal window evicts old status events, so a finished goal's clock would read
 // 0. The hcom database keeps every status event (about 8k a day here); this history loads
 // them once and then only the new rows, and starts over when hcom resets its database.
@@ -18,6 +29,7 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
   // Rows are indexed by instance and carry their parsed time, so a snapshot build only walks
   // its own birds' rows (measured: 21 ms -> well under 1 ms for 7 swarms).
   let byInstance = new Map();
+  const workingStarts = new Map();
   let lastId = 0;
   let coverFrom = null;
   const load = async () => DatabaseSync || (await import('node:sqlite')).DatabaseSync;
@@ -32,7 +44,7 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
       try {
         db = new ctor(dbPath, { readOnly: true });
         const max = Number(db.prepare('SELECT max(id) AS m FROM events').get()?.m) || 0;
-        if (max < lastId) { byInstance = new Map(); lastId = 0; coverFrom = null; }
+        if (max < lastId) { byInstance = new Map(); workingStarts.clear(); lastId = 0; coverFrom = null; }
         // context/detail feed the stage's step ticks (agent-steps.mjs); detail is clipped.
         const fresh = db.prepare("SELECT id, timestamp, instance, json_extract(data, '$.status') AS status, json_extract(data, '$.context') AS context, "
           + "substr(json_extract(data, '$.detail'), 1, 160) AS detail FROM events WHERE type = 'status' AND id > ? ORDER BY id")
@@ -42,7 +54,9 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
           const data = { status: r.status };
           if (r.context) data.context = r.context;
           if (r.detail) data.detail = r.detail;
-          list.push({ id: Number(r.id), type: 'status', ts: r.timestamp, ms: parseMs(r.timestamp), instance: r.instance, data });
+          const event = { id: Number(r.id), type: 'status', ts: r.timestamp, ms: parseMs(r.timestamp), instance: r.instance, data };
+          list.push(event);
+          noteWorkingStatus(workingStarts, event);
           byInstance.set(r.instance, list);
         }
         if (fresh.length) lastId = Number(fresh.at(-1).id);
@@ -57,7 +71,12 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
     /** The newest status row read: unchanged means every clock is unchanged. */
     get lastId() { return lastId; },
     /** Time (ms) of this hcom instance's last status event, or NaN. */
-    lastAt(instance) { return byInstance.get(String(instance))?.at(-1)?.ms ?? NaN; },
+    lastAt(instance, { skipDeliveries = false } = {}) {
+      const list = byInstance.get(String(instance));
+      const event = skipDeliveries ? list?.findLast(row => !/^deliver:/.test(row.data.context || '')) : list?.at(-1);
+      return event?.ms ?? NaN;
+    },
+    workingSince(instance) { return workingStarts.get(String(instance)) ?? NaN; },
     /** Time (ms) this instance last reported working (status active), or NaN. "deliver:<peer>"
      * only says a message arrived for it: that is not work. */
     lastActiveAt(instance) {

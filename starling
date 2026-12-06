@@ -8,8 +8,10 @@
  *   ./starling status [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
+ *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling verify [--json]
+ *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
  *   ./starling reset
@@ -127,7 +129,9 @@ function cmdBoard(args) {
   else throw new Error('Open the printed board URL in your browser');
 }
 
-if (!(process.argv[2] === 'swarm' && process.argv[3] === 'move')) {
+// `./starling demo` is a look without installing, and `swarm move` (incl. --dry-run) only moves a room:
+// neither creates anything under runtime/.
+if (process.argv[2] !== 'demo' && !(process.argv[2] === 'swarm' && process.argv[3] === 'move')) {
   mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
 }
 
@@ -654,6 +658,11 @@ function printHumanStatus(snap) {
     for (const q of openReqs.slice(0, 4)) {
       console.log(`  ! [#${q.eventId}] from ${q.from}: ${q.body.replace(/\s+/g, ' ').slice(0, 95)}`);
     }
+  }
+  const riderAlerts = (snap.work?.requests || []).filter(item => item.type === 'human' && item.state !== 'done');
+  if (riderAlerts.length) {
+    console.log(`Rider alerts (${riderAlerts.length}):`);
+    for (const item of riderAlerts) console.log(`  ! @${item.requestedBy} · #${item.thread} · ${(item.body || item.title).replace(/\s+/g, ' ')}`);
   }
   const threads = snap.room?.threads || [];
   if (threads.length) {
@@ -1222,8 +1231,8 @@ async function cmdWork(args) {
   });
 }
 
-async function cmdAsk(args) {
-  const usage = 'Usage: ./starling ask [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"';
+async function cmdAsk(args, human = false) {
+  const usage = 'Usage: ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"';
   const separator = args.indexOf('--');
   const flags = separator === -1 ? args : args.slice(0, separator);
   if (flags.includes('--help') || flags.includes('-h')) {
@@ -1231,13 +1240,24 @@ async function cmdAsk(args) {
     return;
   }
   const swarmFlag = flags.indexOf('--swarm');
-  const opts = parseSendFlags(swarmFlag < 0 ? args : args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1));
+  human ||= flags.includes('--human');
+  const opts = parseSendFlags(args.filter((value, index) => index >= flags.length
+    || (value !== '--human' && (swarmFlag < 0 || (index !== swarmFlag && index !== swarmFlag + 1)))));
   if (!opts.body) throw new Error(usage);
-  if (swarmFlag >= 0) {
-    if (opts.wait) throw new Error('Scoped help is queued. Follow progress with ./starling work list.');
-    return workRequest(flags[swarmFlag + 1] || '', {
-      action: 'add', type: 'help', body: opts.body, thread: opts.thread,
-      sender: resolveSenderIdentity(opts.asHandle) || 'operator',
+  if (human || swarmFlag >= 0) {
+    if (opts.wait) throw new Error('Board requests are queued. Follow progress with ./starling work list.');
+    const sender = resolveSenderIdentity(opts.asHandle) || 'operator';
+    let swarm = swarmFlag < 0 ? '' : flags[swarmFlag + 1] || '';
+    if (human && swarmFlag < 0) {
+      let sessions = {};
+      try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
+      const { handleToSwarm, defaultSwarmId } = partitionSwarmSessions({
+        rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(),
+      });
+      swarm = handleToSwarm.get(sender.toLowerCase()) || defaultSwarmId;
+    }
+    return workRequest(swarm, {
+      action: 'add', type: human ? 'human' : 'help', body: opts.body, thread: opts.thread, sender,
     });
   }
   const fullText = /^OPEN HELP REQUEST/i.test(opts.body) ? opts.body : `OPEN HELP REQUEST: ${opts.body}`;
@@ -1560,7 +1580,7 @@ async function cmdEnd(args) {
       throw new Error('The goal or open work changed during its retrospective. Review the board before ending.');
     }
   }
-  const board = vb.settleBoard(Array.isArray(snap.board) ? snap.board : []);
+  const board = vb.settleBoard((snap.board || []).filter(card => !card.workType));
   const summary = vb.summarizeBoardProgress(board);
   const endedBy = asHandle || resolveSenderIdentity('') || 'operator';
   let record = {
@@ -1627,7 +1647,8 @@ async function cmdVerify(args) {
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
-    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
+    // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
+    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs'), 60000],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -1665,7 +1686,11 @@ async function cmdVerify(args) {
       ? [['validation/swarm-end.test.mjs', join(ROOT, 'validation', 'swarm-end.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
-      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
+      // ~340 git processes against a temp repo: 10-35 s depending on machine load, so it gets its own cap.
+      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs'), 120000]]
+      : []),
+    ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
+      ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'validation', 'v2-acceptance.test.mjs'))
       ? [['validation/v2-acceptance.test.mjs', join(ROOT, 'validation', 'v2-acceptance.test.mjs')]]
@@ -1674,14 +1699,14 @@ async function cmdVerify(args) {
 
   const results = [];
   const tStart = performance.now();
-  for (const [name, scriptPath] of suites) {
+  for (const [name, scriptPath, timeout = 25000] of suites) {
     const t0 = performance.now();
     try {
       const out = execFileSync(process.execPath, [scriptPath], {
         cwd: ROOT,
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 25000,
+        timeout,
       });
       results.push({
         name,
@@ -2575,6 +2600,11 @@ try {
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
   else if (sub === 'spawn') await cmdSpawn(rest);
+  else if (sub === 'demo') {
+    // Only Node: no hcom, harness or login. Never touches runtime/ or the live bridge's port.
+    const { runDemoCli } = await import('./bridge/demo-server.mjs');
+    await runDemoCli(rest);
+  }
   else if (sub === 'doctor') await cmdDoctor(rest);
   else if (sub === 'git') {
     const { runCli } = await import('./git/flight.mjs');
@@ -2590,7 +2620,7 @@ try {
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else printHumanStatus(snap);
   } else if (sub === 'dispatch') await cmdDispatch(rest);
-  else if (sub === 'ask') await cmdAsk(rest);
+  else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');
   else if (sub === 'work') await cmdWork(rest);
   else if (sub === 'swarm') await cmdSwarm(rest);
   else if (sub === 'handoff') await cmdHandoff(rest);
@@ -2610,6 +2640,7 @@ try {
       'Starling v2 CLI (whoever you request with leads):',
       '  ./starling models [--task "<task or profile>"] [--json]',
       '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
+      '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
       '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
       '  ./starling down                               stop the local board bridge',
       '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
@@ -2618,7 +2649,8 @@ try {
       '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
       '  ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"',
       '  ./starling wait [--after <id>] [--from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--timeout <sec>]',
-      '  ./starling ask [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<open help request>"',
+      '  ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"',
+      '  ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"',
       '  ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"',
       '  ./starling bench [--json]',
       '  ./starling verify [--json]',

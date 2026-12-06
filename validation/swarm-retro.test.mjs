@@ -153,8 +153,28 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
 });
 
+// The fixture reviewer is two node processes started one after the other, and the deadline runs
+// from the first spawn. On a loaded machine (load avg ~30) node alone can take most of 700 ms to
+// start, so the reviewer was killed before it could install its SIGTERM handler or start its child.
+// Budgets are scaled from node's measured start time here and now; the assertions are unchanged.
+function nodeStartMs() {
+  // The fixture's own shape: a node process that starts a second node process.
+  const nested = "require('node:child_process').execFileSync(process.execPath, ['-e', 'process.on(\"SIGTERM\", () => {})'])";
+  let worst = 0;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    execFileSync(process.execPath, ['-e', nested], { stdio: 'ignore' });
+    worst = Math.max(worst, performance.now() - t0);
+  }
+  return Math.ceil(worst);
+}
+const START_MS = process.platform === 'win32' ? 0 : nodeStartMs(); // both starts, worst of 3
+const DEADLINE_MS = Math.max(700, 3 * START_MS);
+const GRACE_MS = Math.max(200, START_MS);
+const CHILD_ALIVE_MS = Math.max(1400, DEADLINE_MS + GRACE_MS); // past SIGKILL, from the child's own start
+
 test('the reviewer launcher enforces its deadline against a stubborn subprocess group', {
-  skip: process.platform === 'win32', timeout: 6000,
+  skip: process.platform === 'win32', timeout: Math.max(6000, 3 * (DEADLINE_MS + GRACE_MS + CHILD_ALIVE_MS)),
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-retro-deadline-'));
   const previousPath = process.env.PATH;
@@ -174,7 +194,7 @@ test('the reviewer launcher enforces its deadline against a stubborn subprocess 
     const { writeFileSync } = require('node:fs');
     process.on('SIGTERM', () => {});
     writeFileSync(${JSON.stringify(childStarted)}, 'started');
-    setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), 1400);
+    setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), ${CHILD_ALIVE_MS});
   `)}], { stdio: 'ignore' });
   setInterval(() => {}, 1000);
   `, { mode: 0o755 });
@@ -182,11 +202,13 @@ test('the reviewer launcher enforces its deadline against a stubborn subprocess 
   const startedAt = performance.now();
   await assert.rejects(runCodex({
     worktree: root, prompt: 'Fixture review', output: join(root, 'proposal.md'), model: 'fixture-model',
-    timeoutMs: 700, killGraceMs: 200,
-  }), /700 ms wall-clock deadline/);
-  assert.ok(performance.now() - startedAt < 2500, 'launcher must return after the hard cutoff');
+    timeoutMs: DEADLINE_MS, killGraceMs: GRACE_MS,
+  }), new RegExp(`${DEADLINE_MS} ms wall-clock deadline`));
+  assert.ok(performance.now() - startedAt < DEADLINE_MS + GRACE_MS + Math.max(1600, 4 * START_MS), 'launcher must return after the hard cutoff');
   assert.ok(existsSync(term), 'the reviewer should receive SIGTERM before escalation');
   assert.ok(existsSync(childStarted), 'the reviewer started its child process');
-  await delay(850);
+  // The child started before the deadline, so it would have written by DEADLINE_MS + CHILD_ALIVE_MS;
+  // the launcher returned after DEADLINE_MS + GRACE_MS, so waiting CHILD_ALIVE_MS more covers it.
+  await delay(CHILD_ALIVE_MS + Math.max(150, START_MS));
   assert.equal(existsSync(survived), false, 'SIGKILL must reach the child as well as the reviewer');
 });

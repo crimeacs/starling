@@ -126,8 +126,10 @@ function lifeByHandle(events) {
  * this row's created_at generation). That is the only stop evidence accepted for a visible row,
  * apart from a failed launch as the row's latest life event. A handle that appears in the
  * swarm's journal but has no visible row is enrolled too; it counts as stopped only when its
- * latest life event is a stop with no later status report. Antigravity IDLE maps to
- * `listening`: not terminal. Anything unproven keeps the swarm open.
+ * latest life event is a stop with no later status report. A fresh Antigravity IDLE maps to
+ * `listening`: not terminal. One idle past the bridge's parked threshold (no running child)
+ * arrives as `inactive` with `parked: true`: the session finished or was terminated, so it is
+ * terminal; it reopens the swarm as soon as it runs again. Anything unproven keeps it open.
  */
 export function memberTerminalState(agents = [], events = []) {
   const members = [];
@@ -141,6 +143,7 @@ export function memberTerminalState(agents = [], events = []) {
     let terminal = false;
     if (!kidsLive) {
       if (a.state === 'disconnected') terminal = true;
+      else if (a.state === 'inactive' && a.parked === true) terminal = true;
       else if (a.state === 'inactive' || a.state === 'error') terminal = life.get(handle.toLowerCase())?.life === 'launch_failed';
     }
     members.push({ id: a.id, handle, state: a.state || 'unknown', terminal });
@@ -153,6 +156,19 @@ export function memberTerminalState(agents = [], events = []) {
   }
   const stillRunning = members.filter(m => !m.terminal);
   return { members, stillRunning, allStopped: members.length > 0 && stillRunning.length === 0 };
+}
+
+/**
+ * Which board to freeze at the end: the board rebuilt now, or the last board seen while the swarm
+ * was live (runtime/swarm-members.json). The rebuild reads a bounded journal window, so a swarm
+ * that ends hours after its work loses its early verdicts; the live board keeps them. The board
+ * with more verified (Done) cards wins; a tie keeps the current board.
+ */
+export function freezeCandidate(board = [], lastLiveBoard = null) {
+  const cur = Array.isArray(board) ? board : [];
+  const prev = Array.isArray(lastLiveBoard) ? lastLiveBoard : [];
+  const done = cards => cards.filter(c => c && c.lane === 'done').length;
+  return prev.length && done(prev) > done(cur) ? prev : cur;
 }
 
 function lastEventId(events = []) {
@@ -179,6 +195,7 @@ export function liveLifecycle(stillRunning = []) {
 export function resolveSwarmLifecycle({
   runtimeDir, swarmId, isDefault = false, goal = '', epoch = {}, events = [], agents = [], board = [],
   settleBoard, label = '', directory = null, persist = false, now = () => new Date().toISOString(),
+  lastLiveBoard = null,
 }) {
   const goalKey = epoch.goalKey || normalizeGoalKey(goal);
   const goalStartedAt = epoch.startedAt || null;
@@ -233,7 +250,7 @@ export function resolveSwarmLifecycle({
   const settle = typeof settleBoard === 'function' ? settleBoard : b => b;
   // The final board is frozen at the end. Later journal or roster changes cannot rewrite it.
   // `board: null` means "not captured yet"; an explicitly stored array (even empty) is final.
-  const frozen = Array.isArray(record.board) ? record.board : settle(board || []);
+  const frozen = Array.isArray(record.board) ? record.board : settle(freezeCandidate(board, lastLiveBoard));
   const finalBoard = settle(frozen);
   if (!Array.isArray(record.board)) {
     record = { ...record, board: finalBoard };
@@ -259,8 +276,10 @@ export function resolveSwarmLifecycle({
  * stopped only when its latest life event in the journal is `stopped` and nothing (a status
  * report or a new launch) follows it. Returns { allStopped, stops: [{handle, eventId}] }.
  */
-export function journalStoppedMembers(handles = [], events = []) {
+export function journalStoppedMembers(handles = [], events = [], { parked = new Set() } = {}) {
   const wanted = new Set([...handles].map(h => String(h || '').toLowerCase()).filter(Boolean));
+  // A parked Antigravity conversation counts as stopped whatever its hcom row last logged.
+  const parkedSet = new Set([...(parked || [])].map(h => String(h || '').toLowerCase()));
   const latest = new Map();
   for (const ev of events || []) {
     const h = String(ev?.instance || '').toLowerCase();
@@ -271,6 +290,10 @@ export function journalStoppedMembers(handles = [], events = []) {
   const stops = [];
   for (const h of wanted) {
     const rec = latest.get(h);
+    if (parkedSet.has(h)) {
+      stops.push({ handle: h, eventId: rec?.eventId ?? null, parked: true });
+      continue;
+    }
     if (rec?.action !== 'stopped') return { allStopped: false, stops: [] };
     stops.push({ handle: h, eventId: rec.eventId });
   }

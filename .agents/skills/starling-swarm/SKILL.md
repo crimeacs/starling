@@ -7,6 +7,15 @@ description: Lead a cross-harness Starling swarm from whichever interface the us
 
 Whichever harness or CLI the user invokes (`Claude Code`, `Codex`, `Antigravity`, or `./starling` in `Ghostty`/terminal) is automatically promoted to **`👑 LEAD`** on the live Starling Flock Stage (`http://127.0.0.1:4399/`), with the other harnesses participating as peers.
 
+## 0. First Visible Action: Open the Swarm Board for the Rider
+The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
+1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
+2. Open it where the rider is looking:
+   - **Antigravity:** delegate to the native `browser` subagent with the task "open <URL> in a foreground tab and leave it open" (Model `flash`). This opens the board in Antigravity's side pane. Do not use `open`/`curl` in the shell instead.
+   - **Codex:** the built-in browser when available, otherwise `./starling board --swarm <slug>` (system browser).
+   - **Claude Code:** the connected Chrome tool when available, otherwise `./starling board --swarm <slug>` (system browser).
+3. Put the clickable board link in your first reply as well, in case the pane could not open.
+
 ## 1. Mandatory Safety & ToS Rules
 - **Antigravity runs ONLY inside Google's official Antigravity harness** (`Antigravity.app` / `invoke_subagent` / official `ConversationService`).
 - **NEVER** run `hcom agy` or `hcom antigravity` (hard-blocked with exit `2` in `./runtime/hcom-env.sh`).
@@ -57,7 +66,7 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 ```
 - `./starling up` automatically detects the calling harness (`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`/`CODEX_SANDBOX`, `HCOM_PROCESS_ID`, or `CLI`), records you as `👑 LEAD` of that swarm without clobbering other running swarms, and renders dedicated session subtabs (`?swarm=<slug>`) on `http://127.0.0.1:4399/`.
 - Inspect all parallel swarms via `./starling status` or a specific swarm via `./starling status --swarm <slug>`.
-- On every interactive `/starling-swarm` invocation, open the selected swarm board after `up`. Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
+- On every interactive `/starling-swarm` invocation, open the selected swarm board right after `up` (see section 0). Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
   - **Antigravity App:** Invoke the native `browser` subagent to open the board in a foreground tab. On supported personal accounts this opens the built-in side panel. Include a clickable board link when the browser subagent uses Chrome. [Antigravity browser command](https://antigravity.google/docs/commands/browser)
   - **Codex:** Open the URL in the built-in browser when available. In the terminal run `./starling board --swarm <slug>` to open the system browser. [Codex built-in browser](https://developers.openai.com/blog/build-a-game-with-retro-handheld-codex)
   - **Claude Code:** Use the connected Chrome tool when available. Otherwise run `./starling board --swarm <slug>` to open the system browser. Include a clickable URL if the shell cannot start a browser. [Claude Code with Chrome](https://code.claude.com/docs/en/chrome)
@@ -80,6 +89,13 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ```bash
      ./starling ask --thread <slice> -- "<what help is needed>"
      ```
+     A bird that is stuck or goes silent gets one help card opened for it automatically; a listening peer claims it. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
+   - **Tell the human (rider) directly** about suspected cheating, a safety concern, or a decision above the swarm's authority. This is never offered to a bird; it shows as a Rider card and in `./starling status`:
+     ```bash
+     ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
+     ```
+     If `--swarm` refuses you as "not a participant", the swarm's recorded lead is not you: run `./starling up --swarm <slug> --lead @<your-handle>` first.
+   - When a bird's capacity runs out it is asked for a `HANDOFF` with facts, artifact and next, and its claimed work is re-queued to a live peer.
    - Hand off work cleanly:
      ```bash
      ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"

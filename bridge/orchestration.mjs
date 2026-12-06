@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { antigravityCapacityError, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork } from './swarm-work.mjs';
+import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 
@@ -52,7 +52,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const roster = desc?.roster ?? snapshot.rawRoster ?? [];
     const bindings = desc?.sessions ?? snapshot.rawSessions ?? {};
     const lead = registry?.lead || desc?.explicitLead || null;
-    return { desc, registry, lead, workers: confirmedWorkers({ swarm: entry, roster, bindings, lead }) };
+    return { desc, registry, lead, roster, workers: confirmedWorkers({ swarm: entry, roster, bindings, lead }) };
   }
 
   function canRun(entry) {
@@ -119,9 +119,20 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         swarm: entry, roster: desc?.roster || [], bindings: desc?.sessions,
         lead: registry[entry.id]?.lead || desc?.explicitLead,
       });
+      const runnable = canRun(entry);
+      if (runnable && isCurrent()) {
+        try { requests = reconcileStallHelp(store, entry, requests); }
+        catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
+      }
       entry.stage.work = projectWork({ entry, workers, requests });
-      if (canRun(entry) && entry.stage.work.requests.some(item => item.state !== 'done')) {
-        pendingWork = true;
+      if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
+        entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
+      }
+      if (!runnable) continue;
+      const hasWork = entry.stage.work.requests.some(item => item.type !== 'human' && item.state !== 'done');
+      const hasCapacity = workers.some(worker => worker.agent.capacity?.state === 'exhausted');
+      if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;
+      if (hasWork || hasCapacity || schedule.hasHandoffs(entry.id)) {
         // Lifecycle projection must publish before work is sent. Changes schedule a new frame.
         queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent() })
           .catch(err => console.error('[starling-work]', err.message)));
@@ -130,8 +141,9 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   }
 
   async function handleWork(entry, snapshot, body) {
-    const { lead } = context(entry, [], snapshot);
-    const sender = handleOf(body.sender);
+    const { lead, roster } = context(entry, [], snapshot);
+    const alias = roster.find(row => handleOf(row.name) === handleOf(body.sender));
+    const sender = handleOf(alias?.base_name || body.sender);
     const leadHandle = handleOf(lead?.handle || entry.lead?.agentId);
     const enrolled = (entry.stage.agents || []).some(agent => handleOf(agent.id) === sender);
     if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator')) {
@@ -143,7 +155,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       refresh();
       return [200, { ok: true, item }];
     }
-    if (body.action !== 'add' || !['help', 'backlog'].includes(body.type)) return [400, fail('Invalid work action')];
+    if (body.action !== 'add' || !['help', 'backlog', 'human'].includes(body.type)) return [400, fail('Invalid work action')];
     if (body.type === 'backlog' && ![leadHandle, 'operator'].includes(sender)) return [403, fail('Only the lead or operator can queue backlog work')];
     const text = typeof body.body === 'string' ? body.body.trim() : '';
     const thread = body.thread || '';
@@ -204,7 +216,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       const reason = 'Stopped by Starling board operator';
       if (!remaining.length) {
-        const board = (fresh.stage?.board || []).map(card => ['done', 'cancelled'].includes(card.lane) ? card : { ...card, lane: 'cancelled' });
+        const board = (fresh.stage?.board || []).filter(card => !card.workType)
+          .map(card => ['done', 'cancelled'].includes(card.lane) ? card : { ...card, lane: 'cancelled' });
         saveSwarmEnd(runtimeDir, {
           swarm: fresh.id, goalKey: normalizeGoalKey(fresh.goal?.full), goalStartedAt: fresh.goal?.startedAt,
           goalGen: fresh.stage?.lifecycle?.goalGen || 0, endedAt: new Date().toISOString(), endedBy: 'operator',
