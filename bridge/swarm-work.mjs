@@ -425,11 +425,12 @@ const TAKE = new RegExp([
 // A take inside a clause that negates it ("I am unable to take it", "not taking this") is not a take.
 const NEGATED = /\b(?:cannot|can't|can not|couldn't|won't|will not|unable|not|no|never|nobody|no one|none|don't|do not|didn't)\b/i;
 // A refusal that stands wherever it is in the line.
-const REFUSES = /\b(?:(?:cannot|can't|can not|unable to|not able to|won't|will not)\s+(?:\w+\s+){0,2}?(?:tak|help|spar|do|handl|pick|get to|look|fix|check)\w*|(?:cannot|can't|can not|won't|will not)(?:\s+(?:right now|now|today|tonight|this (?:week|morning|afternoon|evening)|be able(?: to)?))?(?=\s*(?:[.,;:!]|$))|not (?:taking|doing|looking|going to|free|available|on it)|no time|not now|nope|not me|not mine|not something|ask (?:someone|somebody|another|a different|the lead)|someone else|another bird|out of (?:\w+ )?(?:capacity|context|quota|credits)|no (?:capacity|access)|(?:do not|don't) have|declin\w*)\b|^\W*(?:(?:i(?:'ll| will)|hard)\s+)?pass(?: on (?:it|this|that)(?: one)?)?\W*$/i;
+const REFUSES = /\b(?:(?:cannot|can't|can not|unable to|not able to|won't|will not)\s+(?:\w+\s+){0,2}?(?:tak(?!e (?:long|much|more|a while|time)\b)|help|spar|do|handl|pick|get to|look|fix|check|finish|continu|complet|go on)\w*|(?:cannot|can't|can not|won't|will not)(?:\s+(?:right now|now|today|tonight|this (?:week|morning|afternoon|evening)|be able(?: to)?))?(?=\s*(?:[.,;:!]|$))|not (?:taking|doing|looking|going to|free|available|on it)|no time|not now|nope|not me|not mine|not something|ask (?:someone|somebody|another|a different|the lead)|someone else|another bird|out of (?:\w+ )?(?:capacity|context|quota|credits)|no (?:capacity|access)|(?:do not|don't) have|declin\w*)\b|^\W*(?:(?:i(?:'ll| will)|hard)\s+)?pass(?: on (?:it|this|that)(?: one)?)?\W*$/i;
 // Words that are a refusal only in a line that takes nothing ("Busy on R4, but I put a subagent on it" takes it).
 const REFUSES_ALONE = /\bbusy\b|^\W*sorry\b|^\W*no\b(?! (?:worries|problem|rush|trouble))/i;
 // Putting it off, or asking leave first: not a take, whatever else the line says.
 const DEFERS = /\b(?:later|tomorrow|tonight|after(?:wards)?|next (?:week|month|sprint|day|time)|once (?:i|we|r\d+|the|my)|when i|not yet|in (?:a|an|a few|a couple of|\d+) (?:min(?:ute)?s?|hours?|days?)|on my list|eventually|at some point|check with|whether|if i (?:may|can|should))\b|\bnext\W*$/i;
+const CLAUSE_BREAK = /[.;:,!]|\s+(?:so|but|and)\s+|\s[-–—]\s/;
 const firstLine = text => String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').trim().split('\n')[0];
 /** 'take' | 'decline' | null (no answer yet), from the first line of what the bird wrote. */
 export function readAnswer(text) {
@@ -438,13 +439,23 @@ export function readAnswer(text) {
   if (REFUSES.test(line)) return 'decline';
   // A question is never a take, and never a refusal either: the bird wants to know more.
   if (line.includes('?')) return null;
-  const clauses = line.split(/[.;:,!]|\s+(?:so|but|and)\s+|\s[-–—]\s/).map(clause => clause.trim()).filter(Boolean);
+  const clauses = line.split(CLAUSE_BREAK).map(clause => clause.trim()).filter(Boolean);
   if (!DEFERS.test(line) && clauses.some(clause => TAKE.test(clause) && !NEGATED.test(clause))) return 'take';
   return REFUSES_ALONE.test(line) ? 'decline' : null;
 }
-// A bird that took a request and says on its thread that it has to let go of it.
+// A bird that took a request and says on its thread that it has to let go of it: a give-back phrase, or a line
+// that is nothing but a refusal ("I cannot.", "I can't do this: no access"). A report with a refusal in it is a
+// report ("Still can't fix the prompt, trying the export another way", "Not able to check the fonts yet"): read
+// as a give-back it sent the request to the next bird while this one worked (osprey #33752, limit 1).
+const GOES_ON = /\b(?:yet|still|so far|until|without|trying|try)\b/i;
 const GIVES_BACK = /\b(?:giv(?:e|ing) (?:it|this) back|hand(?:ing)? (?:it|this) back|back to you|let(?:ting)? (?:it|this) go|dropp?(?:ing)? (?:it|this)|gave up|giving up|stopp(?:ed|ing) (?:on|work on) (?:it|this))\b/i;
-export const givesBack = text => REFUSES.test(firstLine(text)) || GIVES_BACK.test(firstLine(text));
+export function givesBack(text) {
+  const line = firstLine(text);
+  if (GIVES_BACK.test(line)) return true;
+  const clauses = line.split(CLAUSE_BREAK).map(clause => clause.trim()).filter(Boolean);
+  return !GOES_ON.test(line) && clauses.some(clause => REFUSES.test(clause))
+    && clauses.every(clause => REFUSES.test(clause) || /^(?:no|sorry|nope)$/i.test(clause));
+}
 export const declinesHelp = text => readAnswer(text) === 'decline';
 
 /** A claim the bird has already answered on its thread: the work is delivered or parked, the bird is not in the middle of it. */
@@ -597,6 +608,25 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
     `When it is done: ./starling work done ${item.id} --swarm ${item.swarm} --as ${handle}`,
   ].join('\n');
 }
+
+/**
+ * The head a text hands in: the commit tied to the branch ("bird/x bbbbbb2", "bird/x is at bbbbbb2", "head
+ * bbbbbb2"), the last such one. Else the first commit-like word that is not named as something else: main's commit
+ * ("Main 447e7c7 is merged in"), a rejected head ("after the REJECT of aaaaaa1"), a base, a work item id. As its
+ * first 7. The first commit-like word alone read the wrong one in both of those sentences (osprey #34962).
+ */
+const SHA = '(?=[0-9a-f]*\\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}';
+const TIED_HEAD = new RegExp(`(?:\\bbird\\/[\\w.-]+(?:\\s+(?:is\\s+)?(?:now\\s+)?(?:at|head|tip))?[\\s:@,]+|\\b(?:is (?:now )?at|head|tip)[\\s:]+)(${SHA})\\b`, 'gi');
+const ANY_SHA = new RegExp(`(\\b(?:main|merged?(?: in| of| with)?|reject(?:ed)?(?: of)?|on top of|base|from|since|work(?: item)?)\\s+)?\\b(${SHA})\\b`, 'gi');
+export function headIn(text) {
+  const line = String(text || '');
+  const tied = [...line.matchAll(TIED_HEAD)].at(-1);
+  if (tied) return tied[1].slice(0, 7);
+  return [...line.matchAll(ANY_SHA)].find(match => !match[1])?.[2].slice(0, 7) || null;
+}
+/** The head a judge item of this pass was filed for; an item of the older code names it in its text. */
+const reviewedHead = item => item.autoWork.head || headIn(/^Latest candidate: (.*)$/m.exec(String(item.body || ''))?.[1])
+  || headIn(/ for "([^"\n]*)"/.exec(String(item.body || ''))?.[1]);
 
 export const IDLE_STEAL_GRACE_MS = 45_000;
 export const IDLE_RESUME_AFTER_MS = 120_000;
@@ -761,6 +791,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
       changed = true;
     }
 
+    const reviewed = scoped.filter(item => item.autoWork?.kind === 'review');
     // 5. Dispatch an idle non-contributor outside Judge onto unreviewed `review` cards (unassigned or bottlenecked on Lead) after graceMs.
     //    Off (`reviews: false`) where R4's review queue runs (bridge/swarm-review.mjs reconcileReviews): one card gets one invitation.
     for (const card of reviews ? board : []) {
@@ -770,11 +801,17 @@ export function reconcileBoardUtilization(store, entry, requests, {
       if (revHandle && revHandle !== lead) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
-      const revSeq = Array.isArray(card.candidates) && card.candidates.length
-        ? (card.candidates.at(-1)?.seq || card.updatedSeq || 0)
-        : (card.updatedSeq || 0);
-      const key = `review:${card.id}:${revSeq}`;
+      // One judge item per head (lead #34435). The key used to change with every line on the card (updatedSeq), so a
+      // card that was already judged was handed out again each time somebody wrote on it: "Swarm Work" three times.
+      // Now: a head (the commit the latest candidate or the card's title names) is handed out once, on whatever card
+      // and however often it is named; a candidate that names no head once per candidate; a card with nothing
+      // submitted once. An item of the older code is found by the head in its text, or by its card.
+      const latest = Array.isArray(card.candidates) && card.candidates.length ? card.candidates.at(-1) : null;
+      const head = headIn(latest?.summary) || headIn(`${card.label || ''} ${card.title || ''}`);
+      const key = latest ? `review:${card.id}:${latest.seq || 0}` : `review:${card.id}`;
       if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
+      if (head ? reviewed.some(item => reviewedHead(item) === head)
+        : !latest && reviewed.some(item => item.autoWork.cardId === card.id)) continue;
       const excluded = [...new Set([
         handleOf(card.ownerId),
         ...(Array.isArray(card.candidates) ? card.candidates.map(c => handleOf(c?.by)) : []),
@@ -796,8 +833,9 @@ export function reconcileBoardUtilization(store, entry, requests, {
       });
       item.excluded = excluded;
       if (ownerProvider) item.preferAvoidProvider = ownerProvider;
-      item.autoWork = { kind: 'review', key, cardId: card.id };
+      item.autoWork = { kind: 'review', key, cardId: card.id, ...(head ? { head } : {}) };
       all.push(item);
+      reviewed.push(item);
       seenKeys.add(key);
       if (card.thread) coveredThreads.add(card.thread);
       freeSlots--;

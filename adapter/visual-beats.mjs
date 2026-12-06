@@ -1355,6 +1355,9 @@ function backlogTask(text) {
   const task = String(text).slice(head[0].length)
     .replace(/^(?:Requested by @\S+ in swarm [^\s.]+\.|Swarm [^\s.]+\.)\s*/, '')
     .replace(/\s*Keep the work within the request's file ownership[\s\S]*$/, '').trim();
+  // A review assignment (the utilization pass's judge item, or its nudge to the reviewer) is not a task with a card
+  // of its own: its card is the one under review. Made into a card, it was handed out for review itself (#34343).
+  if (/^(?:\[phase:\s*judge\]|Complete independent Judge review for\b)/i.test(task)) return '';
   return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
 }
 

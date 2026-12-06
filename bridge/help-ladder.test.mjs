@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   ASK_BUSY_WINDOW_MS, ASK_FREE_WINDOW_MS, ASK_QUIET_LIMIT_MS, askMessage, cardText, createRequest, createSwarmScheduler, createWorkStore,
-  declinesHelp, helpStatus, planHelp, projectWork, readAnswer, reconcileStallHelp, workCards,
+  declinesHelp, helpStatus, planHelp, projectWork, givesBack, readAnswer, reconcileStallHelp, workCards,
 } from './swarm-work.mjs';
 
 const SWARM = 'bain';
@@ -443,6 +443,34 @@ test('R8 (osprey #33195): a takeover is asked on its own thread too; once taken,
   w.wait(31 * MIN);
   await w.tick();
   assert.deepEqual(taken().asked.map(entry => [entry.handle, entry.outcome]), [['kite', 'quiet']]);
+});
+
+test('R8 (osprey #33752, limit 1): after a take, only a give-back phrase or a line that is nothing but a refusal gives it back', async t => {
+  // osprey's six progress lines: none lets go of the request.
+  const REPORTS = ['Can\'t reproduce it yet, still digging.', 'Still can\'t fix the prompt, trying the export another way.',
+    'I can\'t do the last step without the lead, asked it.', 'The export cannot handle slide 4, patching it.', 'Not able to check the fonts yet.',
+    'Step 2 of 3 done.', 'Passed the logs to the lead.', 'No luck so far.', 'No luck with the first fix, on the second.', 'I can\'t see the log, so I asked for it.',
+    'Sorry for the wait, fonts are fixed.', 'Busy with the export step.', 'It will not take long now.', 'This won\'t take much more time.'];
+  const BACK = ['Giving it back: I have no access to the export folder.', 'I gave up on the export.', 'Back to you, I ran out of context.', 'I cannot.',
+    'I cannot finish this, ask someone else.', 'Sorry, I can\'t take this any further.', 'I can\'t do this: no access to the folder.', 'Nope.',
+    'I won\'t be able to.', 'Dropping it, ask another bird.'];
+  for (const text of REPORTS) assert.equal(givesBack(text), false, text);
+  // "will not take long" is about time, as a first answer too (ibis #35069).
+  assert.equal(readAnswer('It will not take long.'), null);
+  assert.equal(readAnswer('I will not take it.'), 'decline');
+  for (const text of BACK) assert.equal(givesBack(text), true, text);
+  // Through the scheduler: the bird that took it reports with every one of those lines and keeps the request.
+  const w = world(t, [bird('kite'), bird('sora')]);
+  w.ask();
+  await w.tick();
+  w.says('kite', 'Taking it.');
+  await w.tick();
+  for (const text of REPORTS) { w.wait(2 * MIN); w.says('kite', text); await w.tick(); }
+  assert.deepEqual([w.item().assignedTo, w.item().asked || [], w.state.sent.length, w.card().next], ['kite', [], 1, '@kite is on it']);
+  w.wait(MIN);
+  w.says('kite', 'I cannot finish this, ask someone else.');
+  const item = await w.tick();
+  assert.deepEqual([item.asked.map(entry => [entry.handle, entry.outcome]), w.state.sent.map(m => m.target)], [[['kite', 'returned']], ['bain-kite', 'bain-sora']]);
 });
 
 test('R8 (osprey #33195): after a take, only lines on the request\'s thread keep it; "giving it back" passes it on at once', async t => {

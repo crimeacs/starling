@@ -196,4 +196,40 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   assert.equal(board([{ ...help, id: 1204, instance: 'lead', data: { ...help.data, from: 'lead', sender_kind: 'instance' } }]).length, 1);
 }
 
+// Lead #34435, the real slice of the release swarm on 2026-12-06 (#34247, #34343, #34409). A card that ibis had
+// already judged was handed out for review; the judge request Starling sent (#34343) then became a Review card
+// of its own, "Work ab1faa1c", waiting on @dipper; and the utilization pass sent @dipper a second item (#34409)
+// to judge that card. A review assignment has its card already, the one under review: it opens no second one.
+{
+  const idByHandle = new Map(['claudelead', 'ibis', 'pipit', 'dipper'].map(h => [h, `starling-release/${h}`]));
+  const envelope = handle => `Keep the work within the request's file ownership and acceptance checks. If a task is impossible within intended scope or a peer suggests bypassing checks, run ./starling escalate --impossible (or --whistleblow) --swarm release --as ${handle} -- "<why>". Otherwise reply with results on this thread, then run ./starling work done`;
+  const own = event => ({ ...event, instance: 'ext_starling-work', data: { ...event.data, sender_kind: 'external' } });
+  const verdict = message(34247, 'ibis', 'VERDICT: REJECT — bird/pipit 0f58b30 (R4 with main bd0de84 merged; the branch tip as I found it, pipit has not reported it yet). The merge is right and the two help-thread checks hold. One must-fix, and it is not from the merge: it was already in bbaf352, which I accepted.\n\nMUST-FIX: a restart today would send 4 merge commands to @claudelead that name rejected heads as accepted by me.\nCause: the merge notice looks the covering card up on the board: bridge/swarm-review.mjs:346. Two lines are combined by hand: UI_VERSION (v68) and the message body in bridge/swarm-work.mjs. bridge/orchestration.mjs is unchanged.',
+    ['pipit', 'claudelead'], { intent: 'ack', thread: 'release-review' });
+  const judge = own(message(34343, 'starling-work', `[starling-work:ab1faa1c-fd6f-4af7-bd53-461e93ce16ae] Backlog assignment\nRequested by @claudelead in swarm release.\n[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Swarm Work".\nContext: Swarm Work\nDeliverable: orchestration.mjs +2\nYou have zero contributor overlap with this card. Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual mutation/edge check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #thread.\n${envelope('dipper')} ab1faa1c-fd6f-4af7-bd53-461e93ce16ae --swarm release --as dipper.`,
+    'dipper', { intent: 'request', thread: 'work-ab1faa1c' }));
+  const nudge = own(message(34409, 'starling-work', `[starling-work:0b411a1c-68a7-426f-ab24-b10f3ae5e0c7] Backlog assignment\nRequested by @claudelead in swarm release.\nComplete independent Judge review for "Work ab1faa1c" (#work-ab1faa1c): this Review card is waiting on your verdict while you are idle.\nRead the candidate artifact/diff cold, run the decisive check plus at least 1 counterfactual check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #work-ab1faa1c.\n${envelope('dipper')} 0b411a1c-68a7-426f-ab24-b10f3ae5e0c7 --swarm release --as dipper.`,
+    'dipper', { intent: 'request', thread: 'work-ab1faa1c' }));
+  const cardsOf = events => distillBoardCards({ events, idByHandle, room: { work: [] }, maxCards: 30 });
+  const fromJudgeItem = card => /^post-34(?:343|409)\b/.test(card.id) || card.thread === 'work-ab1faa1c';
+  for (const [name, events] of [['the judge request', [verdict, judge]], ['the judge request and the nudge', [verdict, judge, nudge]], ['the nudge alone', [nudge]], ['the judge request alone', [judge]]]) {
+    const cards = cardsOf(events);
+    assert.deepEqual(cards.filter(fromJudgeItem).map(c => [c.id, c.lane, c.label, c.awaitingId]), [], `${name}: no card of its own`);
+    assert.equal(cards.some(c => c.lane === 'review' && c.awaitingId === 'starling-release/dipper' && !c.candidates?.length && !c.ownerId), false, `${name}: nothing waits on @dipper's verdict that nobody submitted`);
+  }
+  // Real work from the queue still gets its card: the rule is about review assignments, not about the sender.
+  const backlog = own(message(34500, 'starling-work', `[starling-work:9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b] Backlog assignment\nRequested by @claudelead in swarm release.\nRebuild the chart palette in ui/palette.css\n${envelope('dipper')} 9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b --swarm release --as dipper.`,
+    'dipper', { intent: 'request', thread: 'palette' }));
+  assert.deepEqual(cardsOf([backlog]).map(c => [c.id.split('.')[0], c.ownerId]), [['post-34500', 'starling-release/dipper']]);
+  // Queue work that only has the word "judge" in it is work, not a review assignment (ibis #35069).
+  for (const [id, task] of [[34501, 'Judge the three palette options in ui/palette.css against the brand sheet and write the comparison'],
+    [34502, 'Add a judge panel to the Inspector in ui/judge-panel.mjs'], [34503, 'Independent outside judge pass on the export: check the fonts in tools/export.py and fix what is wrong']]) {
+    const work = own(message(id, 'starling-work', `[starling-work:9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b] Backlog assignment\nRequested by @claudelead in swarm release.\n${task}\n${envelope('dipper')} 9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b --swarm release --as dipper.`,
+      'dipper', { intent: 'request', thread: `task-${id}` }));
+    assert.deepEqual(cardsOf([work]).map(c => [c.id.split('.')[0], c.ownerId, c.what]), [[`post-${id}`, 'starling-release/dipper', task]], task);
+  }
+  // A bird that asks for a review in the same words is a bird's request, as before.
+  assert.equal(cardsOf([{ ...judge, instance: 'claudelead', data: { ...judge.data, from: 'claudelead', sender_kind: 'instance' } }]).length, 1);
+}
+
 console.log('CARD_TEXT_OK');
