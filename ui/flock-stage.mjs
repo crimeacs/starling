@@ -743,6 +743,17 @@ function buildMurmuration(count = SKY_FLOCK, reserve = SKY_RESERVE) {
 // the open sky around it. Wing marks only ever pass behind the board; the birds keep clear of it.
 export const MURMURATION_FIGURES = Object.freeze(['starling', 'infinity', 'star', 'wave', 'crown']);
 
+// One switch for the whole effect: the faint flock in the sky and every figure. It is kept in the
+// browser, so it holds across reloads, tabs and swarms. Anything but "off" (nothing stored yet,
+// storage blocked) is on.
+export const MURMURATION_KEY = 'starling:murmuration';
+function murmurationStore() {
+  try { return globalThis.localStorage || null; } catch { return null; }
+}
+function readMurmurationOn() {
+  try { return murmurationStore()?.getItem(MURMURATION_KEY) !== 'off'; } catch { return true; }
+}
+
 /** Catmull-Rom through `pts`, `n` samples a span: a smooth run from a handful of points. */
 function spline(pts, n = 6) {
   const out = [], last = pts.length - 1, at = i => pts[Math.max(0, Math.min(last, i))];
@@ -1031,7 +1042,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   // Murmuration: purposeful only — never flies on a random timer, only on meaningful state transitions
   // (human input micronudge, supervision/loop risk, AMS phase shift, new goal kickoff, or 100% completion)
-  // plus manual operator preview (`stage.murmurate`).
+  // plus `stage.murmurate`. All of it, and the sky's faint flock, stops while the switch is off
+  // (`stage.murmuration`).
+  let murmOn = readMurmurationOn();
   const MURMUR_MS = 7200;
   const MEANINGFUL_MURMUR_COOLDOWN_MS = 45000;
   const SUPERVISION_NUDGE_MS = 180000; // 3m gentle micronudge ONLY while human input or supervision alert stays unresolved
@@ -2209,6 +2222,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
   canvas.addEventListener('mouseleave', onMouseLeave);
   canvas.addEventListener('click', onClick);
   globalThis.addEventListener?.('keydown', onKeyDown);
+  // Another tab or window of this board flipped the switch: follow it.
+  const onStorage = e => {
+    if (e?.key === MURMURATION_KEY || e?.key === null) setMurmuration(readMurmurationOn(), { persist: false });
+  };
+  globalThis.addEventListener?.('storage', onStorage);
 
   const onReducedMotionChange = () => {
     if (reducedMotion?.matches) {
@@ -2529,11 +2547,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   /**
    * Fly a figure now. Returns its name, or false if the stage cannot (fewer than two birds, no room,
-   * or a replay on screen). Called mid-flight it reshapes the flock into the next figure from where
-   * every bird is. Under reduced motion nothing travels: the sky's marks fade into the figure and back.
+   * a replay on screen, or the effect switched off). Called mid-flight it reshapes the flock into
+   * the next figure from where every bird is. Under reduced motion nothing travels: the sky's marks fade into the figure and back.
    */
   function startMurmuration(name, now, reason = '') {
-    if (!alive || replayHold) return false;
+    if (!alive || replayHold || !murmOn) return false;
     const birds = flockNow(now);
     if (birds.length < 2) return false;
     const figure = MURMURATION_FIGURES.includes(name) ? name : MURMURATION_FIGURES[figureCursor % MURMURATION_FIGURES.length];
@@ -2598,7 +2616,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
    * deadline across 8s snapshot polls so continuing snapshots never push the 3m reminder out.
    */
   function armSupervisionMicronudge(delay = SUPERVISION_NUDGE_MS, { reschedule = false } = {}) {
-    if (!alive || replayHold || reducedMotion?.matches) {
+    if (!alive || replayHold || !murmOn || reducedMotion?.matches) {
       clearSupervisionMicronudge();
       return;
     }
@@ -2635,6 +2653,28 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function endMurmuration() {
     murm = null;
     if (!replayHold) armSupervisionMicronudge();
+  }
+
+  /**
+   * The switch. Off: a figure in flight ends now, no reminder stays armed, nothing starts and the
+   * sky is drawn without its flock. The baseline in syncMurmuration keeps following the snapshots
+   * meanwhile, so turning it back on does not fly a figure for something that happened while off.
+   */
+  function setMurmuration(on, { persist = true } = {}) {
+    const next = Boolean(on);
+    if (persist) {
+      try { murmurationStore()?.setItem(MURMURATION_KEY, next ? 'on' : 'off'); } catch { /* this page only */ }
+    }
+    if (next === murmOn) return;
+    murmOn = next;
+    if (!murmOn) {
+      murm = null;
+      clearSupervisionMicronudge();
+    } else if (alive && !replayHold && initialLoadDone) {
+      armSupervisionMicronudge();
+    }
+    callbacks.onMurmurationSwitch?.(murmOn);
+    requestPaint();
   }
 
   /**
@@ -2705,6 +2745,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     g.addColorStop(1, t.sky[1]);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, width, height);
+    if (!murmOn) return; // switched off: a plain sky
 
     // Murmuration: three alpha buckets of tiny wing marks along one sweeping ribbon. While a figure
     // is flown they brighten, grow, beat their wings and stream into it, joined by the reserve.
@@ -4721,10 +4762,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
     /**
      * Fly a murmuration figure now (one of MURMURATION_FIGURES; omitted: the next in turn). Works for
      * any flock of two or more; mid-flight it moves the flock on to the next figure. Returns the
-     * figure's name, or false when nothing was started (see startMurmuration).
+     * figure's name, or false when nothing was started (see startMurmuration), as it is while the
+     * effect is switched off.
      */
     murmurate(figureName, reason = 'Manual preview') {
       return startMurmuration(figureName, performance.now(), reason);
+    },
+    /**
+     * The murmuration switch: `murmuration(false)` turns the whole effect off (no figures, no faint
+     * flock in the sky; a figure in flight ends at once), `murmuration(true)` turns it back on, and
+     * with no argument it only reports. The choice is remembered in the browser (localStorage,
+     * MURMURATION_KEY), so every stage mounted later starts with it, and `onMurmurationSwitch(on)`
+     * fires when it changes, here or in another tab. Returns whether the effect is on.
+     */
+    murmuration(on) {
+      if (on !== undefined) setMurmuration(on);
+      return murmOn;
     },
     destroy() {
       alive = false;
@@ -4737,6 +4790,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       canvas.removeEventListener('mouseleave', onMouseLeave);
       canvas.removeEventListener('click', onClick);
       globalThis.removeEventListener?.('keydown', onKeyDown);
+      globalThis.removeEventListener?.('storage', onStorage);
       ro?.disconnect();
       media?.removeEventListener?.('change', requestPaint);
       reducedMotion?.removeEventListener?.('change', onReducedMotionChange);

@@ -700,6 +700,157 @@ const board = (...cards) => ({ agents: [], board: cards });
   }
 }
 
+// 8. The murmuration switch (R2): off means no figure starts, a figure in flight ends at once, no reminder
+//    timer stays armed and the sky is drawn without its flock; the choice is kept in localStorage, so a stage
+//    mounted later (a reload, another tab, another swarm) starts with it. Default on.
+{
+  const saved = {
+    match: globalThis.matchMedia, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, perfNow: performance.now,
+    storage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+    add: globalThis.addEventListener, remove: globalThis.removeEventListener,
+  };
+  let fakeNow = 500_000;
+  performance.now = () => fakeNow;
+  const activeTimers = new Map();
+  let timerSeq = 1;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.setTimeout = (fn, ms) => { const id = timerSeq++; activeTimers.set(id, { fn, ms }); return id; };
+  globalThis.clearTimeout = id => { activeTimers.delete(id); };
+  const windowListeners = new Map();
+  globalThis.addEventListener = (type, fn) => { windowListeners.set(type, fn); };
+  globalThis.removeEventListener = (type, fn) => { if (windowListeners.get(type) === fn) windowListeners.delete(type); };
+  const store = new Map();
+  const useStorage = value => Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...value });
+  useStorage({ value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, String(v)); }, removeItem: k => { store.delete(k); } } });
+  const KEY = 'starling:murmuration';
+  try {
+    // The sky's flock is three batched paths of wing marks (one moveTo each) in hairline widths; nothing
+    // else on the stage puts twenty marks in one path. skyMarks() is how many were stroked in a frame.
+    let marksInPath = 0, flockMarks = 0;
+    const ctx = new Proxy({
+      measureText: text => ({ width: String(text).length * 6 }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+      beginPath: () => { marksInPath = 0; },
+      moveTo: () => { marksInPath++; },
+      stroke: () => { if (marksInPath >= 20 && ctx.lineWidth < 2.2) flockMarks += marksInPath; marksInPath = 0; },
+    }, { get: (own, key) => own[key] ?? (() => {}) });
+    const canvas = {
+      style: {},
+      getContext: () => ctx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 860 }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const skyMarks = () => {
+      flockMarks = 0;
+      assert.ok(nextFrame, 'a frame is due');
+      const f = nextFrame; nextFrame = null; f(fakeNow);
+      return flockMarks;
+    };
+    const longTimers = () => [...activeTimers.values()].filter(t => t.ms >= 10_000).length;
+    const agents = (...blocked) => ['lead', 'c1', 'c2', 'c3', 'c4'].map((id, i) => ({
+      id, name: id, variant: ['cobalt', 'jade', 'copper'][i % 3], isLead: i === 0, state: blocked.includes(id) ? 'blocked' : 'active',
+    }));
+    const snap = (...blocked) => ({
+      agents: agents(...blocked),
+      board: [{ id: 't1', title: 'Slice A', lane: 'doing', ownerId: 'c1', progress: 40 }],
+      room: { goal: 'Ship the switch' },
+    });
+    const events = [], switches = [];
+    const mountStage = () => mountFlockStage(canvas, { onMurmuration: info => events.push(info), onMurmurationSwitch: on => switches.push(on) });
+
+    // 8a. Nothing stored: on. The resting flock (170 marks) is in the sky and a new blocker flies a star.
+    let stage = mountStage();
+    assert.equal(stage.murmuration(), true, 'default is on');
+    assert.equal(store.has(KEY), false, 'reading the switch stores nothing');
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 170, 'on: the resting flock is drawn');
+    fakeNow += 60_000;
+    stage.update(snap('c2'));
+    assert.deepEqual(events.map(e => e.figure), ['star'], 'on: a new blocker flies a figure');
+    assert.equal(longTimers(), 1, 'on: the 3-minute reminder is armed while input is open');
+    fakeNow += 2_000;
+    assert.ok(skyMarks() > 170, 'in flight the reserve joins the flock');
+
+    // 8b. Off mid-flight: the figure ends in the same frame, the sky is plain, the reminder is gone.
+    assert.equal(stage.murmuration(false), false);
+    assert.equal(store.get(KEY), 'off', 'off is stored');
+    assert.deepEqual(switches, [false], 'the host hears the change once');
+    assert.equal(skyMarks(), 0, 'off: no flock marks at all, and the figure in flight is gone');
+    assert.equal(longTimers(), 0, 'off: no reminder timer stays armed');
+    stage.murmuration(false);
+    assert.deepEqual(switches, [false], 'turning off twice is not a change');
+    // The figure was dropped, not hidden: switched straight back on, only the resting flock is there.
+    stage.murmuration(true);
+    assert.equal(skyMarks(), 170, 'the figure that was in flight does not resume');
+    stage.murmuration(false);
+    assert.equal(skyMarks(), 0);
+    assert.equal(longTimers(), 0);
+    switches.length = 0;
+
+    // 8c. Off: neither a new transition nor an explicit call starts a figure.
+    fakeNow += 60_000;
+    stage.update(snap('c2', 'c3'));
+    assert.equal(stage.murmurate('star'), false, 'off: murmurate starts nothing');
+    assert.equal(events.length, 1, 'off: no figure for a new blocker');
+    assert.equal(longTimers(), 0, 'off: an update does not re-arm the reminder');
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+
+    // 8d. A new stage (reload, another tab or swarm) starts off, because the choice is in localStorage.
+    stage = mountStage();
+    assert.equal(stage.murmuration(), false, 'the setting survives a new stage');
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 0, 'a new stage draws no flock either');
+    fakeNow += 60_000;
+    stage.update(snap('c4'));
+    assert.equal(stage.murmurate(), false);
+    assert.equal(events.length, 1, 'a new stage flies nothing while off');
+    assert.equal(longTimers(), 0);
+
+    // 8e. On again: the flock is back and the reminder is armed, with no figure for what happened while off.
+    assert.equal(stage.murmuration(true), true);
+    assert.equal(store.get(KEY), 'on');
+    assert.deepEqual(switches, [true]);
+    assert.equal(events.length, 1, 'turning on does not fly a figure by itself');
+    assert.equal(longTimers(), 1, 'on again: the reminder for the open blocker is armed');
+    assert.equal(skyMarks(), 170, 'on again: the resting flock is back');
+    fakeNow += 60_000;
+    stage.update(snap('c4', 'c1'));
+    assert.deepEqual(events.map(e => e.figure), ['star', 'star'], 'on again: the next new blocker flies a figure');
+
+    // 8f. Another tab turns it off: this stage follows the storage event and tells its host.
+    store.set(KEY, 'off');
+    windowListeners.get('storage')({ key: 'unrelated' });
+    assert.equal(stage.murmuration(), true, 'another key changes nothing');
+    windowListeners.get('storage')({ key: KEY, newValue: 'off' });
+    assert.equal(stage.murmuration(), false, 'follows another tab');
+    assert.deepEqual(switches, [true, false]);
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+    assert.equal(windowListeners.has('storage'), false, 'destroy removes the storage listener');
+
+    // 8g. Storage that throws (blocked by the browser): on by default, and the switch still works for the page.
+    useStorage({ get() { throw new Error('storage is blocked'); } });
+    stage = mountStage();
+    assert.equal(stage.murmuration(), true);
+    assert.equal(stage.murmuration(false), false);
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+  } finally {
+    performance.now = saved.perfNow;
+    globalThis.matchMedia = saved.match;
+    globalThis.setTimeout = saved.setTimeout;
+    globalThis.clearTimeout = saved.clearTimeout;
+    globalThis.addEventListener = saved.add;
+    globalThis.removeEventListener = saved.remove;
+    if (saved.storage) Object.defineProperty(globalThis, 'localStorage', saved.storage);
+    else delete globalThis.localStorage;
+  }
+}
+
 // Closing changes the visible outcome, while replay keeps its historical board and phase.
 {
   const model = {
