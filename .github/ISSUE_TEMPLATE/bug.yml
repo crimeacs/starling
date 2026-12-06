@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Security problems go privately, not here: use the Security tab's Report a vulnerability (https://github.com/crimeacs/starling/security/advisories/new), as `SECURITY.md` explains.
-        Before pasting anything, replace your home folder, user name, swarm names and card text you would not
-        publish with placeholders such as `~/...` or `<my-swarm>`.
+        Report security problems privately through [Report a vulnerability](https://github.com/crimeacs/starling/security/advisories/new).
+        Before posting, replace private paths, names, email addresses, handles, swarm names, card text and
+        credentials with placeholders.
   - type: textarea
     id: what
     attributes:
@@ -29,9 +29,11 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `./starling doctor`
-      description: Paste it as is, after removing private paths. It shows Node, git, hcom, harness versions and logins.
-      render: text
+      label: Output of starling doctor --json
+      description: |
+        From your Starling checkout, run `./starling doctor --json` and paste the redacted JSON, including failed checks.
+        If the command cannot start, paste the error and your Node and Git versions here.
+      render: json
     validations:
       required: true
   - type: textarea
@@ -51,6 +53,13 @@ body:
     validations:
       required: true
   - type: input
+    id: node-version
+    attributes:
+      label: Node version
+      description: Paste the output of `node --version`, or say if Node is unavailable.
+    validations:
+      required: true
+  - type: input
     id: commit
     attributes:
       label: Starling commit
@@ -60,4 +69,4 @@ body:
     attributes:
       label: Does `./starling demo` work?
       options:
-        - label: Yes, the demo board loads (so Node and the board are fine; the problem is in a live swarm).
+        - label: Yes, the scripted demo board loads.
