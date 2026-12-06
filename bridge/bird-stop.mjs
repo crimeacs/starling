@@ -5,9 +5,12 @@
 //     no longer relays to it or re-joins it (getRoster re-ran `hcom start --as <h>` for every bound
 //     handle missing from hcom list: the hourly "created by unknown" rows). Its conversation in
 //     Google's app is not touched. The binding is kept in runtime/retired-birds.json.
-// The lead is not stopped this way: `./starling end` ends a swarm.
+// A lead is not stopped this way, in any swarm: `hcom stop <row>` disconnects that row everywhere, so
+// stopping @orion as a release bird would also take the lead out of agentswarms. `./starling end` ends a swarm.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
+import { endRecordApplies, loadSwarmEnds } from './swarm-end.mjs';
 
 const HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const readJson = (file, fallback) => {
@@ -23,10 +26,27 @@ const baseOf = row => String(row?.base_name || row?.name || '').toLowerCase();
 const LIVE = new Set(['active', 'listening', 'launching', 'blocked', 'inactive']);
 
 /**
+ * Swarms that have not ended: no end record, or one an epoch begun since has superseded (a new goal,
+ * or a goal restarted after the end). `ends` is swarm-end.mjs loadSwarmEnds().swarms, `epochs` is
+ * runtime/goal-epochs.json.
+ */
+export function liveSwarmIds(swarms = {}, ends = {}, epochs = {}) {
+  return Object.keys(swarms || {}).filter(id => {
+    const record = ends?.[id];
+    if (!record) return true;
+    const goalKey = normalizeGoalKey(swarms[id]?.goal || '');
+    const epoch = epochs?.[id];
+    const startedAt = epoch && (!epoch.goalKey || epoch.goalKey === goalKey) && Number.isFinite(parseUtcMs(epoch.startedAt)) ? epoch.startedAt : null;
+    return !endRecordApplies(record, { goalKey, startedAt });
+  });
+}
+
+/**
  * What stopping @handle would do, without doing it.
+ * `live` lists the swarms not ended (default: every swarm in `swarms`): their leads are never stopped.
  * @returns {{ handle, swarm, rows: string[], binding: object|null }}
  */
-export function planBirdStop({ handle, swarm = null, roster = [], sessions = {}, swarms = {}, members = {} }) {
+export function planBirdStop({ handle, swarm = null, roster = [], sessions = {}, swarms = {}, members = {}, live = Object.keys(swarms || {}) }) {
   const h = String(handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!HANDLE.test(h)) throw new Error(`Not a bird handle: ${handle}`);
   const rows = roster.filter(row => row && !row.parent_name && baseOf(row) === h);
@@ -39,6 +59,12 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
     ...Object.entries(swarms || {}).filter(([, s]) => (s?.handles || []).map(x => String(x).toLowerCase()).includes(h)).map(([id]) => id),
     ...Object.entries(members || {}).filter(([, s]) => (s?.handles || []).map(x => String(x).toLowerCase()).includes(h)).map(([id]) => id),
   ]);
+  // Any swarm still running whose lead this is, not only the swarm named: hcom stop is not per swarm.
+  const leads = live.filter(id => String(swarms?.[id]?.lead?.handle || '').replace(/^@/, '').toLowerCase() === h).sort();
+  if (leads.length) {
+    const end = leads.length === 1 ? `End the swarm with ./starling end --swarm ${leads[0]}` : 'End those swarms with ./starling end --swarm <id>';
+    throw new Error(`@${h} leads swarm ${leads.join(', ')}: stopping it would disconnect that lead too. ${end}`);
+  }
   if (!rows.length && !binding) throw new Error(`@${h} is not a bird hcom or Antigravity knows about`);
   let id = swarm;
   if (!id) {
@@ -47,8 +73,6 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
   } else if (homes.size && !homes.has(id)) {
     throw new Error(`@${h} is not in swarm ${id} (it is in ${[...homes].sort().join(', ')})`);
   }
-  const lead = id ? String(swarms?.[id]?.lead?.handle || '').toLowerCase() : '';
-  if (lead && lead === h) throw new Error(`@${h} leads swarm ${id}: end the swarm with ./starling end --swarm ${id}`);
   return {
     handle: h,
     swarm: id,
@@ -66,7 +90,8 @@ export function stopBird({ runtimeDir, handle, swarm = null, by = 'operator', ro
   const sessions = readJson(sessionsFile, {});
   const swarms = readJson(join(runtimeDir, 'swarms.json'), {})?.swarms || {};
   const members = readJson(join(runtimeDir, 'swarm-members.json'), {})?.swarms || {};
-  const plan = planBirdStop({ handle, swarm, roster, sessions, swarms, members });
+  const live = liveSwarmIds(swarms, loadSwarmEnds(runtimeDir).swarms, readJson(join(runtimeDir, 'goal-epochs.json'), {}));
+  const plan = planBirdStop({ handle, swarm, roster, sessions, swarms, members, live });
   const receipt = {
     stopped: plan.handle, swarm: plan.swarm, by, at: now().toISOString(), dryRun: Boolean(dryRun),
     hcom: plan.rows.map(name => ({ name, stopped: false })),

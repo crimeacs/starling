@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planBirdStop, stopBird } from './bird-stop.mjs';
+import { liveSwarmIds, planBirdStop, stopBird } from './bird-stop.mjs';
 
 const source = join(dirname(fileURLToPath(import.meta.url)), '..');
 const roster = [
@@ -37,14 +37,49 @@ const rejoined = (dir, present) => Object.keys(JSON.parse(readFileSync(join(dir,
 {
   const plan = args => planBirdStop({ roster, sessions, swarms, members, ...args });
   assert.throws(() => plan({ handle: 'releaseagy1' }), /in swarms council, release: name one with --swarm/);
-  assert.throws(() => plan({ handle: 'claudelead', swarm: 'release' }), /not a bird hcom or Antigravity knows/);
+  assert.throws(() => plan({ handle: 'claudelead', swarm: 'release' }), /@claudelead leads swarm release/);
   assert.throws(() => planBirdStop({ handle: 'claudelead', swarm: 'release', roster: [{ name: 'claudelead', base_name: 'claudelead', status: 'listening' }], sessions, swarms, members }),
-    /leads swarm release: end the swarm/);
+    /leads swarm release: stopping it would disconnect that lead too\. End the swarm with/);
   assert.throws(() => plan({ handle: 'tula', swarm: 'council' }), /not in swarm council \(it is in release\)/);
   assert.throws(() => plan({ handle: 'nobody' }), /not a bird/);
   assert.throws(() => plan({ handle: '../x' }), /Not a bird handle/);
   assert.deepEqual(plan({ handle: '@Tula' }).rows, ['release-tula']);
   assert.deepEqual(plan({ handle: 'kavi' }).rows, [], 'an hcom row already stopped is not stopped again');
+}
+
+// lark #16095: a release bird that leads ANOTHER swarm is refused. hcom stop disconnects its row
+// everywhere, so './starling stop @orion --swarm release' would take agentswarms' lead down with it.
+{
+  const leadSwarms = { ...swarms, agentswarms: { id: 'agentswarms', goal: 'Ship the agent swarms post', lead: { handle: 'orion', provider: 'Antigravity' } } };
+  const orionRoster = [...roster, { name: 'release-orion', base_name: 'orion', tag: 'release', tool: 'claude', status: 'listening' }];
+  const orionMembers = { ...members, release: { handles: [...members.release.handles, 'orion'] } };
+  const plan = args => planBirdStop({ roster: orionRoster, sessions: {}, swarms: leadSwarms, members: orionMembers, ...args });
+  assert.throws(() => plan({ handle: '@orion', swarm: 'release' }),
+    /@orion leads swarm agentswarms: stopping it would disconnect that lead too\. End the swarm with \.\/starling end --swarm agentswarms/);
+  assert.throws(() => plan({ handle: 'orion' }), /leads swarm agentswarms/, 'no --swarm: refused the same way');
+  // Once agentswarms has ended, orion is an ordinary release bird again.
+  const ends = { agentswarms: { swarm: 'agentswarms', goalKey: '', endedAt: '2026-12-06T02:02:38.375Z' } };
+  assert.deepEqual(liveSwarmIds(leadSwarms, ends, {}), ['release']);
+  assert.deepEqual(plan({ handle: 'orion', swarm: 'release', live: liveSwarmIds(leadSwarms, ends, {}) }).rows, ['release-orion']);
+  // A goal restarted after that end makes the swarm live again, and its lead is refused again.
+  assert.deepEqual(liveSwarmIds(leadSwarms, ends, { agentswarms: { startedAt: '2026-12-06T04:00:00Z' } }), ['release', 'agentswarms']);
+
+  // Through stopBird: the refusal happens before anything changes.
+  const dir = mkdtempSync(join(tmpdir(), 'bird-stop-lead-'));
+  try {
+    writeFileSync(join(dir, 'swarms.json'), JSON.stringify({ swarms: leadSwarms }));
+    writeFileSync(join(dir, 'swarm-members.json'), JSON.stringify({ swarms: orionMembers }));
+    writeFileSync(join(dir, 'antigravity-sessions.json'), JSON.stringify(sessions));
+    const stopped = [];
+    assert.throws(() => stopBird({ runtimeDir: dir, handle: 'orion', swarm: 'release', roster: orionRoster, hcomStop: name => stopped.push(name) }),
+      /leads swarm agentswarms/);
+    assert.deepEqual([stopped, existsSync(join(dir, 'retired-birds.json'))], [[], false], 'nothing stopped, nothing unbound');
+    writeFileSync(join(dir, 'swarm-ends.json'), JSON.stringify({ swarms: ends, history: [] }));
+    const receipt = stopBird({ runtimeDir: dir, handle: 'orion', swarm: 'release', roster: orionRoster, hcomStop: name => stopped.push(name) });
+    assert.deepEqual([receipt.hcom, stopped], [[{ name: 'release-orion', stopped: true }], ['release-orion']], 'agentswarms ended: orion stops as a release bird');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // An Antigravity peer: unbound, recorded, its hcom row stopped; nothing else changes.
@@ -106,7 +141,7 @@ if (process.argv[2] === 'list') console.log(${JSON.stringify(JSON.stringify(rost
     assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse), [['list', '--json'], ['stop', 'releaseagy1']]);
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(run, 'antigravity-sessions.json'), 'utf8'))), ['orion']);
     assert.throws(() => execFileSync(process.execPath, ['starling', 'stop', '@claudelead'], { cwd: root, env, encoding: 'utf8', stdio: 'pipe', timeout: 20000 }),
-      err => /not a bird hcom or Antigravity knows/.test(String(err.stderr)));
+      err => /@claudelead leads swarm release/.test(String(err.stderr)));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
