@@ -21,7 +21,7 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P4 templates, changelog, release notes, starter issues | @wren #15933, #16641 | ✅ |
 | P2 CLI papercuts + walkthrough fixes | @lark #16928 -> #17519 | ✅ 66005bf |
 | P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
-| P3c last-good roster, atomic writes, ENOSPC backoff | @wren | ⏳ 254bd7f in review (hula READY: 3/3 + 33 suites) |
+| P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
 | F3 `starling stop` | @lark | ⏳ 888dad9 in review |
 | P1 hover title = @handle | @dove (from @kite, capacity) | ⏳ aa23803 in review |
 
@@ -29,7 +29,7 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | Gate | Evidence | State |
 |---|---|---|
 | `./starling verify` green on final main | | ⏳ |
-| B2 on a fresh clone -> D export -> PRIVACY_SCAN_CLEAN (tree + history + metadata, gitleaks) | dry run 101 files clean on 2026-12-06 | ⏳ rerun on final main |
+| B2 on a fresh clone -> D export -> PRIVACY_SCAN_CLEAN (tree + history + metadata, gitleaks) | dry run on 66005bf: 127 files, 1 commit, PRIVACY_SCAN_CLEAN | ⏳ rerun on final main |
 | Prebuilt hcom assets, checksums, no-Rust install | v0.0.1-rc 4/4 assets; env -i install 53 s | ✅ (rebuild tag for final) |
 | README quickstart verbatim on a fresh clone of the export | @rook r-check on c1e690b: verify 32/32; up without logins exposed P2 fix | ⏳ rerun on final RC |
 | Retire @releaseagy1 with `starling stop` | | ⏳ after F3 |
