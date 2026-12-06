@@ -99,7 +99,7 @@ import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
 import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
-import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
+import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, launchEnv, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
 
@@ -4297,7 +4297,7 @@ const server = createServer(async (req, res) => {
         await execFileAsync(
           HCOM_ENV,
           scaleClaudeArgv({ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra }),
-          { timeout: 25000 },
+          { timeout: 25000, env: launchEnv(ROOT) }, // R15: a board-added bird starts with "How a bird works" too
         ).catch(err => { throw new Error(`hcom could not launch the Claude Code bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'codex') {
         const codexAllowed = new Set((catalog.codex?.models || []).map(m => m.id));
@@ -4314,7 +4314,7 @@ const server = createServer(async (req, res) => {
         await execFileAsync(
           HCOM_ENV,
           ['hcom', '1', 'codex', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json', '-s', 'workspace-write', '-a', 'never', ...extra],
-          { timeout: 25000 },
+          { timeout: 25000, env: launchEnv(ROOT) },
         ).catch(err => { throw new Error(`hcom could not launch the Codex bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'antigravity') {
         const agyTok = safeToken(reqModel);
