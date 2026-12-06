@@ -59,22 +59,33 @@ export function weeklyCapacity(capacity) {
 }
 
 const STALE_CAPACITY_MS = 6 * 60 * 60 * 1000;
+const HARNESS_BY_VARIANT = Object.freeze({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' });
 
 export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
   const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct } = weeklyCapacity(capacity);
-  const harness = text(provider) || ({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' })[variant] || 'the harness';
+  const harness = text(provider) || HARNESS_BY_VARIANT[variant] || 'the harness';
   const ageMs = now - Date.parse(observedAt);
   const stale = pct !== null && Number.isFinite(ageMs) && ageMs > STALE_CAPACITY_MS;
-  const remaining = pct === null
-    ? exhausted && fiveHourPct === null ? 'Quota reached · weekly limit unreported'
-      : reason || `Weekly limit unreported by ${harness}`
+  const remaining = pct === null ? reason || `Weekly limit unreported by ${harness}`
     : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
   const fiveHour = fiveHourPct === null ? '' : fiveHourPct === 0 ? '5-hour limit reached' : `5-hour window ${fiveHourPct.toLocaleString()}% left`;
   const reset = Date.parse(resetsAt);
-  const resetLabel = Number.isFinite(reset) && reset > now
+  const resetAhead = Number.isFinite(reset) && reset > now;
+  const resetLabel = resetAhead
     ? `Resets ${new Date(reset).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}` : '';
   const age = stale ? '' : formatAge(ageMs);
-  return [remaining, fiveHour, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
+  const from = source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : '';
+  if (exhausted) {
+    // A bird that cannot work says so first, in plain words, then when it can again (the viewer's own
+    // clock; the date too when the reset is six days or more away, where a weekday alone could be misread).
+    // What is left of other windows follows.
+    const far = resetAhead && reset - now >= 6 * 24 * 60 * 60 * 1000;
+    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}` : '';
+    const weekly = pct === null ? '' : pct === 0 ? 'Weekly limit reached' : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
+    const name = text(provider) || HARNESS_BY_VARIANT[variant];
+    return [`Out of ${name ? `${name} ` : ''}capacity`, when, fiveHourPct === 0 ? fiveHour : '', weekly, from].filter(Boolean).join(' · ');
+  }
+  return [remaining, fiveHour, resetLabel, from].filter(Boolean).join(' · ');
 }
 
 /** Token categories in stack order. Colours are the dataviz reference categorical slots 1-6, in this

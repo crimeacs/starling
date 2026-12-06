@@ -125,6 +125,128 @@ export function reconcileStallHelp(store, entry, requests) {
   }) || requests;
 }
 
+export const PROVIDER_NAMES = Object.freeze({ codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' });
+const OPEN_LANES = new Set(['todo', 'doing', 'review']);
+const MAX_ASSIGNMENT = 4000;
+const providerOf = (agent, worker) => worker?.provider
+  || Object.keys(PROVIDER_NAMES).find(key => new RegExp(key, 'i').test(`${agent.provider || ''} ${agent.harness || ''}`)) || null;
+// The bridge runs on the rider's machine: its local time is the time the rider and the birds read.
+const localTime = iso => Number.isFinite(Date.parse(iso))
+  ? `${new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} local time (${iso})` : '';
+
+/** The message that gave the bird this card: the post the card was made from, else the last request to the bird on its thread. */
+function originalAssignment(card, handle, target, events) {
+  const messages = events.filter(ev => ev?.type === 'message' && typeof ev.data?.text === 'string'
+    && ev.data.from !== 'starling-work' && handleOf(ev.data.from) !== handle);
+  const toBird = ev => (ev.data.delivered_to || []).some(name => [handle, target].includes(handleOf(name)) || handleOf(name).endsWith(`-${handle}`));
+  const post = /^post-(\d+)/.exec(card.id || '')?.[1];
+  const found = messages.find(ev => post && String(ev.id) === post)
+    || (card.thread ? messages.filter(ev => ev.data.thread === card.thread && ev.data.intent === 'request' && toBird(ev)).at(-1) : null);
+  if (!found) return null;
+  const text = found.data.text.trim();
+  return {
+    id: found.id, from: handleOf(found.data.from),
+    text: text.length > MAX_ASSIGNMENT ? `${text.slice(0, MAX_ASSIGNMENT)}… (cut here: the whole text is message #${found.id})` : text,
+  };
+}
+
+/**
+ * A bird that ran out of capacity while it holds an open board card that is not a queue item (the lead
+ * dispatched the work directly): the queue never knew the work, so nothing re-queues it. Open one
+ * takeover request per (bird session, card) at once, excluded from that bird and avoiding its provider,
+ * with enough in it for a peer to do the work. Queue items the bird had claimed are left to the
+ * scheduler, which already re-queues them. Nothing the bird did is closed. A takeover nobody has claimed
+ * is withdrawn when the bird can work again or the card is no longer open, and the same request reopens
+ * if the bird runs out again: there is never a second one for the same session and card, and never two
+ * in hand for one card.
+ */
+export function reconcileTakeovers(store, entry, requests, { workers = [], events = [], lead = null } = {}) {
+  const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
+  const cards = new Map((entry.stage.board || []).filter(card => card?.id && !card.workType && OPEN_LANES.has(card.lane))
+    .map(card => [card.id, card]));
+  const byHandle = new Map(workers.map(worker => [worker.handle, worker]));
+  const out = agent => agent.capacity?.state === 'exhausted';
+  const holds = (card, agentId) => card.awaitingId === agentId || (card.ownerId === agentId && card.lane !== 'review');
+  const grounded = [...agents.values()].filter(agent => out(agent) && handleOf(agent.id) !== lead
+    && [...cards.values()].some(card => holds(card, agent.id)));
+  const waiting = requests.some(item => current(item, entry) && item.takeover && !item.takeover.endedAt && item.state === 'open');
+  if (!grounded.length && !waiting) return requests;
+
+  return store.mutate(all => {
+    const scoped = all.filter(item => current(item, entry));
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const item of scoped) {
+      if (!item.takeover || item.takeover.endedAt || item.state !== 'open') continue;
+      const agent = agents.get(item.takeover.agentId);
+      const sameBird = agent && (agent.sessionId ?? null) === item.takeover.sessionId;
+      const card = cards.get(item.takeover.cardId);
+      // A bird that left, or came back as another session, still left the card without a worker: keep it.
+      if (card && holds(card, item.takeover.agentId) && !(sameBird && !out(agent))) continue;
+      Object.assign(item, { state: 'done', completedAt: now });
+      item.takeover.endedAt = now;
+      changed = true;
+    }
+    for (const agent of grounded) {
+      const handle = handleOf(agent.id);
+      const worker = byHandle.get(handle);
+      const provider = providerOf(agent, worker);
+      const sessionId = agent.sessionId ?? null;
+      for (const card of cards.values()) {
+        if (!holds(card, agent.id)) continue;
+        const prior = scoped.find(item => item.takeover?.agentId === agent.id && item.takeover.sessionId === sessionId
+          && item.takeover.cardId === card.id);
+        if (prior) {
+          if (!prior.takeover.endedAt) continue;
+          Object.assign(prior, { state: 'open', assignedTo: null });
+          delete prior.completedAt;
+          delete prior.takeover.endedAt;
+          changed = true;
+          continue;
+        }
+        // The bird came back as a new session and ran out again while an earlier takeover of this card is still in hand.
+        if (scoped.some(item => item.takeover?.agentId === agent.id && item.takeover.cardId === card.id && item.state !== 'done')) continue;
+        // The queue's own item on this thread, claimed by this bird or already taken back from it.
+        if (card.thread && scoped.some(item => dispatchable(item) && !item.takeover && item.state !== 'done' && item.thread === card.thread
+          && (item.assignedTo === handle || item.excluded.includes(handle)))) continue;
+        const title = card.title || card.label || 'its open card';
+        const until = localTime(agent.capacity.resetsAt);
+        const name = PROVIDER_NAMES[provider] || 'harness';
+        const assignment = originalAssignment(card, handle, worker?.target, events);
+        const awaited = card.awaitingId === agent.id && card.ownerId !== agent.id;
+        const item = createRequest({
+          swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handle, thread: card.thread,
+          priorWorker: { handle, provider },
+          body: [
+            `Take over from @${handle} (out of ${name} capacity): ${title}`,
+            `@${handle} ran out of ${name} capacity${until ? ` and cannot work until ${until}` : '; no reset time was reported'}${agent.capacity.source ? ` (${agent.capacity.source})` : ''}.`,
+            `Card: ${title} [${card.lane}]${card.thread ? `, thread #${card.thread}` : ''}${awaited ? `. It waits on @${handle}'s answer or review` : ''}.`,
+            ...(assignment
+              ? [`Original assignment, from @${assignment.from} (message #${assignment.id}):`, assignment.text]
+              : [`The original assignment is no longer in the bridge's event window: read ${card.thread ? `thread #${card.thread}` : `@${handle}'s messages`} for it.`]),
+            `Do this work yourself. Read the thread for what @${handle} already reported, then finish the card. Do not wait for @${handle}.`,
+          ].join('\n'),
+        });
+        item.takeover = { agentId: agent.id, sessionId, cardId: card.id, handle, provider, card: title, until, since: now };
+        all.push(item);
+        changed = true;
+      }
+    }
+    return changed ? all : undefined;
+  }) || requests;
+}
+
+/** Takeovers the lead has not been told about, each marked as told in the journal before it is returned. */
+export function claimTakeoverNotices(store, entry) {
+  return store.mutate(all => {
+    const untold = all.filter(item => current(item, entry) && item.takeover && !item.takeover.leadToldAt && item.state !== 'done');
+    if (!untold.length) return;
+    const now = new Date().toISOString();
+    for (const item of untold) item.takeover.leadToldAt = now;
+    return untold;
+  }) || [];
+}
+
 export function planAssignments(workers, requests) {
   const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
   const idle = workers.filter(worker => worker.state === 'listening' && !busy.has(worker.handle)
@@ -279,9 +401,10 @@ export function createSwarmScheduler({ store, send, refresh }) {
 export function projectWork({ entry, workers, requests }) {
   const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
   return {
-    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall }) => ({
+    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall, takeover }) => ({
       id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,
-      ...(stall || type === 'human' ? { body } : {}),
+      ...(takeover ? { takeover } : {}),
+      ...(stall || takeover || type === 'human' ? { body } : {}),
     })),
     utilization: workMetrics(workers, scoped),
   };
@@ -300,11 +423,12 @@ export function cardGist(text, max = 72) {
 
 export function workCards(entry) {
   const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
-  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.type === 'human'))
+  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human'))
     .map(item => ({
       id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
       // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
-      label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`) : `Help · @${item.requestedBy}`,
+      label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
+        : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
       requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
       badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
     }));

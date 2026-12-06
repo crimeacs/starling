@@ -4530,9 +4530,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
           hoverTooltip = {
             x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10,
             title: stall?.name ? `@${stall.name.replace(/^@/, '')}` : cleanName, hue,
-            pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
-              : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
-            body: plainText(stall?.task || a.stateDetail || a.task),
+            // Out of capacity outranks a stall: it is why the bird is quiet, and the line under it says until when.
+            pill: state === 'done' ? `✓ ${completed} done · standing by`
+              : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : stall ? 'Stalled' : 'Error',
+            body: plainText(stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
             meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
         } else {
