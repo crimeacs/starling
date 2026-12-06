@@ -6,13 +6,17 @@
 //   open      no free bird yet that did not work on the card (it waits in the queue), or nobody
 //             can judge it at all (review.stuck: the one case the rider is asked to decide);
 //   claimed   the scheduler sent the invitation to a free bird (see reviewInvitation);
-//   done      the card left Review at that head: accepted, rejected, redelivered or retired.
+//   done      the card left Review at that head: accepted, rejected, redelivered, merged or retired.
+//
+// A head that is already in main is reviewed (its merge receipt closes the card), and a card whose
+// judge a person dispatched stays with that judge: neither gets an invitation. A judge that runs out
+// of capacity gives the review back to this queue; it is never a capacity takeover.
 //
 // The verdict itself is read from the journal by the board adapter (adapter/visual-beats.mjs): the
 // invitation names the card and the head, the judge answers "VERDICT: ACCEPT|REJECT — <head>".
 // This module never moves a card.
 import { execFile } from 'node:child_process';
-import { createRequest, handleOf } from './swarm-work.mjs';
+import { createRequest, handleOf, judgeable } from './swarm-work.mjs';
 
 const LIVE = new Set(['active', 'listening', 'blocked', 'launching']);
 const MAX_QUOTE = 1200;
@@ -31,16 +35,16 @@ export const reviewKey = card => `${cardKey(card)}@${card.head || `s${submission
 /**
  * A card that needs Starling to find its judge: delivered by a bird of this swarm, waiting for a
  * verdict, and carrying something to judge (a submitted head or an artifact; a plain question and
- * its answer never opens a review). A card whose judges a person chose stays with them while one
- * of them is still in the swarm.
+ * its answer never opens a review; "!" without a head is the owner's report of an open issue or a
+ * Blocked row). A card whose judges a person chose stays with them while one of them is still in
+ * the swarm and able to work. A head whose merge into main is not known yet waits for that answer:
+ * a merged head is reviewed, and the adapter closes its card.
  */
 export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
-  if (!card?.id || card.workType || card.lane !== 'review' || card.waitingOn !== 'review' || !card.ownerId) return false;
-  if (!card.head && !card.hasDeliverable) return false;
-  // "!" without a head is the owner's report of an open issue (or a Blocked row): nothing was submitted to judge.
-  if (card.badge === '!' && !card.head) return false;
+  if (!card?.id || !judgeable(card) || card.mergeUnknown) return false;
   const chosen = card.replay?.autoReview ? [] : card.replay?.judgeIds || [];
-  return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && LIVE.has(agents.get(id)?.state));
+  const able = id => { const agent = agents.get(id); return LIVE.has(agent?.state) && agent.capacity?.state !== 'exhausted'; };
+  return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id));
 }
 
 const quote = (text, id) => {
@@ -115,6 +119,8 @@ function stuckReason(item, card, workers, lead, entry) {
 function outcomeOf(item, card) {
   if (!card || card.lane === 'cancelled' || card.lane === 'closed') return 'withdrawn';
   if (reviewKey(card) !== item.review.key) return 'redelivered';
+  // In main before anyone gave a verdict: the merge receipt is the review.
+  if (card.lane === 'done' && card.mergedHead) return 'merged';
   if (card.lane === 'done' || card.waitingOn === 'merge') return 'accepted';
   if (card.waitingOn === 'rework' || card.lane === 'doing') return 'rejected';
   return 'withdrawn';
@@ -129,7 +135,7 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
   const board = (entry.stage.board || []).filter(card => card?.id && !card.workType);
   const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
   const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead })).map(card => [reviewKey(card), card]));
-  const merging = new Map(board.filter(card => card.waitingOn === 'merge' && card.ownerId && card.head).map(card => [reviewKey(card), card]));
+  const merging = new Map(board.filter(card => card.waitingOn === 'merge' && !card.mergeUnknown && card.ownerId && card.head).map(card => [reviewKey(card), card]));
   const mine = requests.filter(item => current(item, entry) && item.review);
   if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done')) return requests;
   const byKey = new Map(board.map(card => [cardKey(card), card]));
@@ -178,6 +184,12 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
       // Everyone who worked on the card is out, whenever they joined it.
       const authors = [...new Set([card.ownerId, ...(card.contributors || [])].map(handleOf).filter(Boolean))];
       for (const handle of authors) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+      // Its judge ran out of capacity with the invitation in hand: the review returns to the queue for another bird.
+      if (item.state === 'claimed' && item.assignedTo && exhausted(workers.find(worker => worker.handle === item.assignedTo) || {})) {
+        if (!item.excluded.includes(item.assignedTo)) item.excluded.push(item.assignedTo);
+        Object.assign(item, { state: 'open', assignedTo: null });
+        changed = true;
+      }
       if (holds(item)) { set(item.review, { stuck: undefined }); continue; }
       set(item, { prefer: reviewerOrder(item.requestedBy, workers, judges, agents) });
       set(item.review, { stuck: stuckReason(item, card, workers, lead, entry) ?? undefined });
@@ -248,7 +260,8 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
           ].join('\n') });
         }
       }
-      if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !review.mergeToldAt) {
+      // Not while git has yet to say whether the head is in main (the first frames after a start).
+      if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !card.mergeUnknown && !review.mergeToldAt) {
         const head = card.coveredBy ? (entry.stage.board || []).find(other => other.id === card.coveredBy)?.head || card.head : card.head;
         const by = handleOf(card.acceptedBy) || review.acceptedBy;
         review.mergeToldAt = now;
@@ -270,11 +283,16 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
 
 /** Whether claimReviewNotices has anything to send: asked on every frame, so it never opens the journal. */
 export function reviewNoticesDue(entry, requests) {
-  const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge').map(cardKey));
+  const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge' && !card.mergeUnknown).map(cardKey));
   return requests.some(item => current(item, entry) && item.review && item.state === 'done'
     && ((item.review.outcome === 'rejected' && item.review.reject && !item.review.ownerToldAt)
       || (item.review.outcome === 'accepted' && !item.review.mergeToldAt && waitsForMerge.has(item.review.card))));
 }
+
+/**
+/** Whether the board calls the rider (the amber counter of the header, and the swarm tab's dot): a Rider card or a stuck review. */
+export const callsRider = board => (board || []).some(card => card?.id && !['done', 'closed', 'cancelled'].includes(card.lane)
+  && (card.workType === 'human' || card.review?.state === 'stuck'));
 
 /**
  * The board with each waiting card saying where its review stands, and the queue as one record:
@@ -318,23 +336,45 @@ export function projectReviews(entry, requests) {
  * (merged), false (not yet; asked again every `ttlMs`), null (git does not know the commit or the base:
  * nothing to wait for), or undefined while the first answer is on its way. `onChange` fires when an
  * answer arrives that differs from the last one, so the caller can rebuild its board.
+ *
+ * approver(head) is the merge receipt of a merged head: the handle in the Approved-by trailer of the
+ * merge that brought it into base (`./starling git merge` writes it), when that merge reviewed this
+ * head or a later one that contains it; null otherwise. It is known before lookup answers true.
  */
 export function createMergeReceipts({ root, base = 'main', onChange = () => {}, ttlMs = 30_000, run = execFile } = {}) {
   const heads = new Map();
   let version = 0;
   function ask(head, entry) {
     entry.running = true;
-    run('git', ['merge-base', '--is-ancestor', head, base], {
-      cwd: root, timeout: 10_000, killSignal: 'SIGKILL', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', LC_ALL: 'C' },
-    }, err => {
-      entry.running = false;
-      entry.at = Date.now();
+    git(['merge-base', '--is-ancestor', head, base], err => {
       // Exit 0: an ancestor of base. Exit 1: not one. Anything else (128: unknown commit or base, a timeout): cannot tell.
       const merged = !err ? true : err.code === 1 ? false : null;
-      if (merged === entry.merged && entry.known) return;
-      Object.assign(entry, { merged, known: true });
-      version++;
-      onChange();
+      const settle = approver => {
+        entry.running = false;
+        entry.at = Date.now();
+        if (merged === entry.merged && entry.known && approver === entry.approver) return;
+        Object.assign(entry, { merged, known: true, approver });
+        version++;
+        onChange();
+      };
+      if (merged !== true) return settle(null);
+      receipt(head, settle);
+    });
+  }
+  const git = (args, done) => run('git', args, {
+    cwd: root, timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', LC_ALL: 'C' },
+  }, done);
+  // The first merge on base's own line that contains the head is the one that brought it in.
+  function receipt(head, done) {
+    const format = '%H%x09%(trailers:key=Approved-by,valueonly,separator=%x2C)%x09%(trailers:key=Reviewed-sha,valueonly,separator=%x2C)';
+    git(['log', '--first-parent', '--merges', '--ancestry-path', '--reverse', `--format=${format}`, `${head}..${base}`], (err, stdout) => {
+      const [, by = '', reviewed = ''] = String((!err && stdout) || '').split('\n', 1)[0].split('\t');
+      const approver = /^@?([\w-]+)$/.exec(by.trim())?.[1].toLowerCase() || null;
+      const sha = reviewed.trim().toLowerCase();
+      if (!approver || !/^[0-9a-f]{7,40}$/.test(sha)) return done(null);
+      if (sha.startsWith(head) || head.startsWith(sha)) return done(approver);
+      // The merge reviewed a later commit: its approval covers this head only if that commit contains it.
+      git(['merge-base', '--is-ancestor', head, sha], failed => done(failed ? null : approver));
     });
   }
   function lookup(head) {
@@ -344,5 +384,5 @@ export function createMergeReceipts({ root, base = 'main', onChange = () => {}, 
     if (!entry.running && (!entry.known || (entry.merged !== true && Date.now() - entry.at > ttlMs))) ask(head, entry);
     return entry.known ? entry.merged : undefined;
   }
-  return { lookup, version: () => version };
+  return { lookup, approver: head => heads.get(head)?.approver || null, version: () => version };
 }

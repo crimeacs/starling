@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
 import { parseAmsSignal } from '../adapter/ams.mjs';
-import { changeRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork } from './swarm-work.mjs';
+import { changeRequest, createRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork, reconcileTakeovers } from './swarm-work.mjs';
 import { createOrchestration } from './orchestration.mjs';
-import { cardTitle, claimReviewNotices, createMergeReceipts, needsReviewer, projectReviews, reconcileReviews, reviewInvitation, reviewKey, reviewNoticesDue } from './swarm-review.mjs';
+import { callsRider, cardTitle, claimReviewNotices, createMergeReceipts, needsReviewer, projectReviews, reconcileReviews, reviewInvitation, reviewKey, reviewNoticesDue } from './swarm-review.mjs';
 
 const failed = [];
 const rules = [];
@@ -251,6 +251,10 @@ rule('busy birds mean the review waits in the queue; nobody able to judge is the
   assert.match(capped.queue.stuck[0].text, /^Every bird that could judge "Drop rider alert issue" is out of capacity until 2026-12-10T03:28:00.000Z \(@sable, @tarn, @vire\)\.$/);
   assert.equal(capped.queue.stuck[0].decide, 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.');
   assert.equal(capped.board.find(card => card.id === s.card(asked).id).review.state, 'stuck');
+  // The swarm tab's dot follows the header: a stuck review or a Rider card, never a card that waits on a bird.
+  assert.deepEqual([callsRider(queued.board), callsRider(capped.board)], [false, true]);
+  assert.equal(callsRider([{ id: 'a', lane: 'doing', badge: '!', waitingOn: 'rework' }, { id: 'b', lane: 'todo', badge: '?', waitingOn: 'input' }]), false);
+  assert.deepEqual([callsRider([{ id: 'work-1', lane: 'todo', workType: 'human' }]), callsRider([{ id: 'work-1', lane: 'done', workType: 'human' }])], [true, false]);
   // A bird comes back: the card is no longer the rider's.
   s.workers.find(worker => worker.handle === 'tarn').agent.capacity = { state: 'ok' };
   assert.deepEqual(s.frame().queue.stuck, []);
@@ -343,6 +347,7 @@ rule('the bridge does all of it on its own frames: opens the review, invites a b
   const settle = async check => { for (let i = 0; i < 100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(check(), 'timed out'); };
   const { asked } = deliver(s);
   frame();
+  assert.equal(s.entry.hasAttention, false, "a card that waits on a bird does not light the swarm's tab");
   assert.deepEqual(s.entry.stage.reviews, { inReview: 1, with: {}, unassigned: 1, merge: 0, stuck: [] });
   assert.deepEqual(s.entry.stage.work.requests.map(item => [item.type, item.state, item.title]), [['review', 'open', 'Review: Drop rider alert issue']]);
   await settle(() => sent.length === 1 && s.store.load()[0].state === 'claimed');
@@ -362,21 +367,146 @@ rule('the bridge does all of it on its own frames: opens the review, invites a b
   assert.deepEqual(s.entry.stage.reviews, { inReview: 0, with: {}, unassigned: 0, merge: 0, stuck: [] });
 });
 
+// ---- Judge merl's must-fixes (#27494) ----
+
+rule('a head that is in main, or whose merge is not known yet, gets no invitation', async s => {
+  const { asked } = deliver(s, 'wick', 'c4fd665', 'release-icon', 'R5 skill icon');
+  s.setMerged(() => undefined);                       // the bridge just started: git has not answered
+  assert.deepEqual([s.frame().reviews.length, s.card(asked).lane, s.card(asked).mergeUnknown], [0, 'review', true]);
+  await s.dispatch();
+  assert.equal(s.sent.length, 0, 'nothing is sent while the answer is on its way');
+  s.setMerged(new Set(['c4fd665']));                  // merged by the lead, no VERDICT post
+  const merged = s.frame();
+  assert.deepEqual([merged.reviews.length, s.card(asked).lane, s.card(asked).next], [0, 'done', 'Done · merged into main']);
+  assert.deepEqual(merged.queue, { inReview: 0, with: {}, unassigned: 0, merge: 0, stuck: [] });
+  await s.dispatch();
+  assert.equal(s.sent.length, 0);
+  // An item opened before the merge is withdrawn by it, and its judge is told nothing more.
+  const other = deliver(s, 'sable', '99d7ec4', 'edit-C', 'Copy-edit slice C');
+  s.setMerged(new Set(['c4fd665']));
+  assert.equal(s.frame().reviews.filter(item => item.state === 'open').length, 1);
+  s.setMerged(new Set(['c4fd665', '99d7ec4']));
+  const after = s.frame();
+  assert.deepEqual([after.reviews.map(item => [item.state, item.review.outcome]), s.card(other.asked).lane], [[['done', 'merged']], 'done']);
+  assert.equal(reviewNoticesDue(s.entry, after.requests), false);
+});
+
+rule('no merge command goes out while git has not said whether the accepted head is in main', async s => {
+  // The first frames after a bridge start: every head is still being looked up.
+  const { asked } = deliver(s, 'tarn', '57c591e', 'retro', 'Pre-parse compact journal index');
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/tarn 57c591e.', { thread: 'retro-judge' });
+  s.setMerged(() => undefined);
+  const early = s.frame();
+  assert.deepEqual([s.card(asked).lane, s.card(asked).waitingOn, s.card(asked).mergeUnknown], ['review', 'merge', true], 'held, and marked as not known');
+  assert.equal(reviewNoticesDue(s.entry, early.requests), false);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }), []);
+  // It was merged all along: Done, and the integrator never hears of it.
+  s.setMerged(new Set(['57c591e']));
+  const known = s.frame();
+  assert.equal(s.card(asked).lane, 'done');
+  assert.equal(reviewNoticesDue(s.entry, known.requests), false);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }), []);
+  // Had git said "not in main", the command goes out (once).
+  const other = deliver(s, 'wick', '2eedef3', 'edit-E', 'x-thread official app');
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 2eedef3.', { thread: 'edit-judge' });
+  s.setMerged(head => (head === '2eedef3' ? undefined : true));
+  assert.equal(reviewNoticesDue(s.entry, s.frame().requests), false);
+  s.setMerged(new Set(['57c591e']));
+  assert.equal(reviewNoticesDue(s.entry, s.frame().requests), true);
+  assert.equal(s.card(other.asked).mergeUnknown, undefined);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead' }).map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+});
+
+rule('a judge a person dispatched holds the card: no second, automated invitation', async s => {
+  const { asked } = deliver(s, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+  s.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
+  const { reviews, queue } = s.frame();
+  assert.equal(s.entry.stage.board.length, 1, 'the judge dispatch is not a card of its own');
+  assert.deepEqual([s.card(asked).replay.judgeIds, needsReviewer(s.card(asked), { agents: new Map(s.agents.map(a => [a.id, a])), lead: 'lead' })], [[id('vire')], false]);
+  assert.equal(reviews.length, 0);
+  assert.deepEqual(queue, { inReview: 1, with: { vire: 1 }, unassigned: 0, merge: 0, stuck: [] });
+  await s.dispatch();
+  assert.equal(s.sent.length, 0);
+});
+
+rule('a judge out of capacity returns the review to the queue; the card is never handed to its author as a takeover', async s => {
+  const { asked } = deliver(s, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+  s.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840.', { thread: 'release-judge', intent: 'request' });
+  s.frame();
+  const vire = s.workers.find(worker => worker.handle === 'vire');
+  Object.assign(vire.agent, { state: 'blocked', capacity: { state: 'exhausted', resetsAt: '2026-12-10T03:28:00.000Z' } });
+  vire.state = 'blocked';
+  // The bridge's order: reviews, then takeovers.
+  const { requests } = s.frame();
+  const afterTakeovers = reconcileTakeovers(s.store, s.entry, requests, { workers: s.workers, events: s.events, lead: 'lead' });
+  assert.deepEqual(afterTakeovers.filter(item => item.takeover).map(item => item.takeover.card), [], 'no takeover for a card that waits for a verdict');
+  const review = afterTakeovers.filter(item => item.review);
+  assert.deepEqual(review.map(item => [item.type, item.state, item.review.card]), [['review', 'open', `post-${asked}`]]);
+  assert.ok(review[0].excluded.includes('vire') || !planAssignments(s.workers, review).some(a => a.worker.handle === 'vire'));
+  await s.dispatch();
+  // R1 also asks the grounded bird itself for a handoff note; that is not work handed to anyone.
+  const invitations = s.sent.filter(message => /Review request/.test(message.body));
+  assert.equal(invitations.length, 1);
+  assert.ok(!['wick', 'vire'].includes(invitations[0].target), `the review went to @${invitations[0].target}`);
+  assert.match(invitations[0].body, /Review request \[card: post-\d+\] \[head: 4a65840\]/);
+  assert.ok(!s.sent.some(message => /Take over from|Do this work yourself/.test(message.body)), 'nobody is told to finish the card');
+  // A judge Starling invited that then runs out of capacity gives the invitation back the same way.
+  const sable = s.workers.find(worker => worker.handle === invitations[0].target);
+  Object.assign(sable.agent, { state: 'blocked', capacity: { state: 'exhausted' } });
+  sable.state = 'blocked';
+  const reopened = s.frame();
+  assert.deepEqual(reopened.reviews.map(item => [item.state, item.assignedTo, item.excluded.includes(sable.handle)]), [['open', null, true]]);
+  assert.equal(reconcileTakeovers(s.store, s.entry, reopened.requests, { workers: s.workers, events: s.events, lead: 'lead' }).filter(item => item.takeover).length, 0);
+  assert.equal(reopened.board.find(card => card.id.split('.')[0] === `post-${asked}`).review.state, 'queued');
+  // The other order (a takeover reconciled first) must not hand the review out either.
+  const fresh = swarm();
+  try {
+    deliver(fresh, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+    fresh.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840.', { thread: 'release-judge', intent: 'request' });
+    fresh.frame();
+    const judge = fresh.workers.find(worker => worker.handle === 'vire');
+    Object.assign(judge.agent, { state: 'blocked', capacity: { state: 'exhausted' } });
+    fresh.entry.stage.board = distillBoardCards({ room: null, agents: fresh.agents, events: fresh.events, idByHandle: new Map(fresh.agents.map(a => [a.id.split('/').pop(), a.id])), maxCards: 40 });
+    const first = reconcileTakeovers(fresh.store, fresh.entry, fresh.store.load(), { workers: fresh.workers, events: fresh.events, lead: 'lead' });
+    assert.deepEqual(first.filter(item => item.takeover), [], 'a verdict owed by a bird out of capacity is review work, not a takeover');
+  } finally { fresh.close(); }
+});
+
+rule('help and takeovers are handed out before reviews', async s => {
+  deliver(s);
+  const [review] = s.frame().reviews;
+  const help = createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'tarn', thread: 'parser', body: 'Take over the parser card', type: 'help' });
+  const only = s.workers.filter(worker => worker.handle === 'sable');
+  assert.deepEqual(planAssignments(only, [review, help]).map(a => [a.item.type, a.worker.handle]), [['help', 'sable']], 'the only free bird takes the help, though the review is older');
+  assert.deepEqual(planAssignments(s.workers.filter(w => ['sable', 'vire'].includes(w.handle)), [review, help]).map(a => [a.item.type, a.worker.handle]),
+    [['help', 'sable'], ['review', 'vire']]);
+  assert.deepEqual(planAssignments(only, [review]).map(a => a.item.type), ['review'], 'a review still goes out when nothing else waits');
+});
+
 rule('merge receipts ask git once per head, off the event loop, and never take Done back', async () => {
   const calls = [];
   const answers = new Map([['2eedef3', null], ['611cc62', { code: 1 }], ['feedbee', { code: 128 }]]);
+  // The merge on main that brought a head in: "<merge>\t<Approved-by>\t<Reviewed-sha>".
+  const merges = new Map([['2eedef3', 'aaa1111\t@vire\t2eedef3c0ffee'], ['611cc62', 'bbb2222\t@Tarn\t9999999aaaa'], ['c4fd665', 'ccc3333\t\t']]);
+  const contains = new Set(['611cc62 9999999aaaa']);
   let changes = 0;
   let now = 1000;
   const realNow = Date.now;
   Date.now = () => now;
   try {
     const receipts = createMergeReceipts({ root: '/repo', onChange: () => { changes++; }, ttlMs: 5000,
-      run: (cmd, args, opts, done) => { calls.push([cmd, ...args, opts.cwd, opts.timeout > 0]); queueMicrotask(() => done(answers.get(args[2]))); } });
+      run: (cmd, args, opts, done) => {
+        if (args[0] === 'log') return queueMicrotask(() => done(null, `${merges.get(args.at(-1).split('..')[0]) ?? ''}\nlater-merge\t@other\tffffffff\n`));
+        if (args[3] !== 'main') return queueMicrotask(() => done(contains.has(`${args[2]} ${args[3]}`) ? null : { code: 1 }));
+        calls.push([cmd, ...args, opts.cwd, opts.timeout > 0]);
+        queueMicrotask(() => done(answers.get(args[2])));
+      } });
     assert.equal(receipts.lookup('2eedef3'), undefined, 'not known yet: the board holds the card');
     assert.equal(receipts.lookup('2eedef3'), undefined);
     assert.deepEqual(calls, [['git', 'merge-base', '--is-ancestor', '2eedef3', 'main', '/repo', true]], 'one question while the first is in flight');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([receipts.lookup('2eedef3'), changes, receipts.version()], [true, 1, 1]);
+    assert.equal(receipts.approver('2eedef3'), 'vire', 'the Approved-by trailer of the merge that reviewed this head');
     assert.equal(receipts.lookup('611cc62'), undefined);
     assert.equal(receipts.lookup('feedbee'), undefined);
     await new Promise(resolve => setImmediate(resolve));
@@ -388,8 +518,18 @@ rule('merge receipts ask git once per head, off the event loop, and never take D
     receipts.lookup('2eedef3');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(receipts.lookup('611cc62'), true);
+    assert.equal(receipts.approver('611cc62'), 'tarn', 'a merge that reviewed a later commit containing this head approves it too');
     assert.equal(calls.filter(call => call[3] === '2eedef3').length, 1, 'a merged head is never asked again');
     assert.equal(changes, 4);
+    // Merged without a receipt (no Approved-by trailer), or by a merge that reviewed something else: no approver.
+    answers.set('c4fd665', null);
+    answers.set('0ddba11', null);
+    merges.set('0ddba11', 'ddd4444\t@vire\t1234567abcd');
+    receipts.lookup('c4fd665');
+    receipts.lookup('0ddba11');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([receipts.lookup('c4fd665'), receipts.approver('c4fd665'), receipts.lookup('0ddba11'), receipts.approver('0ddba11'), receipts.approver('unasked')],
+      [true, null, true, null, null]);
   } finally { Date.now = realNow; }
 });
 

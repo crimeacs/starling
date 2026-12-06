@@ -165,7 +165,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v52';
+const UI_VERSION = 'fable-review-queue-v53';
 
 let cachedEarliestJournalTs = null;
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
@@ -1752,7 +1752,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           events: eventsList,
           idByHandle,
           maxCards: 10,
-          mergedHeads: mergeReceipts.lookup,
+          mergedHeads: mergeReceipts.lookup, mergeApprover: mergeReceipts.approver,
         })
       : undefined;
 
@@ -2098,8 +2098,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     0,
   );
   const activeCount = stage.agents.filter(a => a.state === 'active' || a.state === 'launching').length;
+  // R4: a card that waits on a bird (a reply, a fix, a verdict) is the swarm's queue and does not
+  // light the tab. Rider cards and stuck reviews do: orchestration.mjs adds them (callsRider).
   const hasAttention =
-    (stage?.summary?.blocked || 0) > 0 ||
     Boolean(ams?.groupthinkRisk) ||
     Boolean(ams?.ideaBasinCards?.length) ||
     Boolean(ams?.redelegations?.length) ||
@@ -2294,6 +2295,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       subagentCount,
       activeCount,
       hasAttention,
+      attentionSignals: hasAttention,
     },
     nextMemo,
     nextLookup,

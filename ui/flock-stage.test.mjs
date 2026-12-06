@@ -771,6 +771,19 @@ const board = (...cards) => ({ agents: [], board: cards });
     calm();
     stage.update({ agents: out(['lead', 'c1', 'c2', 'c3', 'c4']), board: held, work: takeover, room: { goal: 'Brand new campaign in initially empty room' } });
     assert.equal(stars(), before + 2, 'no bird left that can take the work: the rider has to know');
+    // 7h. R4: a judge out of capacity owes a verdict, not the card. Once that review is back in the
+    //     swarm's queue it needs nothing from the rider; a review no bird can take does.
+    const owed = review => [{ id: 't10', title: 'Slice Y', lane: 'review', ownerId: 'c1', awaitingId: 'c2', reviewerId: 'c2', waitingOn: 'review', head: 'abc1234', progress: 90, ...(review ? { review } : {}) }];
+    const show = review => stage.update({ agents: out(['c2']), board: owed(review), room: { goal: 'Brand new campaign in initially empty room' } });
+    calm();
+    show({ state: 'queued', item: 'r1' });
+    assert.equal(stars(), before + 2, 'the review is in the queue: no call on the rider');
+    calm();
+    show({ state: 'with', reviewer: 'c3', item: 'r1' });
+    assert.equal(stars(), before + 2, 'another bird has the invitation: no call on the rider');
+    calm();
+    show(null);
+    assert.equal(stars(), before + 3, 'a verdict nobody else is asked for still calls on the rider');
     stage.destroy();
   } finally {
     performance.now = origPerfNow;

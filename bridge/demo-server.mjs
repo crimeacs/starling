@@ -36,7 +36,7 @@ import { agentSteps } from './agent-steps.mjs';
 import { findStalls } from './stalls.mjs';
 import { whoKnows } from '../adapter/findings.mjs';
 import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
-import { projectReviews } from './swarm-review.mjs';
+import { callsRider, projectReviews } from './swarm-review.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_FIXTURE = join(ROOT, 'bridge', 'demo-fixture.json');
@@ -274,8 +274,7 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
   const reviews = projectReviews({ ...entry, stage }, items);
   stage.board = reviews.board;
   stage.reviews = reviews.queue;
-  const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0
-    || items.some(item => item.type === 'human' && item.state !== 'done') };
+  const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0 || callsRider(stage.board) };
   return { ...base, uiVersion: version, gen, swarms: [swarm], stage };
 }
 
@@ -449,7 +448,8 @@ function baseSnapshot(compiled, k) {
     ams: ams || null, model, stage, ended: false,
     subagentCount: agents.reduce((n, a) => n + (Array.isArray(a.children) ? a.children.length : 0), 0),
     activeCount: agents.filter(a => a.state === 'active').length,
-    hasAttention: (summary?.blocked || 0) > 0 || (model.room?.openRequests || []).some(r => r.status === 'open'),
+    // As on the bridge (R4): a card that waits on a bird does not light the tab; buildDemoSnapshot adds what calls the rider.
+    hasAttention: (model.room?.openRequests || []).some(r => r.status === 'open'),
   };
   const cursor = events.at(-1)?.id || 0;
   compiled.memo.base[k] = {

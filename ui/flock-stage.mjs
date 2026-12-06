@@ -2645,7 +2645,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
     for (const cs of cardStates.values()) {
       if (cs.source?.workType || !['todo', 'doing', 'review'].includes(cs.lane)) continue;
       const held = cs.awaitingId === agent.id || (cs.ownerId === agent.id && cs.lane !== 'review');
-      if (held && !takeovers.has(`${agent.id}\n${cs.id}`)) return false;
+      // A verdict this bird owed is back in the review queue (R4): another bird is, or will be, asked for it.
+      const requeued = cs.lane === 'review' && cs.ownerId !== agent.id && ['queued', 'with'].includes(cs.source?.review?.state)
+        && cs.source.review.reviewer !== plainText(agent.id).split('/').pop();
+      if (held && !requeued && !takeovers.has(`${agent.id}\n${cs.id}`)) return false;
     }
     return true;
   }

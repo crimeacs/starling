@@ -79,6 +79,14 @@ export function createRequest({ swarm, startedAt, requestedBy, thread, body, typ
 const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
 const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatching';
 const dispatchable = item => item.type === 'help' || item.type === 'backlog' || item.type === 'review';
+/**
+ * R4: a card that waits for a verdict on something a bird submitted (a head or an artifact). Whoever
+ * owes that verdict owes review work: when that bird cannot work, the review queue
+ * (bridge/swarm-review.mjs) finds another judge. It is never a takeover, which tells a bird, possibly
+ * the card's own author, to finish the card.
+ */
+export const judgeable = card => Boolean(card?.ownerId) && !card.workType && card.lane === 'review' && card.waitingOn === 'review'
+  && Boolean(card.head || card.hasDeliverable) && !(card.badge === '!' && !card.head);
 const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
 
 export function reconcileStallHelp(store, entry, requests) {
@@ -166,7 +174,9 @@ export function reconcileTakeovers(store, entry, requests, { workers = [], event
     .map(card => [card.id, card]));
   const byHandle = new Map(workers.map(worker => [worker.handle, worker]));
   const out = agent => agent.capacity?.state === 'exhausted';
-  const holds = (card, agentId) => card.awaitingId === agentId || (card.ownerId === agentId && card.lane !== 'review');
+  // A verdict this bird owes on another bird's delivery goes back to the review queue, not to a takeover.
+  const holds = (card, agentId) => (card.awaitingId === agentId && !(judgeable(card) && card.ownerId !== agentId))
+    || (card.ownerId === agentId && card.lane !== 'review');
   const grounded = [...agents.values()].filter(agent => out(agent) && handleOf(agent.id) !== lead
     && [...cards.values()].some(card => holds(card, agent.id)));
   const waiting = requests.some(item => current(item, entry) && item.takeover && !item.takeover.endedAt && item.state === 'open');
@@ -253,7 +263,10 @@ export function planAssignments(workers, requests) {
     && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted')
     .sort((a, b) => String(a.handle).localeCompare(String(b.handle)));
   const assignments = [];
-  for (const item of requests) {
+  // Help and takeovers first (a bird is stopped until someone comes), then reviews, each oldest first:
+  // an older review never takes the only free bird from a bird that asked for help.
+  const queue = [...requests.filter(item => item.type !== 'review'), ...requests.filter(item => item.type === 'review')];
+  for (const item of queue) {
     if (item.state !== 'open' || !dispatchable(item)) continue;
     const fits = worker => worker.handle !== item.requestedBy
       && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider;

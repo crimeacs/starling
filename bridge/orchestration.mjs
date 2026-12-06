@@ -10,7 +10,7 @@ import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmSched
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
-import { claimReviewNotices, projectReviews, reconcileReviews, reviewNoticesDue } from './swarm-review.mjs';
+import { callsRider, claimReviewNotices, projectReviews, reconcileReviews, reviewNoticesDue } from './swarm-review.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -242,6 +242,10 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         try { requests = reconcileStallHelp(store, entry, requests); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
         const leadHandle = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
+        // R4: reviews are reconciled before takeovers. A verdict owed by a bird that ran out of capacity
+        // goes back to the review queue for another judge; a takeover is only for work a bird owns.
+        try { requests = reconcileReviews(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update reviews:', err.message); }
         try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
         catch (err) { console.error('[starling-work] could not update capacity takeovers:', err.message); }
         if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'
@@ -252,13 +256,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           });
         }
       }
-      // R4: a card waiting in Review gets its judge from the queue (after stall help and takeovers).
       const reviewLead = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
-      // Review items go first, so a takeover is not also opened for a card whose review is in the queue.
-      if (runnable && isCurrent()) {
-        try { requests = reconcileReviews(store, entry, requests, { workers, events: desc?.events || [], lead: reviewLead }); }
-        catch (err) { console.error('[starling-work] could not update reviews:', err.message); }
-      }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
       if (entry.model) {
@@ -276,7 +274,9 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const reviews = projectReviews(entry, requests);
       entry.stage.board = reviews.board;
       entry.stage.reviews = reviews.queue;
-      if (reviews.queue.stuck.length) entry.hasAttention = true;   // the swarm's tab calls the rider too
+      // The swarm's tab follows the header: its dot is for a Rider card or a stuck review (and the
+      // signals the bridge found outside the board), never for a card that waits on a bird.
+      entry.hasAttention = Boolean(entry.attentionSignals) || callsRider(reviews.board);
       if (!runnable) continue;
       if (notify && reviewNoticesDue(entry, requests)) {
         queueMicrotask(() => {
