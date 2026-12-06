@@ -1077,6 +1077,8 @@ function applyBoardMove(slot, record, subject) {
   const submission = kind === 'candidate' || kind === 'handoff';
   if ((!lanes[kind] && !note) || card.lane === 'cancelled' || beat.seq <= card.updatedSeq) return null;
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
+  // (R4: the pass's nudge to resume joins its card and changes nothing on it.)
+  if (resumeNudge(message)) return null;
   if (card.lane === 'done' && message.judgeRequest && beat.toIds.length && beat.toIds.every(id => slot.contributors.has(id))) return null;
   if (kind === 'help' && card.lane !== 'todo' && card.lane !== 'doing') return null;
   // R4: Starling's invitation is for one head, while that head still waits for its verdict, and
@@ -1391,6 +1393,9 @@ function backlogTask(text) {
   return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
 }
 
+const resumeNudge = message => message.from === 'starling-work' && message.senderKind !== 'instance'
+  && /^\s*\[starling-work:[^\]]+\]\s*Backlog assignment\b[\s\S]{0,200}?^Resume active slice\b/im.test(String(message.text || ''));
+
 function matchOrPost(slots, record, subject, parent) {
   if (record.ownReviewReply) {
     if (!parent || (record.message.displayThread && parent.card.thread && record.message.displayThread !== parent.card.thread)
@@ -1401,6 +1406,15 @@ function matchOrPost(slots, record, subject, parent) {
   }
   // R4: Starling's review request names its card; it never opens one.
   if (record.message.reviewRequest) return slots.find(slot => slot.card.id.split('.')[0] === record.message.reviewRequest.card) || null;
+  // R4: nor does the utilization pass's nudge to resume a Doing card ('Resume active slice "<title>" (#thread)').
+  // It joins the card it names, the open card of its recipient on that thread, so the owner's reply is that
+  // card's delivery. As a card of its own it went to Review on the reply while the verdicts went to the
+  // real card, and a judge was invited for work already accepted (swarmblog #34619).
+  if (resumeNudge(record.message)) {
+    const thread = record.message.displayThread || '';
+    return unique(slots.filter(slot => slot.card.thread === thread && record.beat.toIds.includes(slot.card.ownerId)
+      && !['done', 'cancelled'].includes(slot.card.lane) && (!slot.origin || slot.origin < record.beat.seq))) || null;
+  }
   const judged = verdictTargets(slots, record)[0] || judgeTargets(slots, record)[0];
   if (judged) return judged;
   // In doubt between cards, a verdict lands on none of them (not on the nearest one by thread or file either).

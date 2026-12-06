@@ -706,6 +706,36 @@ Where it stands
   assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).head], ['review', 'ccccccc']);
 });
 
+// swarmblog, 2026-12-06 (restart simulation at 22:22Z, with main 7a07921 merged in): main's utilization
+// pass nudged muse to resume its Doing card (#34619: 'Resume active slice "Writer companion
+// synthesis" (#companion-v2-synthesis)'). The nudge opened a card of its own, muse's CANDIDATE reply
+// (#34634) put that card in Review, the verdicts went to the real card, and a restart would have
+// invited a judge for work two outside judges had accepted. Like the judge item (main, #34343), a
+// nudge to resume is not a task with a card of its own: its card is the one it names.
+rule("Starling's nudge to resume a Doing card opens no card of its own; the reply lands on the card it names", () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Writer companion synthesis] [artifact: docs/blog/agentic-swarms.md] Rewrite it to the brief and post a CANDIDATE.', { thread: 'companion', intent: 'request' });
+  say('lead', 'tarn', '[task: Teaser for the companion] Write the teaser and post a CANDIDATE.', { thread: 'companion', intent: 'request' });
+  const before = JSON.stringify({ ...cardOf(board(events), task), replay: undefined });
+  const nudge = say('starling-work', 'wick', `[starling-work:5ff7391b-9b07-4f9a-97ea-a5c2cd2dc178] Backlog assignment
+Requested by @lead in swarm starling-edit.
+Resume active slice "Writer companion synthesis" (#companion): you own this Doing card and are currently idle.
+Task: Rewrite it to the brief and post a CANDIDATE.
+Finish the work and post CANDIDATE: <summary> [artifact: agentic-swarms.md] on #companion, or post OPEN HELP REQUEST: / HANDOFF: if blocked.
+Keep the work within the request's file ownership and acceptance checks.`, { thread: 'companion', intent: 'request', external: true });
+  const onThread = () => board(events).filter(card => card.thread === 'companion' && card.lane !== 'cancelled' && card.ownerId === id('wick'));
+  assert.deepEqual(onThread().map(card => card.id.split('.')[0]), [`post-${task}`], 'the nudge is no card');
+  // It changes nothing on the card it joins, and it joins its recipient's card, not another bird's on that thread.
+  const face = card => JSON.stringify({ ...card, replay: undefined });
+  assert.equal(face(cardOf(board(events), task)), before);
+  assert.equal(board(events).filter(card => card.thread === 'companion' && card.lane !== 'cancelled').length, 2);
+  say('wick', 'lead', 'READY: companion essay rewritten to the brief, bird/wick is ccccccc.', { thread: 'companion', replyTo: nudge, intent: 'ack' });
+  assert.deepEqual(onThread().map(card => [card.id.split('.')[0], card.lane, card.waitingOn, card.head]), [[`post-${task}`, 'review', 'review', 'ccccccc']], 'the delivery is on the card the nudge names');
+  say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick ccccccc (revision 2)\nCOUNTERFACTUAL: the old sentence fails the check.', { thread: 'companion' });
+  assert.deepEqual(board(events).filter(card => card.lane === 'review').map(card => card.id.split('.')[0]), [], 'nothing waits for a judge');
+  assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).judgedBy], ['done', id('vire')]);
+});
+
 rule('"bird/<owner>-<suffix> is <sha>" is a head; a later head on another branch supersedes nothing', () => {
   for (const [text, head] of [['READY: bird/wick-r8 is bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: bbbbbbb on bird/wick-r8. Suites pass.', 'bbbbbbb'],
     ['CANDIDATE: R8 is on bird/wick-r8 at bbbbbbb. Suites pass.', 'bbbbbbb'], ['CANDIDATE: R8 is on bird/wick at bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: merged bird/sable-r8 bbbbbbb into my tree, no sha of mine yet.', undefined],
