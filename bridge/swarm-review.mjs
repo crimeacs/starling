@@ -41,8 +41,16 @@ export const reviewKey = card => `${cardKey(card)}@${card.head || `s${submission
  * a merged head is reviewed, and the adapter closes its card. A card whose assignment has left the
  * journal window is never reviewed automatically, and neither is a head its owner has moved past.
  */
-export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
+// R8's help ladder asks a bird on the request's own thread (bridge/swarm-work.mjs: askThread,
+// "help-<requester>-<first 8 of the item id>"). What is written there is help, not a delivery to
+// judge (lead #33807): no review for a card on such a thread, no question about a verdict line there.
+const HELP_THREAD = /^help-[a-zA-Z0-9.-]+-[0-9a-f]{8}$/;
+export const onHelpThread = (thread, requests = []) => Boolean(thread)
+  && (HELP_THREAD.test(thread) || requests.some(item => item?.askThread === thread));
+
+export function needsReviewer(card, { agents = new Map(), lead = '', requests = [] } = {}) {
   if (!card?.id || !judgeable(card) || card.mergeUnknown) return false;
+  if (onHelpThread(card.thread, requests)) return false;
   // A bare card of a bird's current task ("agent-…") has no assignment in the journal window: what
   // was already said about that work cannot be placed on it, so nobody is invited (lead #29907).
   if (String(card.id).startsWith('agent-')) return false;
@@ -143,7 +151,7 @@ function outcomeOf(item, card) {
 export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '' } = {}) {
   const board = (entry.stage.board || []).filter(card => card?.id && !card.workType);
   const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
-  const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead })).map(card => [reviewKey(card), card]));
+  const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead, requests })).map(card => [reviewKey(card), card]));
   const merging = new Map(board.filter(card => card.waitingOn === 'merge' && !card.mergeUnknown && card.ownerId && card.head).map(card => [reviewKey(card), card]));
   const mine = requests.filter(item => current(item, entry) && item.review);
   const byKey = new Map(board.map(card => [cardKey(card), card]));
@@ -263,11 +271,12 @@ function gitTop(directory) {
 }
 
 // A verdict in doubt (adapter: card.unplacedVerdict) that still has a waiting card it could have meant.
-const openQuestions = board => {
+const openQuestions = (board, requests = []) => {
   const bySeq = new Map();
   for (const card of board) {
     const doubt = card?.unplacedVerdict;
     if (!doubt || card.workType || card.lane !== 'review' || card.waitingOn !== 'review' || !handleOf(doubt.by)) continue;
+    if (onHelpThread(card.thread, requests)) continue;
     if (!bySeq.has(doubt.seq)) bySeq.set(doubt.seq, { ...doubt, cards: [] });
     bySeq.get(doubt.seq).cards.push(card);
   }
@@ -293,7 +302,7 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
     const now = new Date().toISOString();
     const notices = [];
     const asked = new Set(all.filter(item => current(item, entry) && item.review?.ask).map(item => item.review.key));
-    for (const question of openQuestions(board.values())) {
+    for (const question of openQuestions(board.values(), all)) {
       if (asked.has(askKey(question.seq))) continue;
       const judge = handleOf(question.by);
       const verdict = eventById(events, question.seq);
@@ -359,7 +368,7 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
 /** Whether claimReviewNotices has anything to send: asked on every frame, so it never opens the journal. */
 export function reviewNoticesDue(entry, requests) {
   const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge' && !card.mergeUnknown).map(cardKey));
-  const questions = openQuestions(entry.stage.board || []);
+  const questions = openQuestions(entry.stage.board || [], requests);
   if (questions.length) {
     const asked = new Set(requests.filter(item => current(item, entry) && item.review?.ask).map(item => item.review.key));
     if (questions.some(question => !asked.has(askKey(question.seq)))) return true;

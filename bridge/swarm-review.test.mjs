@@ -925,6 +925,47 @@ rule('a delivery its owner handed to a bird that did not work on it asks for no 
   } finally { next.close(); }
 });
 
+// Lead #33807, on top of R8 (help that gets taken): a bird asked for help answers on the request's
+// own thread (#help-<requester>-<id>). What it writes there is help, not a delivery to judge: the
+// review queue opens no review for it and asks no "which card" question about a line on that thread.
+rule('a help answer opens no review and a line on a help thread asks no which-card question', async s => {
+  const help = { ...createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'wick', thread: 'export', body: 'The export step fails on slide 4' }),
+    stall: { agentId: id('wick'), sessionId: 's-wick' } };
+  s.store.mutate(all => { all.push(help); return help; });
+  s.frame();
+  await s.dispatch();
+  const ask = s.sent.find(message => /export step fails/.test(message.body));
+  assert.match(ask.thread, /^help-wick-[0-9a-f]{8}$/, "Starling asks on the request's own thread");
+  const helper = ask.target;
+  const other = ['sable', 'tarn', 'vire'].find(handle => handle !== helper);
+  // The helper reports its fix as a candidate with a head, to the lead only; another bird adds a second idea.
+  s.say(helper, 'lead', `CANDIDATE: font path fix, 9c4c19c on bird/${helper}. [artifact: deck/export.mjs]`, { thread: ask.thread });
+  s.say(other, 'lead', 'CANDIDATE: or drop the custom font. [artifact: deck/fonts.md]', { thread: ask.thread });
+  let { reviews, board } = s.frame();
+  const onThread = board.filter(card => !card.workType && card.thread === ask.thread);
+  assert.deepEqual(onThread.map(card => [card.lane, card.waitingOn]), [['review', 'review'], ['review', 'review']], 'the board shows both, as on main');
+  assert.deepEqual(onThread.map(card => needsReviewer(card, { agents: new Map(s.agents.map(agent => [agent.id, agent])), lead: 'lead', requests: s.store.load() })), [false, false]);
+  assert.deepEqual(reviews.map(item => item.review.title), [], 'no review for a help answer');
+  await s.dispatch();
+  assert.ok(!s.sent.some(message => /Review request/.test(message.body)));
+  // wick says the help worked, in verdict words, on the help thread: in doubt between the two cards.
+  s.say('wick', 'lead', 'VERDICT: ACCEPT — that fixed it.', { thread: ask.thread });
+  ({ reviews } = s.frame());
+  assert.equal(reviewNoticesDue(s.entry, s.store.load()), false);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' }), [], 'no which-card question');
+  assert.deepEqual(reviews.map(item => item.review.title), []);
+  // The same two answers on an ordinary thread are deliveries: the queue opens a review for each.
+  const plain = swarm();
+  try {
+    plain.say('sable', 'lead', 'CANDIDATE: font path fix, 9c4c19c on bird/sable. [artifact: deck/export.mjs]', { thread: 'export' });
+    plain.say('tarn', 'lead', 'CANDIDATE: or drop the custom font. [artifact: deck/fonts.md]', { thread: 'export' });
+    assert.equal(plain.frame().reviews.length, 2);
+    plain.say('wick', 'lead', 'VERDICT: ACCEPT — that fixed it.', { thread: 'export' });
+    plain.frame();
+    assert.deepEqual(claimReviewNotices(plain.store, plain.entry, { events: plain.events, lead: 'lead', repoRoot: () => '/repo' }).map(notice => notice.kind), ['which']);
+  } finally { plain.close(); }
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }
