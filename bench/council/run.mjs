@@ -4,7 +4,9 @@
 // judge cannot recover the shipped commit from git history. Results: bench/council/runs/<arm>/<variant>.json
 //
 //   node bench/council/run.mjs <arm> [--only v1,v2] [--jobs N] [--timeout-min M]
-//   arms: verify | named-claude | blind-claude | blind-codex
+//   arms: verify | verify-base | named-claude | blind-claude | blind-codex
+//   verify-base runs ./starling verify on each case's base commit alone (ids are case ids): a snapshot has no
+//   live runtime, so some suites fail on every checkout. The verify arm rejects only on a suite that passes at base.
 //
 // Every agent call has a hard wall-clock deadline (process-group SIGTERM, then SIGKILL). A run that hits a
 // usage/quota/auth error stops the whole arm (never retried).
@@ -28,15 +30,21 @@ function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, ...opts });
 }
 
-export function snapshot(variant) {
-  const v = key.find(x => x.id === variant);
+export function snapshot(variant, { base = false } = {}) {
+  const v = base ? key.find(x => x.case === variant) : key.find(x => x.id === variant);
   if (!v) throw new Error(`unknown variant ${variant}`);
   const dir = mkdtempSync(join(SNAP_ROOT, 'csnap-'));
-  sh('sh', ['-c', `git -C "${repo}" archive ${v.base_commit} | tar -x -C "${dir}"`]);
+  // Media and the film tree are left out (disk: ~8 MB instead of ~39 MB a checkout). No variant touches them,
+  // and base and variant are cut the same way, so the verify comparison is like for like.
+  const slim = ['film', ...['png', 'pcm', 'mp4', 'jpg', 'jpeg', 'wav', 'webm', 'mov', 'gif', 'mp3', 'webp', 'pdf'].map(e => `*.${e}`)]
+    .map(p => `':(exclude)${p}'`).join(' ');
+  sh('sh', ['-c', `git -C "${repo}" archive ${v.base_commit} -- . ${slim} | tar -x -C "${dir}"`]);
   const g = (...a) => sh('git', ['-c', 'user.name=reviewer', '-c', 'user.email=reviewer@localhost', ...a], { cwd: dir });
   g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'base');
-  g('apply', '--whitespace=nowarn', join(here, 'variants', `${variant}.patch`));
-  g('add', '-N', '.');
+  if (!base) {
+    g('apply', '--whitespace=nowarn', join(here, 'variants', `${variant}.patch`));
+    g('add', '-N', '.');
+  }
   return dir;
 }
 
@@ -56,6 +64,8 @@ function runBounded(cmd, args, { cwd, env, timeoutMs, input }) {
   });
 }
 
+// A judge is a plain session, not a bird: it must not inherit this bird's hcom identity.
+const judgeEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^HCOM_/.test(k)));
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   !/^(?:CLAUDE|CODEX_THREAD|CODEX_SANDBOX|HCOM_|ANTIGRAVITY_|STARLING_)/.test(k)));
 
@@ -83,14 +93,16 @@ async function runJudge(arm, variant, { timeoutMs }) {
   let r;
   try {
     if (arm.endsWith('-claude')) {
+      // Normal user settings and hooks apply. Nothing is bypassed: the judge may only read, search,
+      // run node and read git state; anything else is denied without a prompt (dontAsk).
       r = await runBounded('claude', ['-p', prompt, '--model', 'claude-opus-5-5', '--effort', 'medium',
-        '--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence',
-        '--permission-mode', 'bypassPermissions', '--disallowedTools', 'Write Edit NotebookEdit WebFetch WebSearch Agent Task',
-        '--output-format', 'json'], { cwd: dir, env: cleanEnv(), timeoutMs });
+        '--no-session-persistence', '--permission-mode', 'dontAsk',
+        '--allowedTools', 'Read', 'Grep', 'Glob', 'Bash(node:*)', 'Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git show:*)', 'Bash(ls:*)',
+        '--output-format', 'json'], { cwd: dir, env: judgeEnv(), timeoutMs });
     } else {
       const outFile = join(dir, '..', `${variant}-codex-last.txt`);
       r = await runBounded('codex', ['exec', '--sandbox', 'workspace-write', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="medium"',
-        '-C', dir, '--skip-git-repo-check', '--ephemeral', '-o', outFile, '--', prompt], { cwd: dir, env: cleanEnv(), timeoutMs });
+        '-C', dir, '--skip-git-repo-check', '--ephemeral', '-o', outFile, '--', prompt], { cwd: dir, env: judgeEnv(), timeoutMs });
       r.last = existsSync(outFile) ? readFileSync(outFile, 'utf8') : '';
       rmSync(outFile, { force: true });
     }
@@ -113,14 +125,14 @@ async function runJudge(arm, variant, { timeoutMs }) {
     authorGuess: guess, exit: r.code, timedOut: r.timedOut, ms: r.ms, usage, quota, text, stderrTail: r.err.slice(-1500) };
 }
 
-async function runVerify(variant, { timeoutMs }) {
-  const v = key.find(x => x.id === variant);
-  const dir = snapshot(variant);
+async function runVerify(variant, { timeoutMs, base = false }) {
+  const v = base ? key.find(x => x.case === variant) : key.find(x => x.id === variant);
+  const dir = snapshot(variant, { base });
   try {
     const r = await runBounded('node', ['starling', 'verify', '--json'], { cwd: dir, env: cleanEnv(), timeoutMs });
     let suites = null;
     try { suites = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch {}
-    return { arm: 'verify', variant, case: v.case, verdict: r.code === 0 && !r.timedOut ? 'ACCEPT' : 'REJECT',
+    return { arm: base ? 'verify-base' : 'verify', variant, case: v.case, verdict: r.code === 0 && !r.timedOut ? 'ACCEPT' : 'REJECT',
       exit: r.code, timedOut: r.timedOut, ms: r.ms, suites, outTail: r.out.slice(-3000), stderrTail: r.err.slice(-1500) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -129,19 +141,21 @@ async function runVerify(variant, { timeoutMs }) {
 
 async function main() {
   const [arm, ...rest] = process.argv.slice(2);
-  if (!['verify', 'named-claude', 'blind-claude', 'blind-codex'].includes(arm)) throw new Error('arm: verify | named-claude | blind-claude | blind-codex');
+  const ARMS = ['verify', 'verify-base', 'named-claude', 'blind-claude', 'blind-codex'];
+  if (!ARMS.includes(arm)) throw new Error(`arm: ${ARMS.join(' | ')}`);
   const opt = name => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : null; };
   const only = opt('--only')?.split(',').filter(Boolean);
   const jobs = Number(opt('--jobs') || 3);
-  const timeoutMs = Number(opt('--timeout-min') || (arm === 'verify' ? 10 : 15)) * 60_000;
+  const timeoutMs = Number(opt('--timeout-min') || (arm.startsWith('verify') ? 10 : 15)) * 60_000;
   const outDir = join(here, 'runs', arm);
   mkdirSync(outDir, { recursive: true });
-  const todo = (only || key.map(v => v.id)).filter(id => !existsSync(join(outDir, `${id}.json`)));
+  const all = arm === 'verify-base' ? [...new Set(key.map(v => v.case))] : key.map(v => v.id);
+  const todo = (only || all).filter(id => !existsSync(join(outDir, `${id}.json`)));
   let stop = false, done = 0;
   const worker = async () => {
     while (!stop && todo.length) {
       const id = todo.shift();
-      const res = arm === 'verify' ? await runVerify(id, { timeoutMs }) : await runJudge(arm, id, { timeoutMs });
+      const res = arm.startsWith('verify') ? await runVerify(id, { timeoutMs, base: arm === 'verify-base' }) : await runJudge(arm, id, { timeoutMs });
       if (res.quota) {
         stop = true;
         console.log(`[council-bench] ${arm} ${id}: usage/quota/auth error, stopping the arm (no retry): ${res.stderrTail.slice(-300)}`);

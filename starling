@@ -1937,6 +1937,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'council.test.mjs'))
       ? [['adapter/council.test.mjs', join(ROOT, 'adapter', 'council.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'judge-panel.test.mjs'))
+      ? [['adapter/judge-panel.test.mjs', join(ROOT, 'adapter', 'judge-panel.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'room-brief.test.mjs'))
       ? [['adapter/room-brief.test.mjs', join(ROOT, 'adapter', 'room-brief.test.mjs')]]
       : []),
@@ -2653,11 +2656,59 @@ async function inspectThreadLoopState(thread, swarmId = '') {
   return { ...ctx, loop, loops };
 }
 
+const AMS_PANELS_FILE = join(RUNTIME_DIR, 'ams-panels.jsonl');
+
+function readAmsPanels() {
+  if (!existsSync(AMS_PANELS_FILE)) return [];
+  return readFileSync(AMS_PANELS_FILE, 'utf-8').split('\n').filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
+/**
+ * `ams judge --panel` (work/council, llm-council Stage 2 at the judge gate): every judge gets its own
+ * dispatch, the submission's prose has the authors' names removed, at least one judge runs on a harness the
+ * authors do not use, and the panel is recorded so `ams panel` can aggregate it: unanimous ACCEPT only,
+ * a missing or unparsed verdict is not an acceptance.
+ */
+async function dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg }) {
+  const jp = await import('./adapter/judge-panel.mjs');
+  const ctx = await loadScopedSwarmAmsContext(swArg);
+  const byHandle = ctx.rosterKnown ? ctx.currentOuterByHandle : ctx.outerByHandle;
+  const toolOf = h => jp.harnessKind(byHandle.get(h)?.tool || ctx.outerByHandle.get(h)?.tool || '');
+  const judges = parsed.targets.map(t => t.replace(/^@/, '').toLowerCase()).map(h => ({ handle: h, harness: toolOf(h) }));
+  const authors = [...contributors].map(h => ({ handle: h, harness: toolOf(h) }));
+  const check = jp.checkPanel({ judges, authors });
+  if (!check.ok && !forceJudge) {
+    throw new Error(`AMS Judge Panel Error on #${thread}: ${check.errors.join('; ')}. Pick other judges, or pass --force (the panel is then recorded as forced).`);
+  }
+  const submission = jp.blindSubmission(parsed.body, [...contributors]);
+  const ts = new Date().toISOString();
+  const receipts = [];
+  for (const j of judges) {
+    const prompt = jp.panelJudgePrompt({
+      submission, thread, artifact: parsed.artifact, digestTag: artifactDigestTag(parsed.artifact), check: checkCmd, size: judges.length,
+    });
+    // No --reply-to: the candidate message names its author. The record keeps the link instead.
+    const r = await runFastSend({ targets: [j.handle], thread, intent: 'request', body: prompt, explicitAs: parsed.asHandle });
+    receipts.push({ judge: j.handle, ...r });
+  }
+  const record = {
+    ts, thread, swarm: swArg || ctx.effectiveSwarmId || '', judges, authors: authors.map(a => ({ handle: a.handle, harness: a.harness })),
+    crossHarness: check.crossHarness, forced: !check.ok, problems: check.errors, candidateRef: parsed.replyTo || null,
+    rule: 'unanimous ACCEPT; missing or unparsed = not accepted',
+  };
+  appendFileSync(AMS_PANELS_FILE, JSON.stringify(record) + '\n');
+  console.log(JSON.stringify({ ok: true, amsPhase: 'judge', panel: true, independent: true, excludedContributors: [...contributors], ...record, dispatches: receipts,
+    next: `./starling ams panel --thread ${thread}` }));
+}
+
 /**
  * Agent Management Science (`./starling ams`) phased orchestration commands:
  *   ./starling ams explore    @a @b ... --thread <t> -- "<problem>"
  *   ./starling ams prove      @team ... --thread <t> --candidate "<winning candidate>" -- "<brief>"
  *   ./starling ams judge      @judge    --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
+ *   ./starling ams judge --panel @j1 @j2 ... --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
+ *   ./starling ams panel      --thread <t> [--swarm <id>] [--json]   (each judge's raw text beside its parsed verdict)
  *   ./starling ams redelegate [@peer]   --thread <t> [--artifact "<p>"] [--task "<task>"] [--force] [-- "<brief>"]
  *   ./starling ams status     [--swarm <id>] [--json]
  *   ./starling ams review     @r1 @r2 --thread <t> [--check "..."] [--quorum N] | status | decide   (adapter/council-cli.mjs)
@@ -2717,6 +2768,8 @@ async function cmdAms(args) {
   let candidate = '';
   let checkCmd = '';
   let forceJudge = false;
+  let panelMode = false;
+  let wantJson = false;
   let swArg = '';
   let fromReview = '';
   const cleanedArgs = [];
@@ -2730,6 +2783,8 @@ async function cmdAms(args) {
     else if (t === '--swarm') swArg = subArgs[++i] || '';
     else if (t === '--force') forceJudge = true;
     else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
+    else if (t === '--panel') panelMode = true;
+    else if (t === '--json' && mode === 'panel') wantJson = true;
     else cleanedArgs.push(t);
   }
   const parsed = parseSendFlags(cleanedArgs);
@@ -2821,6 +2876,19 @@ async function cmdAms(args) {
         ...r,
       }),
     );
+    return;
+  }
+
+  if (mode === 'panel') {
+    const thread = String(parsed.thread || '').replace(/^#/, '').trim().toLowerCase();
+    if (!thread) throw new Error('Usage: ./starling ams panel --thread <slice> [--swarm <id>] [--json]');
+    const panel = readAmsPanels().filter(p => p.thread === thread).at(-1);
+    if (!panel) throw new Error(`No judge panel recorded for #${thread} (start one with ./starling ams judge --panel @j1 @j2 --thread ${thread} -- "<submission>").`);
+    const { scopedEvents } = await loadScopedSwarmAmsContext(swArg || panel.swarm || '');
+    const jp = await import('./adapter/judge-panel.mjs');
+    const result = jp.panelVerdict({ panel, events: scopedEvents });
+    if (wantJson) console.log(JSON.stringify({ ok: true, panel, result }, null, 2));
+    else console.log(jp.formatPanel(result));
     return;
   }
 
@@ -2928,6 +2996,10 @@ async function cmdAms(args) {
         );
       }
     }
+    if (panelMode) {
+      await dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg });
+      return;
+    }
     const prompt = [
       `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
       parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
@@ -2954,7 +3026,7 @@ async function cmdAms(args) {
     return;
   }
 
-  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | prove | judge | redelegate | status)`);
+  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | prove | judge | panel | redelegate | status)`);
 }
 
 const ENDPOINT_OPTIONS = '--swarm';

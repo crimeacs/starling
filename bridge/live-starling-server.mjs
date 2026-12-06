@@ -2130,6 +2130,15 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         ended: swarmEnded,
       }) || (swarmEnded ? { phase: 'ended', topology: 'phased', couplingRatio: 0, groupthinkRisk: false, candidateCount: 0, objectionCount: 0, counterfactualCount: 0, independentJudges: 0, ideaBasinCards: [], redelegations: [] } : null)
     : null;
+  // Judge panels (`./starling ams judge --panel`): each judge's raw text beside the verdict parsed from it.
+  if (ams) {
+    try {
+      const panels = (await import('../adapter/judge-panel.mjs')).panelViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (panels.length) ams.panels = panels;
+    } catch (err) {
+      console.error('[judge-panel] warning:', err?.message || err);
+    }
+  }
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
