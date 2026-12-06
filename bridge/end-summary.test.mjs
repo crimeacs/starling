@@ -56,7 +56,7 @@ test('the board summary states the verified share and names what was not verifie
   assert.match(s.statusLabel, /no bird wrote this/);
   assert.match(s.parts.conclusion, /^2 of 10 cards were verified/);
   assert.match(s.parts.conclusion, /7 closed unverified, 1 never started/);
-  assert.match(s.parts.means, /does not show it met: 8 cards of 10 have no accepted verdict/);
+  assert.match(s.parts.means, /does not show it met: 8 of 10 cards have no accepted verdict/);
   assert.match(s.notVerified, /^Not verified, 8 of 10 cards: Help board, README pass, Demo film and 4 more \(closed unverified\); Windows installer \(never started\)\.$/);
   assert.match(s.parts.next[0], /^Get an independent verdict on Help board/);
   assert.match(s.parts.next[1], /restart or drop Windows installer/);

@@ -194,7 +194,7 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.match(own.statusLabel, /From the board · no bird wrote this/);
   // The 20%-verified case reads as such: nothing is rounded up or left out.
   assert.match(own.parts.conclusion, /^2 of 10 cards were verified .*; 6 closed unverified, 2 never started\.$/);
-  assert.match(own.parts.means, /does not show it met: 8 cards of 10 have no accepted verdict/);
+  assert.match(own.parts.means, /does not show it met: 8 of 10 cards have no accepted verdict/);
   assert.match(own.notVerified, /^Not verified, 8 of 10 cards: .*\(closed unverified\); .*\(never started\)\.$/);
   assert.deepEqual(own.facts.cards, { total: 10, verified: 2, unverified: 6, notStarted: 2, cancelled: 0, pct: 20 });
   assert.equal(own.request.to, 'tern');

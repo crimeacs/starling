@@ -678,14 +678,16 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const mountFlockStage = (_canvas, callbacks) => { onSelect = callbacks.onSelect; return { update(model, opts = {}) { stageUpdates.push({ model, opts }); }, select() {}, ...stage }; };
   const mountSwarm = (_root, model) => { viewCalls.push(['mount', model]); if (mount) return mount(model); return { update(m) { viewCalls.push(['update', m]); }, select() {}, focusCard(o) { viewCalls.push(['focusCard', o]); } }; };
   const fetch = async () => ({ ok: true, json: async () => snapshot });
+  const summaryUpdates = [];
+  const mountEndSummary = () => ({ update(stageModel, opts = {}) { summaryUpdates.push({ stage: stageModel, opts }); }, state: () => ({}) });
   const AsyncFunction = (async () => {}).constructor;
-  const names = ['mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
+  const names = ['mountEndSummary', 'mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
     'fetch', 'EventSource', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame'];
-  const api = await new AsyncFunction(...names, source)(mountSwarm, () => '', mountFlockStage, goalWorkedLabel, document, win || mk(), { getItem: () => null, setItem() {} },
+  const api = await new AsyncFunction(...names, source)(mountEndSummary, mountSwarm, () => '', mountFlockStage, goalWorkedLabel, document, win || mk(), { getItem: () => null, setItem() {} },
     sessionStorage, location, history, fetch, EventSource, setTimeout, clearTimeout, () => 0, () => {}, () => 0);
   const send = (type, data) => listeners[type]({ data: JSON.stringify(data) });
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); };
-  return { api, tabs, els, store, urls, stageUpdates, viewCalls, send, fireTimers, select: (...args) => onSelect(...args) };
+  return { api, tabs, els, store, urls, stageUpdates, summaryUpdates, viewCalls, send, fireTimers, select: (...args) => onSelect(...args) };
 }
 const swarmSnapshot = () => ({
   defaultSwarmId: 'starling',
@@ -779,6 +781,30 @@ test('swarm tabs: one escaped tab per swarm with state dots and done/total or ag
   assert.match(html, /<span class="swarm-tab-label">Ship Orbit · ORBIT<\/span><span class="swarm-tab-meta">2 agents<\/span>/);
   const one = swarmSnapshot(); one.swarms.length = 1;
   assert.equal((await loadCockpit({ snapshot: one })).tabs.hidden, false, 'a single swarm still shows its tab');
+});
+
+test('end summary (R6): the panel is given the active swarm\'s stage, and is told when the board is a replay frame', async () => {
+  const snap = swarmSnapshot();
+  const card = { id: 'c1', title: 'Card', lane: 'done', ownerId: 'm1' };
+  const endSummary = { v: 1, status: 'board', parts: { conclusion: 'The one card was verified: Card.', means: 'm', why: 'w', next: ['n'] } };
+  snap.swarms[1].ended = { source: 'operator', endedAt: '2020-01-02T00:00:00Z' };
+  snap.swarms[1].stage = { ...snap.swarms[1].stage, lifecycle: { state: 'ended', ...snap.swarms[1].ended }, board: [card], endSummary,
+    timeline: [{ seq: 1, beatKind: 'sync', boardAt: [] }, { seq: 2, beatKind: 'verdict', fromId: 'm1', boardAt: [card] }] };
+  const page = await loadCockpit({ snapshot: snap, search: '?swarm=orbit' });
+  const last = () => page.summaryUpdates.at(-1);
+  assert.ok(page.summaryUpdates.length > 0, 'the cockpit renders the panel with the stage');
+  assert.deepEqual(last().stage.endSummary, endSummary);
+  assert.equal(last().stage.lifecycle.state, 'ended');
+  assert.deepEqual(last().opts, { replaying: false, swarmId: 'orbit' });
+  // A replay frame is an earlier board: the panel must be told, so it does not sit over it.
+  page.api.enterReplay(0);
+  assert.equal(last().opts.replaying, true);
+  page.api.exitReplay();
+  assert.equal(last().opts.replaying, false);
+  // COUNTERFACTUAL: another swarm's tab hands over that swarm's stage, which has no end summary.
+  const other = await loadCockpit({ snapshot: snap, search: `?swarm=${snap.swarms[0].id}` });
+  assert.equal(other.summaryUpdates.at(-1).stage.endSummary, undefined);
+  assert.equal(other.summaryUpdates.at(-1).opts.swarmId, snap.swarms[0].id);
 });
 
 test('ended stage and tab stay selected, and replay displays the earlier board without closure', async () => {

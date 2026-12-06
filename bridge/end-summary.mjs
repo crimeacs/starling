@@ -116,13 +116,16 @@ function mechanicalNext(facts) {
 /** The summary Starling writes by itself, from the facts only. It never claims more than the board shows. */
 export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = '', now = () => new Date().toISOString() } = {}) {
   const c = facts.cards;
+  const open = c.total - c.verified;
+  // Only what there is: "6 closed unverified, 2 never started", never "0 never started".
+  const left = [c.unverified ? `${c.unverified} closed unverified` : '', c.notStarted ? `${c.notStarted} never started` : ''].filter(Boolean).join(', ');
   const conclusion = c.total === 0 ? 'The swarm ended with no cards on its board.'
-    : c.verified === c.total ? `All ${plural(c.total, 'card')} were verified: ${listLabels(facts.verified)}.`
-    : c.verified === 0 ? `None of the ${plural(c.total, 'card')} was verified: ${c.unverified} closed unverified, ${c.notStarted} never started.`
-    : `${c.verified} of ${plural(c.total, 'card')} were verified (${listLabels(facts.verified)}); ${c.unverified} closed unverified, ${c.notStarted} never started.`;
-  const goal = facts.goal ? `Goal: "${clip(facts.goal, 110)}". ` : '';
+    : open === 0 ? (c.total === 1 ? `The one card was verified: ${listLabels(facts.verified)}.` : `All ${c.total} cards were verified: ${listLabels(facts.verified)}.`)
+    : c.verified === 0 ? `None of the ${plural(c.total, 'card')} was verified: ${left}.`
+    : `${c.verified} of ${plural(c.total, 'card')} ${c.verified === 1 ? 'was' : 'were'} verified (${listLabels(facts.verified)}); ${left}.`;
+  const goal = facts.goal ? `Goal: "${clip(facts.goal.replace(/[.!?\s]+$/, ''), 110)}". ` : '';
   const means = goal + (c.total === 0 ? 'The board shows nothing either way.'
-    : c.verified < c.total ? `The board does not show it met: ${plural(c.total - c.verified, 'card')} of ${c.total} ${c.total - c.verified === 1 ? 'has' : 'have'} no accepted verdict.`
+    : open > 0 ? `The board does not show it met: ${open} of ${plural(c.total, 'card')} ${open === 1 ? 'has' : 'have'} no accepted verdict.`
     : facts.check ? `@${facts.check.by || 'the integrator'} recorded the combined acceptance check.`
     : 'Every card has a verdict, but no combined acceptance check was recorded for the goal.');
   const judged = facts.verified.filter(v => v.judge && v.eventId);

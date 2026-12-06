@@ -2129,6 +2129,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'validation', 'end-summary.test.mjs'))
       ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 120000]]
       : []),
+    ...(existsSync(join(ROOT, 'ui', 'end-summary.test.mjs'))
+      ? [['ui/end-summary.test.mjs', join(ROOT, 'ui', 'end-summary.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -3109,7 +3112,7 @@ const CLI_COMMANDS = {
   spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]', {
     switches: '--yolo --worktree --trust --no-wait --ghostty', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
   }],
-  demo: ['[--port <n>] [--speed <x>] [--no-open] [--once]', { switches: '--no-open --once', values: '--port --speed' }],
+  demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json]', { switches: '--json' }],
   down: [''],
   up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]', {
