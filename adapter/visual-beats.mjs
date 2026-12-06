@@ -1764,6 +1764,26 @@ function markSuperseded(slots, records = []) {
   }
 }
 
+// R4: one head, one judge. The birds its owner handed a head to have it in front of them wherever
+// that hand-in sits: on this card, on another card of the owner, or on no card. (release #36555:
+// a new head handed to its judge on the R10 thread; the owner's answer on the next task then named
+// the same head, #36556, and that card asked for a second judge.)
+function shareHandIns(slots, records = []) {
+  const handed = new Map();
+  for (const { message, beat } of records) {
+    if (!beat.fromId || message.ams?.verdict || message.judgeRequest || !handsIn(message)) continue;
+    const key = headLine(beat.fromId, message.headBranch);
+    if (!handed.has(key)) handed.set(key, []);
+    handed.get(key).push({ head: message.head, to: (beat.toIds || []).filter(id => id !== beat.fromId) });
+  }
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!card.head || !card.ownerId || card.lane !== 'review' || card.waitingOn !== 'review') continue;
+    const to = (handed.get(headLine(card.ownerId, card.headBranch)) || []).filter(entry => sameHead(entry.head, card.head)).flatMap(entry => entry.to);
+    if (to.length) slot.handedTo = [...new Set([...(slot.handedTo || []), ...to])];
+  }
+}
+
 // R4: an ACCEPT of work on a bird branch is half of Done; the other half is the merge. `merged`
 // answers for a head: true (in main), false (not yet), null (not a commit this checkout knows, so
 // nothing to wait for); undefined means not looked up yet and holds the card like false, so a card
@@ -2320,6 +2340,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   closeAcceptedRounds(slots, records, linked);
   coverEarlierHeads(slots, records);
   markSuperseded(slots, records);
+  shareHandIns(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
   mergeWithLatest(slots, records);
   describeCards(slots, records, rowRefs);

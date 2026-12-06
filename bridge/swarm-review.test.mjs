@@ -1176,6 +1176,45 @@ Where it stands
   assert.equal(planAssignments(s.workers, handed.requests).filter(assignment => assignment.item.review).length, 1, 'a bird is invited for the hand-in');
 });
 
+// release, 2026-12-06 (restart simulation at 22:36Z): lark handed bird/lark 8c8377d to ibis on the R10
+// thread (#36555), then answered the lead's next task on another thread: "Fixed and handed back to
+// ibis just now: bird/lark 8c8377d" (#36556). That task's card went to Review at 8c8377d with no
+// judge, and the queue held a second review item for the head ibis already had in front of it.
+rule('a head its owner handed to a judge gets no second judge through another card that names it', async s => {
+  const agents = () => new Map(s.entry.stage.agents.map(agent => [agent.id, agent]));
+  const lines = handIn => {
+    if (handIn) s.say('wick', ['vire', 'lead'], '@vire re your REJECT of aaaaaaa: new head for R10 is bird/wick bbbbbbb, one commit on aaaaaaa (2 files). Suites run one at a time on it: 13/13.', { thread: 'finished' });
+    const task = s.say('lead', 'wick', '[task: R10 addition: waiting for the lead is not a stall] Read the section added to the brief; items a and b are yours; tell me what you will build.', { thread: 'idle', intent: 'request' });
+    s.say('wick', 'lead', `@lead re #${task}. Brief addition read.
+
+Where R10 stands: vire REJECTED aaaaaaa on one must-fix. Fixed and handed back to vire just now: bird/wick bbbbbbb (details in the R10 thread).
+What I will build for a and b: a second commit on top, own judge round.`, { thread: 'idle' });
+    return task;
+  };
+  s.setMerged(new Set());
+  const task = lines(true);
+  const frame = s.frame();
+  assert.equal(needsReviewer(s.card(task), { agents: agents(), lead: 'lead' }), false, 'vire has this head');
+  assert.deepEqual(frame.reviews, [], 'no second review item for the head');
+  assert.deepEqual(planAssignments(s.workers, frame.requests).filter(assignment => assignment.item.review), [], 'nobody else is invited');
+  // The judge the owner named is out of capacity: the head needs another one.
+  s.entry.stage.agents.find(agent => agent.id.endsWith('/vire')).capacity = { state: 'exhausted' };
+  assert.equal(needsReviewer(s.card(task), { agents: agents(), lead: 'lead' }), true);
+});
+// The other side: the same line with no hand-in to anyone before it is the only place the head was delivered.
+rule('the same line opens a review when the head was handed to nobody else', async s => {
+  // An earlier head went to vire, and a status naming this one: neither puts this head in front of vire.
+  s.say('wick', ['vire', 'lead'], 'For judging: R10 is bird/wick aaaaaaa, suites 13/13.', { thread: 'finished' });
+  s.say('wick', ['vire', 'lead'], 'Status, not handing in yet: bird/wick is bbbbbbb, two suites still fail.', { thread: 'finished' });
+  const task = s.say('lead', 'wick', '[task: R10 addition: waiting for the lead is not a stall] Read the section added to the brief; items a and b are yours; tell me what you will build.', { thread: 'idle', intent: 'request' });
+  s.say('wick', 'lead', `@lead re #${task}. Brief addition read.
+
+Where R10 stands: fixed just now, bird/wick bbbbbbb.`, { thread: 'idle' });
+  s.setMerged(new Set());
+  const frame = s.frame();
+  assert.deepEqual(frame.reviews.map(item => item.review.head), ['bbbbbbb']);
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }
