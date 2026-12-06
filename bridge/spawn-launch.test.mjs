@@ -148,7 +148,8 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   const exists = p => p.endsWith('hcom-env.sh') || p === '/x/rooms/council';
   const good = {
     'git --version': { stdout: 'git version 2.39.5\n' },
-    'git -C /x/starling config --get user.email': { stdout: 'configured@example.invalid\n' },
+    'git -C /x/starling var GIT_AUTHOR_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    'git -C /x/starling var GIT_COMMITTER_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
     'hcom-env.sh hcom --version': { stdout: 'hcom 0.7.31\n' },
     'hcom-env.sh hcom claude --help': { stdout: '--instance-name <name>  Name the new agent\n' },
     'claude --version': { stdout: '2.1.337 (Claude Code)\n' },
@@ -175,7 +176,7 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
 
   const bad = { ...good, 'claude auth status': { stdout: JSON.stringify({ loggedIn: false }) }, 'hcom-env.sh hcom claude --help': { stdout: 'old help\n' } };
   delete bad['codex --version'];
-  delete bad['git -C /x/starling config --get user.email'];
+  bad['git -C /x/starling var GIT_COMMITTER_IDENT'] = { status: 128, stderr: 'Author identity unknown' };
   checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
   assert.equal(by('node').level, 'fail');
   assert.match(by('git identity').fix, /git config --global user.email/);

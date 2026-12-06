@@ -95,10 +95,11 @@ export function runDoctor({
   else add('git', versionAtLeast(gitV, GIT_MIN) ? 'ok' : 'fail', `git ${gitV}`,
     versionAtLeast(gitV, GIT_MIN) ? '' : `Bird worktree merges need git >= ${GIT_MIN} (merge-tree --write-tree); upgrade git.`);
   if (git.ok) {
-    const email = run(exec, 'git', ['-C', root, 'config', '--get', 'user.email']);
-    if (email.ok && email.out.trim()) add('git identity', 'ok', 'git user.email is configured');
-    else add('git identity', 'warn', 'git user.email is not set',
-      'Set it with `git config --global user.email "you@example.com"` and `git config --global user.name "Your Name"`.');
+    const hasIdentity = ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].every(name =>
+      run(exec, 'git', ['-C', root, 'var', name]).ok);
+    if (hasIdentity) add('git identity', 'ok', 'Git author and committer identities are available');
+    else add('git identity', 'warn', 'Git author or committer identity is incomplete',
+      'Set `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`.');
   }
 
   if (!exists(hcomEnv)) {

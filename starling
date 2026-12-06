@@ -260,9 +260,9 @@ function resolveSenderIdentity(explicitAs = '') {
   return null; // falls back to `-b` (CLI Operator)
 }
 
-async function checkBridgeHealth() {
+async function checkBridgeHealth(port = PORT) {
   try {
-    const res = await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.ok && data?.root === ROOT) return data;
@@ -289,39 +289,64 @@ function isOwnedLegacyFollowerCommand(cmd, hcomEnvPath) {
   );
 }
 
-async function stopOwnedBridgeAndLegacyFollowers(confirmedBridge = null) {
+function readBridgePidRecord() {
+  let raw;
+  try { raw = readFileSync(PID_FILE, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const parsed = raw.trimStart().startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
+    const { pid, port = PORT, root, startedAt, lstart } = parsed;
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || (root && root !== ROOT)
+      || !Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('invalid bridge identity');
+    return { pid, port, startedAt, lstart, raw };
+  } catch (err) {
+    throw new Error(`Cannot verify the bridge PID file ${PID_FILE}: ${err.message}`);
+  }
+}
+
+function isPidRunning(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) {
+    if (err.code === 'ESRCH') return false;
+    throw err;
+  }
+}
+
+async function stopOwnedBridgeAndLegacyFollowers() {
   const killedPids = new Set();
   const bridgePath = join(ROOT, 'bridge', 'live-starling-server.mjs');
   const hcomEnvPath = join(ROOT, 'runtime', 'hcom-env.sh');
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const recorded = readBridgePidRecord();
 
-  if (existsSync(PID_FILE)) {
+  if (recorded && isPidRunning(recorded.pid)) {
+    const { pid, port, startedAt, lstart } = recorded;
+    const health = await checkBridgeHealth(port);
+    let owned = health?.pid === pid && (!startedAt || health.startedAt === startedAt);
+    if (!owned && !health && (!startedAt || lstart)) {
+      // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
+      try {
+        const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
+          encoding: 'utf8', timeout: 3000,
+        }).trim();
+        const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
+        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+          encoding: 'utf8', timeout: 3000,
+        }).trim();
+        owned = Boolean(match && (!lstart || actualStart === lstart)
+          && (currentUid === null || Number(match[1]) === currentUid) && isNodeBridgeCommand(match[2], bridgePath));
+      } catch {}
+    }
+    if (!owned && isPidRunning(pid)) {
+      throw new Error(`Cannot verify the Starling bridge at port ${port} (PID ${pid}). Inspect ${PID_FILE} and the bridge log.`);
+    }
     try {
-      const rawPid = readFileSync(PID_FILE, 'utf-8').trim();
-      const parsed = rawPid.startsWith('{') ? JSON.parse(rawPid) : { pid: Number(rawPid), lstart: '' };
-      const pid = Number(parsed?.pid);
-      const expectedLstart = typeof parsed?.lstart === 'string' ? parsed.lstart.trim() : '';
-      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
-        let owned = confirmedBridge?.pid === pid && parsed.root === ROOT;
-        if (!owned) {
-          const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
-            encoding: 'utf-8',
-            timeout: 3000,
-          }).trim();
-          const actualLstart = expectedLstart
-            ? execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 3000 }).trim()
-            : '';
-          const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
-          owned = Boolean(match && (!expectedLstart || actualLstart === expectedLstart)
-            && (currentUid === null || Number(match[1]) === currentUid)
-            && isNodeBridgeCommand(match[2], bridgePath));
-        }
-        if (owned) {
-          try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
-        }
+      if (owned) {
+        process.kill(pid, 'SIGTERM');
+        killedPids.add(pid);
       }
-    } catch {}
-    rmSync(PID_FILE, { force: true });
+    } catch (err) { if (err.code !== 'ESRCH') throw err; }
   }
   // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
   try {
@@ -341,12 +366,20 @@ async function stopOwnedBridgeAndLegacyFollowers(confirmedBridge = null) {
   } catch {}
   if (killedPids.size) {
     for (let i = 0; i < 12; i++) {
-      const alive = [...killedPids].filter(p => {
-        try { process.kill(p, 0); return true; } catch { return false; }
-      });
+      const alive = [...killedPids].filter(isPidRunning);
       if (!alive.length) break;
       await new Promise(r => setTimeout(r, 80));
     }
+  }
+  if (recorded) {
+    const after = readBridgePidRecord();
+    const health = await checkBridgeHealth(recorded.port);
+    if (health?.pid === recorded.pid || (after?.raw === recorded.raw && isPidRunning(recorded.pid))) {
+      throw new Error(`The Starling bridge is still running at port ${recorded.port}. Inspect ${PID_FILE} and the bridge log.`);
+    }
+    if (after?.raw === recorded.raw) rmSync(PID_FILE);
+  } else if (await checkBridgeHealth()) {
+    throw new Error('The Starling bridge is still running. Check its PID file and bridge log.');
   }
   return killedPids.size;
 }
@@ -1686,9 +1719,7 @@ async function cmdVerify(args) {
 
 async function cmdDown(args) {
   if (args.length) throw new Error('Usage: ./starling down');
-  const bridge = await checkBridgeHealth();
-  const signaled = await stopOwnedBridgeAndLegacyFollowers(bridge);
-  if (await checkBridgeHealth()) throw new Error('The Starling bridge is still running. Check its PID file and bridge log.');
+  const signaled = await stopOwnedBridgeAndLegacyFollowers();
   console.log(signaled ? 'Starling bridge stopped.' : 'Starling bridge is already stopped.');
 }
 
