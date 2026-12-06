@@ -988,48 +988,58 @@ const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
 const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
 
-async function fetchAndCacheAgyConv(convId) {
-  const prev = agyConvCache.get(convId);
+function freshAgyStatus(entry) {
+  return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
+}
+
+async function refreshAgyConv(convId, entry) {
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  const previousState = entry.unavailable ? null : entry.conv?.state?.runState;
+  const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
+  const previousQuota = entry.trajectoryCapacity;
   const now = Date.now();
-  const probeQuota = prev?.conv?.state?.runState !== 'RUN_STATE_RUNNING'
-    && now - (prev?.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+  const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
+    && now - (entry.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+  const quotaResult = probeQuota
+    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
+    : null;
   const [conv, kidsResp, quota] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
     callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
-    probeQuota ? readAntigravityTrajectoryCapacity(convId, getLsCredentials()) : null,
-  ]);
-  const running = conv?.state?.runState === 'RUN_STATE_RUNNING';
-  const entry = {
-    conv, kidsResp, at: Date.now(), refreshing: null,
-    trajectoryCapacity: running ? null : quota ?? prev?.trajectoryCapacity ?? null,
-    trajectoryAt: running ? 0 : probeQuota ? now : prev?.trajectoryAt ?? 0,
-  };
-  agyConvCache.set(convId, entry);
-  if (prev && JSON.stringify([prev.conv?.state?.runState, prev.kidsResp?.conversations?.length, prev.trajectoryCapacity])
-    !== JSON.stringify([conv?.state?.runState, kidsResp?.conversations?.length, entry.trajectoryCapacity])) {
-    scheduleBroadcast(false);
+    quotaResult,
+  ]).catch(() => [null, null, null]);
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+
+  entry.checkedAt = Date.now();
+  entry.refreshing = false;
+  entry.unavailable = conv?.id !== convId;
+  if (!entry.unavailable) Object.assign(entry, { conv, kidsResp, at: entry.checkedAt });
+  if (!entry.unavailable && conv.state?.runState === 'RUN_STATE_RUNNING') {
+    entry.trajectoryCapacity = null;
+    entry.trajectoryAt = 0;
+  } else if (probeQuota) {
+    entry.trajectoryCapacity = quota ?? previousQuota;
+    entry.trajectoryAt = now;
   }
-  return entry;
+  const state = entry.unavailable ? null : conv.state?.runState;
+  const children = entry.unavailable ? null : kidsResp?.conversations?.length;
+  lastBuiltSnapshot = null;
+  if (state !== previousState || children !== previousChildren ||
+      JSON.stringify(entry.trajectoryCapacity) !== JSON.stringify(previousQuota)) scheduleBroadcast(false);
 }
 
-async function getAgyConvCached(convId, force = false) {
-  const now = Date.now();
-  const hit = agyConvCache.get(convId);
-  const ttl = force ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
-  if (hit && now - hit.at < ttl) return hit;
-  if (hit && !force && now - hit.at < 30000) {
-    if (!hit.refreshing) {
-      hit.refreshing = fetchAndCacheAgyConv(convId).catch(() => null).finally(() => {
-        const cur = agyConvCache.get(convId);
-        if (cur) cur.refreshing = null;
-      });
-    }
-    return hit;
+function getAgyConvCached(convId, force = false) {
+  let entry = agyConvCache.get(convId);
+  if (!entry) {
+    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
+    agyConvCache.set(convId, entry);
   }
-  if (hit?.refreshing) return hit.refreshing;
-  const p = fetchAndCacheAgyConv(convId);
-  if (hit) hit.refreshing = p;
-  return p;
+  const interval = force && !entry.unavailable ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
+  if (!entry.refreshing && Date.now() - entry.checkedAt >= interval) {
+    entry.refreshing = true;
+    setImmediate(() => { void refreshAgyConv(convId, entry); });
+  }
+  return entry;
 }
 
 // An official Antigravity conversation idle (RUN_STATE_IDLE, no running child) for this long is
@@ -1052,13 +1062,13 @@ function formatIdleAge(ms) {
 function parkedAgyHandles(sessions = loadAgySessions()) {
   const out = new Set();
   for (const [handle, binding] of Object.entries(sessions || {})) {
-    const hit = binding?.conversationId ? agyConvCache.get(binding.conversationId) : null;
+    const hit = freshAgyStatus(agyConvCache.get(binding?.conversationId));
     if (hit?.conv && agyConversationParked(hit.conv, null)) out.add(handle.toLowerCase());
   }
   return out;
 }
 
-async function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
+function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
   const sessions = sessionsOverride || loadAgySessions();
   if (!Object.keys(sessions).length) return projected;
   const presentIds = new Set((projected.agents || []).map(a => String(a.id).split('/').pop().toLowerCase()));
@@ -1079,20 +1089,29 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       thread: [],
     });
   }
-  const agents = await Promise.all(baseAgents.map(async agent => {
+  const agents = baseAgents.map(agent => {
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    const { conv, kidsResp } = (await getAgyConvCached(binding.conversationId, force)) || {};
-    if (!conv?.id) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
+    const entry = getAgyConvCached(binding.conversationId, force);
+    const observedAt = entry.at ? new Date(entry.at).toISOString() : '';
+    const boundAgent = {
+      ...agent,
+      provider: binding.label || 'Antigravity',
+      sessionId: binding.conversationId,
+      task: agent.task || binding.task || '',
+      artifact: agent.artifact || binding.artifact || '',
+      observedAt,
+    };
+    const fresh = freshAgyStatus(entry);
+    if (!fresh) return {
+      ...boundAgent,
+      state: 'unknown',
+      rawState: 'unknown',
+      stateDetail: entry.at ? 'Antigravity status unavailable. Showing the last observation time.' : 'Waiting for Antigravity status.',
+      children: null,
+    };
+    const { conv, kidsResp } = fresh;
     const runState = conv.state?.runState || '';
     const children = Array.isArray(kidsResp?.conversations)
       ? observeAntigravityNativeChildren(conv.id, kidsResp.conversations, mapRunState)
@@ -1115,18 +1134,15 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       stateDetail = `${roleBadge}Antigravity session parked · idle ${formatIdleAge(parked.idleMs)} · conv ${conv.id.slice(0, 8)}`;
     }
     return {
-      ...agent,
-      provider: binding.label || 'Antigravity',
-      sessionId: conv.id,
+      ...boundAgent,
       state: mappedState,
+      rawState: runState,
       stateDetail,
       ...(parked ? { agyParked: true } : {}),
       ...(mappedState === 'active' && activity ? { liveActivity: activity } : {}),
-      task: agent.task || binding.task || '',
-      artifact: agent.artifact || binding.artifact || '',
       children,
     };
-  }));
+  });
   return { ...projected, agents };
 }
 
@@ -1874,7 +1890,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         Object.entries(desc.sessions || {}).map(([k, v]) => [k, { ...v, task: '', artifact: '' }]),
       )
     : desc.sessions;
-  const withAgy = await enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
+  const withAgy = enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
   injectRecordedLead(withAgy, desc.explicitLead, epochEvents.length ? epochEvents : desc.events);
   const cleaned = applyCleanProviderNames(withAgy, desc.sessions, epochEvents.length ? epochEvents : desc.events, desc.explicitLead);
   const model = normalizeModel(cleaned);
@@ -2313,6 +2329,8 @@ async function buildSnapshot(forceRoster = false) {
     const evictedSnap = acc.evicted || 0;
     const roster = await getRoster(forceRoster);
     const sessions = loadAgySessions();
+    const sessionIds = new Set(Object.values(sessions).map(binding => binding?.conversationId));
+    for (const id of agyConvCache.keys()) if (!sessionIds.has(id)) agyConvCache.delete(id);
     const partitionNow = () => partitionSwarmSessions({
       rootDir: ROOT,
       runtimeDir: RUNTIME_DIR,
@@ -2934,7 +2952,11 @@ const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
-  getNativeStatus: conversationId => agyConvCache.get(conversationId),
+  getNativeStatus: conversationId => {
+    const entry = agyConvCache.get(conversationId);
+    // Quota evidence can remain valid while the conversation state is unverified.
+    return freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+  },
   remindIntegrator: sendOrchestrationMessage,
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
