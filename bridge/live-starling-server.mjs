@@ -48,6 +48,7 @@ import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -2035,6 +2036,17 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
+    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    try {
+      stage.endSummary = lifeRes.record?.endSummary
+        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
+          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
+          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
+        });
+    } catch (err) {
+      console.error('[end-summary] warning:', err?.message || err);
+    }
   }
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.

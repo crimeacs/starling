@@ -407,9 +407,12 @@ export function summaryRequest({ swarm, to, facts }) {
 
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_OPTIONAL_LOCKS: '0' };
 
-/** A read-only git reader with a hard timeout per call. Every method returns null/[] on failure. */
-export function gitReader(root, { base = 'main', timeoutMs = 5000 } = {}) {
+/** A read-only git reader with a hard timeout per call and a budget overall. Every method returns null/[] on failure. */
+export function gitReader(root, { base = 'main', timeoutMs = 5000, budgetMs = Infinity } = {}) {
+  // budgetMs bounds the reader as a whole: once spent, every further call answers "nothing".
+  const deadline = Date.now() + budgetMs;
   const run = args => {
+    if (Date.now() > deadline) return null;
     try {
       return execFileSync('git', args, { cwd: root, timeout: timeoutMs, killSignal: 'SIGKILL', encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_ENV } });
