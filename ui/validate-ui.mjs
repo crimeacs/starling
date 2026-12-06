@@ -2539,6 +2539,47 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   await loadCockpit({ snapshot: activeSnap, elements: { 'time-pill': livePillEl } });
   assert.equal(livePillEl.dataset.stalled, 'false');
   assert.match(livePillEl.innerHTML, /Live · 1 active/, `active timePill: ${livePillEl.innerHTML}`);
+
+  // R10: a swarm nobody works on, with nothing in flight, says "Finished?" and what is left, never "Stalled".
+  // The frame is the stalled one above (unfinished cards, nobody active, a 5-minute-old beat) plus the bridge's reading.
+  const pill = () => ({ dataset: {}, title: '', innerHTML: '', label: '', listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, setAttribute(name, value) { if (name === 'aria-label') this.label = value; } });
+  const quietSnap = state => {
+    const snap = swarmSnapshot();
+    snap.swarms[0].stage.agents = [{ id: 'a', state: 'listening' }];
+    snap.swarms[0].stage.lastBeatAt = new Date(Date.now() - 5 * 60000).toISOString().slice(0, 19);
+    if (state) snap.swarms[0].stage.quiet = { state, since: new Date(Date.now() - 23 * 60000 - 5000).toISOString(), idleMs: 23 * 60000,
+      line: '1 card never started, 1 never judged', asked: state === 'waiting' ? 2 : 0, endsInMs: state === 'finished' ? 22 * 60000 : null };
+    return snap;
+  };
+  const finishedPill = pill();
+  const finishedDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
+  await loadCockpit({ snapshot: quietSnap('finished'), elements: { 'time-pill': finishedPill, 'inspector-drawer': finishedDrawer } });
+  assert.match(finishedPill.innerHTML, /Finished\? idle 23m<span class="tp-left"> · 1 card never started, 1 never judged<\/span>/, `finished timePill: ${finishedPill.innerHTML}`);
+  assert.doesNotMatch(finishedPill.innerHTML, /Stalled/);
+  assert.deepEqual([finishedPill.dataset.stalled, finishedPill.dataset.quiet], ['false', 'finished']);
+  assert.match(finishedPill.title, /^Nobody has worked or posted for 23m and nothing is in flight\. Left: 1 card never started, 1 never judged\. The swarm ends by itself in 22 min; a new dispatch keeps it open\. To end it now: \.\/starling end --swarm starling$/);
+  assert.match(finishedPill.label, /^Finished\? idle 23m\. Left: 1 card never started, 1 never judged\. /);
+  finishedPill.listeners.click?.();
+  assert.equal(finishedDrawer.hidden, true, 'a quiet pill is not a call to inspect blockers');
+  const idlePill = pill();
+  await loadCockpit({ snapshot: quietSnap('idle'), elements: { 'time-pill': idlePill } });
+  assert.match(idlePill.innerHTML, /<\/span>Idle 23m$|<\/span>Idle 23m</, `idle timePill: ${idlePill.innerHTML}`);
+  assert.doesNotMatch(idlePill.innerHTML, /Stalled|tp-left/, 'what is left is said from "Finished?" on');
+  const waitingPill = pill();
+  await loadCockpit({ snapshot: quietSnap('waiting'), elements: { 'time-pill': waitingPill } });
+  assert.match(waitingPill.innerHTML, /Waiting for you · 23m/);
+  assert.match(waitingPill.title, /2 decisions wait for you on the board\. The swarm does not end by itself while it waits\./);
+  // Counterfactual: the same frame without the bridge's reading (something is in flight) still says Stalled.
+  const noReading = pill();
+  await loadCockpit({ snapshot: quietSnap(null), elements: { 'time-pill': noReading } });
+  assert.match(noReading.innerHTML, /⚠️ Stalled · 5m/);
+  assert.deepEqual([noReading.dataset.stalled, noReading.dataset.quiet], ['true', '']);
+  // A bird that started working after the reading was made wins over it.
+  const racing = quietSnap('finished');
+  racing.swarms[0].stage.agents = [{ id: 'a', state: 'active' }];
+  const racingPill = pill();
+  await loadCockpit({ snapshot: racing, elements: { 'time-pill': racingPill } });
+  assert.match(racingPill.innerHTML, /Live · 1 active/);
 });
 
 test('token mix: unknown stays unknown, partial counts leave a gap, subagents sit under the parent, swarm total adds them', () => {

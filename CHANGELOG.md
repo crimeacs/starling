@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `./install.sh` no longer runs the full test suite. It runs a smoke check that takes a few seconds (hcom answers, the board serves the demo swarm), then `./starling doctor`. `./install.sh --verify` runs the full suite and prints each suite as it finishes; `--no-verify` skips both. `./starling verify --smoke` runs the smoke check on its own.
+- `./starling verify` prints each suite as it finishes instead of all of them at the end.
+- `./starling ams` with no arguments prints its usage. The telemetry panel is `./starling ams status`.
+- The README, the Show HN draft and the X thread describe the benchmark pilot as what it was: one run per setup, no win for the swarm, and a comparison that is not yet fair.
+- A swarm with nobody working and nothing in flight reads "Idle", then "Finished? idle 12m" after ten minutes, and ends by itself after 45 quiet minutes with a summary written from the board. A new dispatch reopens it. Tell it sooner with `./starling end`.
+- When a bird is stuck, help is asked for in order: a free bird, then a busy bird (which can use a subagent), then the lead. One request per stall.
+- An automatic review request is handed out once per commit, and it no longer makes a second card on the board.
+
+### Fixed
+
+- A takeover or help request whose offer could not be sent is tried again on the next pass. Before, the bird was recorded as "asked, no answer" for a message that never left. If no bird has been reached after a minute, the lead is told why and what to run.
+- "Close tab" on the board works on the first click.
+- A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
+- Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
+
 ## v0.1.1 (2026-12-06)
 
 ### Added
@@ -12,6 +31,8 @@
 - A message that fails to reach an Antigravity bird is retried, and Starling reads the conversation first so the bird never gets two copies. If it still cannot be delivered, the card says "Could not deliver" or "May not have reached" and the sender is told.
 - The lead is told once when a bird waits on a permission prompt, and once when birds sit idle while cards are open.
 
+- A swarm that nobody works on, with nothing in flight, no longer reads "Stalled". It reads "Idle 4m", then from 10 minutes "Finished? idle 23m" with what is left ("1 card never started, 1 never judged"), and after 45 minutes of quiet it ends by itself without sending a message to anyone. A new dispatch or a post in the swarm reopens it. A decision the lead asked the rider for reads "Waiting for you" and never ends by itself. Leads are told to run `./starling end --swarm <slug>` in the turn in which they report the goal done.
+- An end record lists the birds tied to the goal: its members, and any bird that wrote on a thread of one of the board's cards while the goal ran. A card such a bird wrote on closes as "not verified", not "never started".
 - When a swarm ends, the board shows a four-line summary: the conclusion, what it means, why it holds, and what to do next. Each claim links to the card, commit, verdict or test report behind it, and the summary reads "Unverified" when a claim has nothing behind it. `./starling summary` writes or checks one; `./starling demo --ended` shows an example.
 - Experimental: `./starling ams review` has reviewers rank candidates without seeing who wrote them, and `./starling ams judge --panel` asks several judges separately and accepts only a unanimous verdict. Both are tested. Neither has been measured, so there is no claim that they catch more mistakes. See [docs/blind-review.md](docs/blind-review.md).
 
@@ -32,6 +53,8 @@
 - Two test suites (`validation/orchestration`, `validation/swarm-retro`) time out when the machine is heavily loaded. Run `./starling verify` on a quiet machine.
 - The end summary reads a cited test report's words. A report that negates a pass in an unusual way ("None of the tests pass") can be read as passing; the chip quotes the sentence so you can see it.
 - When birds sit idle, Starling hands open review cards to them by itself. One commit can get more than one review request this way.
+- "Finished?" needs to know the lead's turn is over. A lead whose state cannot be read (an Antigravity lead with the app closed) keeps the swarm at "Stalled". So does a card left in Doing whose owner still listens, and a claimed work item nobody released.
+- The list of birds tied to a goal goes by thread name. Two swarms that use the same thread name in the same hours see each other's messages on it, and a bird whose card is not on the board is not listed.
 
 ## v0.1.0 (2026-12-06)
 
