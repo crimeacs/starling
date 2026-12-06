@@ -21,9 +21,9 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P4 templates, changelog, release notes, starter issues | @wren #15933, #16641 | ✅ |
 | P2 CLI papercuts + walkthrough fixes | @lark #17519 | ⏳ integrating with 5f842d8 (@tern) |
 | P3b Antigravity off the snapshot path | @wren #16599 | ⏳ lands with P2 |
-| P3c last-good roster, atomic writes, ENOSPC backoff | @wren | ⏳ 254bd7f in review |
+| P3c last-good roster, atomic writes, ENOSPC backoff | @wren | ⏳ 254bd7f in review (hula READY: 3/3 + 33 suites) |
 | F3 `starling stop` | @lark | ⏳ 888dad9 in review |
-| P1 hover title = @handle | @kite | ⏳ aa23803 in review |
+| P1 hover title = @handle | @dove (from @kite, capacity) | ⏳ aa23803 in review |
 
 ## Release gates
 | Gate | Evidence | State |
