@@ -288,6 +288,7 @@ function workAfter(compiled, k) {
     agents: base.stage.agents, board: base.stage.board, now,
     lastStatusAt: id => lastAtOf(compiled, k, handle(id)),
     lastActiveAt: id => lastAtOf(compiled, k, handle(id), true),
+    workingSince: id => lastAtOf(compiled, k, handle(id), true),
   });
   entry.stage.stalls = stalls;
   reconcileStallHelp(store, entry, items);
