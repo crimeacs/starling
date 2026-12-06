@@ -1599,7 +1599,8 @@ async function cmdVerify(args) {
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
-    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
+    // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
+    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs'), 60000],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -1637,7 +1638,8 @@ async function cmdVerify(args) {
       ? [['validation/swarm-end.test.mjs', join(ROOT, 'validation', 'swarm-end.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
-      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
+      // ~340 git processes against a temp repo: 10-35 s depending on machine load, so it gets its own cap.
+      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs'), 120000]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
       ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
@@ -1649,14 +1651,14 @@ async function cmdVerify(args) {
 
   const results = [];
   const tStart = performance.now();
-  for (const [name, scriptPath] of suites) {
+  for (const [name, scriptPath, timeout = 25000] of suites) {
     const t0 = performance.now();
     try {
       const out = execFileSync(process.execPath, [scriptPath], {
         cwd: ROOT,
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 25000,
+        timeout,
       });
       results.push({
         name,

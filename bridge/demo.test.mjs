@@ -3,7 +3,7 @@
 //   DEMO_FIXTURE_SCAN=<file> node bridge/demo.test.mjs   scans one fixture only; exit 1 when it leaks.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,7 +20,7 @@ const PRIVATE_WORDS = [
   // Swarm ids and bird handles of real swarms run on the machine this was built on.
   j('agent', 'swarms'), j('swarm', 'film'), j('swarm', 'blog'), j('top', '100'), j('mm', 'of'), j('judge', 'tmp'),
   j('sedemo', 'two'), j('swarm', 'end'), j('coun', 'cil'), j('claude', 'lead'), j('codex', 'lead'), j('big', 'boss'),
-  ...['miko', 'hula', 'dove', 'pica', 'nase', 'luto', 'lana', 'guru', 'labe', 'nida', 'zeno', 'vega', 'orion', 'hone', 'riko', 'rumi', 'lozi'],
+  ...'mi.ko hu.la do.ve pi.ca na.se lu.to la.na gu.ru la.be ni.da ze.no ve.ga ori.on ho.ne ri.ko ru.mi lo.zi'.split(' ').map(w => w.replace('.', '')),
 ];
 const LEAKS = [
   ['home path', /(?:^|[^\w.])\/(?:Users|home)\/(?!Shared\/)[A-Za-z0-9._-]+/],
@@ -93,10 +93,14 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   assert.match(html, /<script type="module" src="\/ui\/cockpit-client\.mjs"><\/script>/);
   assert.ok(!html.includes('${'), 'unfilled interpolation in the demo page');
   assert.match(html, /Recorded demo/);
+  assert.match(html, /<meta name="starling-demo" content="recorded">/, 'the client reads this to say Replay, not Live');
+  const client = readFileSync(join(ROOT, 'ui', 'cockpit-client.mjs'), 'utf8');
+  assert.match(client, /meta\[name="starling-demo"\]/, 'the client no longer looks for the demo marker');
 }
 
 // 3. The recording tells the whole loop through the real adapter: explore apart, a claimed help
-//    request, a handoff with facts, a judge REJECT then ACCEPT with a counterfactual, a merge to main.
+//    request, a handoff with facts, a judge REJECT then ACCEPT with a counterfactual, a rider alert,
+//    an automatic help card for a silent bird, a merge to main.
 {
   const compiled = compileFixture(loadFixture(), Date.parse('2026-01-01T00:00:00Z'));
   const atStart = buildDemoSnapshot(compiled, 0);
@@ -107,6 +111,23 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   const asked = buildDemoSnapshot(compiled, 12);
   assert.equal(asked.stage.room.openRequests[0]?.status, 'open');
   assert.ok(asked.stage.agents.some(a => a.state === 'blocked'), 'the asker waits, visibly');
+  // The help board (H1) through the bridge's own stalls.mjs / swarm-work.mjs: a bird escalates to
+  // the rider; a bird that shows Working but goes silent gets a help card the queue gives a peer.
+  const lineAt = pick => loadFixture().script.find(pick).at;
+  const rider = buildDemoSnapshot(compiled, lineAt(l => l.rider));
+  const riderCard = rider.stage.board.find(c => c.workType === 'human');
+  assert.equal(riderCard?.label, 'Rider · @jori');
+  assert.equal(rider.stage.work.requests.find(r => r.type === 'human').state, 'open');
+  const stalled = buildDemoSnapshot(compiled, lineAt(l => l.quiet) + 0.5);
+  assert.match(stalled.stage.stalls[0]?.text || '', /@remo shows Working but has sent no sign of life for 12m/);
+  const stallHelp = stalled.stage.work.requests.find(r => r.stall);
+  assert.deepEqual([stallHelp.requestedBy, stallHelp.state, stallHelp.assignedTo], ['remo', 'claimed', 'kavi'], 'the queue gives the stall help to an idle peer');
+  assert.deepEqual(stalled.stage.board.filter(c => c.workType).map(c => [c.label, c.lane]), [['Rider · @jori', 'todo'], ['Help · @remo', 'doing']]);
+  assert.equal(buildDemoSnapshot(compileFixture(loadFixture(), Date.parse('2026-02-01T00:00:00Z')), lineAt(l => l.quiet) + 1).stage.work.requests.find(r => r.stall).id, stallHelp.id, 'work ids are the same in every replay, never random');
+  const resumed = buildDemoSnapshot(compiled, lineAt(l => l.riderDone));
+  assert.deepEqual(resumed.stage.stalls, [], 'the stall clears when the bird reports again');
+  assert.deepEqual(resumed.stage.work.requests.map(r => r.state), ['done', 'done']);
+  assert.equal(resumed.stage.board.filter(c => c.workType).length, 0, 'answered help and the acknowledged rider alert leave the board');
   const end = buildDemoSnapshot(compiled, compiled.end);
   const { board, room, timeline, agents } = end.stage;
   assert.equal(agents.length, 5);
@@ -114,6 +135,7 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
   assert.deepEqual(new Set(agents.map(a => a.provider)), new Set(['Claude Code', 'Codex', 'Antigravity']));
   assert.ok(board.length >= 4 && board.every(c => c.lane === 'done'), `every card ends Done: ${board.map(c => `${c.title}:${c.lane}`)}`);
   assert.equal(end.stage.summary.pct, 100);
+  assert.equal(end.stage.lifecycle.complete, true, 'a settled board with a claimed, answered help request is complete');
   const help = room.openRequests[0];
   assert.ok(help.claimedBy && help.claimedBy !== help.from, 'the help request is claimed by a peer');
   assert.match(room.handoffs[0].nextAction, /persist/);
@@ -129,8 +151,10 @@ const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, start
 }
 
 // 4. Acceptance: a fresh machine. PATH has no hcom, claude or codex; HOME is empty and stays empty;
-//    the CLI serves birds and cards from /api/snapshot within 30 s, never on the live bridge's port,
-//    and writes nothing under runtime/.
+//    the CLI serves birds and cards from /api/snapshot within 30 s, never on the live bridge's port.
+//    It runs from a copy of the code it needs (a fresh clone: no runtime/), so "the demo wrote
+//    nothing" is proved on files only the demo could touch, even while a live bridge rewrites
+//    this checkout's runtime/.
 const get = (port, path) => new Promise((ok, fail) => {
   const req = request({ host: '127.0.0.1', port, path, method: 'GET' }, res => {
     let body = '';
@@ -169,8 +193,13 @@ function listing(dir) {
     const found = spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { env, encoding: 'utf8' });
     assert.notEqual(found.status, 0, `${tool} is still on the stripped PATH: ${found.stdout}`);
   }
-  const runtimeBefore = listing(join(ROOT, 'runtime'));
-  const child = spawn(process.execPath, [join(ROOT, 'starling'), 'demo', '--no-open', '--port', '0', '--speed', '10'], {
+  const clone = mkdtempSync(join(tmpdir(), 'starling-demo-clone-'));
+  for (const part of ['starling', 'package.json', 'bridge', 'adapter', 'ui']) {
+    if (existsSync(join(ROOT, part))) cpSync(join(ROOT, part), join(clone, part), { recursive: true });
+  }
+  assert.ok(!existsSync(join(clone, 'runtime')), 'the copy starts like a fresh clone');
+  const cloneBefore = listing(clone);
+  const child = spawn(process.execPath, [join(clone, 'starling'), 'demo', '--no-open', '--port', '0', '--speed', '10'], {
     cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -216,12 +245,29 @@ function listing(dir) {
       req.end();
     });
     assert.match(frame, /^event: snapshot\ndata: \{/);
+    // The server itself plays the whole recording (stall help, rider alert, merge) without dying.
+    let last = null;
+    for (const t1 = Date.now(); Date.now() - t1 < 30000;) {
+      if (child.exitCode !== null) assert.fail(`demo exited ${child.exitCode} mid-recording: ${out}`);
+      const res = await get(port, '/api/snapshot').catch(() => null);
+      if (res?.status === 200) last = JSON.parse(res.body);
+      if (last?.stage?.lifecycle?.complete && last.stage.work?.requests?.length === 2) break;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    assert.ok(last?.stage?.lifecycle?.complete, `the served recording never completed: ${out}`);
+    assert.deepEqual(last.stage.work.requests.map(r => [r.type, r.state]), [['human', 'done'], ['help', 'done']]);
     assert.deepEqual(readdirSync(home), [], 'the demo wrote into HOME');
-    assert.equal(listing(join(ROOT, 'runtime')), runtimeBefore, 'the demo touched runtime/');
   } finally {
     child.kill('SIGTERM');
     await new Promise(r => (child.exitCode !== null ? r() : child.once('exit', r)));
+  }
+  try {
+    assert.ok(!existsSync(join(clone, 'runtime')), 'the demo created runtime/');
+    assert.equal(listing(clone), cloneBefore, 'the demo wrote into its checkout');
+    assert.deepEqual(readdirSync(home), [], 'the demo wrote into HOME (by exit)');
+  } finally {
     rmSync(home, { recursive: true, force: true });
+    rmSync(clone, { recursive: true, force: true });
   }
 }
 
