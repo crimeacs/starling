@@ -989,7 +989,8 @@ function mapRunState(runState) {
 const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
-const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
+const AGY_TRAJECTORY_QUOTA_FRESH_MS = Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) > 0 ? Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) : 15000;
+const AGY_TRAJECTORY_QUOTA_MAX_MS = 600000;
 // A conversation the LS cannot return (an old session it must load from disk, or one that is gone) is
 // asked about less and less often, up to once a minute. Each abandoned request keeps the LS working
 // after we stop waiting: at a 3.5 s cadence six stale sessions cost it ~350 connections a minute.
@@ -1005,8 +1006,12 @@ async function refreshAgyConv(convId, entry) {
   const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
   const previousQuota = entry.trajectoryCapacity;
   const now = Date.now();
+  // The trajectory read makes the LS serialize the whole conversation (MBs, sometimes > 8 s). Read it as
+  // soon as a conversation stops running, then less and less often while it stays stopped (15 s doubling
+  // to 10 min); running again resets the count.
+  const quotaInterval = Math.min(AGY_TRAJECTORY_QUOTA_FRESH_MS * 2 ** (entry.quotaProbes || 0), AGY_TRAJECTORY_QUOTA_MAX_MS);
   const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
-    && now - (entry.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+    && now - (entry.trajectoryAt ?? 0) >= quotaInterval;
   const quotaResult = probeQuota
     ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
     : null;
@@ -1025,9 +1030,11 @@ async function refreshAgyConv(convId, entry) {
   if (!entry.unavailable && conv.state?.runState === 'RUN_STATE_RUNNING') {
     entry.trajectoryCapacity = null;
     entry.trajectoryAt = 0;
+    entry.quotaProbes = 0;
   } else if (probeQuota) {
     entry.trajectoryCapacity = quota ?? previousQuota;
     entry.trajectoryAt = now;
+    entry.quotaProbes = (entry.quotaProbes || 0) + 1;
   }
   const state = entry.unavailable ? null : conv.state?.runState;
   const children = entry.unavailable ? null : kidsResp?.conversations?.length;
