@@ -52,7 +52,8 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
     } else {
       let rows;
       try { rows = await getRoster(true); }
-      catch (err) { return { rejected: true, error: `Roster could not be read before dispatch: ${String(err?.message || err)}` }; }
+      // `transient`: this says nothing about the worker, so it does not count against it (ASK_UNSENT_LIMIT).
+      catch (err) { return { rejected: true, transient: true, error: `Roster could not be read before dispatch: ${String(err?.message || err)}` }; }
       if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
         ? ['active', 'listening', 'blocked', 'launching'].includes(row.status)
         // R8: a busy bird is asked for a subagent while it works; the message waits in its inbox.
