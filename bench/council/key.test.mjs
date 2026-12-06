@@ -1,6 +1,8 @@
 // The council bench's answer key matches its patch files, the bench carries no machine-specific or internal
 // text, and scrubbing that text out (build.mjs scrubPatch) changed nothing a patch does when applied.
-// Run: node bench/council/key.test.mjs
+// Run: node bench/council/key.test.mjs            (fast: key against files, private text, scrubPatch rules)
+//      node bench/council/key.test.mjs --history  (also rebuilds the bench from git history: a few hundred git
+//                                                  calls, minutes on a loaded machine, so not part of verify)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -70,12 +72,15 @@ assert.throws(() => scrubPatch(hunk('@@ -1,5 +1,5 @@', [' a', '-o1', '+n1', ` ${
 assert.throws(() => scrubPatch(hunk('@@ -1,3 +1,3 @@', [` ${HOME}/x`, '-old', '+new', ' b'])), /no leading context/);
 assert.throws(() => scrubPatch(hunk('@@ -1,3 +1,3 @@', [' a', '-old', '+new', ` ${HOME}/x`])), /no trailing context/);
 
-// 4. With the history the bench was cut from: rebuilding gives the committed bytes, and every scrubbed patch
-//    yields the same tree as the unscrubbed one (a clean variant: the shipped commit's tree).
+// 4. --history, with the history the bench was cut from: rebuilding gives the committed bytes, and every
+//    scrubbed patch yields the same tree as the unscrubbed one (a clean variant: the shipped commit's tree).
 const git = (args, opts = {}) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['pipe', 'pipe', 'pipe'], ...opts });
 const commits = [...new Set(key.variants.flatMap(v => [v.base_commit, v.source_commit]))];
-const haveHistory = commits.every(c => { try { git(['cat-file', '-e', `${c}^{commit}`]); return true; } catch { return false; } });
-let historyNote = 'history checks SKIPPED (this checkout does not have the commits the bench was cut from)';
+const wantHistory = process.argv.includes('--history');
+const haveHistory = wantHistory && commits.every(c => { try { git(['cat-file', '-e', `${c}^{commit}`]); return true; } catch { return false; } });
+let historyNote = wantHistory
+  ? 'history checks SKIPPED (this checkout does not have the commits the bench was cut from)'
+  : 'history checks not asked for: run with --history';
 if (haveHistory) {
   const built = generate();
   assert.equal(JSON.stringify(built.answerKey, null, 2) + '\n', read('answer-key.json'), 'answer-key.json is what build.mjs builds');

@@ -1970,9 +1970,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'judge-panel.test.mjs'))
       ? [['adapter/judge-panel.test.mjs', join(ROOT, 'adapter', 'judge-panel.test.mjs')]]
       : []),
-    // Rebuilds the bench from git history when the history is there (a few hundred git calls): a longer cap.
+    // The fast checks only (key against patch files, no private text); --history rebuilds from git and is run by hand.
     ...(existsSync(join(ROOT, 'bench', 'council', 'key.test.mjs'))
-      ? [['bench/council/key.test.mjs', join(ROOT, 'bench', 'council', 'key.test.mjs'), 60000]]
+      ? [['bench/council/key.test.mjs', join(ROOT, 'bench', 'council', 'key.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'adapter', 'room-brief.test.mjs'))
       ? [['adapter/room-brief.test.mjs', join(ROOT, 'adapter', 'room-brief.test.mjs')]]

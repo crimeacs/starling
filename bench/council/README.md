@@ -20,6 +20,7 @@ variant judged REJECT is adjudicated by hand and reported.
 On 2026-12-06 nine patches were scrubbed of text that names one machine or an internal project (`build.mjs`
 `scrubPatch`): the section text of two hunk headers, and one leading context line in six hunks. No added or
 removed line changed, and the nine `patch_sha256` values in the key were rebuilt. Only canaries and partial runs
-existed by then, and none is counted. `node bench/council/key.test.mjs` checks that every patch matches the key,
-that the bench carries no such text, that `build.mjs` rebuilds the same bytes from history, and that each
-scrubbed patch applies to the same tree as before. No arm has been run to completion: there is no result yet.
+existed by then, and none is counted. `node bench/council/key.test.mjs` checks that every patch matches the key
+and that the bench carries no such text. With `--history` it also checks that `build.mjs` rebuilds the same
+bytes from git history and that each scrubbed patch applies to the same tree as before (slow: a few hundred git
+calls). No arm has been run to completion: there is no result yet.

@@ -65,6 +65,6 @@ Both appear in the board's Room tab while a review or a panel exists.
 
 `bench/council/` holds 14 real Starling commits as 42 patches: each commit's own diff, and two copies of it with
 one planted defect each. The answer key was committed before any run. `node bench/council/key.test.mjs` checks
-the patches against the key. The arms that would compare one judge, a blind judge and a panel
+the patches against the key (add `--history` to rebuild them from git as well). The arms that would compare one judge, a blind judge and a panel
 (`bench/council/run.mjs`, `bench/council/review-arms.mjs`) have not been run to completion, which is why there is
 no result to report here.
