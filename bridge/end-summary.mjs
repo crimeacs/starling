@@ -190,6 +190,12 @@ const FAIL_WORD = /\b(?:fail(?:ed|s|ing|ures?)?|red|broken|timed out|(?:not|n't)
 const TEST_WORD = /\b(?:tests?|suites?|assert\w*|specs?|checks?|cases?)\b/i;
 const NO_FAILURES = /\b(?:0|no|zero|without)\s+(?:tests?\s+)?(?:fail(?:ed|s|ing|ures?)?|errors?)\b/gi;
 
+// A report is read clause by clause. A clause that describes the counterfactual (the fix taken out,
+// the rule mutated) says what happens without the work, so it is not the result.
+const UNDONE = /\b(?:counterfactual|revert(?:ed|ing|s)?|without the (?:fix|rule|change)|before the fix|with the (?:fix|rule|change) removed|mutat(?:ed|ion|ing))\b/i;
+const clauses = body => String(body || '').split(/(?<=[.!?;])\s+|\n+/).map(clean).filter(Boolean);
+const hasRatio = clause => /\d\s*(?:\/|of|out of)\s*\d/.test(clause);
+
 /**
  * What a test report says happened: 'pass', 'fail' or 'unclear'. Starling did not run the tests;
  * this reads the report's own words, and anything that says a test failed makes it 'fail'.
@@ -197,28 +203,30 @@ const NO_FAILURES = /\b(?:0|no|zero|without)\s+(?:tests?\s+)?(?:fail(?:ed|s|ing|
 export function testOutcome(body) {
   let pass = false;
   let fail = false;
-  const text = String(body || '').replace(NO_FAILURES, () => { pass = true; return ' '; });
-  // A ratio is read with the sentence it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
-  for (const sentence of text.split(/(?<=[.!?;])\s+|\n+/)) {
-    for (const m of sentence.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
-      if (CARD_NOUN.test(sentence.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
-      if (!PASS_WORD.test(sentence) && !FAIL_WORD.test(sentence) && !TEST_WORD.test(sentence)) continue;
+  for (const raw of clauses(body)) {
+    if (UNDONE.test(raw)) continue;
+    const clause = raw.replace(NO_FAILURES, () => { pass = true; return ' '; });
+    // A ratio is read with the clause it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
+    for (const m of clause.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
+      if (CARD_NOUN.test(clause.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
+      if (!PASS_WORD.test(clause) && !FAIL_WORD.test(clause) && !TEST_WORD.test(clause)) continue;
       const [n, of] = [Number(m[1]), Number(m[2])];
-      if (FAIL_WORD.test(sentence) && !PASS_WORD.test(sentence)) { if (n > 0) fail = true; else pass = true; }
+      if (FAIL_WORD.test(clause) && !PASS_WORD.test(clause)) { if (n > 0) fail = true; else pass = true; }
       else if (n < of) fail = true;
       else if (of > 0) pass = true;
     }
+    if (FAIL_WORD.test(clause)) fail = true;
+    if (PASS_WORD.test(clause)) pass = true;
   }
-  if (FAIL_WORD.test(text)) fail = true;
-  if (PASS_WORD.test(text)) pass = true;
   return fail ? 'fail' : pass ? 'pass' : 'unclear';
 }
 
-/** The sentence of a report that carries its result, in the report's own words. */
+/** The clause of a report that carries its result, in the report's own words. */
 function reportLine(body) {
-  const lines = String(body || '').split(/\n+|(?<=[.!?])\s+/).map(clean).filter(Boolean);
-  const best = lines.find(line => FAIL_WORD.test(line) || PASS_WORD.test(line) || /\d\s*\/\s*\d/.test(line))
-    || lines.find(line => TEST_REPORT.test(line)) || lines[0] || '';
+  const all = clauses(body);
+  const live = all.filter(clause => !UNDONE.test(clause));
+  const best = live.find(hasRatio) || live.find(clause => FAIL_WORD.test(clause) || PASS_WORD.test(clause))
+    || live.find(clause => TEST_REPORT.test(clause)) || all[0] || '';
   return clip(best, 90);
 }
 

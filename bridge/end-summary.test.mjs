@@ -423,7 +423,9 @@ test('OSPREY-3: a card citation alone or a failing test report is not "Citations
     message(128, 'rook', 'install suite: 14/14 passed, 0 failed'),
     message(129, 'rook', 'I ran the tests.'),
     message(130, 'rook', 'Board is at 2 of 10 cards. The install suite is green, no failures.'),
-    message(131, 'rook', 'The install suite is green with the board at 2 of 10 cards')];
+    message(131, 'rook', 'The install suite is green with the board at 2 of 10 cards'),
+    message(132, 'rook', 'COUNTERFACTUAL: reverted the fix and case 41 fails again (the edit is lost); restored it and 41/41 pass. The test catches the bug.'),
+    message(133, 'rook', 'COUNTERFACTUAL: reverted the fix and 3/14 fail.')];
   const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
 
   // A card on the board proves the card exists, not that the conclusion holds.
@@ -451,6 +453,11 @@ test('OSPREY-3: a card citation alone or a failing test report is not "Citations
   assert.equal(green.evidence[0].text, '@rook reported: "install suite: 14/14 passed, 0 failed"');
   assert.deepEqual([build('test:#130').evidence[0].outcome, build('test:#130').status], ['pass', 'cited'], 'a card count beside it is not a test result');
   assert.deepEqual([build('test:#131').evidence[0].outcome, build('test:#131').status], ['pass', 'cited'], 'nor is one in the same sentence');
+  // A report in the house style: the counterfactual clause is what happens without the fix, not the result.
+  const house = build('test:#132');
+  assert.deepEqual([house.evidence[0].outcome, house.status], ['pass', 'cited']);
+  assert.equal(house.evidence[0].text, '@rook reported: "restored it and 41/41 pass."');
+  assert.deepEqual([build('test:#133').evidence[0].outcome, build('test:#133').status], ['unclear', 'unverified'], 'a counterfactual alone reports no result');
   assert.equal(build('card:Help board', 'verdict:#120').status, 'cited');
   assert.equal(build('card:Help board', 'commit:5257b35').status, 'cited');
   assert.equal(build('test:#126', 'verdict:#120').status, 'cited', 'the failing report is still shown, in its own words');

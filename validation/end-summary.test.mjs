@@ -267,7 +267,7 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(good.endSummary.author, 'tern');
   assert.deepEqual(good.endSummary.evidence.map(e => e.ok), [true, true, true]);
   assert.match(good.endSummary.evidence[0].text, /^@rook accepted/);
-  assert.equal(good.endSummary.evidence[1].text, '@rook reported: "The parser slice handles empty input; node --test parser: 12/12 passed."');
+  assert.equal(good.endSummary.evidence[1].text, '@rook reported: "node --test parser: 12/12 passed."');
   assert.match(good.endSummary.evidence[2].text, /item 1: parser slice · on main$/);
   assert.equal(good.endSummary.request.to, 'tern', 'the request it answers is kept');
   assert.equal((await fx.snapshot()).stage.endSummary.statusLabel, 'Citations check out');
