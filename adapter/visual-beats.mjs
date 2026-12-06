@@ -77,7 +77,8 @@ function deliveredHead(message) {
   const self = String(message.from || '').toLowerCase();
   const own = handle => { const h = handle.toLowerCase(); return Boolean(self) && (self === h || self.endsWith('-' + h)); };
   let head = null;
-  for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at|:)?\\s*(${SHA})\\b`, 'gi'))) {
+  // "216edd9 on bird/wick", "bird/wick 216edd9", "bird/wick at 216edd9", "bird/wick is 216edd9".
+  for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))) {
     if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); break; }
   }
   if (!head && message.intent !== 'request') {
@@ -1625,6 +1626,28 @@ function coverEarlierHeads(slots, records) {
   }
 }
 
+// R4 (lead #30409): a bird commits on one branch, so its later head contains its earlier ones. A
+// card that still waits for a verdict at a head its owner has since moved past, on any card, is
+// judged with the later head: it is marked `supersededBy` and asks for no judge of its own
+// (bridge/swarm-review.mjs needsReviewer). A verdict that names the earlier head still judges it.
+function markSuperseded(slots) {
+  const at = slot => slot.submissionSeq || slot.reviewSeq || 0;
+  const latest = new Map();
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!card.replay || !card.head || !card.ownerId || card.lane === 'cancelled' || !at(slot)) continue;
+    const top = latest.get(card.ownerId);
+    if (!top || at(slot) > at(top)) latest.set(card.ownerId, slot);
+  }
+  for (const slot of slots) {
+    const { card } = slot;
+    const top = latest.get(card.ownerId);
+    if (!top || top === slot || !card.replay || !card.head || card.lane !== 'review' || card.waitingOn !== 'review') continue;
+    if (!at(slot) || at(slot) >= at(top) || sameHead(card.head, top.card.head)) continue;
+    card.supersededBy = top.card.head;
+  }
+}
+
 // R4: an ACCEPT of work on a bird branch is half of Done; the other half is the merge. `merged`
 // answers for a head: true (in main), false (not yet), null (not a commit this checkout knows, so
 // nothing to wait for); undefined means not looked up yet and holds the card like false, so a card
@@ -1913,6 +1936,7 @@ function cardNext(card, row, labelOf) {
   if (card.lane === 'review') {
     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
     const reviewer = card.reviewerId || card.awaitingId;
+    if (card.supersededBy && card.waitingOn === 'review') return `Waiting with the later head ${card.supersededBy}`;
     if (card.badge === '!' && !reviewer) return `${who(card.ownerId) || 'Its owner'} reported an open issue · waiting for a verdict`;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
     if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')}'s verdict (outside this swarm)`;
@@ -2132,6 +2156,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
   coverEarlierHeads(slots, records);
+  markSuperseded(slots);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.

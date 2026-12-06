@@ -640,6 +640,22 @@ rule('a card whose assignment is not in the window gets no automated review', as
   assert.equal(needsReviewer({ ...card, id: `post-77.${card.id}` }, { agents: new Map(), lead: 'lead' }), true);
 });
 
+// Lead #30409: release R7 at 36a9430 asked for a judge after its owner had delivered later heads on
+// the same branch. The later head is the one to judge; the earlier card waits with it.
+rule('a superseded head never asks for a judge', async s => {
+  const first = deliver(s, 'wick', '36a9430', 'r7', 'Undelivered assignments');
+  assert.deepEqual(s.frame().reviews.map(item => [item.review.head, item.state]), [['36a9430', 'open']]);
+  const second = deliver(s, 'wick', 'e76ae25', 'r8', 'Quota display');
+  const { reviews, queue, board } = s.frame();
+  assert.deepEqual(reviews.map(item => [item.review.head, item.state, item.review.outcome]), [['36a9430', 'done', 'superseded'], ['e76ae25', 'open', undefined]]);
+  assert.equal(needsReviewer(s.card(first.asked), { agents: new Map(s.agents.map(agent => [agent.id, agent])), lead: 'lead' }), false);
+  assert.equal(queue.stuck.length, 0);
+  assert.equal(board.find(card => card.id === s.card(first.asked).id).next, 'Waiting with the later head e76ae25');
+  await s.dispatch();
+  assert.deepEqual(s.sent.map(message => /Review request \[card: post-\d+\] \[head: (\w+)\]/.exec(message.body)?.[1]), ['e76ae25'], 'one invitation, for the later head');
+  assert.ok(second.asked > first.asked);
+});
+
 // Lead #30409: main's utilization pass (reconcileBoardUtilization) also hands waiting Review cards to
 // idle birds, as "Backlog assignment … [phase: judge]" work items; on 2026-12-06 one commit got three
 // of them. In the bridge the review queue owns every automated message about a review: the

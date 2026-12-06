@@ -39,13 +39,15 @@ export const reviewKey = card => `${cardKey(card)}@${card.head || `s${submission
  * Blocked row). A card whose judges a person chose stays with them while one of them is still in
  * the swarm and able to work. A head whose merge into main is not known yet waits for that answer:
  * a merged head is reviewed, and the adapter closes its card. A card whose assignment has left the
- * journal window is never reviewed automatically.
+ * journal window is never reviewed automatically, and neither is a head its owner has moved past.
  */
 export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
   if (!card?.id || !judgeable(card) || card.mergeUnknown) return false;
   // A bare card of a bird's current task ("agent-…") has no assignment in the journal window: what
   // was already said about that work cannot be placed on it, so nobody is invited (lead #29907).
   if (String(card.id).startsWith('agent-')) return false;
+  // Its owner has delivered a later head on the same branch: that head is the one to judge (lead #30409).
+  if (card.supersededBy) return false;
   const chosen = card.replay?.autoReview ? [] : card.replay?.judgeIds || [];
   const able = id => { const agent = agents.get(id); return LIVE.has(agent?.state) && agent.capacity?.state !== 'exhausted'; };
   return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id));
@@ -127,6 +129,7 @@ function outcomeOf(item, card) {
   if (card.lane === 'done' && card.mergedHead) return 'merged';
   if (card.lane === 'done' || card.waitingOn === 'merge') return 'accepted';
   if (card.waitingOn === 'rework' || card.lane === 'doing') return 'rejected';
+  if (card.supersededBy) return 'superseded';
   return 'withdrawn';
 }
 

@@ -445,5 +445,49 @@ rule('an ACCEPT that names a head before its owner reports it judges the card th
   assert.ok(verdict > asked);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 21 rules`); process.exit(1); }
+// Lead #30409, judge ibis #30311: "bird/dipper is e76ae25" was not read as a head, so no card carried
+// it and three REJECTs of that commit reached nothing.
+rule('"bird/<owner> is <sha>" names the head the owner hands back', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Undelivered assignments] Fix it and report.', { thread: 'r7', intent: 'request' });
+  say('wick', 'lead', 'Rework done. bird/wick is e76ae25 now, on top of main. The other branch, bird/sable is 1234567, is not mine.', { thread: 'r7', replyTo: task });
+  const card = cardOf(board(events), task);
+  assert.deepEqual([card.lane, card.waitingOn, card.head], ['review', 'review', 'e76ae25']);
+  say('vire', 'lead', 'VERDICT: REJECT — bird/wick e76ae25: the test still passes without the fix.', { thread: 'elsewhere' });
+  const judged = cardOf(board(events), task);
+  assert.deepEqual([judged.lane, judged.waitingOn], ['doing', 'rework'], 'a verdict naming that head now reaches the card');
+  // Another bird's branch named the same way delivers nothing.
+  const other = journal();
+  const asked = other.say('lead', 'tarn', '[task: Read it] Tell me what changed.', { thread: 'q', intent: 'request' });
+  other.say('tarn', 'lead', 'I looked: bird/wick is e76ae25 and it changes two files.', { thread: 'q', replyTo: asked });
+  assert.equal(cardOf(board(other.events), asked).head, undefined);
+});
+
+// Lead #30409, judge ibis #30311: release R7 at 36a9430 still asked for a judge after its owner had
+// delivered later heads on the same branch. A bird commits on one branch, so its later head contains
+// the earlier one: the earlier card is judged with the later head and asks for no judge of its own.
+rule("a head superseded by its owner's later head asks for no judge of its own", () => {
+  const { events, say } = journal();
+  const first = say('lead', 'wick', '[task: Undelivered assignments] Fix it and report.', { thread: 'r7', intent: 'request' });
+  say('wick', 'lead', 'R7 done: 36a9430 on bird/wick.', { thread: 'r7', replyTo: first });
+  const alone = cardOf(board(events), first);
+  assert.deepEqual([alone.waitingOn, alone.supersededBy], ['review', undefined]);
+  const second = say('lead', 'wick', '[task: Quota display] Fix it and report.', { thread: 'r8', intent: 'request' });
+  say('wick', 'lead', 'R8 done: e76ae25 on bird/wick, on top of R7.', { thread: 'r8', replyTo: second });
+  const cards = board(events);
+  assert.deepEqual([cardOf(cards, first).lane, cardOf(cards, first).waitingOn, cardOf(cards, first).head, cardOf(cards, first).supersededBy],
+    ['review', 'review', '36a9430', 'e76ae25']);
+  assert.equal(cardOf(cards, first).next, 'Waiting with the later head e76ae25');
+  assert.equal(cardOf(cards, second).supersededBy, undefined, 'the latest head is the one to judge');
+  // Another bird's later head supersedes nothing of wick's.
+  const third = say('lead', 'sable', '[task: Copy-edit] Edit and report.', { thread: 'c', intent: 'request' });
+  say('sable', 'lead', 'Done: 99d7ec4 on bird/sable.', { thread: 'c', replyTo: third });
+  assert.equal(cardOf(board(events), second).supersededBy, undefined);
+  // A verdict that names the earlier head still judges the earlier card.
+  say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 36a9430.', { thread: 'judge' });
+  const after = cardOf(board(events), first);
+  assert.deepEqual([after.lane, after.judgedBy, after.supersededBy], ['done', id('vire'), undefined]);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 23 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');
