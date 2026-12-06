@@ -1,8 +1,8 @@
 # Git-native flight: how birds work in git
 
 A bird spawned with `--worktree` works on its own branch, in its own folder, and commits there.
-`./starling git merge` takes its work to `main` only after someone other than that bird approves the exact
-commit. The root checkout stays on `main` and the bridge and stage run from it, so the board always shows
+`./starling git merge` takes its work to `main` only when the merge names the exact commit and an approver
+other than that bird. The root checkout stays on `main` and the bridge and stage run from it, so the board always shows
 merged code.
 
 ## The shape
