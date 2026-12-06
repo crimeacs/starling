@@ -1152,7 +1152,7 @@ function applyBoardMove(slot, record, subject) {
     // R4: the head this delivery names is what a verdict has to name; one review per head.
     if (!message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
       const head = deliveredHead(message);
-      if (head) { card.head = head; card.headBranch = message.headBranch || null; }
+      if (head) { card.head = head; card.headBranch = message.headBranch || null; slot.headSeq = beat.seq; }
       // The birds the owner handed this delivery to. One of them that did not work on the card
       // has it in front of it: the review queue asks nobody else meanwhile (release #33150).
       slot.handedTo = submission ? beat.toIds.filter(id => id !== card.ownerId) : slot.handedTo;
@@ -1445,7 +1445,7 @@ function applyCheckpoint(slot, point, live) {
   if (lane === 'done' && point.judgedBy) card.judgedBy = point.judgedBy;
   if (point.retiredAs) card.retiredAs = point.retiredAs;
   if (point.mergedInto) card.mergedInto = point.mergedInto;
-  if (point.coveredBy) card.coveredBy = point.coveredBy;
+  if (point.coveredBy) { card.coveredBy = point.coveredBy; card.coveredHead = point.coveredHead || null; }
   if (point.acceptedBy) card.acceptedBy = point.acceptedBy;
   else if (card.acceptedBy) delete card.acceptedBy;
   // A merge receipt closes the card for the head that is in main; any later move takes it off.
@@ -1666,7 +1666,8 @@ function coverEarlierHeads(slots, records) {
       const { card } = slot;
       if (slot === top || !card.replay || card.ownerId !== ownerId || card.thread !== thread || !['doing', 'review'].includes(card.lane)) continue;
       if (!card.head || !slot.submissionSeq || slot.submissionSeq >= top.submissionSeq || card.updatedSeq >= seq || slot.contributors.has(judgedBy)) continue;
-      const point = { seq, lane: 'done', badge: '✓', judgedBy, coveredBy: id };
+      // The covering head travels with the card: the card that carries it may not be on the board (it shows ten).
+      const point = { seq, lane: 'done', badge: '✓', judgedBy, coveredBy: id, coveredHead: top.card.head };
       card.replay.checkpoints.push(point);
       applyCheckpoint(slot, point, true);
     }
@@ -1746,7 +1747,7 @@ function holdForMerge(slots, merged, approver = null, resolve = () => null) {
       continue;
     }
     if (card.lane !== 'done' || !card.replay || !card.judgedBy || card.judgedBy === 'room') continue;
-    const head = card.coveredBy ? byId.get(card.coveredBy)?.card.head : card.head;
+    const head = card.coveredBy ? card.coveredHead || byId.get(card.coveredBy)?.card.head : card.head;
     if (!head) continue;
     const state = lookup(head, handle(card.ownerId));
     if (state === 'untracked') card.mergeUntracked = true;
@@ -1756,6 +1757,32 @@ function holdForMerge(slots, merged, approver = null, resolve = () => null) {
     applyCheckpoint(slot, point, true);
     // Held only because git has not answered yet: nobody is told to merge it meanwhile.
     if (state === undefined) card.mergeUnknown = true;
+  }
+}
+
+// R4: a bird commits on one branch, so its latest accepted head contains the earlier ones. Of an
+// owner's cards that wait for the merge on one branch, the one delivered last names the head to
+// merge; the others carry it (`mergeWith`, and who accepted it), so one command goes out for one
+// head even when that card is not among those the board shows (release, after #33320).
+function mergeWithLatest(slots) {
+  // When the owner reported the head (a verdict moves reviewSeq, so that is not it).
+  const at = slot => slot.headSeq || slot.submissionSeq || slot.reviewSeq || 0;
+  const line = card => {
+    const owner = String(card.ownerId).split('/').pop().toLowerCase();
+    const branch = card.headBranch || '';
+    return `${card.ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
+  };
+  const waiting = slots.filter(slot => slot.card.replay && slot.card.lane === 'review' && slot.card.waitingOn === 'merge' && slot.card.head && slot.card.ownerId);
+  const latest = new Map();
+  for (const slot of waiting) {
+    const top = latest.get(line(slot.card));
+    if (!top || at(slot) > at(top)) latest.set(line(slot.card), slot);
+  }
+  for (const slot of waiting) {
+    const top = latest.get(line(slot.card));
+    if (top === slot || sameHead(top.card.head, slot.card.head)) continue;
+    slot.card.mergeWith = top.card.head;
+    slot.card.mergeWithBy = top.card.acceptedBy || top.card.judgedBy || null;
   }
 }
 
@@ -2218,6 +2245,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   coverEarlierHeads(slots, records);
   markSuperseded(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
+  mergeWithLatest(slots);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
   const shared = findingsIn(events);

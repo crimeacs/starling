@@ -966,6 +966,79 @@ rule('a help answer opens no review and a line on a help thread asks no which-ca
   } finally { plain.close(); }
 });
 
+// release, 2026-12-06, found by the restart simulation after ibis's ACCEPT of bird/pipit bbaf352
+// (#33320): five cards of one owner waited for the merge, each at its own head, on several threads,
+// and a restart would have sent the lead four merge commands, for four older heads (one of them a
+// head ibis had rejected, named on the verdict line as "my REJECT of d6e840b"). The card with the
+// accepted head was not among the ten the board shows. A bird commits on one branch, so its latest
+// accepted head contains the earlier ones: one command, for that head.
+rule('one merge command per owner and branch, for the latest accepted head, also when its card is off the board', async s => {
+  const setup = world => {
+    const first = deliver(world, 'wick', '4a65840', 'r4-a', 'First round');
+    const second = deliver(world, 'wick', 'd6e840b', 'r4-b', 'Second round');
+    const third = deliver(world, 'wick', 'bbaf352', 'r4-c', 'Third round');
+    world.setMerged(new Set());
+    world.frame();
+    world.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick bbaf352 (round 3). The must-fixes of my REJECT of d6e840b are closed; 4a65840 is in it.', { thread: 'r4-c' });
+    return { first, second, third };
+  };
+  const command = /Merge it, run from \/repo: \.\/starling git merge @wick --approved-by @vire --sha (\w+)$/;
+  const { first, second, third } = setup(s);
+  const held = s.frame();
+  assert.deepEqual([first, second, third].map(({ asked }) => [s.card(asked).waitingOn, s.card(asked).head, s.card(asked).mergeWith]),
+    [['merge', '4a65840', 'bbaf352'], ['merge', 'd6e840b', 'bbaf352'], ['merge', 'bbaf352', undefined]]);
+  assert.equal(held.queue.merge, 3);
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' });
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.target, command.exec(notice.body)?.[1]]), [['merge', 'lead', 'bbaf352']]);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' }), []);
+  // The card that carries the accepted head is not on the board (it shows ten): still one command, for that head.
+  const off = swarm();
+  try {
+    const cards = setup(off);
+    off.frame();
+    off.entry.stage.board = off.entry.stage.board.filter(card => !card.id.startsWith(`post-${cards.third.asked}`));
+    off.store.mutate(all => { const gone = all.findIndex(item => item.review?.head === 'bbaf352'); if (gone >= 0) all.splice(gone, 1); return true; });
+    const sent = claimReviewNotices(off.store, off.entry, { events: off.events, lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'bbaf352']]);
+  } finally { off.close(); }
+  // Judge ibis's repro (#34247): three rounds on one thread, two rejected and the third accepted, which
+  // covers them. With the covering card cut off the board the command still names the accepted head,
+  // never a rejected one.
+  const rounds = swarm();
+  try {
+    const asked = [];
+    for (const [title, sha] of [['Round 1', 'aaaaaaa'], ['Round 2', 'bbbbbbb'], ['Round 3', 'ccccccc']]) {
+      const task = rounds.say('lead', 'wick', `[task: ${title}] Reply with the sha.`, { thread: 'te', intent: 'request' });
+      rounds.say('wick', ['lead', 'vire'], `READY: bird/wick is ${sha}.`, { thread: 'te', replyTo: task });
+      rounds.say('vire', ['wick', 'lead'], `VERDICT: ${sha === 'ccccccc' ? 'ACCEPT' : 'REJECT'} — bird/wick ${sha}\nCOUNTERFACTUAL: probed.`, { thread: 'te', intent: 'ack' });
+      asked.push(task);
+    }
+    rounds.setMerged(new Set());
+    rounds.frame();
+    assert.deepEqual(asked.map(task => [rounds.card(task).waitingOn, rounds.card(task).head, rounds.card(task).coveredHead || null]),
+      [['merge', 'aaaaaaa', 'ccccccc'], ['merge', 'bbbbbbb', 'ccccccc'], ['merge', 'ccccccc', null]]);
+    rounds.entry.stage.board = rounds.entry.stage.board.filter(card => !card.id.startsWith(`post-${asked[2]}`) && !card.id.startsWith(`post-${asked[1]}`));
+    // The review queue of that frame saw one card only: a settled item for it, as the bridge would hold.
+    const item = createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'wick', thread: 'te', type: 'review', body: 'Review: Round 1' });
+    Object.assign(item, { state: 'done', review: { key: reviewKey(rounds.card(asked[0])), card: `post-${asked[0]}`, cardId: rounds.card(asked[0]).id, head: 'aaaaaaa', title: 'Round 1', outcome: 'accepted', acceptedBy: 'vire' } });
+    rounds.store.mutate(all => { all.length = 0; all.push(item); return true; });
+    const sent = claimReviewNotices(rounds.store, rounds.entry, { events: rounds.events, lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'ccccccc']]);
+  } finally { rounds.close(); }
+  // An earlier head that was accepted while the later one still waits for its verdict keeps its own command.
+  const early = swarm();
+  try {
+    const a = deliver(early, 'wick', '4a65840', 'r4-a', 'First round');
+    deliver(early, 'wick', 'd6e840b', 'r4-b', 'Second round');
+    early.setMerged(new Set());
+    early.frame();
+    early.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 4a65840', { thread: 'r4-a' });
+    early.frame();
+    assert.deepEqual([early.card(a.asked).waitingOn, early.card(a.asked).mergeWith], ['merge', undefined]);
+    assert.deepEqual(claimReviewNotices(early.store, early.entry, { events: early.events, lead: 'lead', repoRoot: () => '/repo' }).map(notice => command.exec(notice.body)?.[1]), ['4a65840']);
+  } finally { early.close(); }
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }

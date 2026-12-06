@@ -343,8 +343,10 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
       }
       // Not while git has yet to say whether the head is in main (the first frames after a start).
       if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !card.mergeUnknown && !review.mergeToldAt) {
-        const head = card.coveredBy ? (entry.stage.board || []).find(other => other.id === card.coveredBy)?.head || card.head : card.head;
-        const by = handleOf(card.acceptedBy) || review.acceptedBy;
+        // The owner's latest accepted head on that branch contains this one: the command is for that head.
+        // A covered card never names its own head (it may be one a judge rejected): the head that covers it, which the card carries.
+        const head = card.mergeWith || (card.coveredBy ? card.coveredHead : card.head);
+        const by = handleOf(card.mergeWith ? card.mergeWithBy || card.acceptedBy : card.acceptedBy) || review.acceptedBy;
         review.mergeToldAt = now;
         review.mergeHead = head;
         if (!head || !by || mergesTold.has(`${owner}@${head}`)) continue;
