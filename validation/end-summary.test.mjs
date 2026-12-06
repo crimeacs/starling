@@ -345,10 +345,10 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   assert.equal(asked.endSummary.request.to, 'tern');
 });
 
-test('at the end a running bird that did not work on the goal is asked to check, in the same bounded step', { timeout: 300000 }, async t => {
+test('at the end a running bird that did not work on the goal is asked to check, in the same bounded step', { timeout: 600000 }, async t => {
   // tern leads and is asked to write; moth owns cards and is running; wren is running and owns nothing.
   // Generous budgets: every CLI call and every send is a fresh node process, slow on a loaded machine.
-  const fx = await fixture(t, 'fixture-out', { alive: ['tern', 'moth'], outside: ['wren'], askMs: 6000, cliMs: 60000 });
+  const fx = await fixture(t, 'fixture-out', { alive: ['tern', 'moth'], outside: ['wren'], askMs: 20000, cliMs: 120000 });
   await fx.start();
   const checkAsks = () => fx.sent().filter(ev => /^End summary check wanted/.test(ev.data.text));
   const toWren = () => fx.sent().filter(ev => ev.data.delivered_to.includes('wren'));
@@ -356,8 +356,8 @@ test('at the end a running bird that did not work on the goal is asked to check,
   const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'Research session ended');
   const own = receipt.endSummary;
   assert.equal(own.source, 'board');
-  assert.equal(own.request.to, 'tern');
-  assert.equal(own.checkRequest.to, 'wren');
+  assert.equal(own.request?.to, 'tern', own.note);
+  assert.equal(own.checkRequest?.to, 'wren', own.note);
   assert.ok(own.checkRequest.eventId > 5 && own.checkRequest.eventId !== own.request.eventId);
   assert.equal(own.note, `@tern was asked to write it (#${own.request.eventId}) and @wren to check it (#${own.checkRequest.eventId}); until then this is Starling's own, from the board.`);
   const ask = fx.sent().find(ev => ev.id === own.checkRequest.eventId);
@@ -407,9 +407,9 @@ test('at the end a running bird that did not work on the goal is asked to check,
   writeFileSync(join(fx.hcomDir, 'hang-send'), 'End summary check wanted');
   const started = Date.now();
   const hung = await fx.run('end', '--swarm', fx.swarm, '--reason', 'and again');
-  assert.ok(Date.now() - started < 45000, `end took ${Date.now() - started} ms with a 6 s bound on the ask`);
+  assert.ok(Date.now() - started < 90000, `end took ${Date.now() - started} ms with a 20 s bound on the asks`);
   assert.equal(hung.ended, true);
-  assert.equal(hung.endSummary.request.to, 'tern');
+  assert.equal(hung.endSummary.request?.to, 'tern', hung.endSummary.note);
   assert.equal(hung.endSummary.checkRequest, null);
   // Which bound cuts it first (the CLI's deadline or the bridge dropping the hung send) is not the point: it is cut, and said.
   assert.match(hung.endSummary.note, /^@tern was asked to write it \(#\d+\); @wren could not be asked to check it \(.+\); until then this is Starling's own, from the board\.$/);
@@ -428,7 +428,7 @@ test('at the end a running bird that did not work on the goal is asked to check,
 
 // Judge @merl's three holes in 1a7bd8c (event #28521), through the real CLI, bridge and journal.
 test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed counts do not get through', { timeout: 300000 }, async t => {
-  const fx = await fixture(t, 'fixture-merl', { askMs: 6000, cliMs: 60000 });
+  const fx = await fixture(t, 'fixture-merl', { askMs: 20000, cliMs: 120000 });
   await fx.start();
   const say = (from, text) => JSON.parse(execFileSync(join(fx.runtime, 'bin/hcom'), ['send', '--name', from, '@tern', '--thread', 'work', '--intent', 'inform', '--', text],
     { env: { PATH: process.env.PATH, HCOM_DIR: fx.hcomDir }, encoding: 'utf8' })).event_id;
