@@ -1094,4 +1094,41 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// R8: a help card says who has it. Asked and not answered yet: "asked @x · 2m" and no owner line, never
+// "Owner: Unclaimed · Waiting on reply". Taken: the owner and "@x is on it".
+{
+  const birds = [
+    { id: 'room/owner', name: 'Owner', variant: 'jade', state: 'active' },
+    { id: 'room/kite', name: 'Kite', variant: 'rust', state: 'listening' },
+  ];
+  const help = over => ({ id: 'work-1', workType: 'help', title: 'Help for demo', label: 'Help · @demo', thread: 'help-demo', requestedBy: 'demo',
+    lane: 'todo', badge: '?', ownerId: null, detail: '@demo is blocked on the export step', ...over });
+  const s = mount({ agents: birds, board: [help({ awaitingId: 'room/kite', askedHandle: 'kite', next: 'asked @kite · 2m' })] });
+  let tip = s.hover('Help · @demo');
+  let line = tip.join(' | ');
+  assert.ok(tip.includes('asked @kite · 2m'), `the asked bird and how long ago: ${line}`);
+  assert.doesNotMatch(line, /Unclaimed|Owner:|Waiting on reply/, `no "Owner: Unclaimed · Waiting on reply": ${line}`);
+  s.leave();
+  // The asked bird is not on the stage (the lead in another harness): its handle still shows.
+  s.update({ agents: birds, board: [help({ awaitingId: null, askedHandle: 'lead', next: 'asked @lead · 0m' })] });
+  line = s.hover('Help · @demo').join(' | ');
+  assert.match(line, /asked @lead · 0m/, line);
+  assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
+  s.leave();
+  // Taken.
+  s.update({ agents: birds, board: [help({ lane: 'doing', badge: null, ownerId: 'room/kite', next: '@kite is on it · subagent', said: '"Spawned one; it reads the log"' })] });
+  tip = s.hover('Help · @demo');
+  line = tip.join(' | ');
+  // The tooltip wraps a long line; read it as one.
+  assert.ok(tip.some(t => /^Owner: Kite\b/.test(t)) && line.replace(/ \| /g, ' ').includes('@kite is on it · subagent · "Spawned one; it reads the log"'), `the owner, and its own words after the status: ${line}`);
+  s.leave();
+  // No bird was asked yet: nothing is claimed about one.
+  s.update({ agents: birds, board: [help({ next: 'looking for a bird' })] });
+  line = s.hover('Help · @demo').join(' | ');
+  assert.match(line, /Owner: Unclaimed/, line);
+  assert.match(line, /looking for a bird/, line);
+  s.leave();
+  s.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');

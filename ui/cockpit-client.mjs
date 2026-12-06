@@ -1478,6 +1478,16 @@ function swarmTabMeta(sw) {
   const n = (sw.model?.agents || sw.stage?.agents || []).length;
   return `${n} agent${n === 1 ? '' : 's'}`;
 }
+let tabPointerDown = false;
+let tabsRenderPending = false;
+function releaseTabPointer() {
+  if (!tabPointerDown) return;
+  tabPointerDown = false;
+  // After the click event of this release has been delivered to the button that was pressed.
+  setTimeout(() => { if (tabsRenderPending && !tabPointerDown) { tabsRenderPending = false; renderSwarmTabs(); } }, 0);
+}
+swarmTabsEl?.addEventListener?.('pointerdown', () => { tabPointerDown = true; });
+for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener?.(type, releaseTabPointer);
 function renderSwarmTabs(snap = latestRawSnap) {
   if (!swarmTabsEl) return;
   const list = visibleTabs(snap);
@@ -1504,6 +1514,9 @@ function renderSwarmTabs(snap = latestRawSnap) {
     + '<div class="swarm-tab-tools">'
     + `<button type="button" data-tab-menu="open" class="swarm-tab-tool" aria-label="Find and reorder swarms" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
     + `<button type="button" data-tab-menu="archived" class="swarm-tab-tool" aria-haspopup="dialog">Archived (${archived})</button></div>`;
+  // Replacing the bar while a button in it is held down removes that button, and the browser then drops the
+  // click (press and release must land on the same element). The new markup waits for the release.
+  if (tabPointerDown) { tabsRenderPending = true; return; }
   if (swarmTabsEl.innerHTML !== markup) {
     swarmTabsEl.innerHTML = markup;
     if (focused) {

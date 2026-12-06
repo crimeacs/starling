@@ -16,6 +16,10 @@ Ask a peer a specific question with enough context to answer it: the outcome you
 
 The board can also ask a peer to check on a stuck or silent bird. Reply in the conversation you were asked in, and keep doing independent work while you wait.
 
+## When a peer needs help
+
+A peer's help request comes before polishing your own work. If you are free, take it: unblock the bird, or do the task yourself. If you are busy, keep your work going and put a native subagent on the request rather than refuse it. Answer on the request's own thread (its message names it): one line on what you took, so the board shows who has it; if you really cannot, say that at once and the next bird is asked.
+
 Tell the human rider when you suspect cheating, see a safety concern, or need a decision outside your authority. Use `./starling escalate` or:
 
 ```sh
