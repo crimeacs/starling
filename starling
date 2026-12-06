@@ -53,6 +53,12 @@ import {
 } from './bridge/hcom-fast.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
+const emitWarning = process.emitWarning;
+process.emitWarning = function (warning, ...args) {
+  const message = typeof warning === 'string' ? warning : warning?.message;
+  if (message?.includes('SQLite is an experimental feature')) return;
+  return emitWarning.call(this, warning, ...args);
+};
 
 // Machine-readable identity of the submitted bytes (#7348/#7365): for every `--artifact` path that is a
 // readable regular file, its SHA-256. AMS uses this tag ahead of any digest written in prose.
@@ -189,76 +195,66 @@ function detectCallerLead(explicitLead = '', roster = null) {
     ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
     : {};
 
-  const norm = String(explicitLead || '').trim().replace(/^@/, '').toLowerCase();
-  if (norm && norm !== 'auto') {
-    if (norm === 'cli' || norm === 'operator' || norm === 'terminal') {
-      return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  const requested = String(explicitLead || '').trim().toLowerCase();
+  const handle = requested.replace(/^@/, '');
+  const byHandle = (row, name) => [row.base_name, row.name].some(value => value?.toLowerCase() === name);
+  const inboxProvider = name => name === 'claudelead' ? 'Claude Code' : name === 'codexlead' ? 'Codex' : null;
+  const rowLead = (row, source) => {
+    const name = row.base_name || row.name;
+    const provider = row.tool === 'claude' ? 'Claude Code' : row.tool === 'codex' ? 'Codex' : inboxProvider(name?.toLowerCase()) || 'CLI';
+    return { provider, handle: name, source };
+  };
+  const harness = requested.startsWith('@') ? null : new Map([
+    ['claude', 'Claude Code'], ['claude-code', 'Claude Code'], ['claudecode', 'Claude Code'],
+    ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['agy', 'Antigravity'],
+  ]).get(requested);
+  if (['cli', 'operator', 'terminal'].includes(requested)) {
+    return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  }
+  if (handle && requested !== 'auto' && !harness) {
+    if (Object.hasOwn(sessions, handle)) {
+      return { provider: 'Antigravity', handle, conversationId: sessions[handle].conversationId, source: 'explicit-handle' };
     }
-    if (norm === 'claude' || norm === 'claude-code' || norm === 'claudecode') {
-      const r = getRows().find(x => x.tool === 'claude' && !x.parent_name);
-      return { provider: 'Claude Code', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'codex') {
-      const r = getRows().find(x => x.tool === 'codex' && !x.parent_name);
-      return { provider: 'Codex', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'antigravity' || norm === 'agy') {
-      const [h, b] = Object.entries(sessions)[0] || [];
-      return { provider: 'Antigravity', handle: h || null, conversationId: b?.conversationId || null, source: 'explicit' };
-    }
-    // Match specific @handle
-    if (sessions[norm]) {
-      return { provider: 'Antigravity', handle: norm, conversationId: sessions[norm].conversationId, source: 'explicit-handle' };
-    }
-    const byHandle = getRows().find(x => (x.base_name || x.name).toLowerCase() === norm);
-    if (byHandle) {
-      const provider = byHandle.tool === 'claude' ? 'Claude Code' : byHandle.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: byHandle.base_name || byHandle.name, source: 'explicit-handle' };
-    }
+    const row = getRows().find(candidate => byHandle(candidate, handle));
+    if (row) return rowLead(row, 'explicit-handle');
+    const provider = inboxProvider(handle);
+    if (provider) return { provider, handle, source: 'explicit-handle' };
   }
 
-  // 1. Official Antigravity harness environment (zero subprocess!)
-  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
-    for (const [handle, b] of Object.entries(sessions)) {
-      if (b?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID) {
-        return { provider: 'Antigravity', handle, conversationId: b.conversationId, source: 'antigravity-env' };
-      }
+  const detectCaller = () => {
+    const env = process.env;
+    if (env.ANTIGRAVITY_CONVERSATION_ID) {
+      const [name] = Object.entries(sessions).find(([, binding]) => binding?.conversationId === env.ANTIGRAVITY_CONVERSATION_ID) || [];
+      return { provider: 'Antigravity', handle: name || 'orion', conversationId: env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
     }
-    return { provider: 'Antigravity', handle: 'orion', conversationId: process.env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
-  }
 
-  // 2. Bound hcom process ID (Claude Code or Codex running inside hcom hooks/PTY)
-  if (process.env.HCOM_PROCESS_ID) {
-    if (process.env.HCOM_INSTANCE_NAME) {
-      return { provider: 'Claude Code', handle: process.env.HCOM_INSTANCE_NAME, source: 'hcom-process-env' };
+    const claude = Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_SESSION_ID);
+    const codex = Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI);
+    const hcomName = env.HCOM_PROCESS_ID ? env.HCOM_INSTANCE_NAME?.toLowerCase() : '';
+    if (env.HCOM_PROCESS_ID) {
+      const bound = getRows().find(row => row.launch_context?.process_id === env.HCOM_PROCESS_ID)
+        || (hcomName && getRows().find(row => byHandle(row, hcomName)));
+      if (bound) return rowLead(bound, 'hcom-process-env');
     }
-    const bound = getRows().find(x => x.launch_context?.process_id === process.env.HCOM_PROCESS_ID);
-    if (bound) {
-      const provider = bound.tool === 'claude' ? 'Claude Code' : bound.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: bound.base_name || bound.name, source: 'hcom-process-env' };
-    }
-  }
 
-  // 3. Native Claude Code environment
-  if (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT || process.env.CLAUDE_SESSION_ID) {
-    const sid = process.env.CLAUDE_SESSION_ID || '';
-    const rows = getRows();
-    // Only this session's own row identifies it. Falling back to "any Claude row" made an interactive
-    // lead impersonate its first headless worker (messages to that worker bounced as "that's you").
-    const match = sid && rows.find(x => x.session_id === sid);
-    return { provider: 'Claude Code', handle: match ? (match.base_name || match.name) : 'claudelead', source: 'claude-env' };
-  }
+    const claudeRow = env.CLAUDE_SESSION_ID && getRows().find(row => row.tool === 'claude' && row.session_id === env.CLAUDE_SESSION_ID);
+    const codexRow = env.CODEX_THREAD_ID && getRows().find(row => row.tool === 'codex' && row.session_id === env.CODEX_THREAD_ID);
+    if (claudeRow && !codexRow) return rowLead(claudeRow, 'claude-env');
+    if (codexRow && !claudeRow) return rowLead(codexRow, 'codex-env');
 
-  // 4. Native Codex environment (Codex CLI or ChatGPT app)
-  if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX || process.env.CODEX_CI) {
-    const tid = process.env.CODEX_THREAD_ID || '';
-    const rows = getRows();
-    const match = tid && rows.find(x => x.session_id === tid);  // never borrow another Codex worker's handle
-    return { provider: 'Codex', handle: match ? (match.base_name || match.name) : 'codexlead', source: 'codex-env' };
-  }
+    // A native interactive session may have no HCOM row. Use the same reserved inbox that
+    // its dispatch and work requests use. Ambiguous or absent harness evidence cannot pick a bird.
+    if (claude && (!codex || !harness)) return { provider: 'Claude Code', handle: hcomName || 'claudelead', source: 'claude-env' };
+    if (codex && !claude) return { provider: 'Codex', handle: hcomName || 'codexlead', source: 'codex-env' };
+    if (hcomName) return { provider: inboxProvider(hcomName) || 'CLI', handle: hcomName, source: 'hcom-process-env' };
+    return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  };
 
-  // 5. Direct CLI invocation (Ghostty / zsh)
-  return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  const current = detectCaller();
+  if (harness && current.provider !== harness) {
+    throw new Error(`Cannot identify the calling ${harness} session for ${requested}. Run this command inside that harness or select a specific @handle.`);
+  }
+  return current;
 }
 
 function resolveSenderIdentity(explicitAs = '') {
@@ -268,9 +264,9 @@ function resolveSenderIdentity(explicitAs = '') {
   return null; // falls back to `-b` (CLI Operator)
 }
 
-async function checkBridgeHealth() {
+async function checkBridgeHealth(port = PORT) {
   try {
-    const res = await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.ok && data?.root === ROOT) return data;
@@ -297,39 +293,64 @@ function isOwnedLegacyFollowerCommand(cmd, hcomEnvPath) {
   );
 }
 
+function readBridgePidRecord() {
+  let raw;
+  try { raw = readFileSync(PID_FILE, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const parsed = raw.trimStart().startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
+    const { pid, port = PORT, root, startedAt, lstart } = parsed;
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || (root && root !== ROOT)
+      || !Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('invalid bridge identity');
+    return { pid, port, startedAt, lstart, raw };
+  } catch (err) {
+    throw new Error(`Cannot verify the bridge PID file ${PID_FILE}: ${err.message}`);
+  }
+}
+
+function isPidRunning(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) {
+    if (err.code === 'ESRCH') return false;
+    throw err;
+  }
+}
+
 async function stopOwnedBridgeAndLegacyFollowers() {
   const killedPids = new Set();
   const bridgePath = join(ROOT, 'bridge', 'live-starling-server.mjs');
   const hcomEnvPath = join(ROOT, 'runtime', 'hcom-env.sh');
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const recorded = readBridgePidRecord();
 
-  if (existsSync(PID_FILE)) {
-    try {
-      const rawPid = readFileSync(PID_FILE, 'utf-8').trim();
-      const parsed = rawPid.startsWith('{') ? JSON.parse(rawPid) : { pid: Number(rawPid), lstart: '' };
-      const pid = Number(parsed?.pid);
-      const expectedLstart = typeof parsed?.lstart === 'string' ? parsed.lstart.trim() : '';
-      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+  if (recorded && isPidRunning(recorded.pid)) {
+    const { pid, port, startedAt, lstart } = recorded;
+    const health = await checkBridgeHealth(port);
+    let owned = health?.pid === pid && (!startedAt || health.startedAt === startedAt);
+    if (!owned && !health && (!startedAt || lstart)) {
+      // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
+      try {
         const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
-          encoding: 'utf-8',
-          timeout: 3000,
+          encoding: 'utf8', timeout: 3000,
         }).trim();
-        const actualLstart = expectedLstart
-          ? execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 3000 }).trim()
-          : '';
-        const m = /^(\d+)\s+(.*)$/.exec(uidCmd);
-        const lstartOk = !expectedLstart || actualLstart === expectedLstart;
-        if (
-          m &&
-          lstartOk &&
-          (currentUid === null || Number(m[1]) === currentUid) &&
-          isNodeBridgeCommand(m[2], bridgePath)
-        ) {
-          try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
-        }
+        const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
+        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+          encoding: 'utf8', timeout: 3000,
+        }).trim();
+        owned = Boolean(match && (!lstart || actualStart === lstart)
+          && (currentUid === null || Number(match[1]) === currentUid) && isNodeBridgeCommand(match[2], bridgePath));
+      } catch {}
+    }
+    if (!owned && isPidRunning(pid)) {
+      throw new Error(`Cannot verify the Starling bridge at port ${port} (PID ${pid}). Inspect ${PID_FILE} and the bridge log.`);
+    }
+    try {
+      if (owned) {
+        process.kill(pid, 'SIGTERM');
+        killedPids.add(pid);
       }
-    } catch {}
-    rmSync(PID_FILE, { force: true });
+    } catch (err) { if (err.code !== 'ESRCH') throw err; }
   }
   // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
   try {
@@ -349,13 +370,22 @@ async function stopOwnedBridgeAndLegacyFollowers() {
   } catch {}
   if (killedPids.size) {
     for (let i = 0; i < 12; i++) {
-      const alive = [...killedPids].filter(p => {
-        try { process.kill(p, 0); return true; } catch { return false; }
-      });
+      const alive = [...killedPids].filter(isPidRunning);
       if (!alive.length) break;
       await new Promise(r => setTimeout(r, 80));
     }
   }
+  if (recorded) {
+    const after = readBridgePidRecord();
+    const health = await checkBridgeHealth(recorded.port);
+    if (health?.pid === recorded.pid || (after?.raw === recorded.raw && isPidRunning(recorded.pid))) {
+      throw new Error(`The Starling bridge is still running at port ${recorded.port}. Inspect ${PID_FILE} and the bridge log.`);
+    }
+    if (after?.raw === recorded.raw) rmSync(PID_FILE);
+  } else if (await checkBridgeHealth()) {
+    throw new Error('The Starling bridge is still running. Check its PID file and bridge log.');
+  }
+  return killedPids.size;
 }
 
 async function ensureBridgeRunning({ restart = false } = {}) {
@@ -604,9 +634,11 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
 }
 
 function printHumanStatus(snap) {
-  const leadLabel = snap.lead?.provider
-    ? `👑 Lead: ${snap.lead.provider}${snap.lead.displayName && snap.lead.displayName !== snap.lead.provider ? ` (${snap.lead.displayName})` : ''}`
-    : '👑 Lead: Auto';
+  const provider = snap.lead?.provider || 'Auto';
+  const displayName = snap.lead?.displayName;
+  const leadName = !displayName || displayName === provider ? provider
+    : displayName.startsWith(`${provider} (`) ? displayName : `${provider} (${displayName})`;
+  const leadLabel = `👑 Lead: ${leadName}`;
   console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
   if (snap.integrator?.handle) console.log(`Integrator: @${snap.integrator.handle}`);
   if (snap.lifecycle?.awaitingIntegration) console.log(snap.lifecycle.hint);
@@ -739,6 +771,8 @@ async function cmdUp(args) {
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
   }
+  const roster = readRosterSafe();
+  const callerLead = detectCallerLead(explicitLead, roster);
   if (newHome || implicitDir) {
     const roomFile = registered?.roomFile || join(targetDir, 'PROJECT_ROOM.md');
     mkdirSync(dirname(roomFile), { recursive: true });
@@ -794,7 +828,6 @@ async function cmdUp(args) {
     writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
   }
 
-  let roster = readRosterSafe();
   const matchesSwarmRow = r => {
     if (r.parent_name) return false;
     if (isSecondarySwarm) {
@@ -812,7 +845,14 @@ async function cmdUp(args) {
   }
 
   const addClaude = wantClaude - haveClaude;
-  if (addClaude > 0) {
+  const addCodex = wantCodex - haveCodex;
+  const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
+  const claudeProblem = addClaude > 0 && harnessLaunchProblem('claude', { root: ROOT });
+  const codexProblem = addCodex > 0 && harnessLaunchProblem('codex', { root: ROOT });
+  if (claudeProblem) console.error(`Skipping ${addClaude} Claude Code worker(s).\n${claudeProblem}`);
+  if (codexProblem) console.error(`Skipping ${addCodex} Codex worker(s).\n${codexProblem}`);
+
+  if (addClaude > 0 && !claudeProblem) {
     const chosenClaude = !claudeModel || claudeModel === 'auto' ? autoRec.claude.model : claudeModel;
     const chosenEffort = effortFlag || (!claudeModel || claudeModel === 'auto' ? autoRec.claude.effort : '');
     const modelFlags = [
@@ -837,8 +877,7 @@ async function cmdUp(args) {
     }
   }
 
-  const addCodex = wantCodex - haveCodex;
-  if (addCodex > 0) {
+  if (addCodex > 0 && !codexProblem) {
     const chosenCodex = !codexModel || codexModel === 'auto' ? autoRec.codex.model : codexModel;
     const chosenEffort = effortFlag || (!codexModel || codexModel === 'auto' ? autoRec.codex.effort : '');
     const modelFlags = [
@@ -856,9 +895,9 @@ async function cmdUp(args) {
     }
   }
 
-  // Re-read roster after launching workers so Lead resolution sees freshly spawned handles
-  roster = readRosterSafe();
-  const detectedLead = detectCallerLead(explicitLead, roster);
+  const detectedLead = boundMyHandle && callerLead.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID
+    ? { ...callerLead, handle: boundMyHandle }
+    : callerLead;
 
   // If Claude Code or Codex is leading from an interactive session not yet registered in hcom, bind its adhoc handle
   if ((detectedLead.handle === 'claudelead' || detectedLead.handle === 'codexlead') && !roster.some(r => (r.base_name || r.name) === detectedLead.handle)) {
@@ -908,6 +947,7 @@ async function cmdUp(args) {
         ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
       lead: {
         ...detectedLead,
+        conversationId: detectedLead.conversationId || null,
         ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
       },
       handles: boundMyHandle ? [boundMyHandle] : [],
@@ -1006,7 +1046,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    saveSwarmLead(detectCallerLead(explicitAs || ''));
+    saveSwarmLead(detectCallerLead(explicitAs ? `@${explicitAs}` : ''));
   }
 
   const ipcToken = readLocalIpcToken();
@@ -1644,12 +1684,15 @@ async function cmdVerify(args) {
       : []),
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
+    ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
+    ['validation/stall-wake.test.mjs', join(ROOT, 'validation', 'stall-wake.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
-    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
+    // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
+    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs'), 60000],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -1687,7 +1730,8 @@ async function cmdVerify(args) {
       ? [['validation/swarm-end.test.mjs', join(ROOT, 'validation', 'swarm-end.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
-      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
+      // ~340 git processes against a temp repo: 10-35 s depending on machine load, so it gets its own cap.
+      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs'), 120000]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
       ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
@@ -1699,14 +1743,14 @@ async function cmdVerify(args) {
 
   const results = [];
   const tStart = performance.now();
-  for (const [name, scriptPath] of suites) {
+  for (const [name, scriptPath, timeout = 25000] of suites) {
     const t0 = performance.now();
     try {
       const out = execFileSync(process.execPath, [scriptPath], {
         cwd: ROOT,
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 25000,
+        timeout,
       });
       results.push({
         name,
@@ -1740,6 +1784,12 @@ async function cmdVerify(args) {
     console.log(summary);
   }
   if (!ok) process.exitCode = 1;
+}
+
+async function cmdDown(args) {
+  if (args.length) throw new Error('Usage: ./starling down');
+  const signaled = await stopOwnedBridgeAndLegacyFollowers();
+  console.log(signaled ? 'Starling bridge stopped.' : 'Starling bridge is already stopped.');
 }
 
 async function cmdReset() {
@@ -1881,6 +1931,11 @@ async function cmdSpawn(args) {
   // Release A1 (2): hcom names the bird what --name says (hcom --instance-name), or the spawn fails; it is
   // never silently renamed. Antigravity names its own peer below.
   const isHcomBird = providerRaw === 'claude' || providerRaw === 'codex';
+  if (isHcomBird) {
+    const { harnessLaunchProblem } = await import('./bridge/doctor.mjs');
+    const problem = harnessLaunchProblem(providerRaw, { root: ROOT });
+    if (problem) throw new Error(problem);
+  }
   const baseName = name && isHcomBird ? launch.birdBaseName(name, swarmId) : '';
   if (baseName && !hcomSupportsInstanceName()) {
     throw new Error('This hcom cannot name a new bird (no --instance-name): it was built before this Starling. Rebuild it with ./install.sh --rebuild-hcom, or spawn without --name.');
@@ -2584,6 +2639,7 @@ async function cmdAms(args) {
 const [sub = 'status', ...rest] = process.argv.slice(2);
 try {
   if (sub === 'up') await cmdUp(rest);
+  else if (sub === 'down') await cmdDown(rest);
   else if (sub === 'ams') await cmdAms(rest);
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
@@ -2630,6 +2686,7 @@ try {
       '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
       '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
       '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
+      '  ./starling down                               stop the local board bridge',
       '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
       '  ./starling lead [claude|codex|antigravity|cli|@handle]',
       '  ./starling status [--refresh] [--json]',

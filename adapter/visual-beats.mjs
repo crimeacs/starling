@@ -617,14 +617,19 @@ const isOpenMessageCard = card => /^post-\d+/.test(card?.id || '') && ['todo', '
 
 /**
  * A live swarm is complete when its room has Work rows, every row's State is done,
- * verified, cancelled or superseded, no help request is open, and no message card is
+ * verified, cancelled or superseded, no help request is unclaimed, and no message card is
  * open, past the visible cap included. Completion is only an offer to end: it never
  * ends a swarm or touches its birds.
  */
 export function boardCompletion({ room = null, board = [], agents = null } = {}) {
   const work = rows(room?.work).filter(row => plain(row?.task) || plain(row?.artifact));
   const unfinished = work.filter(row => !/^(?:done|verified|cancelled|canceled|superseded)\b/i.test(plain(row.state))).map(row => plain(row.task));
-  const openRequests = rows(room?.openRequests).filter(request => request && !optionOnlyHelp(request.body)).length;
+  // An unclaimed request is open by itself. A claimed one is as open as its card: while that card
+  // is open it already counts below (past the visible cap included); once the card is Done or
+  // retired, the request is answered. Counting every claimed request kept a swarm that ever
+  // asked for help from completing (release V1b).
+  const openRequests = rows(room?.openRequests)
+    .filter(request => request && !optionOnlyHelp(request.body) && request.status !== 'claimed').length;
   const openCards = rows(board).filter(isOpenMessageCard).length + (Number(board?.openBeyondCap) || 0);
   let complete = work.length > 0 && !unfinished.length && !openRequests && !openCards;
   // A swarm led without a Work table is complete when its whole board is settled: at least one

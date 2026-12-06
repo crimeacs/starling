@@ -13,6 +13,7 @@
 import { IDLE_CAP_MS } from './goal-clock.mjs';
 
 export const STALL_AFTER_MS = 30 * 60 * 1000;
+const WORK_DELIVERY_GRACE_MS = 30_000;
 const OPEN = new Set(['todo', 'doing', 'review']);
 const RUNNING_CHILD = new Set(['launching', 'active', 'listening', 'blocked']);
 
@@ -34,10 +35,11 @@ export function ageText(delta) {
  * @param lastStatusAt  agent id -> time of its last hcom status event (ms or ISO), or null
  * @param lastActiveAt  agent id -> time it last reported working (status active), or null
  * @param workingSince  agent id -> start of its current Working period, or null
+ * @param workDeliveryAt  agent id -> time of its latest live Starling work delivery, or null
  * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
 export function findStalls({ agents = [], board = [], lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
-  stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS } = {}) {
+  workDeliveryAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS } = {}) {
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
@@ -58,8 +60,11 @@ export function findStalls({ agents = [], board = [], lastStatusAt = () => null,
     let text = '';
     if (working) {
       const started = ms(workingSince(agent.id));
-      if (Number.isFinite(started) && (!Number.isFinite(last) || started > last)) since = started;
-      if (now - since >= silentAfterMs) {
+      const delivered = ms(workDeliveryAt(agent.id));
+      // The roster may switch to Working before either history reader sees the status row.
+      // Until the transition is known, this frame has no evidence of silence while Working.
+      since = Number.isFinite(started) ? Math.max(started, Number.isFinite(last) ? last : -Infinity) : now;
+      if (now - since >= silentAfterMs && !(now - delivered < WORK_DELIVERY_GRACE_MS)) {
         reason = 'silent';
         text = `${who} shows Working but has sent no sign of life for ${ageText(now - since)}`;
       }

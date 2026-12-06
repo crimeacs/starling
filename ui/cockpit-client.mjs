@@ -3,6 +3,8 @@ import { renderStarlingSvg } from '/ui/starling.mjs';
 import { mountFlockStage } from '/ui/flock-stage.mjs';
 
 const TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
+// `./starling demo` serves this page over a recording: it says Replay, never Live.
+const LIVE_WORD = document.querySelector('meta[name="starling-demo"]')?.content === 'recorded' ? 'Replay' : 'Live';
 const PAGE_UI_VERSION = document.querySelector('meta[name="starling-ui-version"]')?.content || '';
 // Beats that need attention are amber on the scrubber; every other beat is plain ink.
 const ATTENTION_BEATS = new Set(['help', 'finding']);
@@ -483,7 +485,7 @@ function renderTimelineScrubber(snap, activeIdx) {
     const ageLabel = shortAge(beatAgeMs);
     const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
     const isStalled = !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
-    const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : 'Live';
+    const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : LIVE_WORD;
     const where = replaying
       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
       : ended ? 'Ended'
@@ -492,7 +494,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
-          ? '<span class="live-dot"></span>Live · ' + activeCount + ' active'
+          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active'
           : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
     timePill.dataset.live = String(!replaying);
     timePill.dataset.stalled = String(isStalled);
@@ -505,14 +507,14 @@ function renderTimelineScrubber(snap, activeIdx) {
       : complete || awaitingIntegration ? completionHint
       : isStalled
         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
-        : `Live stream — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
     timePill.setAttribute('aria-label', replaying
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
       : complete ? completionHint
       : isStalled
         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
-        : `Live: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
+        : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
     const stats = ended && num(shownTotal) === 0 ? ''
       : '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
         '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
