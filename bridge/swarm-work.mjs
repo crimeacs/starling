@@ -806,7 +806,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
     // 4. Claim unowned `todo` board cards after graceMs.
     for (const card of board) {
       if (freeSlots <= 0) break;
-      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length) continue;
+      // R12: a note the lead sent to several named birds is with those birds, not unowned (kite #36544).
+      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length || card.sentTo?.length) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
       const key = `todo:${card.id}`;

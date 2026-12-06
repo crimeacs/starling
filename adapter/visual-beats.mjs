@@ -1469,6 +1469,9 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   if (progress) card.replay.progressBy = beat.fromId;
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
+  // R12 (kite #36544): the lead's note to several birds of the swarm has no single owner, and is not unowned
+  // work either: those birds have it. The card says who.
+  if (kind === 'dispatch' && !message.judgeRequest && ctx.leadId && beat.fromId === ctx.leadId && beat.toIds.length > 1) card.sentTo = [...beat.toIds];
   const slot = boardSlot(card);
   slots.push(slot);
   return slot;
@@ -1485,6 +1488,7 @@ function initialSlot(source) {
     waitingOn: null, awaitingId: null, reworkCount: 0, hasDeliverable, verifiedBy: null, updatedSeq: 0 };
   // Who an outside request went to is part of the card's definition, set when it was posted.
   if (posted && Array.isArray(source.outsideTo) && source.outsideTo.length) Object.assign(card, { outsideTo: [...source.outsideTo], requestedBy: source.requestedBy || null });
+  if (posted && Array.isArray(source.sentTo) && source.sentTo.length) card.sentTo = [...source.sentTo];
   card.progress = cardProgress(card);
   if (replay) card.replay = replay;
   return boardSlot(card, { historical: true });
@@ -1977,6 +1981,7 @@ function cardNext(card, row, labelOf) {
   // Asked of birds in another swarm: name them, never a local stand-in (lead #10883).
   if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')} (outside this swarm)`;
   if (!card.ownerId && row && workLane(state) === 'doing') return 'In progress in the room · nobody assigned';
+  if (!card.ownerId && card.sentTo?.length) return `Sent to ${card.sentTo.map(who).join(', ')}`;
   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
 }
 
