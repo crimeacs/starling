@@ -2579,12 +2579,30 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
     lead: { handle: 'lead9', reports: 12, unread: true, birds: 6, of: 6, cards: 1, nudgedAt: null } });
   const leadPill = pill();
   const leadDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
-  await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': leadPill, 'inspector-drawer': leadDrawer } });
-  assert.match(leadPill.innerHTML, /Waiting for lead \(@lead9\) · 23m<span class="tp-left"> · All 6 birds have reported · 12 reports unread<\/span>/, `lead timePill: ${leadPill.innerHTML}`);
-  assert.doesNotMatch(leadPill.innerHTML, /Stalled/);
+  Object.assign(leadSnap.swarms[0].stage.quiet, { text: 'Waiting for lead (@lead9) · 23m' });
+  const leadPage = await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': leadPill, 'inspector-drawer': leadDrawer } });
+  assert.match(leadPill.innerHTML, /<\/span>Waiting for lead · 23m<\/span>/, `the pill stays short: ${leadPill.innerHTML}`);
+  assert.doesNotMatch(leadPill.innerHTML, /Stalled|tp-left/);
+  // The sentence stands where a stall would: the banner above the board, as a calm line and not a button.
+  const leadStrip = leadPage.api.stallStrip;
+  assert.deepEqual([leadStrip.hidden, leadStrip.dataset.kind], [false, 'waiting']);
+  assert.equal(leadStrip.innerHTML, '<p data-waiting-lead="lead9">Waiting for lead (@lead9) · 23m · All 6 birds have reported · 12 reports unread</p>');
+  assert.doesNotMatch(leadStrip.innerHTML, /<button|data-stalled-bird/);
+  // Calm, not amber: the waiting line's own rules name no amber, and use colours the pages define.
+  const waitRules = readFileSync(new URL('./swarm-ui.css', import.meta.url), 'utf8').match(/\.stage-stalls\[data-kind="waiting"\][^}]*\}\s*\.stage-stalls p \{[^}]*\}\s*\.stage-stalls p::before \{[^}]*\}/)?.[0] || '';
+  assert.ok(waitRules, 'the waiting line has its own rules');
+  assert.doesNotMatch(waitRules, /amber/);
+  assert.match(waitRules, /border-color: var\(--edge\)[\s\S]*color: var\(--ink2\)[\s\S]*color: var\(--ink3\)/);
+  // Counterfactuals: a real stall in the same frame is said as a stall, and "Finished?" leaves the banner away.
+  const both = structuredClone(leadSnap);
+  both.swarms[0].stage.stalls = [{ agentId: 'a', name: 'a', kind: 'bird', reason: 'stuck', text: '@a is blocked for 4m' }];
+  const bothStrip = (await loadCockpit({ snapshot: both })).api.stallStrip;
+  assert.deepEqual([bothStrip.hidden, bothStrip.dataset.kind], [false, 'stalls']);
+  assert.match(bothStrip.innerHTML, /^<button type="button" data-stalled-bird="a"/);
+  assert.equal((await loadCockpit({ snapshot: quietSnap('finished') })).api.stallStrip.hidden, true);
   assert.deepEqual([leadPill.dataset.stalled, leadPill.dataset.quiet], ['false', 'lead']);
   assert.match(leadPill.title, /the swarm waits for its lead\. All 6 birds have reported · 12 reports unread\. Starling tells the lead once, after 10 minutes\. The swarm does not end by itself while the lead's turn is not known to be over\./);
-  assert.match(leadPill.label, /^Waiting for lead \(@lead9\) · 23m\. All 6 birds have reported · 12 reports unread\. /);
+  assert.match(leadPill.label, /^Waiting for lead · 23m\. /);
   leadPill.listeners.click?.();
   assert.equal(leadDrawer.hidden, true, 'waiting for the lead is not a call to inspect blockers');
   // A lead whose turn is over gets the grace and no more, and a lead that was told is said to have been told.

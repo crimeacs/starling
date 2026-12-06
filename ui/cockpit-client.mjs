@@ -438,7 +438,12 @@ function renderStageStalls(snap) {
     ? (snap?.stage?.work?.requests || []).filter(r => r?.type === 'human' && r.state !== 'done').length : 0;
   const controlAlerts = liveActive ? (snap?.stage?.control?.alerts || []).length : 0;
   const badgeTotal = stalls.length + openRiders + controlAlerts;
-  stallStrip.hidden = stalls.length === 0;
+  // R10: a swarm that waits for its lead says so where a stall would be said (the founder looked there), in a
+  // calm line that is not a button: there is no blocker to inspect. The sentence is the bridge's.
+  const waiting = liveActive && !stalls.length && snap?.stage?.quiet?.state === 'lead' ? snap.stage.quiet : null;
+  stallStrip.hidden = stalls.length === 0 && !waiting;
+  stallStrip.dataset.kind = waiting ? 'waiting' : 'stalls';
+  stallStrip.setAttribute('aria-label', waiting ? 'Waiting for the lead' : 'Stalled birds');
   const inspectorBtn = document.getElementById('open-inspector');
   if (inspectorBtn) {
     const ds = inspectorBtn.dataset || (inspectorBtn.dataset = {});
@@ -446,7 +451,7 @@ function renderStageStalls(snap) {
     else delete ds.stalls;
     renderSpeedTooltip();
   }
-  const html = stalls.map(stall => {
+  const html = waiting ? `<p data-waiting-lead="${escHtml(waiting.lead?.handle || '')}">${escHtml([waiting.text, waiting.line].filter(Boolean).join(' · '))}</p>` : stalls.map(stall => {
     const label = typeof stall.text === 'string' && stall.text
       ? stall.text : `${stall.name || stall.agentId} · Stalled`;
     const parentAttr = stall.parentId ? ` data-stall-parent="${escHtml(stall.parentId)}"` : '';
@@ -646,10 +651,11 @@ function renderTimelineScrubber(snap, activeIdx) {
     const quietAge = quietMs === null ? '' : quietMs < 3600000 ? Math.floor(quietMs / 60000) + 'm'
       : Math.floor(quietMs / 3600000) + 'h' + (Math.floor(quietMs / 60000) % 60 ? ' ' + (Math.floor(quietMs / 60000) % 60) + 'm' : '');
     const quietLeft = quiet?.line ? String(quiet.line) : '';
-    // What the pill adds after the words: what is left ("Finished?"), or who has reported ("Waiting for lead").
-    const quietNote = quiet && (quiet.state === 'finished' || quiet.state === 'lead') ? quietLeft : '';
+    // What the pill adds after the words: what is left, from "Finished?" on. "Waiting for lead" stays short:
+    // who has reported and how much is unread is said in the banner above the board (renderStageStalls).
+    const quietNote = quiet && quiet.state === 'finished' ? quietLeft : '';
     const quietWord = !quiet ? '' : quiet.state === 'waiting' ? 'Waiting for you · ' + quietAge
-      : quiet.state === 'lead' ? 'Waiting for lead' + (quiet.lead?.handle ? ' (@' + quiet.lead.handle + ')' : '') + ' · ' + quietAge
+      : quiet.state === 'lead' ? 'Waiting for lead · ' + quietAge
       : quiet.state === 'finished' ? 'Finished? idle ' + quietAge : 'Idle ' + quietAge;
     const quietHint = !quiet ? '' : quiet.state === 'waiting'
       ? `Nobody is working and nothing is in flight. ${quiet.asked === 1 ? 'A decision waits' : (quiet.asked || 'Some') + ' decisions wait'} for you on the board. The swarm does not end by itself while it waits.`
