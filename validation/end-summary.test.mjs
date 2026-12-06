@@ -517,7 +517,8 @@ test('R11: a bird the swarm does not list is tied to the goal by writing on a th
   old.endSummary = receipt.endSummary;
   writeFileSync(join(fx.runtime, 'swarm-ends.json'), JSON.stringify(data));
   assert.doesNotMatch((await fx.run('status', '--swarm', fx.swarm, '--json')).endSummary.parts.why, /merge/, 'as frozen, the old record shows no merge');
-  // COUNTERFACTUAL: the bridge has filled the list by now, under the names hcom shows.
+  // COUNTERFACTUAL: the bridge fills the list when it next resolves the swarm, under the names hcom shows.
+  await fx.snapshot();
   assert.deepEqual(fx.ends().swarms[fx.swarm].goalBirds.filter(bird => bird.tie === 'thread').map(bird => bird.handle), ['elsewhere-hobo', 'elsewhere-pipit']);
   // Reading its summary completes it once: the list, and the tied bird's merge inside the goal's window.
   const completed = await fx.run('summary', '--swarm', fx.swarm, '--json');
