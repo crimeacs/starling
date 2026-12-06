@@ -5,8 +5,8 @@ import { whoKnows } from '../adapter/findings.mjs';
 
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
+import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, PROVIDER_NAMES, reconcileStallHelp, reconcileTakeovers, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
@@ -31,8 +31,9 @@ export function stopReportOrigin(entry, lead, events, target) {
   return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, getNativeStatus, refresh }) {
   const codex = createCodexCapacityReader();
+  const claudeTranscript = createClaudeTranscriptCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
   const leadAccountsFile = join(runtimeDir, 'claude-lead-accounts.json');
   let leadAccounts = { mtimeMs: -1, map: {} };
@@ -138,16 +139,23 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         capacity = codex(row.transcript_path);
       } else if (row?.tool === 'claude') {
         capacity = claude(row.session_id);
+        // The status line can be missing or older than the turn that hit the limit: the transcript's own
+        // usage-limit record then says what the status line has not said yet.
+        const refused = capacity.state === 'exhausted' ? UNKNOWN_CAPACITY : claudeTranscript(row.transcript_path);
+        if (refused.state === 'exhausted' && !(Date.parse(capacity.observedAt) >= Date.parse(refused.observedAt))) capacity = refused;
       }
       if (capacity.state === 'unknown' && !nativeIds.has(agent.sessionId) && /claude/i.test(agent.provider || agent.harness || '')) {
         const account = leadAccount(handleOf(agent.id));
         if (account) capacity = claude.forAccount(account);
       }
       const tier = modelTier(agent.model);
-      const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
+      // Out of capacity is a state of its own, whatever the harness last reported (a Codex bird that hit its
+      // limit can still read Working): the bird is blocked, and the detail says on what.
+      const harness = nativeIds.has(agent.sessionId) ? 'antigravity' : row?.tool;
       const fields = {
         capacity, ...(tier ? { modelTier: tier } : {}),
-        ...(grounded ? { state: 'blocked', stateDetail: 'Antigravity quota reached' } : {}),
+        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness]
+          ? { state: 'blocked', stateDetail: `Out of ${PROVIDER_NAMES[harness]} capacity` } : {}),
       };
       byId.set(agent.id, fields);
       return { ...agent, ...fields };
@@ -181,6 +189,22 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
   }
 
+  // One message per takeover, on the card's thread. The journal is marked before the send, so a crash or
+  // an ambiguous delivery never tells the lead twice; a failed send is logged, and the board still shows it.
+  async function tellLeadOfTakeovers(entry, leadHandle) {
+    for (const item of claimTakeoverNotices(store, entry)) {
+      const { handle, provider, until, card } = item.takeover;
+      await notify({
+        target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread,
+        body: [
+          `Work moved: @${handle} ran out of ${PROVIDER_NAMES[provider] || 'harness'} capacity${until ? ` and cannot work until ${until}` : ''}.`,
+          `Its card "${card}" was dispatched directly, not through the work queue, so Starling opened takeover request ${item.id} for the next free bird${PROVIDER_NAMES[provider] ? ` that is not on ${PROVIDER_NAMES[provider]}` : ''}. Nothing @${handle} did was closed.`,
+          'The takeover carries the original assignment where the bridge still has it. If no such bird is free it waits in the queue: assign it yourself if it cannot wait.',
+        ].join('\n'),
+      }).catch(err => console.error('[starling-work] takeover notice to the lead failed:', err.message));
+    }
+  }
+
   function project(swarms, descriptors, isCurrent) {
     let requests;
     try {
@@ -203,6 +227,16 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (runnable && isCurrent()) {
         try { requests = reconcileStallHelp(store, entry, requests); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
+        const leadHandle = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
+        try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update capacity takeovers:', err.message); }
+        if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'
+          && item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null))) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfTakeovers(entry, leadHandle)
+              .catch(err => console.error('[starling-work] could not tell the lead about a takeover:', err.message));
+          });
+        }
       }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.

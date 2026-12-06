@@ -218,6 +218,33 @@ test('label: 5-hour window, "as of" when older than 6 h, API-key text', () => {
   assert.equal(label({ state: 'unknown', weeklyRemainingPct: null }), 'Weekly limit unreported by Claude Code', 'no file: today\'s text');
 });
 
+test('R1 label: a bird that is out of capacity says so first, then when it resets', () => {
+  const at = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const now = Date.parse('2026-12-06T14:46:00Z');
+  // @kira, 2026-12-06: the board said "Stalled · No step for 11m · Weekly limit unreported by Codex".
+  const kira = { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(2026, 11, 10, 3, 28).toISOString(),
+    observedAt: '2026-12-06T14:35:32.899Z', source: 'Codex usage limit error' };
+  const label = weeklyCapacityLabel({ capacity: kira, provider: 'Codex' }, now);
+  assert.equal(label, `Out of Codex capacity · resets ${at(kira.resetsAt)} · From Codex usage limit error · 10m ago`);
+  assert.match(label, /^Out of Codex capacity · resets Thu 3:28\sAM · /, 'in the viewer\'s own clock, no zone suffix');
+  assert.equal(weeklyCapacityLabel({ capacity: { ...kira, resetsAt: null }, variant: 'jade' }, now),
+    'Out of Codex capacity · From Codex usage limit error · 10m ago', 'no reset known: none invented; harness from the plumage');
+  assert.equal(weeklyCapacityLabel({ capacity: kira, provider: 'Codex' }, Date.parse(kira.resetsAt) + 1),
+    'Out of Codex capacity · From Codex usage limit error · 3d ago', 'a reset that has passed is not shown as coming');
+  // A reset a week or more away needs its date: a weekday alone would read as this week.
+  const far = new Date(2026, 11, 16, 14, 0).toISOString();
+  assert.match(weeklyCapacityLabel({ capacity: { state: 'exhausted', weeklyRemainingPct: 0, resetsAt: far, source: 'Antigravity quota' }, provider: 'Antigravity' }, now),
+    /^Out of Antigravity capacity · resets Wed, Dec 16, 2:00\sPM · Weekly limit reached · From Antigravity quota$/);
+  // A Claude bird stopped by its 5-hour window still shows what is left of the week.
+  const fiveFull = claudeLimitsCapacity({ five_hour: { used_percentage: 100, resets_at: inHours(2) }, seven_day: { used_percentage: 31, resets_at: inHours(90) }, at: new Date(NOW).toISOString() }, NOW);
+  assert.equal(weeklyCapacityLabel({ capacity: fiveFull, provider: 'Claude Code' }, NOW + 60_000),
+    `Out of Claude Code capacity · resets ${at(fiveFull.resetsAt)} · 5-hour limit reached · 69% of weekly limit left · From Claude Code status line · 1m ago`);
+  assert.equal(weeklyCapacityLabel({ capacity: { state: 'exhausted', weeklyRemainingPct: null, source: 'Harness quota error' } }, now),
+    'Out of capacity · From Harness quota error');
+  // A bird with capacity reads as before.
+  assert.equal(weeklyCapacityLabel({ capacity: { state: 'unknown', weeklyRemainingPct: null }, provider: 'Codex' }, now), 'Weekly limit unreported by Codex');
+});
+
 test('launch: one --settings JSON whose status line is this script, shell-quoted', () => {
   const settings = JSON.parse(claudeStatusLineSettings("/srv/it's here", '/usr/bin/node'));
   assert.deepEqual(Object.keys(settings), ['statusLine']);
