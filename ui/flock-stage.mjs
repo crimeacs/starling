@@ -1165,7 +1165,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const compact = isCompact();
     const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
     const usable = Math.max(60, width - margin * 2);
-    const floor = height - 86; // keep clear of the dock
+    // Keep clear of the dock and, below 900 px wide, of the harness filters that sit above it
+    // (ui/swarm-ui.css #flock-badges: bottom 72 px up to 900 px wide, 108 px up to 620).
+    const floor = height - (width <= 620 ? 152 : width <= 900 ? 118 : 86);
     const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
     const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
     const scales = peers.map(modelSizeScale);
@@ -2963,6 +2965,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     // Lanes: recessed wells, each headed by its stage disc, quiet label (when wide enough), and count.
     const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => cs.lane));
+    // A lane never reads 0 over a card it shows: rider alerts and help cards sit in lanes but are not tasks.
+    const onShow = {};
+    for (const cs of cardStates.values()) if (!cs.hidden) onShow[cs.lane] = (onShow[cs.lane] || 0) + 1;
     lanes.forEach((at, i) => {
       const lane = boardLanes[i];
       const zone = `lane:${lane.id}`;
@@ -2970,7 +2975,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillStyle = t.well;
       roundRect(ctx, at.x, g.wellY, at.w, g.wellH, 11);
       ctx.fill();
-      const cnt = sum[lane.id] || 0;
+      const cnt = Math.max(sum[lane.id] || 0, onShow[lane.id] || 0);
       const hy = g.wellY + LANE_H / 2 + 1;
       const hx = at.x + Math.min(narrow ? 12 : 16, at.w / 2 - 4);
       const showLaneLabel = at.w >= 96;
@@ -3004,6 +3009,30 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillStyle = cnt > 0 ? t.ink : t.ink3;
       drawFigures(ctx, String(cnt), tx, hy + 0.5);
     });
+
+    // First run: an empty board says what will fill it instead of showing four blank wells.
+    if (!stageEnded && cardStates.size === 0 && !(sum.total > 0)) {
+      const cx = br.x + br.w / 2;
+      const cy = g.wellY + g.wellH / 2;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const sub = ellipsizeSingleLine('The lead\'s first task appears in To do', `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`, br.w - 64);
+      const chipW = Math.min(br.w - 32, ctx.measureText(sub).width + 44);
+      ctx.fillStyle = t.board;
+      roundRect(ctx, cx - chipW / 2, cy - 30, chipW, 58, 14);
+      ctx.fill();
+      ctx.strokeStyle = t.boardEdge;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.font = `600 ${narrow ? 13 : 14}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink2;
+      ctx.fillText('No tasks yet', cx, cy - 10);
+      ctx.font = `500 ${narrow ? 11.5 : 12.5}px ${FONT_UI}`;
+      ctx.fillStyle = t.ink3;
+      ctx.fillText(sub, cx, cy + 12);
+      ctx.restore();
+    }
 
     // Finished cards not on show: a quiet "+N" under the Done stack.
     doneMoreZone = null;
