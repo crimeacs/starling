@@ -37,7 +37,7 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 ## Install
 
-You need macOS or Linux, Node 22.5+, git 2.38+ with `user.name` and `user.email` set, curl, and at least one
+You need macOS or Linux, Node 22.13+, git 2.38+ with `user.name` and `user.email` set, curl, and at least one
 harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or
 [Codex](https://github.com/openai/codex).
 

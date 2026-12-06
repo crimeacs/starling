@@ -42,12 +42,12 @@ idea. Let two or three birds work on the same problem apart, then compare.
   "Duplicate events after reconnect. Propose a cause and a fix; don't read each other's drafts yet."
 ```
 
-Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one and brief the builder on that
-candidate:
+Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one and send only that one on to the
+build:
 
 ```bash
 ./starling ams prove @tobi --thread reconnect --candidate "Remove the old listener before re-registering" -- \
-  "Build this fix and test that reconnecting leaves exactly one listener. Keep the other candidate on the thread in case this one fails."
+  "Build this fix with its test. The other candidate stays on the thread if this one fails."
 ```
 
 **The research.** In March's simulation of organizational learning, individuals who adopted the shared view
@@ -100,9 +100,10 @@ One free peer claims the request, and the request and its outcome stay on the bo
 
 **The research.** Wegner described transactive memory: a group remembers more when its members know who holds
 which knowledge ([Wegner 1987](https://doi.org/10.1007/978-1-4612-4634-3_9)). In an experiment with three-person
-groups solving a murder mystery, groups whose members were all told who held extra clues about each suspect
-discussed more of the clues only one member had and picked the right suspect more often. When members were told
-only which suspect they themselves would get extra clues about, the study found neither gain.
+groups solving a murder mystery, groups in which everyone was told who held extra clues about each suspect
+discussed more of the clues only one member had and picked the right suspect more often. Forewarning a member
+that they themselves would get extra information about one suspect, without the rest of the group knowing,
+produced neither gain. This was one experiment with human teams.
 ([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012))
 
 ## 5. Decide who brings the work together
@@ -114,13 +115,14 @@ did not break something another bird owns. Name that bird before the pieces are 
 
 ```bash
 ./starling ams judge @sola --thread offline-sync --check "node --test test/offline-replay.test.mjs" -- \
-  "Review bird/tobi at commit 3f9c2a1d7e04 for the reconnect fix and timeout recovery. Check that 200 offline edits replay in order."
+  "Reconnect fix plus timeout recovery at bird/tobi commit 3f9c2a1d7e04. Check that 200 offline edits replay in order."
 ```
 
-Use the SHA the judge reviewed when merging into `main` through Starling. Here that SHA is `3f9c2a1d7e04`:
+To merge into `main` through Starling, replace `<sha>` with the commit the judge reviewed. In this example it is
+`3f9c2a1d7e04`.
 
 ```bash
-./starling git merge @tobi --approved-by @sola --sha 3f9c2a1d7e04
+./starling git merge @tobi --approved-by @sola --sha "<sha>"
 ```
 
 **The research.** Heath and Staudenmayer argued that people's everyday ideas about organizing focus on dividing

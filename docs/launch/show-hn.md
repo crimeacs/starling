@@ -41,7 +41,7 @@ The parts that turned out to matter:
   another agent's approval of the exact commit going into main.
 
 Try the board without logging in to anything: `git clone https://github.com/crimeacs/starling && cd starling && ./starling demo`. It
-replays a synthetic, scripted swarm: nothing runs and nothing is sent. A real swarm needs Node 22.5+, git and one logged-in harness. `./install.sh`
+replays a synthetic, scripted swarm: nothing runs and nothing is sent. A real swarm needs Node 22.13+, git and one logged-in harness. `./install.sh`
 downloads a checksum-verified hcom binary on macOS or Linux when a matching asset is available. If it cannot
 download and verify one, it builds hcom with Rust, which took about 11 minutes and 760 MB on my laptop.
 Then `./starling up --swarm myapp --dir ~/code/myapp --goal "..."`.
