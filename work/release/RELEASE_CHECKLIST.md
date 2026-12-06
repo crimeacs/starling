@@ -35,3 +35,7 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | README quickstart verbatim on a fresh clone of the export | @rook r-check on c1e690b: verify 32/32; up without logins exposed P2 fix | ⏳ rerun on final RC |
 | Retire @releaseagy1 with `starling stop` | | ⏳ after F3 |
 | Founder sees this checklist | | ⏳ |
+
+## Not gating (deferred: Codex weekly capacity exhausted 2026-12-06 ~03:40Z)
+- @tern: verify reports a suite that timed out but passes on one rerun as "slow", not FAIL.
+- @hula: P3c nit 1, serve the last frame at once and refresh the hcom roster in the background, plus tests for the hung case and the warning dedupe.
