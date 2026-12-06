@@ -7,7 +7,7 @@ agents ("birds") in a swarm.
 ## Set up
 
 ```bash
-git clone <repo-url> starling && cd starling
+git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./install.sh          # checks Node, git and your harnesses, installs hcom, runs the tests
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
@@ -18,8 +18,10 @@ the code they cover (`*.test.mjs`), so `./starling verify` picks them up.
 ### Use Starling from another project
 
 The installer links `~/.local/bin/starling` to this checkout and prints the shell `PATH` line when needed.
-Starling keeps its runtime in the Starling checkout. Use `starling up --dir <directory>` to work in your project
-or `starling up --swarm <id>` to return to a registered swarm.
+Run `starling up` from your project directory. Starling uses the folder name for the swarm ID, keeps
+its runtime in the Starling checkout, and preserves your project's `PROJECT_ROOM.md` or creates one from
+the template. Open the board with `starling board --swarm <id>`. You can also select a directory or registered
+swarm explicitly with `--dir` or `--swarm`.
 
 New harness sessions can load `starling-swarm` from the links in `~/.claude/skills`, `~/.agents/skills`, and
 `~/.gemini/config/skills`. For Claude Code, the installer uses `$CLAUDE_CONFIG_DIR/skills` when set.

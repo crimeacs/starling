@@ -751,4 +751,84 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// P1 polish: a lane never reads 0 over a card it shows, and only an empty, running board says "No tasks yet".
+{
+  const laneCount = (s, label) => {
+    const i = s.words.findIndex(w => w.text === label);
+    assert.ok(i >= 0, `lane "${label}" drawn: ${JSON.stringify(s.texts())}`);
+    return s.words[i + 1]?.text;
+  };
+  // A rider alert sits in To do but is not a task: the room's summary counts 0 there, the lane still shows its card.
+  const rider = card({ id: 'rider', title: 'Rider alert', lane: 'todo', ownerId: null, label: 'Rider · @jori', source: { workType: 'human', requestedBy: 'jori' } });
+  const task = card({ id: 'task', title: 'Sync queue', lane: 'doing' });
+  const summary = { todo: 0, doing: 1, review: 0, done: 0, total: 1, blocked: 0, pct: 25 };
+  const s = mount({ agents: [], board: [rider, task], summary });
+  assert.equal(laneCount(s, 'To do'), '1', `To do counts the rider card it shows: ${JSON.stringify(s.texts())}`);
+  assert.equal(laneCount(s, 'Doing'), '1');
+  assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never says "No tasks yet"');
+  s.stage.destroy();
+
+  const empty = mount({ agents: [], board: [] });
+  assert.ok(empty.texts().includes('No tasks yet'), `an empty running board says what will fill it: ${JSON.stringify(empty.texts())}`);
+  empty.update({ agents: [], board: [task], summary });
+  assert.ok(!empty.texts().includes('No tasks yet'), 'the hint leaves once the first task lands');
+  empty.stage.destroy();
+}
+
+// P1 (13fc554, 5eb1d2b): lane counts, the first-run chip, bird handles, the off-board "+N" pill and the seeds card.
+{
+  // The figures drawn on a lane header's line, right of its label: "To do" + "1" -> 1.
+  const laneCount = (s, label) => {
+    const head = s.at(label);
+    const digits = s.words.filter(w => Math.abs(w.y - head.y) < 2 && w.x > head.x && w.x < head.x + 120 && /^\d$/.test(w.text))
+      .sort((a, b) => a.x - b.x);
+    return Number(digits.map(w => w.text).join(''));
+  };
+  // The room's summary counts tasks only; a rider alert and a help card sit in lanes without being tasks.
+  const rider = card({ id: 'rider', title: 'Rider call', lane: 'todo', workType: 'human', ownerId: null });
+  const help = card({ id: 'help', title: 'Help remo', lane: 'doing', workType: 'help' });
+  const task = card({ id: 'task', title: 'Merge Work', lane: 'doing' });
+  const s = mount({ agents: [], board: [rider, help, task], summary: { total: 1, todo: 0, doing: 1, review: 0, done: 0, blocked: 0, pct: 40 } });
+  assert.equal(laneCount(s, 'To do'), 1, 'a lane never reads 0 over the rider alert it shows');
+  assert.equal(laneCount(s, 'Doing'), 2, 'the help card counts in its lane');
+  assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never shows the first-run chip');
+  s.stage.destroy();
+
+  const empty = mount({ agents: [], board: [] });
+  assert.ok(empty.texts().includes('No tasks yet'), 'an empty board says what will fill it');
+  empty.update({ agents: [], board: [], summary: { total: 2, todo: 2, doing: 0, review: 0, done: 0, pct: 0 } });
+  assert.ok(!empty.texts().includes('No tasks yet'), 'not when the summary counts tasks the board does not show');
+  empty.stage.destroy();
+  const ended = mount({ agents: [], board: [], lifecycle: { state: 'ended' } });
+  assert.ok(!ended.texts().includes('No tasks yet'), 'not on an ended swarm');
+  ended.stage.destroy();
+
+  // Handles under each bird on a wide stage (this canvas is 1280 px) with a small flock; a big flock shows none at rest.
+  const birds = n => Array.from({ length: n }, (_, i) => ({ id: `room/b${i}`, name: 'Codex', variant: 'jade', state: 'listening' }));
+  const small = mount({ agents: birds(3), board: [] });
+  for (const h of ['@b0', '@b1', '@b2']) assert.ok(small.texts().includes(h), `${h} under its bird: ${small.texts().join(' | ')}`);
+  small.stage.destroy();
+  const big = mount({ agents: birds(10), board: [] });
+  assert.ok(!big.texts().some(t => /^@b\d+$/.test(t)), 'more than 8 birds: no handles at rest');
+  const [first] = big.drawn.birds;
+  assert.ok(big.hoverAt(first.x, first.y).some(t => /^@b\d+$/.test(t)), 'the pointed-at bird shows its handle');
+  big.stage.destroy();
+
+  // Cards past the board's cap: a "+N" pill whose hover card says how many are still open.
+  const capped = mount({ agents: [], board: [task], hidden: { count: 4, open: 1 } });
+  const plus = capped.words.filter(w => w.text === '+').at(-1) || assert.fail(`no + pill: ${capped.texts().join(' | ')}`);
+  const tip = capped.hoverAt(plus.x + 3, plus.y).join(' | ');
+  assert.match(tip, /\+4 more cards off the board/);
+  assert.match(tip, /1 open/);
+  assert.match(tip.replaceAll(' | ', ' '), /1 of these is still open and counts against completion\./, `the explaining sentence is drawn whole: ${tip}`);
+  assert.ok(!tip.includes('…'), `nothing in the off-board card is cut short: ${tip}`);
+  capped.stage.destroy();
+  const quota = mount({ agents: [{ id: 'room/kavi', name: 'Codex', variant: 'jade', state: 'listening', capacity: { weeklyRemainingPct: 40 } }], board: [] });
+  const [k] = quota.drawn.birds;
+  const seedCard = [30, 34, 38, 42, 46, 50].map(dy => quota.hoverAt(k.x, k.y + dy).join(' | ')).find(t => t.includes('weekly quota')) || assert.fail('the seeds open no weekly quota card');
+  assert.match(seedCard, /@kavi · weekly quota/);
+  assert.match(seedCard, /40% left/);
+  quota.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');

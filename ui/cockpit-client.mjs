@@ -38,6 +38,7 @@ const verifyBtn = document.getElementById('run-verify');
 const goalPill = document.getElementById('goal-pill');
 const goalHeadlineEl = document.getElementById('goal-headline');
 const goalHorizonEl = document.getElementById('goal-horizon');
+const goalRolesEl = document.getElementById('goal-roles');
 const goalPopover = document.getElementById('goal-popover');
 const goalPopMeta = document.getElementById('goal-pop-meta');
 const goalEditor = document.getElementById('goal-editor');
@@ -311,9 +312,16 @@ function renderGoalClock(snap, rawGoal) {
   const horizon = worked || elapsed;
   const details = worked || (elapsed ? `${elapsed} elapsed` : '');
   const setAgo = worked && elapsed ? ` · set ${elapsed} ago` : '';
-  if (goalPill) goalPill.title = rawGoal ? [rawGoal, details].filter(Boolean).join(' · ') + setAgo : 'Click to set swarm goal';
+  const integration = snap.stage?.integrator;
+  let roles = '';
+  if (integration?.handle) {
+    roles = integration.handle === integration.leadHandle ? `Lead and integrator @${integration.handle}`
+      : `Lead @${integration.leadHandle} · Integrator @${integration.handle}`;
+  }
+  if (goalPill) goalPill.title = [rawGoal || 'Click to set swarm goal', roles, details, integration?.warning].filter(Boolean).join(' · ') + setAgo;
   if (goalHorizonEl) goalHorizonEl.textContent = horizon;
-  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', details].filter(Boolean).join(' · ');
+  if (goalRolesEl) goalRolesEl.textContent = roles;
+  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', roles, details, integration?.warning].filter(Boolean).join(' · ');
 }
 
 function renderGoalBanner(snap) {
@@ -456,7 +464,10 @@ function renderTimelineScrubber(snap, activeIdx) {
     const replaying = replayMode && tl.length > 0;
     const ended = !replaying && stg.lifecycle?.state === 'ended';
     const complete = !replaying && !ended && stg.lifecycle?.complete === true;
-    const completionHint = stg.lifecycle?.hint || 'All work done · ./starling end';
+    const awaitingIntegration = !replaying && !ended && stg.lifecycle?.awaitingIntegration === true;
+    const integrationHandle = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(stg.integrator?.handle || '') ? stg.integrator.handle : '';
+    const pendingCheck = integrationHandle ? `Ask @${integrationHandle} for the combined check` : 'Combined check due';
+    const completionHint = stg.lifecycle?.hint || (awaitingIntegration ? pendingCheck : 'All work done · ./starling end');
     const stepFrac = String(activeIdx + 1).padStart(2, '0') + '/' + String(tl.length).padStart(2, '0');
     const parseUtcBeatMs = raw => {
       if (typeof raw === 'number' && Number.isFinite(raw)) return raw > 1e12 ? raw : raw * 1000;
@@ -483,6 +494,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
       : ended ? 'Ended'
       : complete ? 'All work done · ./starling end'
+      : awaitingIntegration ? pendingCheck
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
@@ -496,7 +508,7 @@ function renderTimelineScrubber(snap, activeIdx) {
     timePill.title = replaying
       ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
-      : complete ? completionHint
+      : complete || awaitingIntegration ? completionHint
       : isStalled
         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
         : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
