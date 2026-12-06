@@ -87,6 +87,7 @@ import {
   resolveGoalEpoch,
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
+import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
 import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
@@ -615,6 +616,7 @@ let cachedStageMemo = null;
 let cachedStageMemoBySwarm = new Map();
 let lastBuiltSnapshot = null;
 let lastBuiltSnapshotAt = 0;
+let lastGoodSnapshot = null;
 
 const MAX_WAITERS = 64;
 const eventWaiters = new Set();
@@ -774,6 +776,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
     cachedStageMemo = null;
     cachedStageMemoBySwarm.clear();
     lastBuiltSnapshot = null;
+    lastGoodSnapshot = null;
     retainedStageLookup = { idByHandle: new Map(), boardCards: [] };
     retainedStageLookupBySwarm.clear();
     retainedHandleToSwarm.clear();
@@ -1320,13 +1323,25 @@ async function enrichRoomMetadata(
 
 let cachedRoster = [];
 let cachedRosterAt = 0;
+let rosterObservedAt = 0;
+let rosterFailure = null;
+let rosterReading = null;
 const rosterStatusTimes = new WeakMap();
 let lastAgyRejoinAt = 0;
 let agyRejoinRunning = false;
-async function getRoster(force = false) {
-  if (!force && Date.now() - cachedRosterAt < 12000 && cachedRoster.length) return cachedRoster;
-  let { stdout } = await execHcomFastAsync(['list', '--json'], { timeout: 8000 });
-  let list = JSON.parse(stdout).filter(r => r.tool !== 'antigravity');
+async function refreshRoster() {
+  let list;
+  try {
+    // Leave time to serve the last good frame within the CLI's 8 s snapshot deadline.
+    const { stdout } = await execHcomFastAsync(['list', '--json'], { timeout: 5000 });
+    list = JSON.parse(stdout).filter(r => r.tool !== 'antigravity');
+  } catch (error) {
+    const safeError = new Error(`hcom list --json failed: ${failureDetail(error)}`);
+    rosterFailure = { error: safeError, retryAt: Date.now() + 2000 };
+    warnOperation('hcom list --json', error);
+    throw safeError;
+  }
+  rosterFailure = null;
   const observedAt = Date.now();
   for (const row of list) {
     if (Number.isFinite(row.status_age_seconds)) rosterStatusTimes.set(row, observedAt - row.status_age_seconds * 1000);
@@ -1351,8 +1366,21 @@ async function getRoster(force = false) {
     }
   }
   cachedRoster = list;
-  cachedRosterAt = Date.now();
+  rosterObservedAt = observedAt;
+  cachedRosterAt = observedAt;
   return cachedRoster;
+}
+
+async function getRoster(force = false) {
+  if (rosterReading) return rosterReading;
+  if (rosterFailure && Date.now() < rosterFailure.retryAt) throw rosterFailure.error;
+  if (!force && !rosterFailure && Date.now() - cachedRosterAt < 12000 && cachedRoster.length) return cachedRoster;
+  rosterReading = refreshRoster();
+  try {
+    return await rosterReading;
+  } finally {
+    rosterReading = null;
+  }
 }
 
 function loadSwarmLead() {
@@ -2208,6 +2236,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
 // journal shows every remembered member's latest life event is `stopped`, it records an
 // automatic end with that last board settled (bridge/swarm-end.mjs).
 const SWARM_MEMBERS_FILE = join(RUNTIME_DIR, 'swarm-members.json');
+const membershipPublisher = createFilePublisher('swarm membership snapshot');
 let seenSwarms = null;
 let seenSwarmsWrittenAt = 0;
 let seenSwarmsStamp = '';
@@ -2275,15 +2304,14 @@ function rememberSwarmMembers(entries, descriptors) {
   }
   pruneDirectoryAliases(seen);
   const stamp = JSON.stringify([...seen]);
-  if (stamp !== seenSwarmsStamp && Date.now() - seenSwarmsWrittenAt > 5000) {
+  if (stamp !== seenSwarmsStamp && Date.now() - seenSwarmsWrittenAt > 5000 && membershipPublisher.ready()) {
     try {
-      const tmp = `${SWARM_MEMBERS_FILE}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ swarms: Object.fromEntries(seen) }) + '\n');
-      renameSync(tmp, SWARM_MEMBERS_FILE);
-      seenSwarmsStamp = stamp;
-      seenSwarmsWrittenAt = Date.now();
+      if (membershipPublisher.publish([[SWARM_MEMBERS_FILE, JSON.stringify({ swarms: Object.fromEntries(seen) }) + '\n']])) {
+        seenSwarmsStamp = stamp;
+        seenSwarmsWrittenAt = Date.now();
+      }
     } catch (err) {
-      console.error('[swarm-end] members write warning:', err?.message || err);
+      warnOperation('swarm membership snapshot', err);
     }
   }
 }
@@ -2315,6 +2343,7 @@ async function buildSnapshot(forceRoster = false) {
     lastBuiltSnapshot &&
     lastBuiltSnapshot.gen === (acc.resets || 0) &&
     lastBuiltSnapshot.cursor === acc.cursor &&
+    !rosterFailure &&
     cachedRosterAt > 0 &&
     Date.now() - lastBuiltSnapshotAt < 1200
   ) {
@@ -2328,6 +2357,7 @@ async function buildSnapshot(forceRoster = false) {
     const cursorSnap = acc.cursor;
     const evictedSnap = acc.evicted || 0;
     const roster = await getRoster(forceRoster);
+    const observedRosterAt = rosterObservedAt;
     const sessions = loadAgySessions();
     const sessionIds = new Set(Object.values(sessions).map(binding => binding?.conversationId));
     for (const id of agyConvCache.keys()) if (!sessionIds.has(id)) agyConvCache.delete(id);
@@ -2372,6 +2402,7 @@ async function buildSnapshot(forceRoster = false) {
       verification: lastVerification,
       descriptors: partitioned.descriptors,
       rawRoster: roster,
+      rosterObservedAt: observedRosterAt,
       rawSessions: sessions,
     };
     // Generation + cursor fence: never let a delayed pre-reset build overwrite post-reset caches!
@@ -2391,6 +2422,7 @@ async function buildSnapshot(forceRoster = false) {
       retainedThreadRouting = partitioned.threadRouting;
       retainedDefaultSwarmId = built.defaultSwarmId;
       lastBuiltSnapshot = built;
+      lastGoodSnapshot = built;
       lastBuiltSnapshotAt = Date.now();
     }
     return built;
@@ -2403,6 +2435,24 @@ async function buildSnapshot(forceRoster = false) {
     task.then(clearInFlight, clearInFlight);
   }
   return task;
+}
+
+// Display endpoints can return a stale frame. Actions still require a successful snapshot.
+async function buildDisplaySnapshot(forceRoster = false) {
+  try {
+    return await buildSnapshot(forceRoster);
+  } catch (error) {
+    if (error !== rosterFailure?.error) warnOperation('build snapshot', error);
+    if (lastGoodSnapshot?.gen !== (acc.resets || 0)) throw error;
+    return { ...lastGoodSnapshot, snapshotStale: true };
+  }
+}
+
+function snapshotFreshness(snapshot) {
+  return {
+    snapshotStale: snapshot.snapshotStale === true,
+    rosterAgeMs: Math.max(0, Date.now() - snapshot.rosterObservedAt),
+  };
 }
 
 // SSE client management & serialized, generation-fenced publication + auto swarm_board projection sync
@@ -2449,7 +2499,7 @@ function scheduleBoardSync(snap = null) {
         await writeSwarmBoardProjection({ accumulator: acc });
       }
     } catch (err) {
-      console.error('[board-sync] warning:', err.message);
+      warnOperation('board projection', err);
     }
   }, 1500);
 }
@@ -2467,7 +2517,8 @@ async function runSerializedBroadcast() {
       broadcastQueued = false;
       const doForce = pendingForceBroadcast;
       pendingForceBroadcast = false;
-      const snap = await buildSnapshot(doForce);
+      const snap = await buildDisplaySnapshot(doForce).catch(() => null);
+      if (!snap) continue;
       // Monotonic generation + cursor fence: never regress published state to an older cursor in the same DB generation
       if (snap.gen > lastPublishedGen) {
         lastPublishedGen = snap.gen;
@@ -2477,7 +2528,7 @@ async function runSerializedBroadcast() {
       } else {
         continue;
       }
-      scheduleBoardSync(snap);
+      if (!snap.snapshotStale) scheduleBoardSync(snap);
       if (!sseClients.size) continue;
       const payload = {
         uiVersion: UI_VERSION,
@@ -2494,12 +2545,14 @@ async function runSerializedBroadcast() {
         evicted: snap.evicted,
         subagentCount: snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       };
       const fp = JSON.stringify({
         g: snap.gen,
         c: snap.cursor,
+        stale: snap.snapshotStale === true,
         v: snap.verification?.at,
         tabs: payload.swarmTabs.revision,
         sw: (snap.swarms || []).map(s => [
@@ -2525,7 +2578,7 @@ async function runSerializedBroadcast() {
       }
     } while (broadcastQueued || pendingForceBroadcast);
   } catch (err) {
-    console.error('[sse-broadcast] error:', err.message);
+    warnOperation('publish SSE snapshot', err);
   } finally {
     lastBroadcastDoneAt = Date.now();
     broadcastRunning = false;
@@ -3059,7 +3112,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/snapshot') {
-      const snap = await buildSnapshot(url.searchParams.get('refresh') === '1');
+      const snap = await buildDisplaySnapshot(url.searchParams.get('refresh') === '1');
       const requestedSwarm = (url.searchParams.get('swarm') || '').trim().toLowerCase();
       let chosen = null;
       if (requestedSwarm) {
@@ -3072,7 +3125,7 @@ const server = createServer(async (req, res) => {
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       const swarmTabs = swarmTabPreferences();
-      const cacheKey = !requestedSwarm ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
+      const cacheKey = !requestedSwarm && !snap.snapshotStale ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
       if (cacheKey && snap._defaultSnapKey === cacheKey && typeof snap._defaultSnapJson === 'string') {
         res.end(snap._defaultSnapJson);
         return;
@@ -3092,6 +3145,7 @@ const server = createServer(async (req, res) => {
         evicted: snap.evicted,
         subagentCount: chosen ? chosen.subagentCount : snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       });
@@ -3741,6 +3795,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stream') {
+      const snap = await buildDisplaySnapshot();
       if (sseClients.size >= MAX_SSE_CLIENTS) {
         const oldest = sseClients.values().next().value;
         if (oldest) {
@@ -3759,7 +3814,6 @@ const server = createServer(async (req, res) => {
       req.on('close', () => sseClients.delete(res));
       req.on('error', () => sseClients.delete(res));
 
-      const snap = await buildSnapshot(false);
       writeSseFrame(res, 'snapshot', {
         uiVersion: UI_VERSION,
         swarmTabs: swarmTabPreferences(),
@@ -3775,6 +3829,7 @@ const server = createServer(async (req, res) => {
         evicted: snap.evicted,
         subagentCount: snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       });
