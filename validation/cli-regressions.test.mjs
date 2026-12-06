@@ -19,7 +19,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const code = join(fixture, 'checkout');
   mkdirSync(join(code, 'bridge'), { recursive: true });
-  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs']) {
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs', 'bridge/agy-ls.mjs']) {
     copyFileSync(join(root, path), join(code, path));
   }
   const cli = (...args) => exec(process.execPath, ['starling', ...args], {
@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'retro', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'retro', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');
@@ -51,13 +51,14 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     assert.match(help.stdout, new RegExp(`\\./starling ${command}\\b`));
     await invalid([command, '--bad-flag'], /Unknown option "--bad-flag"/);
   });
-  for (const command of ['spawn', 'dispatch', 'ask', 'escalate', 'handoff', 'git', 'swarm', 'work', 'end', 'retro']) {
+  for (const command of ['spawn', 'dispatch', 'ask', 'escalate', 'handoff', 'finding', 'git', 'swarm', 'work', 'end', 'retro']) {
     probes.push(() => invalid([command], /Missing/));
   }
   const valueCases = [
     ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'],
     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
-    ['escalate', '--thread'], ['handoff', '--artifact'], ['git', 'merge', '--sha'], ['git', '--root'], ['board', '--swarm'],
+    ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'],
+    ['git', 'merge', '--sha'], ['git', '--root'], ['board', '--swarm'],
     ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
   ];
   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
