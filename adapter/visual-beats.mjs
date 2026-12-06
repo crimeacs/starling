@@ -17,6 +17,7 @@ const labels = {
   candidate: 'Candidate proposed',
   counterfactual: 'Counterfactual checked',
   shared: 'Finding shared',
+  progress: 'Progress posted',
   guessed: 'Guess shared',
 };
 
@@ -100,6 +101,9 @@ function classify(message, idByHandle) {
   // for its requester's verdict. Words inside it ("grounds the failed session", "remain unknown")
   // describe the delivery and are never an objection (lead #10308).
   if (deliveryReport.test(prose)) return 'handoff';
+  // R12: "Progress: …" opens a bird's own status report: what it did and what it is on now. Its words
+  // ("confirmed", "fails") are neither a verdict nor an objection on anyone's card.
+  if (/^progress\s*:/i.test(prose) && !signal?.verdict && !signal?.candidate && !signal?.objection) return 'progress';
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
   if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
@@ -310,7 +314,7 @@ function replayJournal(events, idByHandle) {
   return journal;
 }
 
-export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBeats = 24, boardCards = [] } = {}) {
+export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBeats = 24, boardCards = [], leadId = null, workItems = null } = {}) {
   const limit = Number.isFinite(maxBeats) ? Math.max(0, Math.floor(maxBeats)) : 24;
   if (!limit) return [];
   const journal = replayJournal(events, idByHandle);
@@ -334,7 +338,11 @@ export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBea
   const parentOfClaim = new Map([...helpForClaim].map(([claim, help]) => [claim, helps.get(help)]));
   const selected = selectBeats(beats, limit, parentOfClaim)
     .map(({ route, ...beat }) => ({ ...beat, toIds: [...beat.toIds] }));
-  if (rows(boardCards).length && selected.length) replayBoard(records, boardCards, { frames: selected });
+  if (rows(boardCards).length && selected.length) {
+    const cards = rows(boardCards);
+    replayBoard(records, boardCards, { frames: selected,
+      ctx: replayContext({ leadId, workItems, cards: [...cards, ...rows(cards[0]?.replay?.retired)] }) });
+  }
   return selected;
 }
 
@@ -488,10 +496,11 @@ export function distillFastBeat(event, { idByHandle = new Map(), boardCards } = 
     const parentId = parent?.linkedId || history?.linked.get(record.parentSeq)?.card.id;
     const parentSlot = parentId && stream.slots.find(s => s.card.id === parentId);
     const subject = boardSubject(record);
-    const slot = matchOrPost(stream.slots, record, subject, parentSlot);
+    const ctx = history?.ctx || replayContext({ cards: [...cards, ...rows(cards[0]?.replay?.retired)] });
+    const slot = matchOrPost(stream.slots, record, subject, parentSlot, ctx);
     if (slot) {
       linkedId = slot.card.id;
-      move = boardOutcome(slot, record, subject);
+      move = boardOutcome(slot, record, subject, ctx);
     }
   }
   if (!known) {
@@ -610,7 +619,7 @@ function boardTitle(task = '', artifacts = [], thread = '', fallback = 'Work Ite
     || (fallback === 'Work Item' ? fallback : shortTitle(words(fallback))) || 'Work Item';
 }
 
-const lanes = { help: 'todo', dispatch: 'todo', claim: 'doing', fix: 'doing', finding: 'review', handoff: 'review', candidate: 'review', verified: 'done', cancelled: 'cancelled' };
+const lanes = { help: 'todo', dispatch: 'todo', claim: 'doing', fix: 'doing', progress: 'doing', finding: 'review', handoff: 'review', candidate: 'review', verified: 'done', cancelled: 'cancelled' };
 const badges = { help: '?', finding: '!', handoff: '⇄', verified: '✓' };
 const rows = value => Array.isArray(value) ? value : [];
 const plain = value => typeof value === 'string' ? value.trim() : '';
@@ -776,10 +785,134 @@ function strangerTo(slot, beat) {
   return !card.requestedBy || (beat.fromId !== card.requestedBy && !beat.toIds.includes(card.requestedBy));
 }
 
-function findBoardCard(slots, record, subject, parent) {
+// ---- R12: who holds a card (a working swarm looks like it is working) ----
+
+const isOpen = card => ['todo', 'doing', 'review'].includes(card?.lane);
+
+/** What a replay knows beyond the journal: who leads, and which deliveries were Starling's own judge items. */
+function replayContext({ leadId = null, workItems = null, cards = [] } = {}) {
+  const judgeItems = new Map();
+  for (const item of rows(workItems)) {
+    const seq = Number(item?.deliveryEventId);
+    if (item?.autoWork?.kind !== 'review' || !plain(item.autoWork.cardId) || !Number.isSafeInteger(seq) || seq < 1) continue;
+    judgeItems.set(seq, { seq, thread: plain(item.thread), cardId: item.autoWork.cardId });
+  }
+  // A published board carries what its own replay needs: who asked (the lead), and its judge deliveries.
+  for (const card of rows(cards)) {
+    for (const item of rows(card?.replay?.judgeItems)) {
+      if (Number.isSafeInteger(item?.seq) && !judgeItems.has(item.seq)) judgeItems.set(item.seq, { seq: item.seq, thread: plain(item.thread), cardId: card.id });
+    }
+    leadId ||= card?.replay?.ask?.by || null;
+  }
+  return { leadId, judgeItems };
+}
+
+/** The lead's plain request to exactly one bird of the swarm: it opens a card of its own, held by that bird. */
+function isLeadAsk({ message, beat }, ctx) {
+  return Boolean(ctx.leadId && beat.beatKind === 'dispatch' && beat.fromId === ctx.leadId && beat.toIds.length === 1
+    && new Set(message.deliveredTo).size === 1 && message.intent === 'request' && message.displayThread
+    && !message.hasReplyTo && !message.hasReplyToLocal && !message.judgeRequest && !message.ams?.phase);
+}
+
+/**
+ * A bird hands its work to a reviewer in a plain request of its own (no HANDOFF:, no CANDIDATE:). On a card
+ * with invited judges: a bird that is no judge, and did not invite them, writes to one of them; it is the
+ * author. With none invited: the owner asks a bird other than the one the work is for. Read as a dispatch,
+ * such a request was ignored on every card past To do, and the author never became the owner.
+ */
+function isResubmission(slot, { message, beat }, ctx = {}) {
+  const { card } = slot;
+  if (message.intent !== 'request' || message.judgeRequest || !beat.fromId || card.lane === 'cancelled') return false;
+  if (!['dispatch', 'finding', 'verified'].includes(beat.beatKind) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
+  if (card.ownerId ? card.ownerId !== beat.fromId : !slot.judgeIds?.length) return false;
+  if (slot.judgeIds?.length) {
+    return !slot.judgeIds.includes(beat.fromId) && beat.fromId !== slot.judgeAsker && beat.toIds.some(id => slot.judgeIds.includes(id));
+  }
+  return ['doing', 'review'].includes(card.lane) && beat.toIds.length > 0 && beat.toIds.every(id => id !== slot.ask?.by && id !== ctx.leadId);
+}
+
+/** The one open card on the message's thread that its sender owns and may hand to a reviewer. */
+function ownSubmission(slots, record, ctx) {
+  const { message, beat } = record;
+  if (!beat.fromId || beat.fromId === ctx.leadId || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal) return null;
+  const held = slots.filter(slot => slot.card.thread === message.displayThread && slot.card.ownerId === beat.fromId
+    && isOpen(slot.card) && slot.origin < beat.seq);
+  return held.length === 1 && isResubmission(held[0], record, ctx) ? held[0] : null;
+}
+
+/** The card a "Progress:" report is about: one its sender holds in To do or Doing (the replied-to one first). */
+function progressCard(slots, { message, beat }, parent) {
+  const mine = slot => ['todo', 'doing'].includes(slot.card.lane)
+    && (slot.card.ownerId ? slot.card.ownerId === beat.fromId : slot.ask?.to === beat.fromId);
+  if (!beat.fromId) return null;
+  if (parent && mine(parent)) return parent;
+  if (!message.displayThread) return null;
+  return slots.filter(slot => slot.card.thread === message.displayThread && mine(slot) && slot.origin < beat.seq)
+    .sort((a, b) => b.card.updatedSeq - a.card.updatedSeq)[0] || null;
+}
+
+/**
+ * Starling's own judge item (the utilization pass sends an outside judge to a card in Review). Its delivery,
+ * and a verdict the judge posts on the item's thread, belong to the card under review: no second card.
+ * undefined: not a judge item's message. null: one whose card is not on this board.
+ */
+function reviewedSlot(slots, { message, beat }, parent, ctx) {
+  const items = ctx.judgeItems;
+  if (!items?.size) return undefined;
+  const find = cardId => slots.find(slot => slot.card.id === cardId)
+    || unique(slots.filter(slot => slot.card.id.split('.')[0] === String(cardId).split('.')[0])) || null;
+  if (items.has(beat.seq)) return find(items.get(beat.seq).cardId);
+  if (parent || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal) return undefined;
+  // An item sent on the card's own thread needs no help: the thread already leads to the card.
+  const item = [...items.values()].filter(it => idThread(it.thread) && it.thread === message.displayThread && it.seq < beat.seq).at(-1);
+  const slot = item && find(item.cardId);
+  const judged = message.ams?.verdict || message.ams?.objection || message.ams?.counterfactual;
+  return slot && judged && beat.fromId && slot.judgeIds?.includes(beat.fromId) ? slot : undefined;
+}
+
+// "@btwx give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
+function askTask(text) {
+  const first = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''))
+    .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
+  const clause = first.split(/:\s+|\s+[—–]\s+|;\s+/)[0];
+  const head = clause.split(/\s+(?:for|to|on|in|with|of|at|from|so|and|that|which|before|after|until|unless)\s+/i)[0];
+  const lean = (head.split(/\s+/).length >= 2 ? head : clause).replace(/^(?:the|an?)\s+/i, '');
+  return sentenceCase(lean.trim());
+}
+
+// "Progress: runbook sent. Now on the follow-ups branch (not for this deploy)." reads "Follow-ups branch".
+function progressTask(text) {
+  const body = String(text || '').replace(/^\s*(?:\[[^\]]*\]\s*)*progress\s*:\s*/i, '');
+  const now = /\bnow\s+(?:on|working on|doing|at|with)\s+([^.\n(;]+)/i.exec(body)?.[1];
+  const first = now || body.split(/(?<=[.!?])\s+|\n/)[0].replace(/\([^)]*\)/g, ' ');
+  return sentenceCase(first.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '').replace(/^(?:the|an?)\s+/i, ''));
+}
+
+// What a review request reviews, in the requester's words. Starling's own item says: for "<title>".
+// `./starling ams judge` puts the requester's line after its template: "@author Subject: summary".
+function judgeSubject(text) {
+  const quoted = /\bJUDGE REVIEW\b[^\n]*?\bfor\s+"([^"\n]{3,80})"/i.exec(String(text || ''))?.[1];
+  if (quoted && !/^\[?starling-work:/i.test(quoted)) return quoted.trim();
+  const lines = String(text || '').split(/\r?\n/);
+  const end = lines.findLastIndex(line => /^\s*-\s*'VERDICT:/.test(line) || /\breturn an explicit verdict\b/i.test(line));
+  if (end < 0) return '';
+  const own = lines.slice(end + 1).map(line => line.trim()).find(line => line && !/^\[[^\]]*\]$/.test(line)) || '';
+  const said = own.replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
+  const subject = /^([^:.!?]{3,60}):\s/.exec(said)?.[1] || said.split(/(?<=[.!?])\s+/)[0];
+  return clipWords(subject.replace(/[.\s]+$/, ''), 80);
+}
+
+// A thread Starling named by an id ("work-8a114b3b") names nothing a person can read.
+const idThread = thread => /^#?work-[0-9a-f]{8}$/i.test(String(thread || ''));
+const bareId = /\s*(?:\b(?:at|for|of|on|to|from)\s+|@\s*)?\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+/** No card is named by an id: a commit or item id is dropped from a title ("Runbook for 61796a2 sent" -> "Runbook sent"). */
+const withoutIds = text => String(text || '').replace(bareId, ' ').replace(/\s+/g, ' ').replace(/\s+([:;,.!?])/g, '$1').trim();
+
+function findBoardCard(slots, record, subject, parent, ctx = {}) {
   const { message, beat, parentKind } = record;
   const posted = slots.find(slot => slot.origin === beat.seq);
   if (posted) return posted;
+  if (beat.beatKind === 'progress') return progressCard(slots, record, parent);
   const newTask = beat.beatKind === 'dispatch' && subject.task;
   // Commands and cross-thread replies can identify related work without saying
   // that the speaker contributed to it. Apply this before following any parent.
@@ -847,6 +980,8 @@ function findBoardCard(slots, record, subject, parent) {
     if (named.length || newTask) return unique(named);
   }
   if (!message.displayThread) return null;
+  // R12: the lead's new request to a bird is a card of its own; it does not vanish into the thread's only card.
+  if (ctx.ask) return null;
   // A thread alone never hands a card that waits on an outside bird to local birds who
   // neither asked for it nor were asked (lead #10883: lana's request to @guru became kazu's).
   const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread && !strangerTo(slot, beat)));
@@ -871,6 +1006,10 @@ function boardSlot(card, { historical = false } = {}) {
     judgedBy: null, ...card, contributors: [...contributors] };
   return { card: state, pathKeys, uniquePaths: new Set(refs.filter(r => !r.startsWith('!'))), sharedThread: refs.includes('!thread') || card.replay?.sharedThread,
     origin: origin ? Number(origin[1]) : 0, contributors, assignment: '',
+    // R12. ask: the lead's request this card is, and the bird it went to. progressBy: the bird whose "Progress:" opened it.
+    ask: card.replay?.ask || null, progressBy: card.replay?.progressBy || null,
+    judgeAsker: historical ? null : card.replay?.judgeAsker ?? null,
+    resubmittedSeq: historical ? 0 : card.replay?.resubmittedSeq ?? 0,
     amsActive: !historical && Boolean(card.replay?.amsActive || card.candidates?.length || card.counterfactuals),
     judgeIds: !historical && Array.isArray(card.replay?.judgeIds) ? card.replay.judgeIds : null,
     submissionReviewers: historical ? null : Array.isArray(card.replay?.submissionReviewers) ? card.replay.submissionReviewers : previousAudience,
@@ -966,6 +1105,8 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
   if (card.lane === 'done' && message.judgeRequest && beat.toIds.length && beat.toIds.every(id => slot.contributors.has(id))) return null;
   if (kind === 'help' && card.lane !== 'todo' && card.lane !== 'doing') return null;
+  // R12: a progress report moves only a card its sender holds, and only one that is not delivered yet.
+  if (kind === 'progress' && (!beat.fromId || !['todo', 'doing'].includes(card.lane) || (card.ownerId && card.ownerId !== beat.fromId))) return null;
   // A review may be requested against the original assignment or the current revision.
   if (message.judgeRequest && (message.hasReplyTo || message.hasReplyToLocal)) {
     if (!parentSeq || (parentKind !== 'dispatch' && parentSeq < slot.submissionSeq)) return null;
@@ -1031,7 +1172,7 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   } else if (kind === 'dispatch') {
     if (recipient) card.ownerId = recipient;
     if (subject.task || subject.explicitFiles) slot.assignment = fold(subject.task) || card.id;
-  } else if (kind === 'claim' || kind === 'fix') {
+  } else if (kind === 'claim' || kind === 'fix' || kind === 'progress') {
     recordClaimant(slot, beat.fromId, reviewOnlyClaim);
     // Claiming a help request on assigned work does not transfer the deliverable.
     if (kind === 'claim' && card.lane === 'doing' && card.waitingOn === 'input' && card.ownerId !== beat.fromId) {
@@ -1049,8 +1190,10 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
     // Another invitation changes who reviews this revision, not which revision they review.
     if (!message.judgeRequest || !slot.submissionSeq) slot.submissionSeq = beat.seq;
     if (submission) {
-      if (message.judgeRequest) slot.judgeIds = beat.toIds;
-      else if (kind === 'candidate' || slot.submissionReviewers) slot.submissionReviewers = beat.toIds;
+      if (message.judgeRequest) {
+        slot.judgeIds = beat.toIds;
+        slot.judgeAsker = beat.fromId;
+      } else if (kind === 'candidate' || slot.submissionReviewers) slot.submissionReviewers = beat.toIds;
       if (!message.judgeRequest) addContributor(slot, beat.fromId);
       slot.needsHandoff = false;
     }
@@ -1083,6 +1226,8 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
 
   if (!card.thread && message.displayThread && (slot.origin || subject.explicitFiles)) card.thread = message.displayThread;
   addContributor(slot, card.ownerId);
+  // R12 (founder: "why noone is assigned to this?"): a card in Doing has an owner. With nobody to hold it, it is To do.
+  if (lane === 'doing' && !card.ownerId) lane = 'todo';
   card.lane = lane;
   card.badge = badge;
   card.waitingOn = waitingOn;
@@ -1102,8 +1247,29 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
 
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
-function boardOutcome(slot, record, subject) {
+function boardOutcome(slot, record, subject, ctx = {}) {
   const { message, beat } = record;
+  const { card } = slot;
+  // R12: the owner's own note on its accepted card is no objection (#33444: "on the old file the new tests
+  // fail"). Done reopens on a new submission, or on a finding from someone else.
+  if (beat.beatKind === 'finding' && card.lane === 'done' && beat.fromId && beat.fromId === card.ownerId
+    && message.intent !== 'request' && !message.ams?.verdict && !message.ams?.objection) return null;
+  if (isResubmission(slot, record, ctx)) {
+    const lane = applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'handoff' } }, subject);
+    if (!lane) return null;
+    slot.resubmittedSeq = beat.seq;
+    return { cardId: card.id, targetLane: lane };
+  }
+  // R12: the bird a request went to reports back. Whatever the report says ("one blocker", "the suite fails
+  // outside staging"), it is that bird's delivery, and the card waits for whoever asked. While a third
+  // reviewer has it, a report to the requester changes nothing.
+  if (slot.ask && beat.fromId === slot.ask.to && ['finding', 'verified'].includes(beat.beatKind) && !message.ams?.verdict && isOpen(card)) {
+    if (card.lane === 'review' && card.reviewerId && card.reviewerId !== slot.ask.by) return null;
+    const lane = applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'handoff' } }, subject);
+    if (!lane) return null;
+    card.reviewerId = card.awaitingId = slot.ask.by;
+    return { cardId: card.id, targetLane: lane };
+  }
   if (beat.beatKind === 'verified' && message.ams?.verdict !== 'ACCEPT' &&
       (slot.amsActive || slot.judgeIds || message.ams?.phase)) {
     if (message.ams?.phase) applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'sync' } }, subject);
@@ -1115,7 +1281,7 @@ function boardOutcome(slot, record, subject) {
 }
 
 const speakerGlyph = { help: 'chat', claim: 'chat', handoff: 'chat', finding: 'search',
-  fix: 'code', verified: 'test', dispatch: 'chat', sync: 'chat', candidate: 'chat', counterfactual: 'test' };
+  fix: 'code', verified: 'test', dispatch: 'chat', sync: 'chat', candidate: 'chat', counterfactual: 'test', progress: 'code' };
 
 function activeAgentsAt(beat, cards) {
   const agents = new Map();
@@ -1162,7 +1328,9 @@ function backlogTask(text) {
   return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
 }
 
-function matchOrPost(slots, record, subject, parent) {
+function matchOrPost(slots, record, subject, parent, ctx = {}) {
+  const reviewed = reviewedSlot(slots, record, parent, ctx);
+  if (reviewed !== undefined) return reviewed;
   if (record.ownReviewReply) {
     if (!parent || (record.message.displayThread && parent.card.thread && record.message.displayThread !== parent.card.thread)
       || (subject.explicitFiles && !subject.pathKeys.every(key => parent.pathKeys.includes(key)))) return null;
@@ -1170,10 +1338,13 @@ function matchOrPost(slots, record, subject, parent) {
     return parent.acceptedSeq === record.parentSeq && parent.card.lane === 'done'
       && parent.card.judgedBy === record.beat.fromId ? parent : null;
   }
-  const match = findBoardCard(slots, record, subject, parent);
+  const ask = isLeadAsk(record, ctx);
+  const match = findBoardCard(slots, record, subject, parent, { ...ctx, ask }) || ownSubmission(slots, record, ctx);
   if (match) return match;
   const { message, beat } = record;
   const kind = beat.beatKind;
+  // R12: a bird's progress report with no card of its own to move opens one, in Doing, held by that bird.
+  const progress = kind === 'progress' && Boolean(beat.fromId && beat.fromId !== ctx.leadId && message.displayThread);
   const candidatePost = kind === 'candidate' && !message.hasReplyTo && !message.hasReplyToLocal
     && !slots.some(s => subject.files.length ? subject.pathKeys.some(k => s.pathKeys.includes(k))
       : message.displayThread && s.card.thread === message.displayThread);
@@ -1181,7 +1352,7 @@ function matchOrPost(slots, record, subject, parent) {
     && (subject.explicitFiles ? !slots.some(s => (!s.card.thread || !message.displayThread || s.card.thread === message.displayThread)
         && subject.pathKeys.some(key => s.pathKeys.includes(key)))
       : message.displayThread && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq));
-  const newPost = kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
+  const newPost = ask || progress || kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
       && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
@@ -1193,9 +1364,13 @@ function matchOrPost(slots, record, subject, parent) {
   const own = message.from === 'starling-work' || /(^|\/)starling-work$/.test(String(beat.fromId || ''));
   const backlog = own ? backlogTask(message.text) : '';
   if (own && !backlog) return null;
-  const description = backlog || subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
+  const description = backlog || subject.task || (progress ? progressTask(message.text) : '') || (ask ? askTask(message.text) : '')
+    || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
   // The envelope names ./starling in its closing line: that is no deliverable of the task.
-  const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : subject.files, message.displayThread, null);
+  // A progress report names what was touched along the way: none of it is this card's deliverable.
+  const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : progress ? [] : subject.files, message.displayThread, null);
+  if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0] };
+  if (progress) card.replay.progressBy = beat.fromId;
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
   const slot = boardSlot(card);
@@ -1233,6 +1408,8 @@ function applyCheckpoint(slot, point, live) {
   card.badge = claimedBy && !assisting ? null : point.badge;
   if ('ownerId' in point) card.ownerId = point.ownerId;
   if (claimedBy) card.ownerId ||= claimedBy;
+  // R12: a card in Doing has an owner. A row the room calls in progress with nobody named is To do.
+  if (card.lane === 'doing' && !card.ownerId) card.lane = 'todo';
   addContributor(slot, card.ownerId);
   recordClaimant(slot, claimedBy, point.reviewOnlyClaim);
   if ('reviewerId' in point) card.reviewerId = point.reviewerId;
@@ -1295,9 +1472,26 @@ function settleAnsweredRequests(slots, records, linked) {
     slot.card.replay.checkpoints.push(point);
     applyCheckpoint(slot, point, true);
   };
+  // R12: the lead's next request to the same bird on the thread retires its earlier one there, and the
+  // progress card that bird opened there: the lead moved on. Never Done. A card that waits for a third
+  // reviewer keeps waiting; a Done card stays Done.
+  const asks = slots.filter(slot => slot.ask && slot.origin);
+  const movedOnAt = slot => {
+    const holder = slot.ask?.to || slot.progressBy;
+    if (!holder || !isOpen(slot.card)) return 0;
+    if (slot.card.lane === 'review' && slot.card.reviewerId && slot.card.reviewerId !== (slot.ask?.by ?? null)) return 0;
+    const later = asks.filter(next => next !== slot && next.origin > slot.origin && next.ask.to === holder
+      && next.card.thread === slot.card.thread && (!slot.ask || next.ask.by === slot.ask.by)).map(next => next.origin);
+    return later.length ? Math.min(...later) : 0;
+  };
   for (const slot of slots) {
     const { card } = slot;
     if (!slot.origin || !card.replay) continue;
+    const next = movedOnAt(slot);
+    if (next) {
+      close(slot, { seq: Math.max(card.updatedSeq, next), lane: 'cancelled', badge: null, retiredAs: slot.ask ? 'answered' : 'moved-on' });
+      continue;
+    }
     const origin = bySeq.get(slot.origin);
     const kind = origin?.beat.beatKind;
     if (!origin || !(kind === 'dispatch' || kind === 'help' || kind === 'handoff' || origin.message.judgeRequest)) continue;
@@ -1328,7 +1522,8 @@ function settleAnsweredRequests(slots, records, linked) {
     // A review request is accepted by its reviewer; assigned work by someone other than its assignee.
     const independent = judge && judge !== card.ownerId
       && (origin.message.judgeRequest || kind === 'handoff' ? recipients.has(judge) : !recipients.has(judge));
-    if (verdict?.message.ams.verdict === 'ACCEPT' && independent) {
+    // R12: a verdict older than the latest resubmission judged an earlier revision (#27709 against #33700).
+    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && verdict.beat.seq > (slot.resubmittedSeq || 0)) {
       close(slot, { seq: Math.max(card.updatedSeq, verdict.beat.seq), lane: 'done', badge: '✓', judgedBy: judge });
       continue;
     }
@@ -1338,10 +1533,12 @@ function settleAnsweredRequests(slots, records, linked) {
     // AMS round requests (explore/prove/judge) are not "answered" by a candidate or a report:
     // they close with their round (closeAcceptedRounds).
     if (origin.message.judgeRequest || kind === 'handoff' || origin.message.ams?.phase || !recipients.size) continue;
-    const own = ours.filter(record => recipients.has(record.beat.fromId));
+    // R12: the lead's request to a bird is answered by what that bird tells the lead, not by a note it sends
+    // someone else on the thread (#33842, to the judge). A progress report says the work goes on.
+    const own = ours.filter(record => recipients.has(record.beat.fromId) && (!slot.ask || record.beat.toIds.includes(slot.ask.by)));
     if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind))) continue;
     const latest = new Map(own.map(record => [record.beat.fromId, record]));
-    if (latest.size === recipients.size && [...latest.values()].every(record => !['claim', 'help', 'finding'].includes(record.beat.beatKind))) {
+    if (latest.size === recipients.size && [...latest.values()].every(record => !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
       close(slot, { seq: Math.max(card.updatedSeq, ...[...latest.values()].map(record => record.beat.seq)), lane: 'cancelled', badge: null, retiredAs: 'answered' });
     }
   }
@@ -1435,15 +1632,16 @@ function closeAcceptedRounds(slots, records, linked) {
   }
 }
 
-function replayBoard(records, cards, { create = false, live = create, frames = [] } = {}) {
+function replayBoard(records, cards, { create = false, live = create, frames = [], ctx = null } = {}) {
   const retired = rows(cards[0]?.replay?.retired);
   const definitions = [...cards, ...retired].filter(card => typeof card?.id === 'string');
+  ctx ??= replayContext({ cards: definitions });
   const slots = definitions.map(initialSlot);
   // A caller using the old wire format may supply only the final owner. If the
   // journal explains that assignment, show it starting at the assigning event.
   if (frames.length && cards.some(c => c?.ownerId && !c.replay)) {
     const legacy = cards.map(c => c?.ownerId && !c.replay ? { ...c, ownerId: null } : c);
-    const inferred = replayBoard(records, legacy).slots;
+    const inferred = replayBoard(records, legacy, { ctx }).slots;
     for (let i = 0; i < slots.length; i++) {
       if (!definitions[i].replay && inferred[i].card.ownerId === slots[i].card.ownerId) {
         slots[i].contributors.delete(slots[i].card.ownerId);
@@ -1475,10 +1673,10 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     if (canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
-      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq));
+      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), ctx);
       if (slot) {
         linked.set(seq, slot);
-        const result = boardOutcome(slot, record, subject);
+        const result = boardOutcome(slot, record, subject, ctx);
         if (result && (create || result.beatKind || visible.has(slot.card.id))) moves.set(seq, result);
       }
     }
@@ -1602,20 +1800,29 @@ function isoTime(raw) {
 function cardWhat(slot, records, row) {
   if (row) return clipWords(sentenceCase(plain(row.task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '')), 140);
   const origin = records.find(record => record.beat.seq === slot.origin);
-  if (!origin) return plainLine(slot.card.detail) || humanThread(slot.card.thread) || slot.card.title;
+  // R12: a thread named by an id ("work-8a114b3b") is a detail of the card, never its name.
+  const threadName = thread => idThread(thread) ? '' : humanThread(thread);
+  if (!origin) return plainLine(slot.card.detail) || threadName(slot.card.thread) || slot.card.title;
   const { message, beat } = origin;
+  if (beat.beatKind === 'progress') return clipWords(progressTask(message.text) || threadName(message.displayThread) || `Work of ${who(beat.fromId)}`, 140);
+  if (slot.ask) return clipWords(askTask(message.text) || threadName(message.displayThread) || `Request to ${who(slot.ask.to)}`, 140);
   const subject = origin.subject ??= boardSubject(origin);
   const taskLine = /(?:^|\n|\s)Task:\s*([^\n]+?)(?=\s+Work independently|\s+Challenge|\n|$)/i.exec(message.text)?.[1];
   const tagged = taskTag(message.text);
   const task = (tagged.length > plain(subject.task).length ? tagged : plain(subject.task).replace(/\s*\(#[\w-]+\)\s*$/, '')) || plain(taskLine);
   const file = subject.files[0] ? fileLabel(subject.files[0]) : '';
   const reviewed = task.replace(/^(?:independent\s+)?(?:judge\s+)?(?:review|re-?audit|audit)\s*(?:of|:)?\s*/i, '');
-  if (message.judgeRequest) return clipWords(`Independent review of ${reviewed || file || humanThread(message.displayThread) || 'a deliverable'}`, 140);
+  if (message.judgeRequest) {
+    // The task's own words first; a file name only when the request says nothing else (R12, "Readme").
+    const subjectLine = reviewed || judgeSubject(message.text) || file || threadName(message.displayThread);
+    return clipWords(subjectLine ? `Independent review of ${subjectLine}` : `Review asked by ${who(beat.fromId) || '@' + plain(message.from)}`, 140);
+  }
   if (beat.beatKind === 'candidate' && !task) return clipWords(`Proposal: ${plainLine(message.ams?.candidate || message.text)}`, 140);
-  if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || humanThread(message.displayThread)}`, 140);
+  if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || threadName(message.displayThread) || plainLine(message.text)}`, 140);
   if (beat.beatKind === 'help') return clipWords(`Help needed: ${task || plainLine(message.text)}`, 140);
   // A card made from Starling's backlog delivery is named by the task, not by the envelope around it.
-  return clipWords(sentenceCase(task || plainLine(backlogTask(message.text) || message.text) || humanThread(message.displayThread)), 140);
+  return clipWords(sentenceCase(task || plainLine(backlogTask(message.text) || message.text) || threadName(message.displayThread)
+    || `Request from ${who(beat.fromId) || '@' + plain(message.from)}`), 140);
 }
 
 /**
@@ -1640,13 +1847,19 @@ function cardNext(card, row, labelOf) {
     case 'cancelled':
       if (card.retiredAs === 'merged') return `Folded into "${labelOf(card.mergedInto) || 'another card'}"`;
       if (card.retiredAs === 'answered') return 'Answered · nothing left';
+      if (card.retiredAs === 'moved-on') return 'Its bird moved on to a newer request';
       return /^superseded\b/i.test(state) ? 'Superseded' : 'Cancelled';
     case 'closed':
       return card.closedAs === 'not-started' ? 'Closed when the swarm ended · never started' : 'Closed when the swarm ended · not verified';
   }
   if (/^blocked\b/i.test(state)) return clipWords(`Blocked: ${state.replace(/^blocked\s*:?\s*/i, '') || 'no reason given'}`, 120);
   if (card.waitingOn === 'input') return `Waiting for ${waiting || 'a reply'} to answer`;
-  if (card.badge === '!' || card.waitingOn === 'rework') return `Changes requested${waiting ? ` by ${waiting}` : ''}`;
+  // R12: who has to make the changes, and who asked for them. awaitingId on a rework card is the owner.
+  if (card.waitingOn === 'rework') {
+    const by = card.reviewerId || rows(card.objections).at(-1)?.by;
+    return `Changes requested${card.ownerId ? ` of ${who(card.ownerId)}` : ''}${by && by !== card.ownerId ? ` by ${who(by)}` : ''}${card.ownerId ? '' : ' · nobody assigned'}`;
+  }
+  if (card.badge === '!') return `Changes requested${waiting ? ` by ${waiting}` : ''}`;
   if (card.lane === 'review') {
     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
     const reviewer = card.reviewerId || card.awaitingId;
@@ -1659,6 +1872,7 @@ function cardNext(card, row, labelOf) {
   if (card.lane === 'doing') return `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}`;
   // Asked of birds in another swarm: name them, never a local stand-in (lead #10883).
   if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')} (outside this swarm)`;
+  if (!card.ownerId && row && workLane(state) === 'doing') return 'In progress in the room · nobody assigned';
   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
 }
 
@@ -1701,8 +1915,11 @@ function describeCards(slots, records, rowRefs) {
     const row = rowRefs.get(slot.card.id) || null;
     const what = cardWhat(slot, records, row);
     slot.card.what = what;
-    slot.card.label = row ? rowLabel(row.task)
-      : rowLabel(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, ''), { colon: false }) || slot.card.title;
+    // R12 (founder: "Works ... is a real failure of transparency"): no card is named by an id.
+    const named = row ? rowLabel(withoutIds(row.task))
+      : rowLabel(withoutIds(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, '')), { colon: false }) || slot.card.title;
+    const from = slot.card.provenance?.kind === 'message' ? /\bfrom (@\S+)/.exec(slot.card.provenance.label)?.[1] : '';
+    slot.card.label = /^work [0-9a-f]{8}$/i.test(named) || !/[a-z]{2}/i.test(named) ? (from ? `Request from ${from}` : 'Request') : named;
     const summary = candidateSummary(slot.card, what, slot.card.label);
     if (summary) slot.card.summary = summary;
     else delete slot.card.summary;
@@ -1747,15 +1964,17 @@ function selectBoard(ranked, limit) {
   if (ranked.length <= limit) return ranked;
   // Lane diversity only boosts dated active-epoch cards; undated fallbacks or ancient orphan posts (>1200 events stale) yield to newer room work.
   const fresh = c => c.updatedSeq > 0 && (!c.id.startsWith('post-') || (ranked[0]?.updatedSeq ?? 0) - c.updatedSeq <= 1200);
+  // R12: open work that moved lately is seated first, newest first; Done cards fill the seats that are left.
+  const moving = ranked.filter(c => isOpen(c) && fresh(c));
   const representatives = new Set([ranked[0], ranked.find(c => c.badge === '?' && fresh(c))]);
   for (const lane of ['doing', 'review', 'todo', 'done']) representatives.add(ranked.find(c => c.lane === lane && fresh(c)));
-  const visible = new Set([...new Set([...representatives, ...ranked])].filter(Boolean).slice(0, limit));
+  const visible = new Set([...new Set([...moving, ...representatives, ...ranked])].filter(Boolean).slice(0, limit));
   return ranked.filter(c => visible.has(c));
 }
 
 /** Derive the shared pinboard independently of the replay budget. Only named work
  * or an observed post can introduce a card; an idle participant never completes one. */
-export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6 } = {}) {
+export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6, leadId: namedLead = null, workItems = null } = {}) {
   const limit = Number.isFinite(maxCards) ? Math.max(0, Math.floor(maxCards)) : 6;
   if (!limit) return [];
   const ids = new Map();
@@ -1864,7 +2083,13 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
     seeds.set(card.id, card);
   }
   const definitions = qualifyReferences(seeds);
-  const { slots, moves, linked } = replayBoard(records, definitions, { create: true });
+  const ctx = replayContext({ leadId: plain(namedLead) || leadId, workItems });
+  const { slots, moves, linked } = replayBoard(records, definitions, { create: true, ctx });
+  // The reviewed card carries its judge deliveries, so a replay of the published board places them too.
+  for (const item of ctx.judgeItems.values()) {
+    const slot = linked.get(item.seq);
+    if (slot?.card.replay) slot.card.replay.judgeItems = [...rows(slot.card.replay.judgeItems).filter(it => it.seq !== item.seq), { seq: item.seq, thread: item.thread }];
+  }
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
   describeCards(slots, records, rowRefs);
@@ -1879,7 +2104,9 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, submissionReviewers, reviewClaimants, counterfactualSeqs }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, submissionReviewers, reviewClaimants, counterfactualSeqs, judgeAsker, resubmittedSeq }) => {
+    if (judgeAsker) card.replay.judgeAsker = judgeAsker;
+    if (resubmittedSeq) card.replay.resubmittedSeq = resubmittedSeq;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
     if (submissionSeq !== reviewSeq) card.replay.submissionSeq = submissionSeq;
     if (needsHandoff) card.replay.needsHandoff = true;
@@ -1905,7 +2132,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   if (retired.length) board[0].replay.retired = retired.map(({ id, title, tag, thread, replay }) => ({ id, title, tag, thread, replay }));
   // Hidden siblings affect ambiguous matches. Use the same routing as a
   // JSON-round-tripped board when the visibility cap removes any slots.
-  const projection = board === ranked && sameThreads ? { moves, linked, slots } : replayBoard(records, board, { live: true });
-  boardHistory.set(board, { journal, ...projection, boardStamp: JSON.stringify(board) });
+  const projection = board === ranked && sameThreads ? { moves, linked, slots } : replayBoard(records, board, { live: true, ctx });
+  boardHistory.set(board, { journal, ...projection, ctx, boardStamp: JSON.stringify(board) });
   return board;
 }

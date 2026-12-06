@@ -3553,6 +3553,27 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return (plainText(a.name) || plainText(a.provider) || plainText(a.id)).replace(/\s*\([^)]+\)\s*$/, '').trim();
   }
 
+  /** R12: a bird on a card is named by the handle people type (@nano), never "Claude Code #2". */
+  function handleFor(id) {
+    const key = plainText(id).trim();
+    return key ? birdHandle(key, nodes.get(key)?.agent) : '';
+  }
+
+  /** R12: what the lead waits for, from its swarm's journal: "waiting on @btwx · 27m", else when it last wrote. */
+  function leadWaitLine(a, wallTime) {
+    const waiting = a?.isLead && isRecord(a.waiting) ? a.waiting : null;
+    if (!waiting) return '';
+    const age = iso => { const ms = Date.parse(String(iso || '')); return Number.isFinite(ms) ? ageText(Math.max(0, wallTime - ms)) : ''; };
+    const on = Array.isArray(waiting.on) ? waiting.on.filter(w => hasText(w?.handle)) : [];
+    if (on.length) {
+      const since = age(on[0].since);
+      return `waiting on ${on.slice(0, 2).map(w => `@${w.handle.replace(/^@/, '')}`).join(', ')}${on.length > 2 ? ` +${on.length - 2}` : ''}${since ? ` · ${since}` : ''}`;
+    }
+    const last = age(waiting.lastSentAt);
+    const reports = Number(waiting.reportsSince) || 0;
+    return last ? `last message ${last} ago${reports ? ` · ${reports} report${reports === 1 ? '' : 's'} since` : ''}` : '';
+  }
+
   /** The display name behind an id on a card record; an id with no bird on stage keeps its last path part. */
   function resolveName(id) {
     const key = plainText(id);
@@ -3663,18 +3684,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
     // R8: a help card a bird took carries that bird's own line after the status ("@x is on it · "Reading the log"").
     const next = [plainText(cs.source?.next).trim(), plainText(cs.source?.said).trim()].filter(Boolean).join(' · ');
 
-    const ownerLabel = owner ? agentCleanName(owner.agent) : 'Unclaimed';
+    const ownerLabel = handleFor(cs.ownerId) || 'Unclaimed';
     const verifiedByRaw = cs.source?.verifiedBy || '';
     const verifiedLabel = verifiedByRaw === 'room'
       ? 'Room receipt'
       : verifiedByRaw
-        ? (agentCleanName(nodes.get(verifiedByRaw)?.agent) || verifiedByRaw.split('/').pop())
+        ? handleFor(verifiedByRaw)
         : '';
-    const reviewerLabel = reviewer ? agentCleanName(reviewer.agent) : '';
+    const reviewerLabel = handleFor(cs.reviewerId);
 
     // AMS proof record: who judged from outside the contributors, and how many counterfactual checks
     // ran. The same bird is named once: a judge is not repeated as verifier or reviewer.
-    const judgedLabel = !cs.judgedBy ? '' : cs.judgedBy === 'room' ? 'Room record' : resolveName(cs.judgedBy);
+    const judgedLabel = !cs.judgedBy ? '' : cs.judgedBy === 'room' ? 'Room record' : handleFor(cs.judgedBy);
 
     const riderAlert = cs.source?.workType === 'human';
     // R8: a help card with no owner yet is not "Unclaimed" when a bird was asked for it. Its status line
@@ -3715,7 +3736,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     let subtitle = '';
     if (hasExplicitEvidence && cs.lane !== 'closed') {
       if (evidence.live && !replayHold) {
-        const activeNode = [owner, cs.lane === 'review' ? (reviewer || awaited) : null]
+        // R12: the bridge names the working bird it found on the card (its owner, its reviewer, or a bird
+        // of the card whose last message is on the card's thread).
+        const activeNode = [owner, cs.lane === 'review' ? (reviewer || awaited) : null, nodes.get(plainText(cs.source?.freshness?.liveBy))]
           .find(n => n?.agent?.state === 'active' || n?.agent?.state === 'launching');
         const handle = activeNode ? birdHandle(activeNode.agent?.id, activeNode.agent) : '';
         const stepCue = activeNode ? toolCue(activeNode.agent).title.toLowerCase() : '';
@@ -3735,11 +3758,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : pillTone;
 
     const waitKind = cardWait(cs);
-    const awaitedLabel = awaited
-      ? agentCleanName(awaited.agent)
-      : cs.awaitingId
-        ? String(cs.awaitingId).split('/').pop()
-        : '';
+    const awaitedLabel = handleFor(cs.awaitingId);
     let hint = 'Click to open #thread in Inspector';
     let hintTone = 'muted';
     if (riderAlert) {
@@ -3749,7 +3768,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
       hint = `Waiting on reply${awaitedLabel ? ` from ${awaitedLabel}` : ''} · Click to inspect`;
       hintTone = 'amber';
     } else if (waitKind === 'rework') {
-      hint = `Changes requested${cs.reworkCount > 0 ? ` (rework #${cs.reworkCount})` : ''} · Click to inspect`;
+      // R12: of whom, by whom. The bird that has to make the changes is the owner; the reviewer asked for them.
+      const asker = reviewerLabel && reviewerLabel !== ownerLabel ? ` by ${reviewerLabel}` : '';
+      hint = `Changes requested${cs.ownerId ? ` of ${ownerLabel}` : ''}${asker}${cs.ownerId ? '' : ' · nobody assigned'}${cs.reworkCount > 0 ? ` (rework #${cs.reworkCount})` : ''} · Click to inspect`;
       hintTone = 'amber';
     } else if (cs.lane === 'review') {
       hint = `Awaiting independent verification${reviewerLabel ? ` by ${reviewerLabel}` : ''} · Click to inspect`;
@@ -3767,7 +3788,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       hintTone = 'amber';
     } else if (lastObjection && cs.lane !== 'done' && waitKind !== 'input') {
       // A current objection always has its reason (see currentObjections); a bare verdict reads "REJECT".
-      const by = hasText(lastObjection.by) ? resolveName(lastObjection.by.trim()) : '';
+      const by = hasText(lastObjection.by) ? handleFor(lastObjection.by) : '';
       const reason = lastObjection.reason.replace(/\s+/g, ' ').trim();
       hint = reason.toUpperCase() !== 'REJECT'
         ? `Objection${by ? ` from ${by}` : ''}: ${reason}`
@@ -4621,6 +4642,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
             // The lead perches on the board's edge: its name sits beside it, clear of the board header.
             ctx.textAlign = 'left';
             ctx.fillText(ellipsizeSingleLine(name, ctx.font, 140), px + size * 0.62, py - size * 0.18);
+            // R12: a lead that asked a bird and waits says so ("waiting on @btwx · 27m"), under its name.
+            const waitLine = replayHold ? '' : leadWaitLine(a, wallTime);
+            if (waitLine) {
+              ctx.font = `500 ${compact ? 9 : 10}px ${FONT_UI}`;
+              ctx.fillStyle = t.ink2;
+              ctx.fillText(ellipsizeSingleLine(waitLine, ctx.font, 260), px + size * 0.62, py - size * 0.18 + (compact ? 12 : 14));
+            }
           } else {
             ctx.textAlign = 'center';
             const y = (replayHold ? py + size * 0.63 : foodY(n, py)) + 13;
@@ -4745,6 +4773,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const allBoardDone = sum.total > 0 && sum.done === sum.total;
         // R7: a message that did not reach this bird outranks "Assigned": it has not seen the work.
         const undelivered = !replayHold && a.undelivered ? a.undelivered : null;
+        // R12: the lead that asked a bird and waits is not a bird doing nothing.
+        const leadLine = replayHold ? '' : leadWaitLine(a, wallTime);
+        const leadWaits = /^waiting on /.test(leadLine);
         const statePill = undelivered
           ? (undelivered.uncertain ? `${CUE.attention} May not have arrived` : undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
           : isBlocked
@@ -4763,9 +4794,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
                       ? 'Assigned · Idle'
                       : (doneOwned > 0 || doneJudged > 0)
                         ? (allBoardDone ? '✓ Goal Complete' : `✓ ${doneOwned + doneJudged} Done · Standby`)
-                        : a.state === 'listening'
-                          ? 'Listening'
-                          : 'Idle';
+                        : leadWaits
+                          ? 'Waiting on birds'
+                          : a.state === 'listening'
+                            ? 'Listening'
+                            : 'Idle';
         const liveAct = isRunning ? plainText(a.liveActivity).replace(/\s+/g, ' ').trim() : '';
         const rawTask = plainText(a.task).replace(/\s+/g, ' ').trim();
         const refCard = activeCard || authoredReviewCard;
@@ -4776,6 +4809,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const body = (undelivered && `${plainText(undelivered.text)}: message #${undelivered.eventId}${undelivered.from ? ` from @${undelivered.from}` : ''}${undelivered.reason ? `. ${plainText(undelivered.reason)}` : ''}`)
           || (isBlocked && openReq?.question)
           || liveAct
+          || (leadLine && `${leadLine.charAt(0).toUpperCase()}${leadLine.slice(1)}. From this swarm's messages; the lead's own session is not visible here.`)
           || doneSummaryBody
           || rawTask
           || fallbackCardTask

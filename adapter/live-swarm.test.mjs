@@ -1,0 +1,288 @@
+// R12: a swarm that is working looks like it is working (founder, 2026-12-06 21:17Z and 21:25Z).
+// The journal slice in r12-live-swarm.fixture.mjs showed one card in Doing, "Readme", "Unclaimed",
+// "Idle now (no agent active)", "Changes requested", while a bird worked and a judge had accepted.
+// Run: node adapter/live-swarm.test.mjs
+import assert from 'node:assert/strict';
+import { classifyMessageBeat, distillBoardCards, distillVisualBeats } from './visual-beats.mjs';
+import { cardIsLive, leadWaiting, leadLine } from './live-state.mjs';
+import { agents, events, idByHandle, NOW } from './r12-live-swarm.fixture.mjs';
+
+const id = handle => idByHandle.get(handle);
+const leadId = id('claudelead');
+const distill = (maxCards, extra = {}) => distillBoardCards({ room: null, agents, events, idByHandle, leadId, maxCards, ...extra });
+const all = distill(1000);
+const ten = distill(10);
+const key = card => card.id.split('.')[0];
+const card = seq => all.find(c => key(c) === `post-${seq}`);
+const open = c => ['todo', 'doing', 'review'].includes(c.lane);
+const event = seq => events.find(e => e.id === seq);
+
+// Each rule runs on its own, so one run shows every rule that fails. R12_ONLY=<n> runs one.
+const failed = [];
+function rule(number, body) {
+  if (process.env.R12_ONLY && Number(process.env.R12_ONLY) !== number) return;
+  try { body(); console.log(`rule ${number}: ok`); }
+  catch (error) { failed.push(number); console.log(`rule ${number}: FAIL ${String(error?.message || error).split('\n').slice(0, 6).join(' | ')}`); }
+}
+
+// 1. The reviewed work has its author as owner (item 1). The lead's judge request #30929 names no owner;
+// @btwx then submitted to the judge three times on that card (#31926, #32722, #33116). Each is a
+// resubmission: the card waits for the judge, and each of the judge's ACCEPTs lands.
+rule(1, () => {
+  const reviewed = card(30929);
+  assert.equal(reviewed.ownerId, id('btwx'), 'the bird that submits to the card\'s judge owns the card');
+  assert.equal(reviewed.reviewerId, id('btjudge'));
+  assert.equal(reviewed.lane, 'done', 'the ACCEPT of the last resubmission (#33373) closes it');
+  assert.equal(reviewed.judgedBy, id('btjudge'));
+  assert.equal(reviewed.updatedSeq, 33373, 'neither the author\'s note #33444 nor the judge\'s confirmation #33480 reopens it');
+  // Control: before the author wrote to the judge, nobody owned the request.
+  const early = distillBoardCards({ room: null, agents, events: events.filter(e => e.id < 31926), idByHandle, leadId, maxCards: 1000 })
+    .find(c => key(c) === 'post-30929');
+  assert.equal(early.ownerId, null);
+  assert.equal(early.lane, 'review');
+  // Control: after resubmission #31926 and before its verdict, the card is in Review and waits for the judge.
+  const waiting = distillBoardCards({ room: null, agents, events: events.filter(e => e.id < 32492), idByHandle, leadId, maxCards: 1000 })
+    .find(c => key(c) === 'post-30929');
+  assert.deepEqual([waiting.lane, waiting.ownerId, waiting.awaitingId], ['review', id('btwx'), id('btjudge')]);
+  assert.equal(waiting.next, "Waiting for @btjudge's verdict");
+});
+
+// 2. "No further change needed" is not "change needed" (#33480).
+rule(2, () => {
+  assert.notEqual(classifyMessageBeat(event(33480), { idByHandle }).beatKind, 'finding');
+  const say = text => classifyMessageBeat({ ...event(33480), data: { ...event(33480).data, text } }, { idByHandle }).beatKind;
+  for (const text of ['No other changes are required.', 'No more rework needed on this branch.', 'No further changes required here.']) {
+    assert.notEqual(say(text), 'finding', text);
+  }
+  // Control: a real request for changes is still one.
+  assert.equal(say('Changes are needed before this can merge.'), 'finding');
+  assert.equal(say('One further change needed: restore the default.'), 'finding');
+});
+
+// 3. A verdict older than the latest resubmission does not close the card (#33700). @btquake submitted a
+// new commit to the judge at 21:00; the card was shown Done with the ACCEPT #27709 of 16:44.
+rule(3, () => {
+  const executor = card(27401);
+  assert.equal(executor.lane, 'review', 'an unjudged commit is not Done');
+  assert.equal(executor.ownerId, id('btquake'));
+  assert.equal(executor.next, "Waiting for @btjudge's verdict");
+  assert.equal(executor.verifiedBy, null);
+  // Control: without the new submission the old ACCEPT stands.
+  const before = distillBoardCards({ room: null, agents, events: events.filter(e => e.id < 33700), idByHandle, leadId, maxCards: 1000 })
+    .find(c => key(c) === 'post-27401');
+  assert.deepEqual([before.lane, before.judgedBy, before.updatedSeq], ['done', id('btjudge'), 27709]);
+});
+
+// 4. The lead's request to one bird is a card, owned by that bird, even on a thread that has cards (items 1, 2).
+rule(4, () => {
+  const runbook = card(33486);
+  assert.ok(runbook, 'the lead\'s request #33486 to @btwx has a card');
+  assert.equal(runbook.ownerId, id('btwx'));
+  assert.equal(runbook.lane, 'review', 'the bird delivered (#33601): it waits for the lead');
+  assert.equal(runbook.awaitingId, leadId);
+  assert.match(runbook.label, /runbook/i, `named from the request, not from a file: "${runbook.label}"`);
+  const deploy = card(33212);
+  assert.deepEqual([deploy.ownerId, deploy.lane, deploy.awaitingId, deploy.updatedSeq], [id('btquake'), 'review', leadId, 33828]);
+  // @btecon answered the lead (#33641), then asked the judge about its own card (#33646); the ACCEPT #33830 closes it.
+  const units = card(33472);
+  assert.deepEqual([units.ownerId, units.lane, units.judgedBy, units.updatedSeq], [id('btecon'), 'done', id('btjudge'), 33830]);
+  assert.equal(units.next, 'Done · verified by @btjudge');
+  // Control: a request to two birds, or a reply inside another card's chain, opens no card of its own.
+  const two = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
+    { ...event(33486), id: 34200, data: { ...event(33486).data, delivered_to: ['btwx', 'btecon'], mentions: ['btwx', 'btecon'] } }] });
+  assert.equal(two.find(c => key(c) === 'post-34200'), undefined);
+  // Control: a bird that is not the lead does not get a card for every request it sends.
+  const peer = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
+    { ...event(33486), id: 34201, instance: 'btcrypto', data: { ...event(33486).data, from: 'btcrypto', thread: 'bt-quake' } }] });
+  assert.equal(peer.find(c => key(c) === 'post-34201'), undefined);
+});
+
+// 5. The lead's next request to the same bird on the thread retires the answered one (never Done).
+rule(5, () => {
+  const next = { ...event(33486), id: 34300, ts: '2026-12-06T21:20:00.000000+00:00',
+    data: { ...event(33486).data, text: '@btwx thanks. Now write the rollback steps for the same branch.' } };
+  const later = distillBoardCards({ room: null, agents, events: [...events, next], idByHandle, leadId, maxCards: 1000 });
+  const old = later.find(c => key(c) === 'post-33486');
+  assert.deepEqual([old.lane, old.retiredAs], ['cancelled', 'answered']);
+  assert.deepEqual([later.find(c => key(c) === 'post-34300').lane, later.find(c => key(c) === 'post-34300').ownerId], ['todo', id('btwx')]);
+  // Control: a card that waits for a judge, or is Done, is not retired by the lead's next request.
+  const again = { ...event(33472), id: 34301, ts: '2026-12-06T21:21:00.000000+00:00',
+    data: { ...event(33472).data, text: '@btecon apply the same change to the third unit.' } };
+  const kept = distillBoardCards({ room: null, agents, events: [...events, again], idByHandle, leadId, maxCards: 1000 });
+  assert.equal(kept.find(c => key(c) === 'post-33472').lane, 'done');
+});
+
+// 6. A bird's "Progress:" owns a card in Doing (item 1). #33694 says what @btwx moved on to; #34182 updates it.
+rule(6, () => {
+  const progress = card(33694);
+  assert.ok(progress, 'the progress report has a card');
+  assert.deepEqual([progress.lane, progress.ownerId, progress.updatedSeq], ['doing', id('btwx'), 34182]);
+  assert.equal(progress.next, 'In progress · @btwx');
+  assert.match(progress.label, /follow-ups/i, `named from what the bird is on now: "${progress.label}"`);
+  assert.equal(classifyMessageBeat(event(33694), { idByHandle }).beatKind, 'progress');
+  // Control: the lead's own progress note opens no card.
+  const own = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
+    { ...event(34182), id: 34400, instance: 'claudelead', data: { ...event(34182).data, from: 'claudelead', delivered_to: ['btwx'], mentions: ['btwx'] } }] });
+  assert.equal(own.find(c => key(c) === 'post-34400'), undefined);
+  // Control: progress on a card the bird holds in To do or Doing moves that card, and opens no second one.
+  const direct = [event(33486), { ...event(33694), data: { ...event(33694).data, text: 'Progress: half of the runbook is written.' } }];
+  const cards = distillBoardCards({ room: null, agents, events: direct, idByHandle, leadId, maxCards: 1000 });
+  assert.deepEqual(cards.map(c => [key(c), c.lane, c.ownerId]), [['post-33486', 'doing', id('btwx')]]);
+});
+
+// 7. Seats: open cards that moved lately sit before Done cards (item 2).
+rule(7, () => {
+  assert.equal(ten.length, 10);
+  const openAll = all.filter(open);
+  assert.deepEqual(openAll.map(key).sort(), ['post-27401', 'post-33212', 'post-33486', 'post-33694']);
+  for (const c of openAll) assert.ok(ten.some(shown => shown.id === c.id), `open card ${key(c)} is among the ten`);
+  assert.ok(ten.some(c => key(c) === 'post-33472'), "@btjudge's ACCEPT of 21:04 (#33830) is among the ten");
+  assert.deepEqual(ten.hidden, { count: all.filter(c => c.lane !== 'cancelled').length - 10, open: 0 });
+  // Counterfactual on the rule itself: with three seats, the three newest open cards hold them, no Done card.
+  assert.deepEqual(distill(3).map(c => c.lane).filter(lane => lane === 'done'), []);
+  // Control: an open card that last moved long ago still yields to newer Done work (the existing 1200-event window).
+  const stale = { ...event(33486), id: 20000, ts: '2026-12-06T09:00:00.000000+00:00', data: { ...event(33486).data, thread: 'bt-old', delivered_to: ['btcrypto'], mentions: ['btcrypto'] } };
+  const withStale = distillBoardCards({ room: null, agents, events: [stale, ...events], idByHandle, leadId, maxCards: 3 });
+  assert.equal(withStale.find(c => key(c) === 'post-20000'), undefined);
+});
+
+// 8. Every card in Doing has an owner; nobody holding it means To do, "nobody assigned" (item 7).
+rule(8, () => {
+  for (const c of all) if (c.lane === 'doing') assert.ok(c.ownerId, `Doing card ${key(c)} "${c.label}" has an owner`);
+  // The state of the screenshot: the judge objects (#32070) to a review nobody owns.
+  const unowned = distillBoardCards({ room: null, agents, events: events.filter(e => [30929, 32070].includes(e.id)), idByHandle, leadId, maxCards: 1000 })[0];
+  assert.deepEqual([unowned.lane, unowned.ownerId, unowned.waitingOn], ['todo', null, 'rework']);
+  assert.equal(unowned.next, 'Changes requested by @btjudge · nobody assigned');
+  // With an owner: who has to change it, and who asked.
+  const owned = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000,
+    events: [event(30929), event(31926), { ...event(32070), id: 32071, data: { ...event(32070).data, delivered_to: ['btwx'], mentions: ['btwx'], reply_to: '31926', reply_to_local: 31926 } }] })[0];
+  assert.deepEqual([owned.lane, owned.ownerId], ['doing', id('btwx')]);
+  assert.equal(owned.next, 'Changes requested of @btwx by @btjudge');
+});
+
+// 9. Titles come from the task, never from a file name or an id (items 5, 6).
+rule(9, () => {
+  assert.equal(card(30929).label, 'Pause fixes', 'the lead\'s own subject line, not "Readme"');
+  assert.equal(card(27401).label, 'Executor fixes');
+  const idLike = label => /^Work [0-9a-f]{8}$/i.test(label) || /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b/i.test(label);
+  for (const c of all) {
+    assert.ok(c.label && !idLike(c.label), `card ${key(c)} is not named by an id: "${c.label}"`);
+    assert.doesNotMatch(c.label, /^(?:readme|results?|notes|summary|v2|replay)$/i, `card ${key(c)} is not named by its file: "${c.label}"`);
+  }
+  // A request that says nothing but a file keeps the file's name; a thread named by an id never names a card.
+  const bare = { ...event(30929), id: 40000, data: { ...event(30929).data, thread: 'work-8a114b3b',
+    text: '[phase: judge] INDEPENDENT JUDGE REVIEW\n[artifact: docs/area-z/README.md]' } };
+  const named = distillBoardCards({ room: null, agents, events: [bare], idByHandle, leadId, maxCards: 10 })[0];
+  assert.equal(named.label, 'Readme');
+  const idOnly = { ...bare, data: { ...bare.data, text: '[phase: judge] INDEPENDENT JUDGE REVIEW' } };
+  const fallback = distillBoardCards({ room: null, agents, events: [idOnly], idByHandle, leadId, maxCards: 10 })[0];
+  assert.ok(!idLike(fallback.label), `"${fallback.label}"`);
+  assert.equal(fallback.label, 'Review asked by @claudelead');
+  assert.equal(fallback.thread, 'work-8a114b3b', 'the thread stays a detail of the card');
+});
+
+// 10. A Starling judge item's verdict lands on the card under review (founder 21:25Z, lead #34718).
+// The delivery opens no card (dipper, 46ee228). The reviewed card says who it waits for; a REJECT on
+// thread work-<id> is a change request to the card's owner, by name.
+rule(10, () => {
+  const ids = new Map(['lead', 'muse', 'nano'].map(h => [h, `blog/${h}`]));
+  const birds = [...ids].map(([h, bird]) => ({ id: bird, name: h, ...(h === 'lead' ? { isLead: true } : {}) }));
+  const msg = (seq, from, to, thread, intent, text, replyTo, kind = 'instance') => ({ id: seq, type: 'message', instance: kind === 'external' ? `ext_${from}` : from,
+    ts: `2026-12-06T21:${String(seq % 60).padStart(2, '0')}:00.000000+00:00`,
+    data: { from, delivered_to: to, mentions: to, sender_kind: kind, intent, thread, text, ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  const journal = [
+    msg(34000, 'lead', ['muse'], 'panel-one', 'request', '[phase: prove] [task: Literary panel pass 1] [artifact: panel/one.md] Rewrite the opening in the first voice.'),
+    msg(34005, 'muse', ['lead'], 'panel-one', 'inform', 'CANDIDATE: a zoom-out opening, four named images, one result each. [artifact: panel/one.md]', 34000),
+    msg(34022, 'starling-work', ['nano'], 'work-8a114b3b', 'request', [
+      '[starling-work:8a114b3b-63be-4143-94d2-551bfe843248] Backlog assignment',
+      'Requested by @muse in swarm blog.',
+      '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Literary panel pass 1".',
+      'Latest candidate: a zoom-out opening, four named images, one result each.',
+      'Deliverable: one.md',
+      'You have zero contributor overlap with this card. Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual mutation/edge check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #thread.',
+      "Keep the work within the request's file ownership and acceptance checks. Otherwise reply with results on this thread, then run ./starling work done 8a114b3b-63be-4143-94d2-551bfe843248 --swarm blog --as nano.",
+    ].join('\n'), 0, 'external'),
+  ];
+  const reject = msg(34138, 'nano', ['muse', 'lead'], 'work-8a114b3b', 'ack',
+    'VERDICT: REJECT — two sentences in part 3 claim more than the results show.\nCOUNTERFACTUAL: read part 3 against the table; the two numbers are not in it.', 34022);
+  const build = (list, workItems) => distillBoardCards({ room: null, agents: birds, events: list, idByHandle: ids, leadId: ids.get('lead'), maxCards: 20, workItems });
+  const reviewedId = build(journal.slice(0, 2)).find(c => c.thread === 'panel-one').id;
+  const item = { id: '8a114b3b-63be-4143-94d2-551bfe843248', thread: 'work-8a114b3b', deliveryEventId: 34022, assignedTo: 'nano',
+    autoWork: { kind: 'review', key: `review:${reviewedId}:34005`, cardId: reviewedId } };
+
+  const invited = build(journal, [item]);
+  assert.equal(invited.length, 1, 'one card: the reviewed one');
+  assert.deepEqual([invited[0].id, invited[0].lane, invited[0].ownerId, invited[0].reviewerId], [reviewedId, 'review', ids.get('muse'), ids.get('nano')]);
+  assert.equal(invited[0].next, "Waiting for @nano's verdict");
+
+  const rejected = build([...journal, reject], [item]);
+  assert.equal(rejected.length, 1, 'the verdict opens no second card');
+  assert.deepEqual([rejected[0].id, rejected[0].lane, rejected[0].ownerId, rejected[0].reworkCount], [reviewedId, 'doing', ids.get('muse'), 1]);
+  assert.equal(rejected[0].next, 'Changes requested of @muse by @nano');
+  assert.equal(rejected[0].label, 'Literary panel pass 1');
+  // A verdict posted on the item's thread without a reply link lands there too.
+  const loose = build([...journal, { ...reject, data: { ...reject.data, reply_to: undefined, reply_to_local: undefined } }].map(e => JSON.parse(JSON.stringify(e))), [item]);
+  assert.deepEqual([loose.length, loose[0].lane, loose[0].next], [1, 'doing', 'Changes requested of @muse by @nano']);
+  // An ACCEPT closes the reviewed card, verified by the judge.
+  const accepted = build([...journal, msg(34139, 'nano', ['muse', 'lead'], 'work-8a114b3b', 'ack',
+    'VERDICT: ACCEPT — part 3 matches the table.\nCOUNTERFACTUAL: changed one number and the check caught it.', 34022)], [item]);
+  assert.deepEqual([accepted.length, accepted[0].lane, accepted[0].judgedBy], [1, 'done', ids.get('nano')]);
+  // The replay of the published board (the timeline's frames) reaches the same lane.
+  const frames = distillVisualBeats([...journal, reject], { idByHandle: ids, leadId: ids.get('lead'), boardCards: JSON.parse(JSON.stringify(rejected)) });
+  assert.equal(frames.at(-1).boardAt.find(c => c.id === reviewedId).lane, 'doing');
+  // Control: without the work item the verdict cannot be placed, and still opens no card named by an id.
+  const blind = build([...journal, reject]);
+  assert.equal(blind.length, 1);
+  assert.equal(blind[0].lane, 'review');
+});
+
+// 11. The replay of the published ten reaches the same lanes as the live board (the stage's timeline).
+rule(11, () => {
+  const frames = distillVisualBeats(events, { idByHandle, leadId, maxBeats: 40, boardCards: JSON.parse(JSON.stringify(ten)) });
+  const final = new Map(frames.at(-1).boardAt.map(c => [c.id, c]));
+  for (const c of ten) {
+    assert.equal(final.get(c.id)?.lane, c.lane, `replay lane of ${key(c)}`);
+    assert.equal(final.get(c.id)?.ownerId ?? null, c.ownerId ?? null, `replay owner of ${key(c)}`);
+  }
+});
+
+// 12. "Idle now (no agent active)" is not said of a card a working bird is on (item 3).
+rule(12, () => {
+  const working = new Set([id('btwx')]);
+  const lastThread = new Map([[id('btwx'), 'bt-wx'], [id('btquake'), 'bt-quake']]);
+  assert.equal(cardIsLive(card(33694), { working, lastThread }).live, true, 'the owner works');
+  assert.equal(cardIsLive(card(33694), { working, lastThread }).by, id('btwx'));
+  assert.equal(cardIsLive(card(33486), { working, lastThread }).live, true, 'delivered, and its owner still works on that thread');
+  assert.equal(cardIsLive(card(33212), { working, lastThread }).live, false, '@btquake is not working');
+  // The screenshot's card before the fix: no owner, yet a contributor is active on its thread.
+  const contributor = { ...card(30929), lane: 'doing', ownerId: null, replay: { contributors: [id('btwx')] } };
+  assert.equal(cardIsLive(contributor, { working, lastThread }).live, true);
+  // Controls: a working bird whose last message is on another thread; a Done card; an ended swarm.
+  assert.equal(cardIsLive(contributor, { working, lastThread: new Map([[id('btwx'), 'bt-econ']]) }).live, false);
+  assert.equal(cardIsLive(card(30929), { working, lastThread }).live, false);
+  assert.equal(cardIsLive(card(33694), { working, lastThread, ended: true }).live, false);
+});
+
+// 13. The lead that has asked and is waiting says so (item 4).
+rule(13, () => {
+  const state = leadWaiting({ events, leadId, idByHandle, working: new Set([id('btwx')]) });
+  assert.deepEqual(state.waitingOn.map(w => [w.handle, w.requestId]), [['btwx', 33486]]);
+  assert.equal(state.lastSentId, 33486);
+  assert.equal(state.reportsSince, 6, 'messages birds sent the lead after its last one');
+  assert.equal(leadLine(state, NOW), 'waiting on @btwx · 27m');
+  // A bird that never answered is waited on, working or not.
+  const silent = leadWaiting({ events: events.filter(e => e.id <= 33486), leadId, idByHandle, working: new Set() });
+  assert.deepEqual(silent.waitingOn.map(w => w.handle), ['btecon', 'btwx'], '@btquake answered (#33405) and is not working');
+  // Everybody answered and nobody works: the lead is not waiting, the reports are.
+  const idle = leadWaiting({ events, leadId, idByHandle, working: new Set() });
+  assert.deepEqual(idle.waitingOn, []);
+  assert.equal(leadLine(idle, NOW), 'last message 27m ago · 6 reports since');
+  // A lead that never wrote in this swarm says nothing about waiting.
+  assert.equal(leadLine(leadWaiting({ events: [], leadId, idByHandle, working: new Set() }), NOW), '');
+  // Only this swarm's journal counts: a request to a bird that is not in the swarm is not a wait here.
+  const foreign = { ...event(33486), id: 34500, data: { ...event(33486).data, delivered_to: ['lark'], mentions: ['lark'] } };
+  assert.deepEqual(leadWaiting({ events: [foreign], leadId, idByHandle, working: new Set() }).waitingOn, []);
+});
+
+if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
+console.log('R12 live-swarm rules: ok');
