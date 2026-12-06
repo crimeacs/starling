@@ -58,13 +58,14 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'],
     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'],
-    ['git', 'merge', '--sha'], ['git', '--root'], ['board', '--swarm'],
+    ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
     ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
   ];
   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
   probes.push(
     () => invalid(['status', '--swarm', '--json'], /Missing value for --swarm/),
     () => invalid(['git', 'merge', '@bird', '--approved-by', '@judge'], /Missing required option --sha/),
+    () => invalid(['git', 'commits', '--bogus'], /Unknown option "--bogus"/),
     () => invalid(['work', 'add'], /Missing message/),
     () => invalid(['work', 'add', 'assignment'], /Missing message/),
     () => invalid(['dispatch', '@bird', '--'], /Missing message/),
@@ -72,11 +73,143 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     () => invalid(['made-up-command'], /Unknown command "made-up-command"/),
     () => invalid(['stauts'], /Did you mean "status"\?/),
   );
-  for (const args of [['git', 'merge'], ['swarm', 'move'], ['ams', 'judge']]) {
-    probes.push(async () => assert.equal((await cli(...args, '--help')).status, 0));
+  const actionGroups = {
+    git: ['start', 'status', 'review', 'merge', 'drop', 'request-commit', 'apply', 'commits'],
+    ams: ['status', 'explore', 'prove', 'build', 'judge', 'redelegate'],
+    work: ['list', 'add', 'done', 'reopen'],
+    swarm: ['list', 'hide', 'show', 'move'],
+  };
+  for (const [group, actions] of Object.entries(actionGroups)) {
+    probes.push(async () => {
+      const help = await cli(group, '--help');
+      assert.equal(help.status, 0, group);
+      const listed = [...help.stdout.matchAll(/^\s+\.\/starling \S+ ([\w-]+)/gm)].map(match => match[1]);
+      assert.deepEqual(listed.sort(), [...actions].sort(), group);
+    });
+    for (const action of actions) probes.push(async () => {
+      const help = await cli(group, action, '--help');
+      assert.equal(help.status, 0, `${group} ${action}`);
+      assert.match(help.stdout, new RegExp(`^Usage: \\./starling ${group} ${action}\\b`));
+      await invalid([group, action, '--bad-flag'], /Unknown option "--bad-flag"/);
+    });
   }
   for (let i = 0; i < probes.length; i += 6) await Promise.all(probes.slice(i, i + 6).map(probe => probe()));
   assert.equal(existsSync(join(code, 'runtime')), false, 'help and invalid arguments never initialize a runtime');
+});
+
+test('git actions reach Git flight and commits filters attributed history by date', t => {
+  const { fixture, run } = cliFixture(t);
+  mkdirSync(join(fixture, 'git'));
+  copyFileSync(join(root, 'git', 'flight.mjs'), join(fixture, 'git', 'flight.mjs'));
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_DATE: '2026-12-01T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T12:00:00Z' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+    cwd: fixture, env, encoding: 'utf8', stdio: 'pipe',
+  }).trim();
+  git('init', '--quiet', '--initial-branch=main');
+  git('commit', '--allow-empty', '--quiet', '--author=Fixture Bird <birdo@starling.local>', '-m', 'Fixture attribution');
+  const sha = git('rev-parse', 'HEAD');
+  const flight = (...args) => JSON.parse(run('git', ...args, '--json'));
+  assert.deepEqual(flight('commits').commits.map(commit => [commit.sha, commit.by]), [[sha, 'birdo']]);
+  assert.match(run('git', 'commits', '--since', '2026-11-01'), /^@birdo\s+commit\b/);
+  assert.deepEqual(flight('commits', '--since', '2026-12-02').commits, []);
+
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  const bird = flight('start', '@birdo');
+  assert.equal(bird.created, true);
+  assert.equal(flight('status').birds[0].handle, 'birdo');
+  writeFileSync(join(bird.path, 'evidence.txt'), 'Fixture change\n');
+  const request = flight('request-commit', '--cwd', bird.path, '--paths', 'evidence.txt', '-m', 'P2: fixture change');
+  const [receipt] = flight('apply').receipts;
+  assert.equal(receipt.id, request.id);
+  assert.equal(receipt.ok, true, receipt.error);
+  assert.equal(flight('review', '@birdo').sha, receipt.sha);
+  const merge = flight('merge', '@birdo', '--approved-by', '@judge', '--sha', receipt.sha);
+  assert.equal(git('rev-parse', 'HEAD'), merge.mergeCommit);
+  assert.equal(readFileSync(join(fixture, 'evidence.txt'), 'utf8'), 'Fixture change\n');
+  assert.equal(flight('drop', '@birdo').dropped, true);
+});
+
+test('each AMS, work, and swarm action reaches its normal handler', async t => {
+  const { fixture } = cliFixture(t);
+  cpSync(join(root, 'adapter'), join(fixture, 'adapter'), { recursive: true });
+  copyFileSync(join(root, 'bridge/swarm-move.mjs'), join(fixture, 'bridge/swarm-move.mjs'));
+  writeFileSync(join(fixture, 'runtime/bridge-ipc.token'), 'fixture-token\n');
+  const rooms = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-rooms-')));
+  t.after(() => rmSync(rooms, { recursive: true, force: true }));
+  const orbit = join(rooms, 'orbit');
+  mkdirSync(orbit);
+  writeFileSync(join(orbit, 'PROJECT_ROOM.md'), '# Orbit\n\n## Goal\n\nVerify the move plan.\n');
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({ swarms: { orbit: { id: 'orbit', directory: orbit } } }));
+
+  const requests = new Map();
+  const hidden = new Set();
+  const server = createHttpServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const payload = text ? JSON.parse(text) : {};
+    const path = new URL(req.url, 'http://127.0.0.1').pathname;
+    const json = body => res.end(JSON.stringify(body));
+    if (path === '/api/snapshot') {
+      return json({ cursor: 7, ams: { redelegations: [] }, stage: { work: { requests: [...requests.values()] } } });
+    }
+    if (req.method === 'POST' && req.headers['x-starling-token'] !== 'fixture-token') {
+      res.statusCode = 403;
+      return json({ error: 'Missing fixture token' });
+    }
+    if (path === '/api/fast-send') return json({ ok: true, event_id: 21, delivered_to: payload.targets });
+    if (path === '/api/swarms/orbit/work') {
+      if (payload.action === 'add') {
+        const item = { id: 'task-orbit', state: 'open', body: payload.body };
+        requests.set(item.id, item);
+        return json({ ok: true, item });
+      }
+      if (requests.has(payload.id)) {
+        const item = requests.get(payload.id);
+        item.state = payload.action === 'done' ? 'done' : 'open';
+        return json({ ok: true, item });
+      }
+    }
+    if (path === '/api/swarm-tabs') {
+      if (payload.action === 'hide') hidden.add(payload.id);
+      if (payload.action === 'show') hidden.delete(payload.id);
+      return json({ ok: true, swarmTabs: { hidden: [...hidden] } });
+    }
+    res.statusCode = 404;
+    return json({ error: 'Unexpected fixture request' });
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  const cli = async (...args) => JSON.parse((await exec(process.execPath, ['starling', ...args], { cwd: fixture, env, timeout: 8500 })).stdout);
+
+  assert.equal((await cli('ams', 'status', '--json')).cursor, 7);
+  const brief = ['@receiver', '--thread', 'fixture', '--', 'Review the evidence'];
+  const explored = await cli('ams', 'explore', ...brief);
+  assert.deepEqual(explored.dispatches.map(dispatch => dispatch.event_id), [21]);
+  for (const action of ['prove', 'build', 'judge']) {
+    const result = await cli('ams', action, ...brief);
+    assert.equal(result.amsPhase, action === 'build' ? 'prove' : action);
+    assert.equal(result.event_id, 21);
+  }
+  const redelegated = await cli('ams', 'redelegate', '@receiver', '--force', '--thread', 'fixture');
+  assert.equal(redelegated.target, 'receiver');
+  assert.equal(redelegated.event_id, 21);
+
+  const { item } = await cli('work', 'add', '--swarm', 'orbit', '--', 'Review the evidence');
+  assert.deepEqual((await cli('work', 'list', '--swarm', 'orbit')).requests, [item]);
+  assert.equal((await cli('work', 'done', item.id, '--swarm', 'orbit')).item.state, 'done');
+  assert.equal((await cli('work', 'reopen', item.id, '--swarm', 'orbit')).item.state, 'open');
+
+  assert.deepEqual((await cli('swarm', 'list')).swarmTabs.hidden, []);
+  assert.deepEqual((await cli('swarm', 'hide', 'orbit')).swarmTabs.hidden, ['orbit']);
+  assert.deepEqual((await cli('swarm', 'show', 'orbit')).swarmTabs.hidden, []);
+  const destination = join(rooms, 'moved');
+  const plan = await cli('swarm', 'move', 'orbit', '--to', destination, '--dry-run');
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.to, destination);
+  assert.equal(existsSync(destination), false);
 });
 
 test('bare status retains its default behavior and prints a single CLI lead label', async t => {
@@ -210,6 +343,13 @@ test('up registers a new swarm and reports why its requested birds could not sta
   mkdirSync(directory);
   const registry = join(fixture, 'runtime', 'swarms.json');
   const probe = join(fixture, 'login-saw-swarm');
+  writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh
+case "$1" in
+  --version) echo 'Claude Code fixture';;
+  auth) echo '{"loggedIn":false}';;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
   writeFileSync(join(fixture, 'runtime/bin/codex'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const command = process.argv[2];
@@ -228,9 +368,9 @@ else if (command === 'login') {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
   await assert.rejects(exec(process.execPath, ['starling', 'up', '--swarm', 'darkmode', '--dir', directory,
-    '--goal', 'Support dark mode', '--claude', '0', '--codex', '1', '--antigravity', '0'], { cwd: fixture, env, timeout: 8500 }), error => {
+    '--goal', 'Support dark mode', '--claude', '1', '--codex', '1', '--antigravity', '0'], { cwd: fixture, env, timeout: 8500 }), error => {
     assert.equal(error.code, 1);
-    assert.match(error.stderr, /No bird could start: Codex is not logged in: run codex login/);
+    assert.match(error.stderr, /^starling error: No bird could start: Claude Code is not logged in:[^\n]+\nCodex is not logged in: run codex login/m);
     assert.doesNotMatch(error.stderr, /Unknown swarm id/);
     return true;
   });

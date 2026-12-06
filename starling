@@ -941,7 +941,7 @@ async function cmdUp(args) {
     saveSwarmLead(detectedLead);
   }
   if (launchProblems.length && !startedBird && !haveClaude && !haveCodex && !haveRelayedAgyPeer && !boundMyHandle) {
-    throw new Error(`No bird could start: ${launchProblems.join(' ').replace(/\s+/g, ' ').trim()}`);
+    throw new Error(`No bird could start: ${launchProblems.map(problem => problem.replace(/\s+/g, ' ').trim()).join('\n')}`);
   }
   for (const problem of launchProblems) console.error(problem);
   await ensureBridgeRunning({ restart: restartBridge });
@@ -2785,7 +2785,7 @@ const CLI_COMMANDS = {
   }],
   bench: ['[--json]', { switches: '--json' }],
   verify: ['[--json]', { switches: '--json' }],
-  git: ['<start|status|review|merge|drop|request-commit|apply> ...'],
+  git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
@@ -2823,6 +2823,7 @@ const CLI_GROUPS = {
       ...GIT_FLAGS, values: `${GIT_FLAGS.values} --paths -m --message --harness`, required: ['--paths', '-m|--message'],
     }],
     apply: ['[--root <dir>] [--json]', GIT_FLAGS],
+    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, values: `${GIT_FLAGS.values} --since` }],
   },
   swarm: {
     list: [''],
