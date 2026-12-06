@@ -6,7 +6,8 @@
 //     handle missing from hcom list: the hourly "created by unknown" rows). Its conversation in
 //     Google's app is not touched. The binding is kept in runtime/retired-birds.json.
 // A lead is not stopped this way, in any swarm: `hcom stop <row>` disconnects that row everywhere, so
-// stopping @orion as a release bird would also take the lead out of agentswarms. `./starling end` ends a swarm.
+// stopping @orion as a release bird would also take the lead out of agentswarms. That includes the home
+// swarm's lead, which lives in runtime/swarm-lead.json, not swarms.json. `./starling end` ends a swarm.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
@@ -44,9 +45,14 @@ export function liveSwarmIds(swarms = {}, ends = {}, epochs = {}) {
 /**
  * What stopping @handle would do, without doing it.
  * `live` lists the swarms not ended (default: every swarm in `swarms`): their leads are never stopped.
- * @returns {{ handle, swarm, rows: string[], binding: object|null }}
+ * `homeLead` is the home swarm's lead ({ swarm, handle }, from runtime/swarm-lead.json); it counts when
+ * its swarm is in `live`.
+ * `leaves` is every swarm the bird drops out of: hcom stop and the unbind are global, so that is more
+ * than `swarm` whenever the stopped row or binding is shared. `stays` lists swarms where another live
+ * row of the same handle keeps running (a separate row per hcom tag).
+ * @returns {{ handle, swarm, leaves: string[], stays: string[], rows: string[], binding: object|null }}
  */
-export function planBirdStop({ handle, swarm = null, roster = [], sessions = {}, swarms = {}, members = {}, live = Object.keys(swarms || {}) }) {
+export function planBirdStop({ handle, swarm = null, roster = [], sessions = {}, swarms = {}, members = {}, live = Object.keys(swarms || {}), homeLead = null }) {
   const h = String(handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!HANDLE.test(h)) throw new Error(`Not a bird handle: ${handle}`);
   const rows = roster.filter(row => row && !row.parent_name && baseOf(row) === h);
@@ -60,7 +66,9 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
     ...Object.entries(members || {}).filter(([, s]) => (s?.handles || []).map(x => String(x).toLowerCase()).includes(h)).map(([id]) => id),
   ]);
   // Any swarm still running whose lead this is, not only the swarm named: hcom stop is not per swarm.
-  const leads = live.filter(id => String(swarms?.[id]?.lead?.handle || '').replace(/^@/, '').toLowerCase() === h).sort();
+  const leadOf = id => [swarms?.[id]?.lead?.handle, homeLead?.swarm === id ? homeLead.handle : '']
+    .some(lead => String(lead || '').replace(/^@/, '').trim().toLowerCase() === h);
+  const leads = [...new Set(live)].filter(leadOf).sort();
   if (leads.length) {
     const end = leads.length === 1 ? `End the swarm with ./starling end --swarm ${leads[0]}` : 'End those swarms with ./starling end --swarm <id>';
     throw new Error(`@${h} leads swarm ${leads.join(', ')}: stopping it would disconnect that lead too. ${end}`);
@@ -73,10 +81,15 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
   } else if (homes.size && !homes.has(id)) {
     throw new Error(`@${h} is not in swarm ${id} (it is in ${[...homes].sort().join(', ')})`);
   }
+  const running = row => LIVE.has(String(row.status || 'active'));
+  const stopping = rows.filter(row => (!id || !row.tag || row.tag === id) && running(row));
+  const stays = [...new Set(rows.filter(row => running(row) && !stopping.includes(row) && row.tag).map(row => row.tag))].sort();
   return {
     handle: h,
     swarm: id,
-    rows: rows.filter(row => (!id || !row.tag || row.tag === id) && LIVE.has(String(row.status || 'active'))).map(row => row.name),
+    leaves: [...new Set([...homes, ...(id ? [id] : [])])].filter(sw => !stays.includes(sw)).sort(),
+    stays,
+    rows: stopping.map(row => row.name),
     binding: binding ? { key: bindingKey, ...binding } : null,
   };
 }
@@ -88,12 +101,17 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
 export function stopBird({ runtimeDir, handle, swarm = null, by = 'operator', roster = [], hcomStop, dryRun = false, now = () => new Date() }) {
   const sessionsFile = join(runtimeDir, 'antigravity-sessions.json');
   const sessions = readJson(sessionsFile, {});
-  const swarms = readJson(join(runtimeDir, 'swarms.json'), {})?.swarms || {};
+  const registry = readJson(join(runtimeDir, 'swarms.json'), {});
+  const swarms = registry?.swarms || {};
   const members = readJson(join(runtimeDir, 'swarm-members.json'), {})?.swarms || {};
-  const live = liveSwarmIds(swarms, loadSwarmEnds(runtimeDir).swarms, readJson(join(runtimeDir, 'goal-epochs.json'), {}));
-  const plan = planBirdStop({ handle, swarm, roster, sessions, swarms, members, live });
+  // The home swarm's lead (./starling up, ./starling lead) is kept apart from the registry.
+  const homeId = String(registry?.defaultSwarmId || '').trim().toLowerCase() || 'starling';
+  const homeHandle = String(readJson(join(runtimeDir, 'swarm-lead.json'), {})?.handle || '').trim();
+  const homeLead = homeHandle ? { swarm: homeId, handle: homeHandle } : null;
+  const live = liveSwarmIds({ [homeId]: {}, ...swarms }, loadSwarmEnds(runtimeDir).swarms, readJson(join(runtimeDir, 'goal-epochs.json'), {}));
+  const plan = planBirdStop({ handle, swarm, roster, sessions, swarms, members, live, homeLead });
   const receipt = {
-    stopped: plan.handle, swarm: plan.swarm, by, at: now().toISOString(), dryRun: Boolean(dryRun),
+    stopped: plan.handle, swarm: plan.swarm, leaves: plan.leaves, stays: plan.stays, by, at: now().toISOString(), dryRun: Boolean(dryRun),
     hcom: plan.rows.map(name => ({ name, stopped: false })),
     antigravity: plan.binding ? { conversationId: plan.binding.conversationId || null, unbound: false, conversationTouched: false } : null,
   };
