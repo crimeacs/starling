@@ -14,6 +14,7 @@ const safeHref = v => (typeof v === 'string' && /^\/api\/source\?[\w=&%.-]+$/.te
 const ICON = {
   ok: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg>',
   warn: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6l6 10.6H2z"/><path d="M8 6.6v3.2M8 11.6v.2"/></svg>',
+  plain: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7"/></svg>',
   chevron: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>',
 };
 
@@ -60,6 +61,7 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es-chip i{font-style:normal;color:var(--ink3);font-variant-numeric:tabular-nums}
 .es-chip[data-ok=false]{color:color-mix(in srgb,var(--amber) 62%,var(--ink));border-color:color-mix(in srgb,var(--amber) 60%,var(--edge));background:color-mix(in srgb,var(--amber) 13%,var(--surface))}
 .es-chip[data-ok=false] i{color:inherit;opacity:.75}
+.es-chip[data-backs=false]{color:var(--ink2);font-weight:500}
 .es-foot{display:none;color:var(--ink2);font-size:12px;border-top:1px solid var(--edge);padding-top:7px;margin-top:2px}
 .es-foot p{margin:0}
 .es-foot p+p{margin-top:3px}
@@ -91,12 +93,17 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 function chip(e) {
   const ref = e.kind === 'commit' ? String(e.ref || '').slice(0, 7) : e.kind === 'card' ? '' : e.ref ? `#${e.ref}` : '';
   const label = e.ok ? e.text : e.reason || e.text;
-  const body = `${e.ok ? ICON.ok : ICON.warn}<span>${esc(label)}</span>${ref && !String(label).includes(ref) ? `<i>${esc(ref)}</i>` : ''}`;
-  const title = `${e.kind}${ref ? ` ${ref}` : ''}: ${e.ok ? 'Starling found this in the journal or git' : 'this citation does not resolve'}`;
+  // The tick is for a citation that backs the text. One that was found but backs nothing (a card,
+  // a report of tests that failed or were not run) gets a plain mark.
+  const found = e.ok && e.backs === false;
+  const body = `${found ? ICON.plain : e.ok ? ICON.ok : ICON.warn}<span>${esc(label)}</span>${ref && !String(label).includes(ref) ? `<i>${esc(ref)}</i>` : ''}`;
+  const title = `${e.kind}${ref ? ` ${ref}` : ''}: ${found ? 'Starling found this in the journal or git; it does not show that the work was accepted or passed its tests'
+    : e.ok ? 'Starling found this in the journal or git' : 'this citation does not resolve'}`;
   const href = safeHref(e.href);
-  if (href) return `<a class="es-chip" data-ok="${e.ok === true}" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(title)}">${body}</a>`;
-  if (e.card) return `<button type="button" class="es-chip" data-ok="${e.ok === true}" data-es-card="${esc(e.card)}" title="${esc(title)} · show the card">${body}</button>`;
-  return `<span class="es-chip" data-ok="${e.ok === true}" title="${esc(title)}">${body}</span>`;
+  const state = `data-ok="${e.ok === true}"${found ? ' data-backs="false"' : ''}`;
+  if (href) return `<a class="es-chip" ${state} href="${esc(href)}" target="_blank" rel="noopener" title="${esc(title)}">${body}</a>`;
+  if (e.card) return `<button type="button" class="es-chip" ${state} data-es-card="${esc(e.card)}" title="${esc(title)} · show the card">${body}</button>`;
+  return `<span class="es-chip" ${state} title="${esc(title)}">${body}</span>`;
 }
 
 const duration = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${(m / 60).toFixed(m % 60 ? 1 : 0)} h`; };

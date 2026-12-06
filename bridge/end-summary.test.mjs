@@ -485,6 +485,14 @@ test('OSPREY-3b: a report that says the tests were not run, or only expects them
     assert.equal(s.evidence[0].text, `@rook reported: "${quoted}"`, 'the chip shows the clause that says so');
     assert.match(s.note, /^Nothing cited here shows/);
   });
+  // The tick belongs to a citation that backs the text. One that only resolves gets a plain mark,
+  // on the board and in the terminal.
+  const mixed = build('test:#140', 'card:Help board', 'verdict:#120');
+  assert.deepEqual(mixed.evidence.map(e => [e.kind, e.ok, e.backs]), [['test', true, false], ['card', true, false], ['verdict', true, true]]);
+  const shown = summaryLines(mixed);
+  assert.ok(shown.some(line => line.startsWith('  · test #140 @rook reported: "I did not run the tests."')), shown.join('\n'));
+  assert.ok(shown.some(line => line.startsWith('  · card ')));
+  assert.ok(shown.some(line => line.startsWith('  ✓ verdict #120 ')));
   // A failure said beside a hope is still a failure, and it is the failure that is quoted.
   assert.equal(testOutcome('They should pass. 3/14 failing.'), 'fail');
   // COUNTERFACTUAL: the same words as a statement that the tests ran and passed.

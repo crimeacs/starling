@@ -79,6 +79,17 @@ test('what does not hold is shown first and in the failing words', () => {
   const uncited = renderEndSummary(base({ status: 'unverified', statusLabel: 'Unverified', flags: [{ claim: '14/14', board: '2 of 10 verified', note: 'no cited report says 14/14' }] }));
   assert.ok(uncited.includes('says “14/14” · no cited report says 14/14'));
   assert.ok(!uncited.includes('board: 2 of 10 verified'));
+  // A citation that resolves but backs nothing (a card, a report of tests not run) has no tick.
+  const TICK = 'M3.5 8.4l3 3 6-6.6';
+  const plain = renderEndSummary(base({ status: 'unverified', statusLabel: 'Unverified', evidence: [{ kind: 'test', ref: 131, ok: true, backs: false, outcome: 'unclear', text: '@jori reported: "I did not run the tests."' }] }));
+  const plainChip = plain.slice(plain.indexOf('class="es-chip"'), plain.indexOf('I did not run the tests'));
+  assert.ok(plainChip.includes('data-backs="false"') && !plainChip.includes(TICK), plainChip);
+  assert.match(plain, /title="test #131: Starling found this in the journal or git; it does not show that the work was accepted or passed its tests"/);
+  // COUNTERFACTUAL: the same chip for a report that backs the text carries the tick.
+  const ticked = renderEndSummary(base({ evidence: [{ kind: 'test', ref: 131, ok: true, backs: true, outcome: 'pass', text: '@jori reported: "41/41 pass."' }] }));
+  const tickedChip = ticked.slice(ticked.indexOf('class="es-chip"'), ticked.indexOf('41/41 pass'));
+  assert.ok(tickedChip.includes(TICK) && !tickedChip.includes('data-backs'), tickedChip);
+
   // COUNTERFACTUAL: with every citation resolving there is no amber chip at all.
   const clean = renderEndSummary(base());
   assert.ok(!clean.includes('data-ok="false"'));

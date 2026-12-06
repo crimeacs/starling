@@ -255,7 +255,7 @@ function reportLine(body) {
  * Check typed evidence against the journal, the frozen board and git.
  * ctx: { swarm, board, events (this swarm's), goalStartedAt, members (Set of handles, may be
  * empty = unknown), git: { commit(sha) -> { sha, subject, at, bird, onMain: true|false|null } | null } }.
- * Returns one row per item: { kind, ref, ok, text, reason?, href?, card?, onMain? }.
+ * Returns one row per item: { kind, ref, ok, backs?, text, reason?, href?, card?, onMain?, outcome? }.
  */
 export function checkEvidence(items = [], ctx = {}) {
   const who = v => birdHandle(v, { swarm: ctx.swarm, aliases: ctx.aliases });
@@ -284,7 +284,9 @@ export function checkEvidence(items = [], ctx = {}) {
   };
   const laneWords = card => (card.lane === 'cancelled' ? 'was cancelled' : card.closedAs === 'not-started' ? 'was never started' : 'closed unverified');
 
-  return rows(items).map(item => {
+  // `backs` on a resolving row: does it stand behind the text (the tick), or does it only exist.
+  const mark = row => (row.ok ? { ...row, backs: backs(row) } : row);
+  return rows(items).map(item => mark((() => {
     const { kind, ref } = item || {};
     if (kind === 'verdict') {
       const ev = messages.get(Number(ref));
@@ -356,7 +358,7 @@ export function checkEvidence(items = [], ctx = {}) {
       return { kind, ref: card.id, ok: true, text: `${cardLabel(card)} · ${lane}`, card: card.id, lane };
     }
     return { kind: String(kind || '?'), ref, ok: false, text: clean(ref), reason: 'unknown kind of evidence' };
-  });
+  })()));
 }
 
 const CARD_NOUN = /\b(?:cards?|tasks?|items?)\b/i;
@@ -585,7 +587,8 @@ export function summaryLines(summary) {
   ];
   for (const e of rows(summary.evidence)) {
     const ref = e.kind === 'commit' ? String(e.ref).slice(0, 9) : e.kind === 'card' ? '' : `#${e.ref}`;
-    lines.push(`  ${[e.ok ? '✓' : '✗', e.kind, ref, e.ok ? e.text : e.reason].filter(Boolean).join(' ')}`);
+    // ✓ backs the text, · was found but backs nothing (a card, a report of tests not run), ✗ does not resolve.
+    lines.push(`  ${[e.ok ? (e.backs === false ? '·' : '✓') : '✗', e.kind, ref, e.ok ? e.text : e.reason].filter(Boolean).join(' ')}`);
   }
   for (const f of rows(summary.flags)) lines.push(`  ✗ count  the text says "${f.claim}"; ${f.note || `the board says ${f.board}`}`);
   if (summary.check?.reason) lines.push(`  ${summary.check.verdict === 'accept' ? '✓' : '✗'} check  @${summary.check.by}: ${summary.check.reason}`);
