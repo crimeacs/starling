@@ -75,6 +75,10 @@ test('what does not hold is shown first and in the failing words', () => {
   assert.equal((html.match(/data-ok="false"/g) || []).length, 3);
   assert.match(html, /class="es-badge" data-tone="warn"/);
   assert.match(html, /data-status="unverified"/);
+  // A count of something else that no cited report shows says so, instead of quoting the board.
+  const uncited = renderEndSummary(base({ status: 'unverified', statusLabel: 'Unverified', flags: [{ claim: '14/14', board: '2 of 10 verified', note: 'no cited report says 14/14' }] }));
+  assert.ok(uncited.includes('says “14/14” · no cited report says 14/14'));
+  assert.ok(!uncited.includes('board: 2 of 10 verified'));
   // COUNTERFACTUAL: with every citation resolving there is no amber chip at all.
   const clean = renderEndSummary(base());
   assert.ok(!clean.includes('data-ok="false"'));

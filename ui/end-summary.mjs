@@ -109,7 +109,7 @@ export function renderEndSummary(summary, { view = 'summary', expanded = false, 
   const tone = summary.status === 'checked' ? 'strong' : summary.status === 'cited' ? 'ok'
     : summary.status === 'unverified' || summary.status === 'rejected' ? 'warn' : 'plain';
   const open = summary.facts?.cards ? summary.facts.cards.total - summary.facts.cards.verified : 0;
-  const flags = rows(summary.flags).map(f => `<span class="es-chip" data-ok="false" title="A count in the text contradicts the board">${ICON.warn}<span>says “${esc(f.claim)}” · board: ${esc(f.board)}</span></span>`);
+  const flags = rows(summary.flags).map(f => `<span class="es-chip" data-ok="false" title="A count in the text that Starling cannot stand behind">${ICON.warn}<span>says “${esc(f.claim)}” · ${esc(f.note || `board: ${f.board}`)}</span></span>`);
   const chips = [...rows(summary.evidence).filter(e => !e.ok), ...rows(summary.evidence).filter(e => e.ok)].map(chip);
   const next = rows(p.next);
   const foot = [

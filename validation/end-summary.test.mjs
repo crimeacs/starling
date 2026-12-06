@@ -18,7 +18,7 @@ const exec = promisify(execFile);
 // Transport and roster only: the real adapters, board projection, CLI and bridge decide outcomes.
 // FIXTURE_FAIL_SEND / FIXTURE_HANG_SEND name a text; a send that carries it fails or never returns.
 function hcomFixture() {
-  const { appendFileSync, existsSync, readFileSync } = require('node:fs');
+  const { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync } = require('node:fs');
   const { join } = require('node:path');
   const [command, ...args] = process.argv.slice(2);
   const json = value => console.log(JSON.stringify(value));
@@ -44,15 +44,22 @@ function hcomFixture() {
     const separator = args.indexOf('--');
     const text = args[separator + 1];
     if (mode('fail-send') && text.includes(mode('fail-send'))) { process.stderr.write('Error: transport refused the message\n'); process.exit(3); }
-    if (mode('hang-send') && text.includes(mode('hang-send'))) { setInterval(() => {}, 1000); return; }
+    // Hangs far past any deadline under test, then goes away by itself: no double is left behind.
+    if (mode('hang-send') && text.includes(mode('hang-send'))) { setTimeout(() => process.exit(0), 120000); return; }
     const from = value('--name') || value('--from') || 'operator';
     const delivered = args.slice(0, separator).filter(arg => arg.startsWith('@')).map(arg => arg.slice(1));
-    const event = {
-      id: (events().at(-1)?.id || 0) + 1, type: 'message', instance: from, ts: new Date().toISOString(),
-      data: { from, sender_kind: value('--name') ? 'instance' : 'external', scope: 'mentions',
-        text, thread: value('--thread'), intent: value('--intent'), delivered_to: delivered },
-    };
-    appendFileSync(file, JSON.stringify(event) + '\n');
+    // Two sends at once (the author and the judge are asked together) must not share an id.
+    const lock = file + '.lock';
+    for (;;) { try { mkdirSync(lock); break; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } }
+    let event;
+    try {
+      event = {
+        id: (events().at(-1)?.id || 0) + 1, type: 'message', instance: from, ts: new Date().toISOString(),
+        data: { from, sender_kind: value('--name') ? 'instance' : 'external', scope: 'mentions',
+          text, thread: value('--thread'), intent: value('--intent'), delivered_to: delivered },
+      };
+      appendFileSync(file, JSON.stringify(event) + '\n');
+    } finally { rmdirSync(lock); }
     json({ ok: true, event_id: event.id, delivered_to: delivered });
   } else if (command === 'start') {
     json({ ok: true });
@@ -96,7 +103,7 @@ async function stopBridge(child) {
 
 // A swarm of three: moth and rook have stopped, tern (the lead) is listening unless `allStopped`.
 // Its board is the shape the brief names: 10 cards, 2 verified, 6 delivered unverified, 2 never started.
-async function fixture(t, swarm, { allStopped = false } = {}) {
+async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], askMs = 1500, cliMs = 15000 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'starling-end-summary-'));
   const state = { bridge: null };
   t.after(async () => { await stopBridge(state.bridge); rmSync(root, { recursive: true, force: true }); });
@@ -111,7 +118,7 @@ async function fixture(t, swarm, { allStopped = false } = {}) {
   writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node\n(${hcomFixture})();\n`, { mode: 0o755 });
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, roomFile: join(directory, 'PROJECT_ROOM.md'), label: 'Summary fixture',
-    goal: 'Validate the research board', handles: ['moth', 'rook', 'tern'], lead: { handle: 'tern', provider: 'Codex' },
+    goal: 'Validate the research board', handles: ['moth', 'rook', 'tern', ...outside], lead: { handle: 'tern', provider: 'Codex' },
   } } }));
   writeFileSync(join(directory, 'PROJECT_ROOM.md'), [
     '# Summary fixture', '## Goal', 'Validate the research board', '## Work',
@@ -127,16 +134,19 @@ async function fixture(t, swarm, { allStopped = false } = {}) {
     '| Queued report | @tern | To do | report.mjs |',
     '| Queued index | @tern | To do | index.mjs |',
   ].join('\n'));
-  const roster = ['moth', 'rook', 'tern'].map((name, index) => ({
+  const member = (name, index) => ({
     name: `${swarm}-${name}`, base_name: name, directory, tag: swarm, tool: index === 0 ? 'claude' : 'codex',
     created_at: 100 + index, status: 'listening', session_id: `session-${name}`, status_age_seconds: 0,
-  }));
-  writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify(roster));
+  });
+  const roster = ['moth', 'rook', 'tern'].map(member);
+  // `outside`: birds of the swarm that own no card and have no stop event, so they are running.
+  writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify([...roster, ...outside.map((name, i) => member(name, 3 + i))]));
   const journal = [
     { id: 1, type: 'message', instance: 'rook', data: { from: 'rook', intent: 'inform', text: 'VERDICT: ACCEPT. The parser slice handles empty input; node --test parser: 12/12 passed.', delivered_to: ['moth'] } },
     { id: 2, type: 'message', instance: 'moth', data: { from: 'moth', intent: 'inform', text: 'Independent receipt validation', delivered_to: ['rook'] } },
     ...roster.map((member, i) => ({ id: i + 3, type: 'life', instance: member.base_name,
-      data: { action: 'stopped', snapshot: { created_at: i === 2 && !allStopped ? 99 : member.created_at, session_id: member.session_id } } })),
+      // A stop event of an older session (created_at 99) leaves the bird running.
+      data: { action: 'stopped', snapshot: { created_at: !allStopped && alive.includes(member.base_name) ? 99 : member.created_at, session_id: member.session_id } } })),
   ].map(event => ({ ...event, ts: `2026-12-01T00:00:0${event.id}Z` }));
   const journalText = journal.map(event => JSON.stringify(event)).join('\n') + '\n';
   writeFileSync(eventsFile, journalText);
@@ -152,8 +162,8 @@ async function fixture(t, swarm, { allStopped = false } = {}) {
   const sha = git('rev-parse', 'HEAD');
 
   const port = String(await freePort());
-  const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json'), STARLING_SUMMARY_ASK_MS: '1500' };
-  const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: 15000 });
+  const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json'), STARLING_SUMMARY_ASK_MS: String(askMs) };
+  const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: cliMs });
   return {
     root, runtime, hcomDir, eventsFile, env, sha, state, swarm,
     cli,
@@ -199,7 +209,10 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.deepEqual(own.facts.cards, { total: 10, verified: 2, unverified: 6, notStarted: 2, cancelled: 0, pct: 20 });
   assert.equal(own.request.to, 'tern');
   assert.ok(own.request.eventId > 5);
-  assert.match(own.note, /^@tern was asked to write it \(#\d+\)/);
+  assert.match(own.note, /^@tern was asked to write it \(#\d+\); until then this is Starling's own, from the board\.$/);
+  // No bird outside the goal is running here, so nobody is asked to check (the test below has one).
+  assert.equal(own.checkRequest, null);
+  assert.ok(!fx.sent().some(ev => /End summary check wanted/.test(ev.data.text)));
   const asked = fx.sent().find(ev => ev.id === own.request.eventId);
   assert.deepEqual(asked.data.delivered_to, ['tern']);
   assert.equal(asked.data.intent, 'request');
@@ -237,7 +250,7 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   // COUNTERFACTUAL: the same four parts with citations that resolve.
   const good = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts,
     '--evidence', 'verdict:#1', '--evidence', 'test:#1', '--evidence', `commit:${fx.sha.slice(0, 10)}`);
-  assert.equal(good.endSummary.status, 'cited');
+  assert.equal(good.endSummary.status, 'cited', JSON.stringify([good.endSummary.evidence.filter(e => !e.ok), good.endSummary.flags]));
   assert.equal(good.endSummary.statusLabel, 'Citations check out');
   assert.equal(good.endSummary.author, 'tern');
   assert.deepEqual(good.endSummary.evidence.map(e => e.ok), [true, true, true]);
@@ -330,4 +343,149 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   rmSync(join(fx.hcomDir, 'hang-send'));
   const asked = await fx.run('end', '--swarm', fx.swarm, '--reason', 'third time');
   assert.equal(asked.endSummary.request.to, 'tern');
+});
+
+test('at the end a running bird that did not work on the goal is asked to check, in the same bounded step', { timeout: 300000 }, async t => {
+  // tern leads and is asked to write; moth owns cards and is running; wren is running and owns nothing.
+  // Generous budgets: every CLI call and every send is a fresh node process, slow on a loaded machine.
+  const fx = await fixture(t, 'fixture-out', { alive: ['tern', 'moth'], outside: ['wren'], askMs: 6000, cliMs: 60000 });
+  await fx.start();
+  const checkAsks = () => fx.sent().filter(ev => /^End summary check wanted/.test(ev.data.text));
+  const toWren = () => fx.sent().filter(ev => ev.data.delivered_to.includes('wren'));
+
+  const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'Research session ended');
+  const own = receipt.endSummary;
+  assert.equal(own.source, 'board');
+  assert.equal(own.request.to, 'tern');
+  assert.equal(own.checkRequest.to, 'wren');
+  assert.ok(own.checkRequest.eventId > 5 && own.checkRequest.eventId !== own.request.eventId);
+  assert.equal(own.note, `@tern was asked to write it (#${own.request.eventId}) and @wren to check it (#${own.checkRequest.eventId}); until then this is Starling's own, from the board.`);
+  const ask = fx.sent().find(ev => ev.id === own.checkRequest.eventId);
+  assert.deepEqual(ask.data.delivered_to, ['wren']);
+  assert.equal(ask.data.intent, 'request');
+  assert.equal(ask.data.thread, `${fx.swarm}-end`);
+  assert.match(ask.data.text, /^End summary check wanted: swarm "fixture-out" has ended and @tern has been asked to write its summary\./);
+  assert.match(ask.data.text, /\.\/starling summary --swarm fixture-out --as wren --verdict accept -- "/);
+  // Exactly one bird is asked to check, and it is not the author or a bird that worked on the goal.
+  assert.equal(checkAsks().length, 1);
+  assert.ok(!fx.sent().some(ev => /^End summary/.test(ev.data.text) && ev.data.delivered_to.includes('moth')), 'moth is running but owns cards: never asked');
+  assert.equal((await fx.snapshot()).stage.endSummary.checkRequest.to, 'wren');
+
+  // A summary whose citations do not resolve cannot be accepted, so wren is not called for it...
+  const before = toWren().length;
+  const bad = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts, '--evidence', 'verdict:#2');
+  assert.equal(bad.endSummary.status, 'unverified');
+  assert.equal(bad.endSummary.checkRequest.to, 'wren', 'the request is kept across rewrites');
+  assert.equal(toWren().length, before);
+  // ...and is told the moment one lands that it can check.
+  const good = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts, '--evidence', 'verdict:#1');
+  assert.equal(good.endSummary.status, 'cited');
+  assert.equal(good.endSummary.note, `@wren was asked to check it (#${own.checkRequest.eventId}); no check yet.`);
+  assert.equal(toWren().length, before + 1);
+  assert.match(toWren().at(-1).data.text, /^End summary written by @tern: Citations check out\. You were asked to check it\..*--as wren --verdict accept\|reject/);
+  assert.equal(toWren().at(-1).data.intent, 'request');
+  assert.match((await fx.cli('status', '--swarm', fx.swarm)).stdout, /@wren was asked to check it \(#\d+\); no check yet\./);
+
+  // wren answers; moth, asked or not, still cannot.
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'moth', '--verdict', 'accept'), /@moth worked on this goal and cannot check its summary/);
+  const checked = await fx.run('summary', '--swarm', fx.swarm, '--as', 'wren', '--verdict', 'accept', '--json', '--', 'Opened #1; the parser verdict supports the conclusion.');
+  assert.equal(checked.endSummary.statusLabel, 'Checked by @wren');
+  assert.equal(checked.endSummary.note, '');
+  assert.equal((await fx.snapshot()).stage.endSummary.statusLabel, 'Checked by @wren');
+
+  // --- The ask for the check can fail or hang without touching the end or the ask for the summary.
+  await fx.run('end', '--swarm', fx.swarm, '--undo');
+  writeFileSync(join(fx.hcomDir, 'fail-send'), 'End summary check wanted');
+  const refused = await fx.run('end', '--swarm', fx.swarm, '--reason', 'again');
+  assert.equal(refused.ended, true);
+  assert.equal(refused.endSummary.request?.to, 'tern', refused.endSummary.note);
+  assert.equal(refused.endSummary.checkRequest, null);
+  assert.match(refused.endSummary.note, /^@tern was asked to write it \(#\d+\); @wren could not be asked to check it \(.+\); until then this is Starling's own, from the board\.$/);
+  rmSync(join(fx.hcomDir, 'fail-send'));
+
+  await fx.run('end', '--swarm', fx.swarm, '--undo');
+  writeFileSync(join(fx.hcomDir, 'hang-send'), 'End summary check wanted');
+  const started = Date.now();
+  const hung = await fx.run('end', '--swarm', fx.swarm, '--reason', 'and again');
+  assert.ok(Date.now() - started < 45000, `end took ${Date.now() - started} ms with a 6 s bound on the ask`);
+  assert.equal(hung.ended, true);
+  assert.equal(hung.endSummary.request.to, 'tern');
+  assert.equal(hung.endSummary.checkRequest, null);
+  // Which bound cuts it first (the CLI's deadline or the bridge dropping the hung send) is not the point: it is cut, and said.
+  assert.match(hung.endSummary.note, /^@tern was asked to write it \(#\d+\); @wren could not be asked to check it \(.+\); until then this is Starling's own, from the board\.$/);
+  rmSync(join(fx.hcomDir, 'hang-send'));
+
+  // --- No author to ask means nothing to check: wren is left alone.
+  await fx.run('end', '--swarm', fx.swarm, '--undo');
+  writeFileSync(join(fx.hcomDir, 'fail-send'), 'End summary wanted');
+  const asksBefore = checkAsks().length;
+  const noAuthor = await fx.run('end', '--swarm', fx.swarm, '--reason', 'author unreachable');
+  assert.equal(noAuthor.endSummary.request, null);
+  assert.match(noAuthor.endSummary.note, /^@tern could not be asked \(.+\); Starling wrote this from the board\.$/);
+  assert.equal(noAuthor.endSummary.checkRequest, null);
+  assert.equal(checkAsks().length, asksBefore, 'the author is asked first; without one, the judge hears nothing');
+});
+
+// Judge @merl's three holes in 1a7bd8c (event #28521), through the real CLI, bridge and journal.
+test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed counts do not get through', { timeout: 300000 }, async t => {
+  const fx = await fixture(t, 'fixture-merl', { askMs: 6000, cliMs: 60000 });
+  await fx.start();
+  const say = (from, text) => JSON.parse(execFileSync(join(fx.runtime, 'bin/hcom'), ['send', '--name', from, '@tern', '--thread', 'work', '--intent', 'inform', '--', text],
+    { env: { PATH: process.env.PATH, HCOM_DIR: fx.hcomDir }, encoding: 'utf8' })).event_id;
+  // While the goal runs: an owner accepts its own unverified slice, and a bird of another swarm
+  // (not in this roster) posts an ACCEPT and a test report.
+  const selfAccept = say('moth', 'VERDICT: ACCEPT. Budget slice is done; I checked it myself.');
+  const foreignVerdict = say('zeta', 'VERDICT: ACCEPT. The parser slice handles empty input.');
+  const foreignTest = say('zeta', 'node --test parser: 12/12 passed.');
+  const journal = join(fx.runtime, 'journal-stream.jsonl');
+  for (let i = 0; i < 100 && !readFileSync(journal, 'utf8').includes(`"id":${foreignTest},`); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(readFileSync(journal, 'utf8').includes(`"id":${foreignTest},`), 'the bridge journaled the three messages');
+  const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'Research session ended');
+  assert.deepEqual(receipt.endSummary.facts.cards.verified, 2, 'the self-accept verified nothing');
+  const write = async (parts, ...evidence) => (await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...parts, ...evidence.flatMap(e => ['--evidence', e]))).endSummary;
+
+  // 1a. An ACCEPT that did not verify a card on this board is not evidence, least of all an owner's own.
+  const self = await write(goodParts, `verdict:#${selfAccept}`);
+  assert.equal(self.evidence[0].ok, false, JSON.stringify(self.evidence[0]));
+  assert.match(self.evidence[0].reason, /accepting its own work|did not verify a card|not the acceptance of any card on this board/);
+  assert.equal(self.status, 'unverified');
+  // 1b. Another swarm's events, with the roster still there...
+  const foreign = await write(goodParts, `verdict:#${foreignVerdict}`, `test:#${foreignTest}`);
+  assert.deepEqual(foreign.evidence.map(e => e.ok), [false, false], JSON.stringify(foreign.evidence));
+  // ...and once this swarm's birds have left hcom, which used to open every swarm's journal.
+  await fx.stop();
+  writeFileSync(join(fx.hcomDir, 'fixture-roster.json'), '[]');
+  const leaked = await write(goodParts, `verdict:#${foreignVerdict}`, `test:#${foreignTest}`);
+  assert.deepEqual(leaked.evidence.map(e => e.ok), [false, false], JSON.stringify(leaked.evidence));
+  for (const row of leaked.evidence) assert.match(row.reason, /is not in this swarm's journal for this goal|who is not in this swarm/);
+  assert.equal(leaked.status, 'unverified');
+  // COUNTERFACTUAL: in the same state this swarm's own verdict and test report still resolve.
+  const good = await write(goodParts, 'verdict:#1', 'test:#1');
+  assert.equal(good.status, 'cited', JSON.stringify([good.evidence.filter(e => !e.ok), good.flags]));
+
+  // 2. hcom shows a bird as "<swarm>-<handle>": the same bird, so the same refusals.
+  const tagged = name => `${fx.swarm}-${name}`;
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', tagged('tern'), '--verdict', 'accept'), /@tern wrote this summary and cannot check it/);
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', tagged('moth'), '--verdict', 'accept'), /@moth worked on this goal and cannot check its summary/);
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'orbit-moth', '--verdict', 'accept'), /worked on this goal and cannot check its summary/);
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', tagged('hobo'), ...goodParts), /@hobo is not a bird of swarm/);
+  const byTagged = (await fx.run('summary', '--swarm', fx.swarm, '--as', tagged('tern'), '--json', ...goodParts, '--evidence', 'verdict:#1')).endSummary;
+  assert.equal(byTagged.author, 'tern', 'a tagged name writes as the bird it is');
+  // COUNTERFACTUAL: a bird outside the goal, under its tagged name, is recorded once, under its handle.
+  const checked = (await fx.run('summary', '--swarm', fx.swarm, '--as', tagged('hobo'), '--verdict', 'accept', '--json', '--', 'Opened #1.')).endSummary;
+  assert.equal(checked.statusLabel, 'Checked by @hobo');
+
+  // 3. A count next to "tests" is still a count Starling must be able to see; Do next is read too.
+  const [conclusion, means, why] = [goodParts.slice(0, 2), goodParts.slice(2, 4), goodParts.slice(4, 6)];
+  const inNext = await write([...conclusion, ...means, ...why, '--next', 'Ship 10/10 done.'], 'verdict:#1');
+  assert.deepEqual([inNext.status, inNext.flags.map(f => f.claim)], ['unverified', ['10/10']]);
+  const mixed = await write([...means, ...why, '--next', 'Get verdicts.', '--conclusion', 'Tests 10/10 done.'], 'verdict:#1');
+  assert.deepEqual([mixed.status, mixed.flags.map(f => f.claim)], ['unverified', ['10/10']]);
+  const both = await write([...means, ...why, '--next', 'Get verdicts.', '--conclusion', '10/10 verified, all tests passed.'], 'verdict:#1');
+  assert.deepEqual([both.status, both.flags.map(f => f.claim)], ['unverified', ['10/10']]);
+  const unseen = await write([...conclusion, ...means, '--next', 'Get verdicts.', '--why', 'An independent bird accepted the parser after 13/13 tests passed.'], 'verdict:#1');
+  assert.deepEqual(unseen.flags, [{ claim: '13/13', board: '2 of 10 verified', note: 'no cited report says 13/13' }]);
+  // COUNTERFACTUAL: the count the cited verdict itself reports (#1 says 12/12 passed).
+  const seen = await write([...conclusion, ...means, '--next', 'Get verdicts.', '--why', 'An independent bird accepted the parser after 12/12 tests passed.'], 'verdict:#1');
+  assert.deepEqual([seen.status, seen.flags], ['cited', []]);
 });

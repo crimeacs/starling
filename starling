@@ -1933,12 +1933,15 @@ async function endFactsFor(record, { snap = null } = {}) {
   if (record.endFacts?.cards) return record.endFacts;
   const es = await import('./bridge/end-summary.mjs');
   const board = Array.isArray(record.board) ? record.board : [];
+  const who = summaryHandles(record.swarm, es);
   const members = new Set();
-  for (const agent of snap?.agents || []) members.add(es.handleOf(agent._rawName || agent.id));
-  for (const card of board) for (const who of [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]) if (es.handleOf(who)) members.add(es.handleOf(who));
+  const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+  for (const agent of snap?.agents || []) members.add(who(agent._rawName || agent.id));
+  for (const handle of Array.isArray(registered.handles) ? registered.handles : []) members.add(who(handle));
+  for (const card of board) for (const person of [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]) members.add(who(person));
+  if (registered.lead?.handle) members.add(who(registered.lead.handle));
   members.delete('room');
-  const lead = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm]?.lead?.handle;
-  if (lead) members.add(es.handleOf(lead));
+  members.delete('');
   const git = es.gitReader(ROOT, { budgetMs: 15000 });
   const birds = [...members].filter(handle => SUMMARY_HANDLE.test(handle));
   const facts = es.boardFacts({
@@ -1951,6 +1954,38 @@ async function endFactsFor(record, { snap = null } = {}) {
     tokens: snap?.spent?.tokens ?? null,
   });
   return { ...facts, members: [...members].sort() };
+}
+
+// One spelling per bird for everything the summary compares: hcom's "<tag>-<handle>", a card's
+// "<session>/<handle>" and a typed "@Handle" are the same bird (birdHandle in bridge/end-summary.mjs).
+function rosterAliases() {
+  const aliases = {};
+  for (const row of readRosterSafe()) {
+    const name = String(row?.name || '').toLowerCase();
+    const base = String(row?.base_name || '').toLowerCase();
+    if (name && base && name !== base) aliases[name] = base;
+  }
+  return aliases;
+}
+function summaryHandles(swarmId, es, aliases = rosterAliases()) {
+  return value => es.birdHandle(value, { swarm: swarmId, aliases });
+}
+
+// This swarm's journal for the ended goal. When the swarm can no longer be told apart by its
+// roster (its birds have left hcom), the events are scoped from the end record instead: written by
+// one of its members, between the goal's start and the swarm's end. Never every swarm's journal:
+// with no member list there is nothing to scope by, and nothing is returned.
+async function summaryEvents(swarmId, record, members, who) {
+  try { return await readJournalEvents(swarmId); } catch {}
+  if (!members.size) return [];
+  const from = Date.parse(record.goalStartedAt || '');
+  const to = Date.parse(record.endedAt || '');
+  return (await readJournalEvents('')).filter(ev => {
+    const at = Date.parse(ev?.ts ?? ev?.timestamp ?? '');
+    if (Number.isFinite(from) && !(at >= from)) return false;
+    if (Number.isFinite(to) && !(at <= to)) return false;
+    return members.has(who(ev?.data?.from || ev?.instance));
+  });
 }
 
 function saveEndSummary(record, endSummary, endFacts) {
@@ -1967,32 +2002,55 @@ function nudgeBridge(swarmId) {
 }
 
 // Written the moment a swarm ends: Starling's own summary from the board, then one request to the
-// integrator (else the lead) to write it properly. A bird that is gone, a send that fails or a
-// bird that never answers leaves Starling's summary in place, and the summary says which.
+// integrator (else the lead) to write it properly and, when a bird that did not work on the goal
+// is running, one to that bird to check it, both inside one wall-clock bound. A bird
+// that is gone, a send that fails or a bird that never answers leaves Starling's summary in place,
+// and the summary says which.
 async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle = '', waitSummarySec = 0 }) {
   const es = await import('./bridge/end-summary.mjs');
   const facts = await endFactsFor(record, { snap });
-  const reachable = new Set(deliverTo.map(es.handleOf));
-  const lead = es.handleOf(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
-  const to = [es.handleOf(snap.integrator?.handle), lead].find(handle => handle && reachable.has(handle)) || '';
+  const aliases = rosterAliases();
+  const who = summaryHandles(swarmId, es, aliases);
+  const reachable = new Set(deliverTo.map(who).filter(Boolean));
+  const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
+  const integrator = who(snap.integrator?.handle);
+  const to = [integrator, lead].find(handle => handle && reachable.has(handle)) || '';
+  // No author to ask means no bird summary, so nothing for an outside bird to check.
+  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
+  // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
+  const deadline = Date.now() + SUMMARY_ASK_MS;
+  const ask = async (target, body, label) => {
+    const left = deadline - Date.now();
+    if (left < 200) throw new Error(`${label} had no time left of the ${Math.round(SUMMARY_ASK_MS / 1000)} s allowed`);
+    const receipt = await withDeadline(() => runFastSend({
+      targets: [target], thread: `${swarmId}-end`, intent: 'request', explicitAs: asHandle, httpTimeoutMs: left,
+      body: `${body}\n[swarm: ${swarmId}]`,
+    }), left + 500, label);
+    const eventId = Number(receipt?.event_id ?? receipt?.eventId);
+    return { to: target, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
+  };
+  const why = err => `${String(err?.message || err)}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').slice(0, 120);
+  const ref = asked => (asked.eventId ? ` (#${asked.eventId})` : '');
   let request = null;
+  let checkRequest = null;
   let note = reachable.size
     ? 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.'
     : 'No bird was running when the swarm ended; Starling wrote this from the board.';
   if (to) {
     try {
-      const receipt = await withDeadline(() => runFastSend({
-        targets: [to], thread: `${swarmId}-end`, intent: 'request', explicitAs: asHandle, httpTimeoutMs: SUMMARY_ASK_MS,
-        body: `${es.summaryRequest({ swarm: swarmId, to, facts })}\n[swarm: ${swarmId}]`,
-      }), SUMMARY_ASK_MS + 500, 'Asking for the summary');
-      const eventId = Number(receipt?.event_id ?? receipt?.eventId);
-      request = { to, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
-      note = `@${to} was asked to write it${request.eventId ? ` (#${request.eventId})` : ''}; until then this is Starling's own, from the board.`;
+      request = await ask(to, es.summaryRequest({ swarm: swarmId, to, facts }), 'Asking for the summary');
+      let unchecked = '';
+      if (judge) {
+        try { checkRequest = await ask(judge, es.summaryCheckRequest({ swarm: swarmId, to: judge, author: to, facts }), 'Asking for the check'); }
+        catch (err) { unchecked = `; @${judge} could not be asked to check it (${why(err)})`; }
+      }
+      note = `@${to} was asked to write it${ref(request)}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
     } catch (err) {
-      note = `@${to} could not be asked (${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 120)}); Starling wrote this from the board.`;
+      // Nobody is writing one, so nobody is asked to check one.
+      note = `@${to} could not be asked (${why(err)}); Starling wrote this from the board.`;
     }
   }
-  let summary = { ...es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note }), request };
+  let summary = { ...es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note }), request, checkRequest };
   await saveEndSummary(record, summary, facts);
   if (request && waitSummarySec > 0) {
     const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
@@ -2038,13 +2096,15 @@ async function cmdSummary(args) {
     if (!record.endSummary || !record.endFacts) await saveEndSummary(record, current, facts);
     return show(current);
   }
-  const by = es.handleOf(opts.as || resolveSenderIdentity('') || '');
+  const aliases = rosterAliases();
+  const who = summaryHandles(opts.swarm, es, aliases);
+  const by = who(opts.as || resolveSenderIdentity('') || '');
   if (!SUMMARY_HANDLE.test(by)) throw new Error('Pass --as <handle>: a summary and a check are signed.');
-  const members = new Set(facts.members || []);
-  if (current.request?.to) members.add(current.request.to);
+  const members = new Set((facts.members || []).map(who).filter(Boolean));
+  if (current.request?.to) members.add(who(current.request.to));
   const tell = async body => {
     // The swarm's lead hears of it when it is still there; a lead that is gone is not an error.
-    const lead = es.handleOf(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[opts.swarm]?.lead?.handle);
+    const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[opts.swarm]?.lead?.handle);
     if (!lead || lead === by) return null;
     try {
       const receipt = await withDeadline(() => runFastSend({ targets: [lead], thread: `${opts.swarm}-end`, intent: 'inform', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS, body: `${body} [swarm: ${opts.swarm}]` }), SUMMARY_ASK_MS + 500, 'Telling the lead');
@@ -2055,11 +2115,11 @@ async function cmdSummary(args) {
 
   if (opts.verdict) {
     if (writing) throw new Error('Check a summary or write one, not both in one command.');
-    const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, author: current.author });
+    const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, author: current.author, swarm: opts.swarm, aliases });
     // Throws for the author, a contributor, or a summary whose citations do not resolve.
-    es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors });
+    es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, aliases });
     const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
-    const checked = es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, eventId });
+    const checked = es.recordOutsideCheck(current, { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, aliases, eventId });
     await saveEndSummary(record, checked, facts);
     await nudgeBridge(opts.swarm);
     return show(checked, { checked: true });
@@ -2068,19 +2128,26 @@ async function cmdSummary(args) {
   if (members.size && !members.has(by)) {
     throw new Error(`@${by} is not a bird of swarm "${opts.swarm}". Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
   }
-  let events = [];
-  try { events = await readJournalEvents(opts.swarm); }
-  catch { events = await readJournalEvents(''); } // the swarm's roster is gone: the goal's time window still scopes it
+  const events = await summaryEvents(opts.swarm, record, members, who);
   const summary = es.birdSummary({
     author: by,
     parts: { conclusion: opts.conclusion, means: opts.means, why: opts.why, next: opts.next },
     evidence: opts.evidence.map(es.parseEvidence),
     facts,
-    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, members, git: es.gitReader(ROOT, { budgetMs: 15000 }) },
-    swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null,
+    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { budgetMs: 15000 }) },
+    swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
   });
   await saveEndSummary(record, summary, facts);
   await tell(`End summary written by @${by}: ${summary.statusLabel}.`);
+  // The bird asked at the end to check it hears when there is something it can accept: a summary
+  // whose citations resolve. Best effort and bounded; the summary is saved either way.
+  const judge = summary.checkRequest?.to;
+  if (judge && summary.status === 'cited') {
+    await withDeadline(() => runFastSend({
+      targets: [judge], thread: `${opts.swarm}-end`, intent: 'request', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS,
+      body: `End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`,
+    }), SUMMARY_ASK_MS + 500, 'Telling the judge').catch(() => {});
+  }
   await nudgeBridge(opts.swarm);
   show(summary, { written: true });
   if (summary.status === 'unverified') {

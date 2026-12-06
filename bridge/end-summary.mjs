@@ -38,7 +38,24 @@ const clean = v => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').repla
 const clip = (v, max) => { const s = clean(v); return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s; };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const cardLabel = card => clean(card?.label || card?.what || card?.title || card?.id || 'card');
-const eventAuthor = ev => handleOf(ev?.data?.from || ev?.instance);
+
+/**
+ * One spelling per bird. hcom shows a bird as "<tag>-<handle>" (release-lark), cards store
+ * "<session>/<handle>", people type "@Lark": all are "lark". `aliases` maps roster names to
+ * handles for tags that are not the swarm id.
+ */
+export function birdHandle(value, { swarm = '', aliases = null } = {}) {
+  const raw = handleOf(value);
+  const known = aliases instanceof Map ? aliases.get(raw) : aliases?.[raw];
+  if (known) return handleOf(known);
+  const prefix = swarm ? `${String(swarm).toLowerCase()}-` : '';
+  return prefix && raw.startsWith(prefix) && raw.length > prefix.length ? raw.slice(prefix.length) : raw;
+}
+/**
+ * For refusals only: a name that ends in "-<handle>" under a tag Starling does not know is treated
+ * as that bird, so an unknown prefix never turns a worker into an outsider.
+ */
+export const sameBird = (a, b) => Boolean(a && b) && (a === b || a.endsWith(`-${b}`) || b.endsWith(`-${a}`));
 
 function listLabels(items, max = 3) {
   const names = items.slice(0, max).map(item => item.label);
@@ -145,7 +162,7 @@ export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = ''
   return finalize({
     v: 1, swarm, endedAt, source: 'board', author: null, writtenAt: now(),
     parts: { conclusion, means, why, next: mechanicalNext(facts) },
-    evidence, flags: [], check: null, request: null, note: clean(note),
+    evidence, flags: [], check: null, request: null, checkRequest: null, note: clean(note),
   }, facts);
 }
 
@@ -176,43 +193,70 @@ const TEST_REPORT = /\b(?:pass(?:ed|es|ing)?|fail(?:ed|s|ing|ures?)?|green|tests
  * Returns one row per item: { kind, ref, ok, text, reason?, href?, card?, onMain? }.
  */
 export function checkEvidence(items = [], ctx = {}) {
+  const who = v => birdHandle(v, { swarm: ctx.swarm, aliases: ctx.aliases });
   const startMs = parseUtcMs(ctx.goalStartedAt);
+  const endMs = parseUtcMs(ctx.endedAt);
   const messages = new Map();
   for (const ev of rows(ctx.events)) {
     if (ev?.type !== 'message' || !Number.isSafeInteger(Number(ev.id))) continue;
     const ms = parseUtcMs(ev.ts ?? ev.timestamp);
+    // The goal's epoch: nothing from before it started or after the swarm ended.
     if (Number.isFinite(startMs) && Number.isFinite(ms) && ms < startMs) continue;
+    if (Number.isFinite(endMs) && Number.isFinite(ms) && ms > endMs) continue;
     messages.set(Number(ev.id), ev);
   }
   const board = rows(ctx.board).filter(card => card && !card.workType);
-  const members = ctx.members instanceof Set ? ctx.members : new Set(rows(ctx.members).map(handleOf));
+  const members = new Set([...(ctx.members instanceof Set ? ctx.members : rows(ctx.members))].map(who).filter(Boolean));
   const href = id => (ctx.swarm ? `/api/source?swarm=${encodeURIComponent(ctx.swarm)}&event=${id}` : null);
-  const missing = id => `#${id} is not in this swarm's journal for this goal`;
+  // A journal event counts only when it is in this swarm's journal for this goal AND its author is
+  // a bird of this swarm. With no member list the author cannot be placed, so it does not count.
+  const unplaced = (kind, ref, ev) => {
+    if (!ev) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is not in this swarm's journal for this goal` };
+    const by = who(ev.data?.from || ev.instance);
+    if (!members.size) return { kind, ref, ok: false, text: `#${ref}`, reason: `Starling has no member list for this swarm, so #${ref} cannot be placed in it`, href: href(ref) };
+    if (!members.has(by)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is from @${by}, who is not in this swarm`, href: href(ref) };
+    return null;
+  };
+  const laneWords = card => (card.lane === 'cancelled' ? 'was cancelled' : card.closedAs === 'not-started' ? 'was never started' : 'closed unverified');
 
   return rows(items).map(item => {
     const { kind, ref } = item || {};
     if (kind === 'verdict') {
       const ev = messages.get(Number(ref));
-      if (!ev) return { kind, ref, ok: false, text: `#${ref}`, reason: missing(ref) };
-      const by = eventAuthor(ev);
+      const out = unplaced(kind, ref, ev);
+      if (out) return out;
+      const by = who(ev.data?.from || ev.instance);
       const signal = parseAmsSignal(String(ev.data?.text || ''));
       if (!signal.verdict) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is not a verdict`, href: href(ref) };
       if (signal.verdict !== 'ACCEPT') return { kind, ref, ok: false, text: `@${by} rejected · #${ref}`, reason: `#${ref} is a REJECT by @${by}`, href: href(ref) };
-      const closes = card => card.lane === 'done' && Number(card.freshness?.lastEventId ?? card.updatedSeq) === Number(ref);
+      // Every card this message could be about, whatever lane it ended in: the one it closed, or its thread.
       const thread = clean(ev.data?.thread);
-      const card = board.find(closes) || (thread ? board.find(c => c.lane === 'done' && clean(c.thread) === thread) : null) || null;
-      if (card && handleOf(card.judgedBy) !== by) {
-        // The board accepted `judgedBy` as independent. Anyone else who worked on the card is not.
-        const workers = new Set([card.ownerId, ...rows(card.contributors)].map(handleOf).filter(Boolean));
-        if (workers.has(by)) return { kind, ref, ok: false, text: `@${by} accepted ${cardLabel(card)}`, reason: `#${ref} is @${by} accepting its own work`, href: href(ref), card: card.id };
+      const closes = card => Number(card.freshness?.lastEventId ?? card.updatedSeq) === Number(ref);
+      const related = board.filter(card => closes(card) || (thread && clean(card.thread) === thread));
+      const own = related.find(card => [card.ownerId, ...rows(card.contributors)].map(who).some(worker => sameBird(worker, by)));
+      if (own) return { kind, ref, ok: false, text: `@${by} accepted ${cardLabel(own)}`, reason: `#${ref} is @${by} accepting its own work`, href: href(ref), card: own.id };
+      // Good only as the independent acceptance the board itself took to verify a card: the judge it
+      // recorded, or, for a card verified by a room receipt, the very message that receipt closed on.
+      const receipt = card => !card.judgedBy && card.verifiedBy === 'room' && closes(card);
+      const verified = related.find(card => card.lane === 'done' && (who(card.judgedBy) === by || receipt(card)));
+      if (verified) return { kind, ref, ok: true, text: `@${by} accepted ${cardLabel(verified)}`, href: href(ref), card: verified.id };
+      const done = related.find(card => card.lane === 'done');
+      if (done) {
+        const judge = who(done.judgedBy);
+        return { kind, ref, ok: false, text: `@${by} accepted ${cardLabel(done)}`, href: href(ref), card: done.id,
+          reason: `#${ref} is not the acceptance that verified ${cardLabel(done)} (${judge && judge !== 'room' ? `that was @${judge}` : 'it has a room receipt; cite the card'})` };
       }
-      return { kind, ref, ok: true, text: card ? `@${by} accepted ${cardLabel(card)}` : `@${by} accepted${thread ? ` · ${thread}` : ''}`, href: href(ref), card: card?.id || null };
+      if (related.length) {
+        return { kind, ref, ok: false, text: `@${by} accepted ${cardLabel(related[0])}`, href: href(ref), card: related[0].id,
+          reason: `#${ref} did not verify a card: ${cardLabel(related[0])} ${laneWords(related[0])}` };
+      }
+      return { kind, ref, ok: false, text: `@${by} accepted${thread ? ` · ${thread}` : ''}`, href: href(ref), reason: `#${ref} is not the acceptance of any card on this board` };
     }
     if (kind === 'test') {
       const ev = messages.get(Number(ref));
-      if (!ev) return { kind, ref, ok: false, text: `#${ref}`, reason: missing(ref) };
-      const by = eventAuthor(ev);
-      if (members.size && !members.has(by)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is from @${by}, who is not in this swarm`, href: href(ref) };
+      const out = unplaced(kind, ref, ev);
+      if (out) return out;
+      const by = who(ev.data?.from || ev.instance);
       const body = String(ev.data?.text || '');
       if (!TEST_REPORT.test(body)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} does not report a test run`, href: href(ref) };
       // Starling did not run it: the chip says who reported it.
@@ -222,6 +266,17 @@ export function checkEvidence(items = [], ctx = {}) {
       let commit = null;
       try { commit = ctx.git?.commit ? ctx.git.commit(String(ref)) : null; } catch { commit = null; }
       if (!commit) return { kind, ref, ok: false, text: String(ref).slice(0, 9), reason: `no commit ${String(ref).slice(0, 12)} in this repository` };
+      const short = String(commit.sha).slice(0, 9);
+      const bad = reason => ({ kind, ref: commit.sha, ok: false, text: clip(commit.subject, 60) || short, reason });
+      // The same two questions as for a journal event: is it from this goal, and from a bird of this swarm.
+      if (Number.isFinite(startMs)) {
+        const at = parseUtcMs(commit.at);
+        if (!Number.isFinite(at)) return bad(`Starling cannot date commit ${short}, so it cannot be placed in this goal`);
+        if (at < startMs) return bad(`commit ${short} was made before this goal started`);
+      }
+      const bird = who(commit.bird);
+      if (bird && !members.size) return bad(`Starling has no member list for this swarm, so commit ${short} cannot be placed in it`);
+      if (bird && !members.has(bird)) return bad(`commit ${short} is from @${bird}, who is not in this swarm`);
       return { kind, ref: commit.sha, ok: true, onMain: commit.onMain === true,
         text: `${clip(commit.subject, 60) || 'commit'} · ${commit.onMain ? 'on main' : 'not on main'}` };
     }
@@ -238,29 +293,58 @@ export function checkEvidence(items = [], ctx = {}) {
   });
 }
 
-const CARD_WORDS = /\b(?:cards?|tasks?|items?|work|verified|done|complete[d]?|accepted|finished|shipped)\b/i;
+const CARD_NOUN = /\b(?:cards?|tasks?|items?)\b/i;
+const CARD_STATE = /\b(?:verified|done|complete[d]?|accepted|finished|shipped)\b/i;
+const OTHER_THING = /\b(?:tests?|assertions?|checks?|suites?|specs?|cases?|files?|commits?|edits?|runs?|lines?|pass(?:ed|es|ing)?|fail(?:ed|s|ing|ures?)?|green)\b/i;
+const RATIO = /\b(\d{1,5})\s*(?:\/|of|out of)\s*(\d{1,5})\b/gi;
+const PERCENT = /\b(\d{1,3})\s?%/g;
+const near = (clause, index, length) => ({
+  before: clause.slice(0, index).split(/\s+/).filter(Boolean).slice(-3).join(' '),
+  after: clause.slice(index + length).split(/\s+/).filter(Boolean).slice(0, 3).join(' '),
+});
 
 /**
- * Counts in an author's text that contradict the board: "10/10 done", "9 of 10 cards", "100%
- * verified", "all work is verified". A count about something else ("3 of 5 tests") is left alone.
- * Returns [{ claim, board }].
+ * Counts in an author's text that Starling cannot stand behind. A count is fine when it is the
+ * board's own ("2 of 10", "20%"), or when it sits next to the other thing it counts ("14/14
+ * passed") AND the same count is in the text of a cited report that resolved (`evidenceText`).
+ * Everything else is flagged: "10/10 done", "Tests 10/10 done", "3 of 5 tests" with no report.
+ * `text` is one string or the four parts as a list; every part is read, "Do next" included.
+ * Returns [{ claim, board, note? }]; `note` says a count of something else has no cited report.
  */
-export function countFlags(text, facts) {
+export function countFlags(text, facts, { evidenceText = [] } = {}) {
   const c = facts.cards;
   const flags = [];
   const truth = `${c.verified} of ${c.total} verified`;
-  for (const clause of clean(text).split(/(?<=[.;!?])\s+/)) {
-    if (!CARD_WORDS.test(clause)) continue;
-    if (/\btests?\b|\bassertions?\b|\bchecks?\b|\bsuites?\b|\bfiles?\b|\bcommits?\b/i.test(clause) && !/\bcards?\b|\btasks?\b/i.test(clause)) continue;
-    for (const m of clause.matchAll(/\b(\d{1,4})\s*(?:\/|of|out of)\s*(\d{1,4})\b/gi)) {
-      if (Number(m[1]) !== c.verified || Number(m[2]) !== c.total) flags.push({ claim: m[0], board: truth });
-    }
-    for (const m of clause.matchAll(/\b(\d{1,3})\s?%/g)) {
-      if (Number(m[1]) !== c.pct) flags.push({ claim: m[0], board: `${c.pct}% verified` });
-    }
-    if (c.verified < c.total) {
-      const all = /\b(?:all|every|everything|each)\b[^.;!?]{0,40}?\b(?:verified|done|complete[d]?|accepted|finished)\b/i.exec(clause);
-      if (all) flags.push({ claim: clip(all[0], 60), board: truth });
+  const seen = new Set();
+  for (const body of rows(evidenceText)) {
+    for (const m of String(body ?? '').matchAll(RATIO)) seen.add(`${Number(m[1])}/${Number(m[2])}`);
+    for (const m of String(body ?? '').matchAll(PERCENT)) seen.add(`${Number(m[1])}%`);
+  }
+  const flag = (claim, board, other) => flags.push(other ? { claim, board, note: `no cited report says ${claim}` } : { claim, board });
+  for (const part of Array.isArray(text) ? text : [text]) {
+    for (const clause of clean(part).split(/(?<=[.;!?])\s+/)) {
+      for (const m of clause.matchAll(RATIO)) {
+        if (Number(m[1]) === c.verified && Number(m[2]) === c.total) continue;
+        const { before, after } = near(clause, m.index, m[0].length);
+        // Next to the thing it counts, and not next to a word for cards or for their state.
+        const other = OTHER_THING.test(`${before} ${after}`) && !CARD_NOUN.test(after) && !CARD_STATE.test(after.split(' ')[0] || '');
+        if (other && seen.has(`${Number(m[1])}/${Number(m[2])}`)) continue;
+        flag(m[0], truth, other);
+      }
+      for (const m of clause.matchAll(PERCENT)) {
+        if (Number(m[1]) === c.pct) continue;
+        const { before, after } = near(clause, m.index, m[0].length);
+        const other = OTHER_THING.test(`${before} ${after}`) && !CARD_NOUN.test(after);
+        if (other && seen.has(`${Number(m[1])}%`)) continue;
+        // A share of something that is neither the work nor a countable report ("10% of users") is not a count of cards.
+        if (!other && !CARD_NOUN.test(clause) && !CARD_STATE.test(clause) && !/\b(?:work|board|goal)\b/i.test(clause)) continue;
+        flag(m[0], `${c.pct}% verified`, other);
+      }
+      if (c.verified < c.total) {
+        const all = /\b(?:all|every|everything|each)\b([^.;!?]{0,40}?)\b(?:verified|done|complete[d]?|accepted|finished)\b/i.exec(clause);
+        // "all tests are done" is about the tests; "all 10 are done" and "everything is verified" are about the work.
+        if (all && !OTHER_THING.test(all[1].split(/\s+/).filter(Boolean).slice(0, 2).join(' '))) flag(clip(all[0], 60), truth, false);
+      }
     }
   }
   return flags;
@@ -292,8 +376,8 @@ function finalize(summary, facts) {
  * Throws with a message the bird can act on when a part is missing or too long; a citation that
  * fails does not throw: the summary is returned as `unverified` with the reason on the chip.
  */
-export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}, swarm = '', endedAt = null, request = null, now = () => new Date().toISOString() }) {
-  const by = handleOf(author);
+export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}, swarm = '', endedAt = null, request = null, checkRequest = null, now = () => new Date().toISOString() }) {
+  const by = birdHandle(author, { swarm, aliases: ctx.aliases });
   if (!by) throw new Error('A summary needs its author: pass --as <handle>.');
   const text = {};
   for (const [key, label] of SUMMARY_PARTS) {
@@ -310,40 +394,75 @@ export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}
   const long = next.find(action => action.length > 200);
   if (long) throw new Error(`Each "Do next" action must be at most 200 characters: "${clip(long, 50)}".`);
   const checked = checkEvidence(evidence, { ...ctx, swarm });
-  const flags = countFlags([text.conclusion, text.means, text.why].join(' '), facts);
+  // A count of something other than cards is visible to Starling only in a cited report that resolved.
+  const cited = new Set(checked.filter(row => row.ok && (row.kind === 'test' || row.kind === 'verdict')).map(row => Number(row.ref)));
+  const evidenceText = rows(ctx.events).filter(ev => cited.has(Number(ev?.id))).map(ev => String(ev.data?.text || ''));
+  const flags = countFlags([text.conclusion, text.means, text.why, ...next], facts, { evidenceText });
+  // The bird asked at the end to check it stays named until it answers; an author is never its own check.
+  const asked = checkRequest?.to && !sameBird(birdHandle(checkRequest.to, { swarm, aliases: ctx.aliases }), by) ? checkRequest : null;
   return finalize({
     v: 1, swarm, endedAt, source: 'bird', author: by, writtenAt: now(),
-    parts: { ...text, next }, evidence: checked, flags, check: null, request, note: '',
+    parts: { ...text, next }, evidence: checked, flags, check: null, request, checkRequest: asked,
+    note: asked ? `@${handleOf(asked.to)} was asked to check it${asked.eventId ? ` (#${asked.eventId})` : ''}; no check yet.` : '',
   }, facts);
 }
 
 /** Everyone who worked on the goal: card owners and contributors, birds with merges, the author. */
-export function contributorsOf({ board = [], merges = [], author = null } = {}) {
+export function contributorsOf({ board = [], merges = [], author = null, swarm = '', aliases = null } = {}) {
+  const who = v => birdHandle(v, { swarm, aliases });
   const out = new Set();
   for (const card of rows(board)) {
     if (!card || card.workType) continue;
-    for (const who of [card.ownerId, ...rows(card.contributors)]) if (handleOf(who)) out.add(handleOf(who));
+    for (const person of [card.ownerId, ...rows(card.contributors)]) if (who(person)) out.add(who(person));
   }
-  for (const merge of rows(merges)) if (handleOf(merge.bird)) out.add(handleOf(merge.bird));
-  if (handleOf(author)) out.add(handleOf(author));
+  for (const merge of rows(merges)) if (who(merge.bird)) out.add(who(merge.bird));
+  if (who(author)) out.add(who(author));
   return out;
 }
 
 /**
- * An outside bird's verdict on a bird-written summary. Refused for the author and for anyone who
- * worked on the goal, and for a summary whose citations do not resolve (fix those first).
+ * The bird to ask for the outside check when a swarm ends: one that is running and did not work on
+ * the goal. Never the author, a contributor or anyone in `exclude` (the lead and the integrator run
+ * the goal). A bird that judged cards in this swarm comes first, the one with most verdicts ahead.
+ * No such bird gives '': nobody is asked.
  */
-export function recordOutsideCheck(summary, { judge, verdict, reason = '', contributors = new Set(), eventId = null, now = () => new Date().toISOString() }) {
-  const by = handleOf(judge);
+export function pickOutsideJudge({ reachable = [], board = [], merges = [], author = null, exclude = [], swarm = '', aliases = null } = {}) {
+  const who = v => birdHandle(v, { swarm, aliases });
+  const worked = contributorsOf({ board, merges, author, swarm, aliases });
+  for (const person of rows(exclude)) if (who(person)) worked.add(who(person));
+  worked.add('room');
+  const judged = new Map();
+  for (const card of rows(board)) {
+    if (!card || card.workType) continue;
+    for (const person of [card.judgedBy, ...rows(card.objections).map(o => o?.by)]) {
+      const handle = who(person);
+      if (handle) judged.set(handle, (judged.get(handle) || 0) + 1);
+    }
+  }
+  const free = [...new Set(rows(reachable).map(who).filter(Boolean))].filter(handle => ![...worked].some(worker => sameBird(handle, worker)));
+  return free.sort((a, b) => (judged.get(b) || 0) - (judged.get(a) || 0) || a.localeCompare(b))[0] || '';
+}
+
+/**
+ * An outside bird's verdict on a bird-written summary. Refused for the author and for anyone who
+ * worked on the goal, under any spelling of their name, and for a summary whose citations do not
+ * resolve (fix those first).
+ */
+export function recordOutsideCheck(summary, { judge, verdict, reason = '', contributors = new Set(), aliases = null, eventId = null, now = () => new Date().toISOString() }) {
+  const who = v => birdHandle(v, { swarm: summary?.swarm, aliases });
+  const by = who(judge);
   const word = String(verdict || '').toLowerCase();
   if (!summary || summary.source !== 'bird') throw new Error('There is no bird-written summary to check; the board summary is checked by Starling itself.');
   if (!by) throw new Error('A check needs its judge: pass --as <handle>.');
   if (!['accept', 'reject'].includes(word)) throw new Error('Pass --verdict accept or --verdict reject.');
-  if (by === summary.author) throw new Error(`@${by} wrote this summary and cannot check it.`);
-  if (contributors.has(by)) throw new Error(`@${by} worked on this goal and cannot check its summary; ask a bird outside it.`);
+  const author = who(summary.author);
+  if (sameBird(by, author)) throw new Error(`@${author} wrote this summary and cannot check it.`);
+  const worker = [...contributors].map(who).find(person => sameBird(by, person));
+  if (worker) throw new Error(`@${worker} worked on this goal and cannot check its summary; ask a bird outside it.`);
   if (word === 'reject' && !clean(reason)) throw new Error('A rejection needs its reason after --.');
   if (word === 'accept' && summary.status === 'unverified') throw new Error('This summary has citations that do not resolve; it cannot be accepted until they are fixed.');
-  const next = { ...summary, check: { by, verdict: word, reason: clip(reason, 240), at: now(), eventId: Number(eventId) || null } };
+  const next = { ...summary, check: { by, verdict: word, reason: clip(reason, 240), at: now(), eventId: Number(eventId) || null },
+    ...(summary.checkRequest ? { note: '' } : {}) }; // the "no check yet" line has been answered
   next.status = statusOf(next);
   next.statusLabel = next.status === 'checked' ? `Checked by @${by}` : next.status === 'rejected' ? `Rejected by @${by}` : SUMMARY_STATUS[next.status];
   return next;
@@ -371,7 +490,7 @@ export function summaryLines(summary) {
     const ref = e.kind === 'commit' ? String(e.ref).slice(0, 9) : e.kind === 'card' ? '' : `#${e.ref}`;
     lines.push(`  ${[e.ok ? '✓' : '✗', e.kind, ref, e.ok ? e.text : e.reason].filter(Boolean).join(' ')}`);
   }
-  for (const f of rows(summary.flags)) lines.push(`  ✗ count  the text says "${f.claim}"; the board says ${f.board}`);
+  for (const f of rows(summary.flags)) lines.push(`  ✗ count  the text says "${f.claim}"; ${f.note || `the board says ${f.board}`}`);
   if (summary.check?.reason) lines.push(`  ${summary.check.verdict === 'accept' ? '✓' : '✗'} check  @${summary.check.by}: ${summary.check.reason}`);
   if (summary.note) lines.push(`  ${summary.note}`);
   const f = summary.facts || {};
@@ -408,6 +527,23 @@ export function summaryRequest({ swarm, to, facts }) {
   ].join('\n');
 }
 
+/** What Starling sends, at the end, to the bird picked for the outside check. */
+export function summaryCheckRequest({ swarm, to, author, facts }) {
+  const c = facts.cards;
+  return [
+    `End summary check wanted: swarm "${swarm}" has ended and @${author} has been asked to write its summary. You did not work on this goal, so you are asked to check it.`,
+    '',
+    'There is nothing to do until it is written: you get a message when it is, or `./starling summary --swarm ' + swarm + '` shows "written by". Then answer with one of:',
+    '',
+    `./starling summary --swarm ${swarm} --as ${to} --verdict accept -- "<what you opened and checked>"`,
+    `./starling summary --swarm ${swarm} --as ${to} --verdict reject -- "<what is wrong>"`,
+    '',
+    'Starling has already checked that each citation exists in the journal or git. You check what it cannot: that the cited evidence supports the conclusion, and that nothing open is passed over. A summary with a citation that does not resolve cannot be accepted. If no summary is written, there is nothing to check.',
+    '',
+    `Board${facts.goal ? ` for the goal "${clip(facts.goal, 160)}"` : ''}: ${c.verified} of ${plural(c.total, 'card')} verified (${c.pct}%), ${c.unverified} closed unverified, ${c.notStarted} never started.`,
+  ].join('\n');
+}
+
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_OPTIONAL_LOCKS: '0' };
 
 /** A read-only git reader with a hard timeout per call and a budget overall. Every method returns null/[] on failure. */
@@ -424,12 +560,14 @@ export function gitReader(root, { base = 'main', timeoutMs = 5000, budgetMs = In
   return {
     commit(sha) {
       if (!/^[0-9a-f]{7,40}$/i.test(String(sha))) return null;
-      const out = run(['log', '-1', '--format=%H%x1f%s', `${sha}^{commit}`, '--']);
+      const out = run(['log', '-1', '--format=%H%x1f%s%x1f%cI%x1f%b', `${sha}^{commit}`, '--']);
       if (!out) return null;
-      const [full, subject] = out.trim().split('\x1f');
+      const [full, subject = '', at = '', body = ''] = out.trim().split('\x1f');
       if (!/^[0-9a-f]{40}$/.test(full || '')) return null;
+      // The bird a commit names: flight's merge subject or its Bird: trailer. Most commits name none.
+      const bird = handleOf(/^merge bird\/([a-z0-9][a-z0-9_-]*):/i.exec(subject)?.[1] || /^Bird:\s*@?([\w-]+)/im.exec(body)?.[1]) || null;
       // --is-ancestor exits 1 when it is not an ancestor: `run` returns null for that too.
-      return { sha: full, subject: subject || '', onMain: run(['merge-base', '--is-ancestor', full, base]) !== null };
+      return { sha: full, subject, at: at || null, bird, onMain: run(['merge-base', '--is-ancestor', full, base]) !== null };
     },
     /** Merges of bird branches on `base` since `since`: [{ sha, bird, approvedBy, commits, at }]. */
     merges({ since = null, birds = null } = {}) {
