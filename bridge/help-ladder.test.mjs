@@ -822,6 +822,14 @@ test('R14 item 5: an offer is not refused because another event arrived while th
   stopped.state.transport = () => { stopped.state.canRun = false; };
   await stopped.tick();
   assert.deepEqual([stopped.state.sent.length, held().state, held().ask || null], [0, 'open', null], 'stopped while the roster was read: refused, and open again');
+  // ibis #37326: that refusal is about the swarm, not the bird. Paused during the read four times running, then it
+  // runs: the bird is not written down, nothing is counted against it, and it gets the offer.
+  for (let pass = 0; pass < ASK_UNSENT_LIMIT + 1; pass++) { stopped.state.canRun = true; await stopped.tick(); }
+  assert.deepEqual([held().asked || [], held().unsent || null, held().excluded], [[], null, []]);
+  stopped.state.canRun = true;
+  stopped.state.transport = null;
+  await stopped.tick();
+  assert.deepEqual([stopped.state.sent.map(m => m.target), held().assignedTo], [['bain-kestrel'], 'kestrel']);
 });
 
 test('R14 item 5: a takeover that reached nobody in a minute: the lead is told once, why, and what to run', async t => {
@@ -934,6 +942,18 @@ test('R14 item 5: a bird the bridge refuses to send to three times running is pa
   twice.state.transport = () => (refusals-- > 0 ? busy : null);
   for (let pass = 0; pass < 3; pass++) await twice.tick();
   assert.deepEqual([fine().state, fine().assignedTo, fine().unsent || null, fine().asked || []], ['claimed', 'kestrel', null, []]);
+
+  // ibis #37326: the count is one bird's. Two refusals for @finch, which then starts a turn of its own; the
+  // next bird's first refusal is its first, not the third.
+  const pair = world(t, [bird('kestrel'), bird('finch')]);
+  const shared = takeoverOf(pair);
+  pair.state.transport = () => busy;
+  await pair.tick();
+  await pair.tick();
+  assert.deepEqual(shared().unsent, { handle: 'finch', count: 2 });
+  pair.set('finch', { state: 'active' });
+  await pair.tick();
+  assert.deepEqual([shared().unsent, shared().asked || [], shared().excluded], [{ handle: 'kestrel', count: 1 }, [], []]);
 
   // The lead is the last rung. Refused three times: a Rider card that says so, not a retry for ever.
   const alone = world(t, []);
