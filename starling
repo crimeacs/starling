@@ -12,6 +12,7 @@
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
+ *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
  *   ./starling verify [--json]
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
@@ -1448,6 +1449,36 @@ async function readJournalEvents(swarmId = '') {
   return desc.events;
 }
 
+// F3: `./starling stop @<bird> [--swarm <id>] [--as <handle>] [--dry-run]`: retire one bird cleanly (bridge/bird-stop.mjs).
+async function cmdStop(args) {
+  const usage = 'Usage: ./starling stop @<bird> [--swarm <id>] [--as <handle>] [--dry-run]';
+  let swarmId = null;
+  let by = 'operator';
+  let dryRun = false;
+  const birds = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--help' || tok === '-h') return console.log(usage);
+    if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase() || null;
+    else if (tok === '--as') by = String(args[++i] || '').trim().replace(/^@/, '') || by;
+    else if (tok === '--dry-run') dryRun = true;
+    else if (tok.startsWith('--')) throw new Error(usage);
+    else birds.push(tok);
+  }
+  if (birds.length !== 1) throw new Error(usage);
+  const { stopBird } = await import('./bridge/bird-stop.mjs');
+  let roster;
+  try { roster = JSON.parse(execHcomFastSync(['list', '--json'])); } catch (err) {
+    throw new Error(`hcom list failed, nothing was stopped: ${String(err?.message || err).split('\n')[0]}`);
+  }
+  const receipt = stopBird({
+    runtimeDir: RUNTIME_DIR, handle: birds[0], swarm: swarmId, by, roster, dryRun,
+    hcomStop: name => execHcomFastSync(['stop', name], { timeout: 15000 }),
+  });
+  console.log(JSON.stringify(receipt, null, 2));
+  if (receipt.hcom.some(row => row.error)) process.exitCode = 1;
+}
+
 // M1: `./starling who [<word>] [--swarm <id>] [--json]`: whom to ask, from what birds actually did:
 // threads they wrote on, files git flight committed for them, findings they posted, verdicts they
 // gave. Built from the journal and git, never from titles birds give themselves.
@@ -1871,6 +1902,9 @@ async function cmdVerify(args) {
     // M1: findings (evidence vs guess), whom to ask (journal + git flight), discoveries that traveled.
     ...(existsSync(join(ROOT, 'adapter', 'findings.test.mjs'))
       ? [['adapter/findings.test.mjs', join(ROOT, 'adapter', 'findings.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'bridge', 'bird-stop.test.mjs'))
+      ? [['bridge/bird-stop.test.mjs', join(ROOT, 'bridge', 'bird-stop.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'agy-ls.test.mjs'))
       ? [['bridge/agy-ls.test.mjs', join(ROOT, 'bridge', 'agy-ls.test.mjs')]]
@@ -3056,6 +3090,7 @@ async function runStarling() {
   else if (sub === 'handoff') await cmdHandoff(rest);
   else if (sub === 'finding') await cmdFinding(rest);
   else if (sub === 'who') await cmdWho(rest);
+  else if (sub === 'stop') await cmdStop(rest);
   else if (sub === 'wait') await cmdWait(rest);
   else if (sub === 'bench') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
