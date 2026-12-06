@@ -80,6 +80,21 @@ export function parseAmsSignal(text) {
   return signal;
 }
 
+/**
+ * The authored line a message's verdict is read from: the one parseAmsSignal takes it from (the
+ * last that states one), without its routing tags. '' when the message gives no verdict. A quoted
+ * line, a code sample or a template can state a verdict but is never this line.
+ */
+export function verdictLine(text) {
+  let found = '';
+  if (typeof text !== 'string' || !/\bVERDICT\s*:/i.test(text)) return found;
+  for (const line of authoredLines(text)) {
+    const body = line.replace(literalOrTag, token => (token.startsWith('[') ? '' : token)).trim();
+    if (readVerdict(body)) found = body;
+  }
+  return found;
+}
+
 // Journal ids can be replayed on reconnect and reused after a database reset.
 function activeMessages(events) {
   const messages = new Map();

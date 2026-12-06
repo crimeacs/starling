@@ -13,6 +13,7 @@ import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
+import { callsRider, claimReviewNotices, projectReviews, reconcileReviews, reviewNoticesDue } from './swarm-review.mjs';
 import { idleEndReason, lastSignOfWork, outsideWork, readQuiet } from './swarm-quiet.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
@@ -299,6 +300,19 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     }
   }
 
+  // R4: what a settled review still owes a bird: a REJECT that did not reach the card's owner, or the
+  // merge command for an accepted head that is not in main. One message each, on the card's thread; the
+  // journal is marked before the send, so a crash or an ambiguous delivery never tells twice.
+  async function tellOfReviews(entry, desc, leadHandle) {
+    const name = handle => desc?.roster?.find(row => handleOf(row.base_name || row.name) === handle && liveStates.has(row.status))?.name || handle;
+    const notices = claimReviewNotices(store, entry, { events: desc?.events || [], integrator: entry.stage.integrator?.handle, lead: leadHandle });
+    for (const notice of notices) {
+      if (!handlePattern.test(notice.target)) continue;
+      await notify({ target: name(notice.target), sender: 'starling-work', intent: 'inform', thread: notice.thread, body: notice.body })
+        .catch(err => console.error(`[starling-work] review notice (${notice.kind}) to @${notice.target} failed:`, err.message));
+    }
+  }
+
   // R14 item 5: a help or takeover request that has reached no bird a minute after it was opened. One message.
   async function tellLeadOfOverdueOffers(entry, leadHandle) {
     for (const item of claimOverdueOffers(store, entry)) {
@@ -457,11 +471,18 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           const lost = new Set(undelivered.filter(record => record.state === 'failed' && !record.uncertain && record.from === 'starling-work').map(record => record.eventId));
           if (reopenUndelivered(store, entry, lost)) requests = store.load();
         } catch (err) { console.error('[starling-work] could not requeue undelivered work:', err.message); }
+        // R4: reviews are reconciled before takeovers. A verdict owed by a bird that ran out of capacity
+        // goes back to the review queue for another judge; a takeover is only for work a bird owns.
+        // This keeps the review items in line with the board also while the swarm reads "Finished?":
+        // nothing is handed out then (the schedule below does not run), a verdict that arrives still closes its item.
+        try { requests = reconcileReviews(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update reviews:', err.message); }
         // R10: while a swarm reads "Finished?", Starling opens no takeover and hands out no board work for it.
         if (!finishing) {
           try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
           catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
-          try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+          // Reviews are R4's (reconcileReviews above): the utilization pass leaves waiting cards to it, so no card is offered to two judges.
+          try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, reviews: false }); }
           catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
         }
         const untold = prompts.filter(block => block.noticeDue && !told.has(`approval:${block.key}`));
@@ -485,6 +506,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           });
         }
       }
+      const reviewLead = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
       const recentCommits = flightNow();
@@ -511,7 +533,22 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
+      // Each waiting card says where its review stands; the queue is the swarm's, the stuck ones the rider's.
+      const reviews = projectReviews(entry, requests);
+      entry.stage.board = reviews.board;
+      entry.stage.reviews = reviews.queue;
+      // The swarm's tab follows the header: its dot is for a Rider card or a stuck review (and the
+      // signals the bridge found outside the board), never for a card that waits on a bird.
+      // The control monitor's alert (set above) is kept: it is a signal the bridge found outside the board.
+      const controlAlert = !entry.ended && entry.stage.lifecycle?.state !== 'ended' && entry.stage.control?.ok === false;
+      entry.hasAttention = Boolean(entry.attentionSignals) || controlAlert || (!entry.ended && callsRider(reviews.board));
       if (!runnable) continue;
+      if (notify && reviewNoticesDue(entry, requests)) {
+        queueMicrotask(() => {
+          if (canRun(entry) && isCurrent()) tellOfReviews(entry, desc, reviewLead)
+            .catch(err => console.error('[starling-work] could not send review notices:', err.message));
+        });
+      }
       if (notify && handlePattern.test(leadHandle) && isCurrent()) {
         let idle = null;
         try {
