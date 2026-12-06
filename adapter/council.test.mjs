@@ -38,8 +38,26 @@ const msg = (id, from, text, thread = 'pick', extra = {}) => ({ id, type: 'messa
   assert.match(mixed, /^an agent wrote this:/);
   assert.match(mixed, /Then an agent said:/);
   assert.match(mixed, /by someone$/);
-  // The author's own handle is stripped even inside code.
-  assert.doesNotMatch(blindText('+// written by alpha\n', ['alpha']).replace(/someone/g, ''), /alpha/);
+  // Judge ibis #31411 (lead's decision #31433): code stays byte for byte, a handle inside it included. The
+  // reviewer is told to open the file and run the command; a renamed path or identifier does not exist.
+  {
+    const names = ['dove', 'judge', 'crane'];
+    const fence = '```bash\n./starling ams judge @kiri --thread t -- "check it"\ngit diff main...bird/dove -- bridge/dove-lift.mjs\n```';
+    const fullDiff = 'diff --git a/adapter/dove-panel.mjs b/adapter/dove-panel.mjs\n--- a/adapter/dove-panel.mjs\n+++ b/adapter/dove-panel.mjs\n@@ -1,2 +1,2 @@\n-const judge = pick(judges);\n+const judge = pick(judges, dove);\n context by crane';
+    const bareDiff = '-const judge = pick(judges);\n+const judge = pick(judges, dove);\n+  return crane(judge);';
+    const headerless = '@@ -4 +4 @@ function dove() {\n-  crane();\n+  judge();';
+    const out = blindText([
+      'CANDIDATE: @dove proposes the lift. Run `git log bird/dove` first.', fence, 'The change, by dove:', fullDiff,
+      'and reviewed by @crane:', bareDiff, 'One hunk more:', headerless, '---', '- dove found it', '+1 from dove',
+    ].join('\n'), names);
+    for (const [label, code] of Object.entries({ fence, fullDiff, bareDiff, headerless })) assert.ok(out.includes(code), `${label} is byte-exact`);
+    assert.ok(out.includes('`git log bird/dove`'), 'an inline code span is byte-exact');
+    // Prose around the code is still blinded: bylines, list items, a "+1", the line after a rule of dashes.
+    const prose = [fence, fullDiff, bareDiff, headerless, '`git log bird/dove`'].reduce((t, code) => t.replace(code, ''), out);
+    assert.doesNotMatch(prose, /dove|crane/i);
+    assert.match(prose, /The change, by someone:/);
+    assert.match(prose, /- someone found it\n\+1 from someone/);
+  }
 }
 
 // --- record: canonical ids random, per-reviewer order random, deterministic with a seed ---------

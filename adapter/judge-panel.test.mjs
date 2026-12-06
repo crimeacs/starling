@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { blindSubmission, checkPanel, formatPanel, harnessKind, panelJudgePrompt, panelVerdict, panelViews } from './judge-panel.mjs';
+import { blindSubmission, checkPanel, formatPanel, harnessKind, panelJudgePrompt, panelVerdict, panelViews, sendPanel } from './judge-panel.mjs';
 import { normalizeModel, renderSwarmMarkup } from '../ui/swarm-ui.mjs';
 
 // --- harness kinds
@@ -166,5 +166,53 @@ assert.equal(harnessKind('Gemini CLI'), 'gemini');
   assert.equal(twice.accepted, false);
   assert.notEqual(twice.state, 'accepted');
   assert.match(formatPanel(twice).split('\n')[0], /not accepted/);
+}
+
+// Judge ibis #31411, must-fix 1: the panel's blinding leaves code byte for byte, an unfenced diff included.
+{
+  const bare = '-const judge = pick(judges);\n+const judge = pick(judges, dove);';
+  const full = 'diff --git a/bridge/dove-lift.mjs b/bridge/dove-lift.mjs\n@@ -1 +1 @@\n-dove()\n+dove(1)';
+  const out = blindSubmission(`dove changed the picker:\n${bare}\nand then, says @dove:\n${full}\nRun \`node bridge/dove-lift.mjs\`. Thanks dove.`, ['dove']);
+  assert.ok(out.includes(bare), 'a diff pasted without a fence is byte-exact');
+  assert.ok(out.includes(full), 'a unified diff is byte-exact');
+  assert.ok(out.includes('`node bridge/dove-lift.mjs`'), 'inline code is byte-exact');
+  assert.match(out, /^the author changed the picker:/);
+  assert.match(out, /says the author:/);
+  assert.match(out, /Thanks the author\.$/);
+}
+
+// Must-fix 2: one ACCEPT with the other judge silent is not an acceptance.
+{
+  const at = '2026-12-05T10:00:00.000Z';
+  const two = { thread: 't1', ts: at, judges: [{ handle: 'nida', harness: 'codex' }, { handle: 'bobo', harness: 'claude' }] };
+  const accept = { id: 1, type: 'message', ts: '2026-12-05T10:05:00.000Z', data: { from: 'nida', thread: 't1', text: 'VERDICT: ACCEPT — node x.test.mjs passes' } };
+  const r = panelVerdict({ panel: two, events: [accept] });
+  assert.equal(r.accepted, false, 'ACCEPT plus a silent judge is not accepted');
+  assert.equal(r.state, 'incomplete');
+  assert.deepEqual(r.judges.map(j => j.state), ['accept', 'missing']);
+  assert.match(formatPanel(r).split('\n')[0], /INCOMPLETE \(not accepted\)/);
+  // Note from the same review: a verdict with no timestamp cannot be shown to come after the panel, so it does not count.
+  const undated = { id: 2, type: 'message', data: { from: 'bobo', thread: 't1', text: 'VERDICT: ACCEPT — fine' } };
+  const r2 = panelVerdict({ panel: two, events: [accept, undated] });
+  assert.equal(r2.accepted, false, 'an undated verdict does not complete a dated panel');
+  assert.equal(r2.judges[1].state, 'missing');
+}
+
+// Note from the same review: the panel record is saved after every send, so a failed send leaves a record of
+// who was asked, and the judge who was never asked reads as missing (not accepted).
+{
+  const record = { thread: 't1', ts: '2026-12-05T10:00:00.000Z', judges: [{ handle: 'nida', harness: 'codex' }, { handle: 'bobo', harness: 'claude' }] };
+  const saved = [];
+  const send = async judge => { if (judge.handle === 'bobo') throw new Error('send failed'); return { event_id: 7 }; };
+  await assert.rejects(sendPanel({ record, send, save: r => saved.push(JSON.parse(JSON.stringify(r))) }), /send failed/);
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0].dispatched, ['nida']);
+  assert.deepEqual(saved[0].judges.map(j => j.handle), ['nida', 'bobo']);
+  assert.equal(panelVerdict({ panel: saved.at(-1), events: [] }).state, 'incomplete');
+  // Every send succeeding: one save per judge, the last one listing them all.
+  const all = [];
+  const receipts = await sendPanel({ record: { ...record, dispatched: undefined }, send: async j => ({ event_id: j.handle.length }), save: r => all.push(JSON.parse(JSON.stringify(r))) });
+  assert.deepEqual(all.map(r => r.dispatched), [['nida'], ['nida', 'bobo']]);
+  assert.deepEqual(receipts.map(r => r.judge), ['nida', 'bobo']);
 }
 console.log('JUDGE_PANEL_OK');

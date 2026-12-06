@@ -12,6 +12,7 @@
 // Pure module: no I/O. The CLI (adapter/council-cli.mjs) reads events and writes the record.
 
 import { authoredLines, parseAmsSignal } from './ams.mjs';
+import { mapProse } from './code-runs.mjs';
 
 export const RECORD_VERSION = 1;
 export const MAX_CANDIDATES = 8;
@@ -75,52 +76,30 @@ const HARNESS_WORDS = [
   'antigravity', 'gemini(?:-[\\w.-]+)?', 'google', 'carbon', 'neon', 'hydrogen',
 ];
 
-const DIFF_LINE = /^(?:[+\- \\]|@@|index |--- |\+\+\+ |diff --git |new file mode|deleted file mode|similarity |rename |old mode|new mode|Binary files)/;
-
-/** Split text into prose and code runs: fenced blocks and unified-diff regions are code. */
-function* runsOf(text) {
-  let fence = '', diff = false, buf = [], code = false;
-  const flush = function* (nextCode) { if (buf.length) yield { code, text: buf.join('\n') }; buf = []; code = nextCode; };
-  for (const line of text.split('\n')) {
-    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    let isCode;
-    if (fence) { isCode = true; if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = ''; }
-    else if (marker) { fence = marker[1]; isCode = true; diff = false; }
-    else if (/^diff --git /.test(line)) { diff = true; isCode = true; }
-    else if (diff && DIFF_LINE.test(line)) isCode = true;
-    else { diff = false; isCode = false; }
-    if (isCode !== code) yield* flush(isCode);
-    buf.push(line);
-  }
-  yield* flush(false);
-}
-
 /**
- * Remove what identifies an author. Everywhere: the author and reviewer handles and candidate-<handle>
- * paths. In prose only (never inside a diff or fenced code, which must stay byte-exact): harness, vendor
- * and model names, other @mentions, commit shas, routing tags, and line-leading signal words.
+ * Remove what identifies an author, in prose only: the author and reviewer handles, candidate-<handle>
+ * paths, harness, vendor and model names, other @mentions, commit shas, routing tags, and line-leading
+ * signal words. Code is never rewritten (fenced blocks, inline code, diffs with or without a fence:
+ * adapter/code-runs.mjs), because the reviewer is told to open the file and run the command. A handle
+ * inside code can therefore still give its author away.
  */
 export function blindText(text, names = []) {
   const handles = [...new Set(names.map(handleOf).filter(h => h.length >= 2))].sort((a, b) => b.length - a.length);
   const harness = new RegExp(`\\b(?:${HARNESS_WORDS.join('|')})\\b`, 'gi');
-  const out = [];
-  for (const run of runsOf(String(text || ''))) {
-    let t = run.text;
+  return mapProse(String(text || ''), prose => {
+    let t = prose;
     for (const h of handles) {
       t = t.replace(new RegExp(`candidate-${escapeRe(h)}\\b`, 'gi'), 'candidate-X');
       t = t.replace(new RegExp(`@?\\b${escapeRe(h)}\\b`, 'gi'), 'someone');
     }
-    if (!run.code) {
-      t = t.replace(/\[(?:phase|thread|next|task)\s*:[^\]]*\]/gi, '');
-      t = t.replace(/\b[0-9a-f]{7,40}\b/gi, m => (/[a-f]/i.test(m) && /\d/.test(m) ? '<sha>' : m));
-      t = t.replace(harness, 'an agent');
-      t = t.replace(/(^|[^\w.])@[a-z0-9][a-z0-9_-]{1,31}\b/gi, '$1someone');
-      // Quoted signal lines must not read as the dispatcher's own CANDIDATE/VERDICT (adapter/ams.mjs).
-      t = t.replace(/^(\s*(?:[-*+]\s+)?(?:\*\*)?)(CANDIDATE|VERDICT|OBJECTION|COUNTERFACTUAL)(\s*:)/gim, '$1$2 (quoted)$3');
-    }
-    out.push(t);
-  }
-  return out.join('\n').trim();
+    t = t.replace(/\[(?:phase|thread|next|task)\s*:[^\]]*\]/gi, '');
+    t = t.replace(/\b[0-9a-f]{7,40}\b/gi, m => (/[a-f]/i.test(m) && /\d/.test(m) ? '<sha>' : m));
+    t = t.replace(harness, 'an agent');
+    t = t.replace(/(^|[^\w.])@[a-z0-9][a-z0-9_-]{1,31}\b/gi, '$1someone');
+    // Quoted signal lines must not read as the dispatcher's own CANDIDATE/VERDICT (adapter/ams.mjs).
+    t = t.replace(/^(\s*(?:[-*+]\s+)?(?:\*\*)?)(CANDIDATE|VERDICT|OBJECTION|COUNTERFACTUAL)(\s*:)/gim, '$1$2 (quoted)$3');
+    return t;
+  }).trim();
 }
 
 /**

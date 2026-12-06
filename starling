@@ -2725,21 +2725,22 @@ async function dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forc
   }
   const submission = jp.blindSubmission(parsed.body, [...contributors]);
   const ts = new Date().toISOString();
-  const receipts = [];
-  for (const j of judges) {
-    const prompt = jp.panelJudgePrompt({
-      submission, thread, artifact: parsed.artifact, digestTag: artifactDigestTag(parsed.artifact), check: checkCmd, size: judges.length,
-    });
-    // No --reply-to: the candidate message names its author. The record keeps the link instead.
-    const r = await runFastSend({ targets: [j.handle], thread, intent: 'request', body: prompt, explicitAs: parsed.asHandle });
-    receipts.push({ judge: j.handle, ...r });
-  }
   const record = {
     ts, thread, swarm: swArg || ctx.effectiveSwarmId || '', judges, authors: authors.map(a => ({ handle: a.handle, harness: a.harness })),
     crossHarness: check.crossHarness, forced: !check.ok, problems: check.errors, candidateRef: parsed.replyTo || null,
     rule: 'unanimous ACCEPT; missing or unparsed = not accepted',
   };
-  appendFileSync(AMS_PANELS_FILE, JSON.stringify(record) + '\n');
+  const prompt = jp.panelJudgePrompt({
+    submission, thread, artifact: parsed.artifact, digestTag: artifactDigestTag(parsed.artifact), check: checkCmd, size: judges.length,
+  });
+  // The record is appended after every send (the latest line of a thread is the one read), so a send that
+  // fails still leaves a record of who was asked. No --reply-to: the candidate message names its author;
+  // the record keeps the link instead.
+  const receipts = await jp.sendPanel({
+    record,
+    send: j => runFastSend({ targets: [j.handle], thread, intent: 'request', body: prompt, explicitAs: parsed.asHandle }),
+    save: r => appendFileSync(AMS_PANELS_FILE, JSON.stringify(r) + '\n'),
+  });
   console.log(JSON.stringify({ ok: true, amsPhase: 'judge', panel: true, independent: true, excludedContributors: [...contributors], ...record, dispatches: receipts,
     next: `./starling ams panel --thread ${thread}` }));
 }

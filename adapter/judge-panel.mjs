@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseAmsSignal } from './ams.mjs';
+import { mapProse } from './code-runs.mjs';
 
 export const PANEL_MIN_JUDGES = 2;
 
@@ -63,20 +64,15 @@ export function checkPanel({ judges = [], authors = [] } = {}) {
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Remove author names from the prose of a submission. Code (fenced blocks, `inline code`) stays
- * byte-exact: a handle inside a path or a diff is evidence, not a byline.
+ * Remove author names from the prose of a submission. Code stays byte for byte: fenced blocks, `inline code`
+ * and diffs, pasted with or without a fence (adapter/code-runs.mjs). A handle inside a path or a diff is
+ * evidence the judge has to be able to open, so it can still give the author away.
  */
 export function blindSubmission(text, authors = []) {
   const names = [...new Set(authors.map(norm).filter(h => h.length >= 2))];
   if (!names.length || typeof text !== 'string') return text;
   const re = new RegExp(`@?\\b(?:${names.map(escapeRe).join('|')})\\b`, 'gi');
-  let fence = '';
-  return text.split('\n').map(line => {
-    const m = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fence) { if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = ''; return line; }
-    if (m) { fence = m[1]; return line; }
-    return line.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(re, 'the author'))).join('');
-  }).join('\n');
+  return mapProse(text, prose => prose.replace(re, 'the author'));
 }
 
 /** The prompt one panel judge receives. It never names the author or the other judges. */
@@ -117,8 +113,9 @@ export function panelVerdict({ panel, events = [] }) {
       const from = norm(ev.data.from || ev.instance);
       const th = String(ev.data.thread || '').replace(/^#/, '').toLowerCase();
       if (from !== handle || th !== thread) return false;
+      // A verdict counts only when it is known to come after the panel was sent: no timestamp, no count.
       const t = tsOf(ev);
-      return !Number.isFinite(since) || t == null || t >= since;
+      return !Number.isFinite(since) || (t != null && t >= since);
     });
     let pick = null;
     for (const ev of msgs) {
@@ -144,6 +141,24 @@ export function panelVerdict({ panel, events = [] }) {
   const forced = panel?.forced === true;
   const problems = Array.isArray(panel?.problems) ? panel.problems.map(String) : [];
   return { thread, state, accepted, forced, problems, judges, objections };
+}
+
+/**
+ * Send the panel's requests one judge at a time and save the record after every send, so a send that fails
+ * leaves a record of who was asked: the judges never reached then read as missing, which is not accepted.
+ * send(judge) -> receipt; save(record) persists it (the latest record of a thread is the one that counts).
+ * Returns [{ judge, ...receipt }]; a failed send throws after the earlier ones were saved.
+ */
+export async function sendPanel({ record, send, save }) {
+  record.dispatched = [];
+  const receipts = [];
+  for (const judge of record.judges) {
+    const receipt = await send(judge);
+    record.dispatched.push(judge.handle);
+    receipts.push({ judge: judge.handle, ...receipt });
+    save(record);
+  }
+  return receipts;
 }
 
 /** Panel records written by `ams judge --panel` (runtime/ams-panels.jsonl), oldest first. */

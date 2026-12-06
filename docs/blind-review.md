@@ -2,7 +2,7 @@
 
 Two optional steps for `./starling ams`. In both, the reviewer is not told who wrote the work.
 
-**Status: working and tested, not measured.** Both have their own test suites and pass `./starling verify`.
+**Status: working and tested, not measured.** Both have their own test suites, which `./starling verify` runs.
 Neither has been run through the benchmark written for it (`bench/council/`). We do not know whether they catch
 more mistakes than a single outside judge, the same number, or fewer, and we make no claim that they do.
 
@@ -18,8 +18,9 @@ Use it after `./starling ams explore`, once two or more birds have replied on th
 ```
 
 - Each reviewer is asked separately and sees the candidates as Response A, B, ... in its own random order.
-- Author handles are removed. In prose, so are harness and model names, other @mentions and commit ids. Code
-  blocks and diffs are left exactly as written.
+- In prose, author and reviewer handles are removed, and so are harness and model names, other @mentions and
+  commit ids. Code is left exactly as written: fenced blocks, `inline code` and diffs, so that a reviewer can
+  open the file or run the command it names.
 - A reviewer checks each candidate's factual claims first (`HOLDS` or `FALSE`), then ends with a
   `FINAL RANKING:` list. A ranking Starling cannot read counts as no review. It is shown as unparsed, next to
   the reviewer's own text.
@@ -38,7 +39,7 @@ Use it after `./starling ams explore`, once two or more birds have replied on th
 ```
 
 - Each judge gets its own request and does not see the others' verdicts. The authors' names are removed from the
-  submission's prose.
+  submission's prose; code is left exactly as written, as above.
 - A panel needs at least two judges, none of whom worked on the thread, and at least one on a harness the authors
   do not use. `--force` sends it anyway and the panel is recorded as forced.
 - The panel accepts only when every judge replies `VERDICT: ACCEPT`. A missing reply, or one Starling cannot
@@ -52,11 +53,17 @@ Both appear in the board's Room tab while a review or a panel exists.
 - A reviewer who wrote one of the candidates still votes on it. With a single readable review, that reviewer's
   own candidate can come out first and be recorded as chosen "with the panel". `review status` also prints the
   mean rank without self-votes; the leader is not computed from it.
-- "Blind" means names are removed from the text. The thread name and an `--artifact` path are passed on as they
-  are, so a path such as `candidate-<handle>.md` can still give the author away. A bird whose handle is a common
-  word makes the cleaned text read oddly.
+- "Blind" means names are removed from the prose. A handle inside code (a branch name, a file path, an
+  identifier in a diff) is left there and can give the author away. So can the thread name and an `--artifact`
+  path, which are passed on as they are.
+- Code is recognised by its form: a fenced block, backticks, a diff. A command or path written as plain text is
+  prose, and a name in it is replaced. A prose line that starts with `-` or `+` directly followed by a word
+  (`--force is ...`) is taken for a diff line and left as it is. A bird whose handle is a common word makes the
+  cleaned text read oddly.
 - A bird whose harness Starling cannot tell (an ad-hoc session, a bird that has left the roster) counts as
   unknown, not as another harness. A review or panel that depends on it is refused unless you pass `--force`.
+- A panel counts any `VERDICT:` a judge posts on that thread after the panel was sent, also one about other
+  work on the same thread.
 - On the board, a split panel and an accepted one differ only in their caption.
 - The tests use recorded messages. We have no record of either command being run against live birds in a real
   swarm.
