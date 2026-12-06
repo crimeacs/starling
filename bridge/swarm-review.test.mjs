@@ -1088,6 +1088,35 @@ rule('no merge command for a head that was rejected since, replaced by a later h
     assert.deepEqual([rejected.card(asked).lane, rejected.card(asked).waitingOn], ['doing', 'rework']);
     assert.deepEqual(told(rejected), []);
   } finally { rejected.close(); }
+  // Replaced, and the owner has not said so: a judge's verdict names a later head of the branch (release
+  // #34247: ibis judged bird/pipit 0f58b30 at the branch tip before pipit reported it).
+  const judged = swarm();
+  try {
+    const asked = accepted(judged);
+    judged.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick 0f58b30 (main merged in). One must-fix.\nCOUNTERFACTUAL: probe.', { thread: 'cut', intent: 'ack' });
+    judged.frame();
+    assert.deepEqual([judged.card(asked).waitingOn, judged.card(asked).acceptedBy, judged.card(asked).mergeMoved], ['merge', id('vire'), '0f58b30']);
+    assert.deepEqual(told(judged), [], 'the branch tip is a head a judge rejected');
+  } finally { judged.close(); }
+  // The same verdict on the card's own thread is that card's verdict: back to its owner, no command.
+  const sameThread = swarm();
+  try {
+    const asked = accepted(sameThread);
+    sameThread.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick 0f58b30 (main merged in). One must-fix.\nCOUNTERFACTUAL: probe.', { thread: 'r4', intent: 'ack' });
+    sameThread.frame();
+    assert.deepEqual([sameThread.card(asked).lane, sameThread.card(asked).waitingOn], ['doing', 'rework']);
+    assert.deepEqual(told(sameThread), []);
+  } finally { sameThread.close(); }
+  // A verdict that names an earlier head of the branch again (a late REJECT of round 1) moves nothing.
+  const late = swarm();
+  try {
+    deliver(late, 'wick', '4a65840', 'r4-0', 'Round 1');
+    const asked = accepted(late);
+    late.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick 4a65840: round 1 misses the queue.\nCOUNTERFACTUAL: probe.', { thread: 'r4-0', intent: 'ack' });
+    late.frame();
+    assert.deepEqual([late.card(asked).waitingOn, late.card(asked).mergeMoved], ['merge', undefined]);
+    assert.deepEqual(told(late), [['merge', 'vire', 'bbaf352']]);
+  } finally { late.close(); }
   // In main already: Done by its merge, nothing to tell anyone.
   const merged = swarm();
   try {

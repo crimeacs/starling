@@ -1538,7 +1538,11 @@ function settleAnsweredRequests(slots, records, linked) {
     // A review request is accepted by its reviewer; assigned work by someone other than its assignee.
     const independent = judge && judge !== card.ownerId
       && (origin.message.judgeRequest || kind === 'handoff' ? recipients.has(judge) : !recipients.has(judge));
-    if (verdict?.message.ams.verdict === 'ACCEPT' && independent) {
+    // R4, the latest verdict decides whether or not it replies to anything: a REJECT the replay put
+    // on this card after that ACCEPT stands (release #34247: the ACCEPT was a reply, the REJECT was not).
+    const rejectedSince = card.waitingOn === 'rework' && slot.reviewSeq > (verdict?.beat.seq || 0)
+      && bySeq.get(slot.reviewSeq)?.message.ams?.verdict === 'REJECT';
+    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && !rejectedSince) {
       close(slot, { seq: Math.max(card.updatedSeq, verdict.beat.seq), lane: 'done', badge: '✓', judgedBy: judge });
       continue;
     }
@@ -1787,8 +1791,23 @@ function mergeWithLatest(slots, records = []) {
   // Lead #34336: an accepted head its owner has since moved past is no longer the tip of the branch
   // (`./starling git merge` refuses it): nobody is told to merge it. It is Done when main has it.
   const reports = headReports(records);
+  // A head another bird's verdict line gives for that branch ("VERDICT: REJECT — bird/wick 0f58b30")
+  // is a head of the branch too: the judge read it from the branch before its owner reported it.
+  // Only a head the owner never reported counts: a late verdict on an earlier round moves nothing.
+  const judged = (key, top) => {
+    const branch = top.card.headBranch || String(top.card.ownerId).split('/').pop().toLowerCase();
+    const known = [...(reports.get(key) || []).map(report => report.head), ...waiting.map(slot => slot.card.head)];
+    const named = new RegExp(`\\bbird/${branch.replace(/[^\w-]/g, '')}\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'i');
+    for (const { message, beat } of records.toReversed()) {
+      if (beat.seq <= at(top)) break;
+      if (!message.ams?.verdict || !beat.fromId || beat.fromId === top.card.ownerId) continue;
+      const head = named.exec(verdictLine(String(message.text || '')).replace(/[`*]/g, ''))?.[1].toLowerCase();
+      if (head && !known.some(other => sameHead(other, head))) return { seq: beat.seq, head };
+    }
+    return null;
+  };
   for (const [key, top] of latest) {
-    const later = (reports.get(key) || []).findLast(report => report.seq > at(top) && !sameHead(report.head, top.card.head));
+    const later = (reports.get(key) || []).findLast(report => report.seq > at(top) && !sameHead(report.head, top.card.head)) || judged(key, top);
     if (!later) continue;
     for (const slot of waiting) if (line(slot.card) === key) slot.card.mergeMoved = later.head;
   }

@@ -598,6 +598,41 @@ rule('for one head the latest verdict by a bird that did not work on the card de
 });
 
 // Lead #32999, ibis #32993: a bird can work on a second branch of its own ("bird/dipper-r8").
+// release, 2026-12-06 (#34247): judge ibis had accepted bird/pipit bbaf352 in a reply, then rejected the
+// later head 0f58b30 in a message that replied to nothing and named bbaf352 on its verdict line
+// ("already in bbaf352, which I accepted"). The REJECT sent the card to rework and the older
+// ACCEPT, being a reply to the request, closed it again: "Accepted · waiting for the merge".
+// Lead #32999: the latest verdict decides, the same whether or not it replies to anything.
+rule('a later REJECT decides over an earlier ACCEPT whichever of the two was a reply', () => {
+  const ACC = 'VERDICT: ACCEPT — bird/wick ccccccc\nCOUNTERFACTUAL: mutant caught.';
+  const REJ = 'VERDICT: REJECT — bird/wick ddddddd (main merged in). One must-fix, already in ccccccc, which I accepted.\nCOUNTERFACTUAL: probe shows 4 commands.';
+  for (const judge of ['vire', 'sable']) {
+    for (const acceptTo of ['task', 'report', null]) {
+      for (const rejectTo of ['task', 'report', null]) {
+        for (const mergedHeads of [new Set(), () => 'untracked']) {
+          const { events, say } = journal();
+          const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+          const report = say('wick', ['lead', 'vire'], 'READY: bird/wick is ccccccc.', { thread: 'te', replyTo: task });
+          const to = { task, report };
+          say('vire', ['wick', 'lead'], ACC, { thread: 'te', ...(acceptTo ? { replyTo: to[acceptTo] } : {}) });
+          say(judge, ['wick', 'lead'], REJ, { thread: 'te', intent: 'ack', ...(rejectTo ? { replyTo: to[rejectTo] } : {}) });
+          const card = cardOf(board(events, { mergedHeads }), task);
+          assert.deepEqual([card.lane, card.waitingOn, card.awaitingId, card.acceptedBy || null], ['doing', 'rework', id('wick'), null],
+            `ACCEPT in reply to ${acceptTo}, then @${judge}'s REJECT in reply to ${rejectTo}${mergedHeads instanceof Set ? '' : ', repo without Starling merges'}`);
+          assert.match(card.next, new RegExp(`Changes requested by @${judge}`));
+        }
+      }
+    }
+  }
+  // The other order still ends accepted: a REJECT in a reply, then an ACCEPT that replies to nothing.
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+  say('wick', ['lead', 'vire'], 'READY: bird/wick is ccccccc.', { thread: 'te', replyTo: task });
+  say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick ccccccc: two copies.\nCOUNTERFACTUAL: probe.', { thread: 'te', intent: 'ack', replyTo: task });
+  say('vire', ['wick', 'lead'], ACC, { thread: 'te', intent: 'ack' });
+  assert.deepEqual([cardOf(board(events, { mergedHeads: () => 'untracked' }), task).lane, cardOf(board(events, { mergedHeads: () => 'untracked' }), task).judgedBy], ['done', id('vire')]);
+});
+
 rule('"bird/<owner>-<suffix> is <sha>" is a head; a later head on another branch supersedes nothing', () => {
   for (const [text, head] of [['READY: bird/wick-r8 is bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: bbbbbbb on bird/wick-r8. Suites pass.', 'bbbbbbb'],
     ['CANDIDATE: R8 is on bird/wick-r8 at bbbbbbb. Suites pass.', 'bbbbbbb'], ['CANDIDATE: R8 is on bird/wick at bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: merged bird/sable-r8 bbbbbbb into my tree, no sha of mine yet.', undefined],
