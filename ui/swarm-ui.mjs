@@ -193,6 +193,8 @@ function normalizeRoom(room) {
   }
   return {
     goal:text(room.goal),
+    ...(text(room.integrator) ? { integrator:text(room.integrator) } : {}),
+    ...(text(room.integratorWarning) ? { integratorWarning:text(room.integratorWarning) } : {}),
     finishedMeans:strList(room.finishedMeans),
     decisions:strList(room.decisions),
     openRequests:records(room.openRequests).map(r=>({eventId:idText(r.eventId),from:text(r.from),thread:threadName(r.thread),body:text(r.body)||text(r.text),status:r.status==='open'||r.status==='claimed'?r.status:'unknown',claimedBy:text(r.claimedBy)||null,respondedBy:strList(r.respondedBy,20),ts:tsMs(r.ts)})),

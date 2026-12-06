@@ -36,6 +36,14 @@ const markdown = [
 
 const brief = parseProjectRoom(markdown);
 assert.equal(brief.goal, 'Ship the room index.');
+assert.equal(parseProjectRoom('## Participants\nIntegrator: @NIDA').integrator, 'nida');
+assert.equal(parseProjectRoom('## Participants\nIntegrator: @handle (defaults to the lead)').integrator, undefined);
+assert.equal(parseProjectRoom('## Participants\nIntegrator: @handle (defaults to the lead)').integratorWarning, undefined);
+for (const declaration of ['@tern (QA)', 'tern']) {
+  const room = parseProjectRoom(`## Participants\nIntegrator: ${declaration}`);
+  assert.equal(room.integrator, undefined);
+  assert.match(room.integratorWarning, /Use Integrator: @handle/);
+}
 assert.equal(brief.participants.length, 2);
 assert.equal(brief.participants[0].agent.toLowerCase(), 'nida');
 assert.equal(brief.participants[0].harness, 'Codex');
