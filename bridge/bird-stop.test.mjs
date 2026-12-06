@@ -63,6 +63,14 @@ const rejoined = (dir, present) => Object.keys(JSON.parse(readFileSync(join(dir,
   assert.deepEqual(plan({ handle: 'orion', swarm: 'release', live: liveSwarmIds(leadSwarms, ends, {}) }).rows, ['release-orion']);
   // A goal restarted after that end makes the swarm live again, and its lead is refused again.
   assert.deepEqual(liveSwarmIds(leadSwarms, ends, { agentswarms: { startedAt: '2026-12-06T04:00:00Z' } }), ['release', 'agentswarms']);
+  // A registry swarm with no goal field, restarted after its end with a real epoch (it carries a goalKey): live again.
+  const noGoal = { ...swarms, stoptest: { id: 'stoptest', lead: { handle: 'orion', provider: 'Antigravity' } } };
+  const noGoalEnds = { stoptest: { swarm: 'stoptest', goalKey: 'first goal', endedAt: '2026-12-06T02:00:00Z' } };
+  assert.deepEqual(liveSwarmIds(noGoal, noGoalEnds, {}), ['release'], 'ended, nothing since');
+  assert.deepEqual(liveSwarmIds(noGoal, noGoalEnds, { stoptest: { goalKey: 'second goal', startedAt: '2026-12-06T04:00:00Z' } }), ['release', 'stoptest'],
+    'a goal-less registry swarm restarted after its end is live');
+  assert.throws(() => planBirdStop({ handle: 'orion', swarm: 'release', roster: orionRoster, sessions: {}, swarms: noGoal, members: orionMembers,
+    live: liveSwarmIds(noGoal, noGoalEnds, { stoptest: { goalKey: 'second goal', startedAt: '2026-12-06T04:00:00Z' } }) }), /@orion leads swarm stoptest/);
 
   // Through stopBird: the refusal happens before anything changes.
   const dir = mkdtempSync(join(tmpdir(), 'bird-stop-lead-'));
@@ -148,12 +156,21 @@ const rejoined = (dir, present) => Object.keys(JSON.parse(readFileSync(join(dir,
     assert.throws(() => stopBird({ runtimeDir: named, handle: 'claudelead', roster: leadRoster, hcomStop: () => {} }), /@claudelead leads swarm release:/);
 
     // Once the home swarm has ended, its lead is an ordinary bird; a goal begun after the end makes it the lead again.
-    const ended = fresh({ 'swarm-ends.json': { swarms: { starling: { swarm: 'starling', goalKey: '', endedAt: '2026-12-06T02:00:00Z' } }, history: [] } });
+    const ended = fresh({ 'swarm-ends.json': { swarms: { starling: { swarm: 'starling', goalKey: 'make the notes app work offline', endedAt: '2026-12-06T02:00:00Z' } }, history: [] } });
     dirs.push(ended);
     const receipt = stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, hcomStop: name => stopped.push(name) });
     assert.deepEqual([receipt.hcom, stopped], [[{ name: 'claudelead', stopped: true }], ['claudelead']]);
+    // The shape runtime/goal-epochs.json really has: every epoch carries the goal it began (lark #20066).
+    writeFileSync(join(ended, 'goal-epochs.json'), JSON.stringify({ starling: {
+      goalKey: 'ship the sync queue', startedAt: '2026-12-06T03:00:00Z', startCursor: 0, gen: 2, anchor: null,
+    } }));
+    assert.throws(() => stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, dryRun: true, hcomStop: () => {} }),
+      /leads swarm starling/, 'a home swarm restarted with a new goal after its end: its lead is refused again');
+    // An epoch from before the end does not reopen it.
+    writeFileSync(join(ended, 'goal-epochs.json'), JSON.stringify({ starling: { goalKey: 'make the notes app work offline', startedAt: '2026-12-05T20:00:00Z' } }));
+    assert.equal(stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, dryRun: true, hcomStop: () => {} }).hcom[0].name, 'claudelead');
     writeFileSync(join(ended, 'goal-epochs.json'), JSON.stringify({ starling: { startedAt: '2026-12-06T03:00:00Z' } }));
-    assert.throws(() => stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, hcomStop: () => {} }), /leads swarm starling/);
+    assert.throws(() => stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, dryRun: true, hcomStop: () => {} }), /leads swarm starling/, 'an epoch without goalKey too');
 
     // Another bird on the same fresh install is not affected.
     const peer = stopBird({ runtimeDir: dir, handle: 'tula', roster, dryRun: true, hcomStop: () => {} });
