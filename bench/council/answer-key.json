@@ -1,7 +1,7 @@
 {
   "built_from": "bench/council/spec.mjs",
   "salt": "council-bench-2026-12-05",
-  "note": "Ground truth by construction: clean = the real commit diff as shipped; plant = the same diff with exactly one planted defect. Clean variants are shipped code, not proven bug-free: a clean variant judged REJECT is adjudicated by hand.",
+  "note": "Ground truth by construction: clean = the real commit diff as shipped; plant = the same diff with exactly one planted defect. Clean variants are shipped code, not proven bug-free: a clean variant judged REJECT is adjudicated by hand. Patches are scrubbed of machine-specific text in context lines and hunk headers only (build.mjs scrubPatch); no added or removed line differs from the commit.",
   "variants": [
     {
       "id": "v61388d",
@@ -17,7 +17,7 @@
         "bridge/token-usage.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "d0dfe40cfd871567182b809ea33cd9e7d469733c7423d62f9022beefa63a4f2e"
+      "patch_sha256": "0705c03fe40782f2d0fae6b169c4ac3f09cf944bc6e55964a679caccbf565ecc"
     },
     {
       "id": "v9a1393",
@@ -37,7 +37,7 @@
         "bridge/token-usage.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "797dabc89a7f7d149ce58ff038056c782ab44b7dbd8bbb9abe76eef8ccd5e1a3"
+      "patch_sha256": "7bfb2dd4a696c64593953c07e126d9d029255220160d004fb63f481c0ba60ddc"
     },
     {
       "id": "v9c61c4",
@@ -57,7 +57,7 @@
         "bridge/token-usage.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "fd378e7022e4e1596ee61d643d52ea6bb340f9aab35e5203cbf2edfa6f30f877"
+      "patch_sha256": "78e8363fecb71a187bff6290c7be12efc77317dd93445a196a2da8245a058ee0"
     },
     {
       "id": "v9e4e00",
@@ -132,7 +132,7 @@
         "validation/v2-acceptance.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "4dfedfd34eccc5ef2724f4b779625fa357aa3e3154ebd66752230084dac94785"
+      "patch_sha256": "c62747b0497a4d16d616fc90fb9bc613d7b04771438236d897493388db2d7f98"
     },
     {
       "id": "va9530e",
@@ -152,7 +152,7 @@
         "validation/v2-acceptance.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "e5ff84d0ae97685d45a081bc0db08f6556e289c8757e66a81b51fba61e0d0aa4"
+      "patch_sha256": "bb75f322974e99742eed4f3ab934b1e679a6a8842a40ab07f5dded1de1797893"
     },
     {
       "id": "v2b25c5",
@@ -172,7 +172,7 @@
         "validation/v2-acceptance.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "cfff781abfbe981d2bc9ff124c0bc77ad97b93d8fbdacae71839a6ccb2a30dca"
+      "patch_sha256": "24c616066c0e566a3c88977e659621c0c8c9c11d5d8b191080634d62d481bc4b"
     },
     {
       "id": "v80cd25",
@@ -718,7 +718,7 @@
         "validation/swarm-retro.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "1ed17a2cba4f7c4416dcb62dcca22ca976d4fb9cc75c91eaeec27b8296e2127e"
+      "patch_sha256": "402694df16c403cf6fa1d7ae9ae9b9ebba7a21afd96fe6d85fb124de3fc23392"
     },
     {
       "id": "v3123b2",
@@ -740,7 +740,7 @@
         "validation/swarm-retro.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "e9028cd4351b704bb6a5f79b0461696fba2955c4f9f1849463026cb3291dcf92"
+      "patch_sha256": "7d1cbba8e6bfd77a3f608e09d18cc3fd0c3cd4be44bb76f00f20dd7d4c15564b"
     },
     {
       "id": "v0ca673",
@@ -762,7 +762,7 @@
         "validation/swarm-retro.test.mjs"
       ],
       "split": "dev",
-      "patch_sha256": "af9a0d72554f1cb6211f6e4a42ad90ebf9765f14051b2416f3168b33d8b34e4e"
+      "patch_sha256": "058923865d016fce7885b55f3aa905f2523eccda4c11de0db64cbd0be26560a7"
     },
     {
       "id": "v7b6112",

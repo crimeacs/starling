@@ -54,8 +54,7 @@ diff --git a/bridge/token-usage.test.mjs b/bridge/token-usage.test.mjs
 index 7575a3c9b33baa9827dbe59cafdb584a13789024..5df2a08f03d86c973edb11307ff252f0853b5de6 100644
 --- a/bridge/token-usage.test.mjs
 +++ b/bridge/token-usage.test.mjs
-@@ -39,6 +39,16 @@ assert.equal(cat("sed -i '' 's/a/b/' /private/tmp/s/h/shot.cjs && node /private/
- assert.equal(cat("cat > /private/tmp/claude-503/s/1/scratchpad/h/x.mjs <<'EOF'\nx\nEOF\nnode /private/tmp/claude-503/s/1/scratchpad/h/x.mjs"), 'testing');
+@@ -40,5 +40,15 @@ assert.equal(cat("sed -i '' 's/a/b/' /private/tmp/s/h/shot.cjs && node /private/
  // (c) Test files run from a loop.
  assert.equal(cat('for t in adapter/a.test.mjs ui/b.test.mjs; do node $t >/dev/null 2>&1; echo "$t $?"; done'), 'testing');
 +// A script that writes only files it names under a temp folder is a harness (lana #11207, v2.1):

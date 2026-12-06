@@ -2,7 +2,7 @@ diff --git a/.agents/skills/starling-swarm/SKILL.md b/.agents/skills/starling-sw
 index 92d730f036ff6ddf14682fb0105c299f944f8ab5..ac885548a7acf00c82ec95bf19d4d0c5f3cf0117 100644
 --- a/.agents/skills/starling-swarm/SKILL.md
 +++ b/.agents/skills/starling-swarm/SKILL.md
-@@ -84,6 +84,8 @@ Run from `/Users/anovosel/Documents/starling`:
+@@ -84,6 +84,8 @@
       ```bash
       ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"
       ```
@@ -11,7 +11,7 @@ index 92d730f036ff6ddf14682fb0105c299f944f8ab5..ac885548a7acf00c82ec95bf19d4d0c5
     - Benchmark live communication speed at any time via `./starling bench`.
  3. **Agent Management Science (AMS) Phased Organization (`https://agent-sciences.org/blog/ams/`):**
     Match organizational structure to the phase of problem-solving (2.2× gain on hard research problems):
-@@ -108,6 +110,10 @@ Run from `/Users/anovosel/Documents/starling`:
+@@ -108,6 +110,10 @@
  4. **Cross-Harness Verification Gate:**
     - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
  
