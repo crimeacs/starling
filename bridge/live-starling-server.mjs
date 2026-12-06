@@ -3261,6 +3261,25 @@ async function sendOrchestrationMessage({ target, sender, intent, thread, body, 
   return JSON.parse(stdout);
 }
 
+// R10: the one notice to a lead whose birds all wait for it. It goes to the lead's hcom inbox like every
+// notice, and a lead in an Antigravity conversation gets it there as well: that lead does not read its inbox
+// by itself (`relayIncoming: false` keeps its birds' messages out of the rider's conversation), which is how
+// twelve reports stayed unread for 35 minutes (swarmblog, 2026-12-06). Starling sends it once per spell
+// (bridge/orchestration.mjs), through the relay engine: retried, never sent twice, recorded while undelivered.
+async function nudgeLeadWhereItReads(message) {
+  const receipt = await sendOrchestrationMessage(message);
+  const binding = loadAgySessions()[message.target];
+  if (binding?.conversationId && binding.role === 'lead' && Number.isInteger(receipt?.event_id)) {
+    const header = `[Starling #${receipt.event_id} thread:${message.thread}] to the lead:`;
+    void agyRelay.deliver({
+      key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
+      thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
+      title: `Starling: your birds wait (#${receipt.event_id})`, prompt: `${header}\n${message.body}`, marker: header, asLead: true,
+    });
+  }
+  return receipt;
+}
+
 const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
@@ -3273,6 +3292,7 @@ const orchestration = createOrchestration({
     return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
+  nudgeLead: nudgeLeadWhereItReads,
   deliveries: () => agyRelay.list(),
   claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),

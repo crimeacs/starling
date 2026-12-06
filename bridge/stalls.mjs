@@ -35,6 +35,33 @@ export function ageText(delta) {
 // A card made from one of Starling's own messages can carry its control tag, whole or cut off by the label.
 const cleanTask = raw => String(raw || '').replace(/\[starling-[a-z-]+:[^\]\n]*(?:\]|$)\s*/gi, '').replace(/\s+/g, ' ').trim();
 
+// The open cards a bird is answerable for: its own (not once they are in Review) and those that wait on its verdict.
+const heldBy = (board, agentId) => (Array.isArray(board) ? board : []).filter(c => c && OPEN.has(c.lane)
+  && (c.awaitingId === agentId || (c.ownerId === agentId && c.lane !== 'review')));
+const cardName = c => cleanTask(c.label) || cleanTask(c.title) || c.id;
+const holdsText = (who, held, still) => `${who} holds "${cardName(held[0])}"${held.length > 1 ? ` (+${held.length - 1} more)` : ''} and has not worked on anything for ${ageText(still)}`;
+
+/**
+ * R10 (founder, 2026-12-06, swarmblog: the banner said '@gona holds "Sync deep-dive archive & companion" and
+ * has not worked on anything for 35m' of a bird that had delivered the card 35 minutes before and whose work
+ * a judge had accepted). A bird is not blamed for a card it has delivered: the card waits for whoever closes
+ * it. `delivered` holds the ids of such cards (bridge/swarm-quiet.mjs, deliveredCards). A bird that also holds
+ * a card it has not delivered keeps its stall, on that card.
+ */
+export function withoutDelivered(stalls, { board = [], delivered = new Set(), now = Date.now() } = {}) {
+  const has = id => (typeof delivered.has === 'function' ? delivered.has(id) : false);
+  return (Array.isArray(stalls) ? stalls : []).flatMap(stall => {
+    if (stall?.kind !== 'bird' || stall.reason !== 'idle-work') return [stall];
+    const held = heldBy(board, stall.agentId);
+    const rest = held.filter(card => !(card.ownerId === stall.agentId && has(card.id)));
+    if (rest.length === held.length) return [stall];
+    if (!rest.length) return [];
+    const task = cardName(rest[0]);
+    return [{ ...stall, task, card: { title: task, thread: rest[0].thread },
+      text: holdsText(`@${stall.name}`, rest, now - Date.parse(stall.since)) }];
+  });
+}
+
 function handoffAwaiting(h) {
   if (!h || typeof h !== 'object') return false;
   if (typeof h.awaitingReply === 'boolean') return h.awaitingReply;
@@ -59,7 +86,6 @@ export function findStalls({ agents = [], board = [], room = null, lastStatusAt 
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
-  const cardName = c => cleanTask(c.label) || cleanTask(c.title) || c.id;
   const agentList = Array.isArray(agents) ? agents : [];
   for (const agent of agentList) {
     if (!agent?.id) continue;
@@ -68,8 +94,7 @@ export function findStalls({ agents = [], board = [], room = null, lastStatusAt 
     const worked = ms(lastActiveAt(agent.id));
     const still = Number.isFinite(worked) ? now - worked : NaN;
     const working = agent.state === 'active' || agent.state === 'launching';
-    const held = (Array.isArray(board) ? board : []).filter(c => c && OPEN.has(c.lane)
-      && (c.awaitingId === agent.id || (c.ownerId === agent.id && c.lane !== 'review')));
+    const held = heldBy(board, agent.id);
     const task = held.length ? cardName(held[0]) : cleanTask(agent.task).slice(0, 120);
     const who = '@' + name(agent);
     let reason = null;
@@ -91,8 +116,7 @@ export function findStalls({ agents = [], board = [], room = null, lastStatusAt 
     } else if (held.length && still >= stallAfterMs) {
       reason = 'idle-work';
       since = worked;
-      const more = held.length > 1 ? ` (+${held.length - 1} more)` : '';
-      text = `${who} holds "${task}"${more} and has not worked on anything for ${ageText(still)}`;
+      text = holdsText(who, held, still);
     }
     if (reason) out.push({ agentId: agent.id, name: name(agent), parentId: null, kind: 'bird', reason,
       since: new Date(since).toISOString(), task, text,

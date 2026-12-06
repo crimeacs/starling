@@ -2569,6 +2569,26 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   await loadCockpit({ snapshot: quietSnap('waiting'), elements: { 'time-pill': waitingPill } });
   assert.match(waitingPill.innerHTML, /Waiting for you · 23m/);
   assert.match(waitingPill.title, /2 decisions wait for you on the board\. The swarm does not end by itself while it waits\./);
+  // Every bird has reported and the lead has not answered: "Waiting for lead", who reported and how much is unread.
+  const leadSnap = quietSnap('lead');
+  Object.assign(leadSnap.swarms[0].stage.quiet, { line: 'All 6 birds have reported · 12 reports unread', endsInMs: null,
+    lead: { handle: 'lead9', reports: 12, unread: true, birds: 6, of: 6, cards: 1, nudgedAt: null } });
+  const leadPill = pill();
+  const leadDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
+  await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': leadPill, 'inspector-drawer': leadDrawer } });
+  assert.match(leadPill.innerHTML, /Waiting for lead \(@lead9\) · 23m<span class="tp-left"> · All 6 birds have reported · 12 reports unread<\/span>/, `lead timePill: ${leadPill.innerHTML}`);
+  assert.doesNotMatch(leadPill.innerHTML, /Stalled/);
+  assert.deepEqual([leadPill.dataset.stalled, leadPill.dataset.quiet], ['false', 'lead']);
+  assert.match(leadPill.title, /the swarm waits for its lead\. All 6 birds have reported · 12 reports unread\. Starling tells the lead once, after 10 minutes\. The swarm does not end by itself while the lead's turn is not known to be over\./);
+  assert.match(leadPill.label, /^Waiting for lead \(@lead9\) · 23m\. All 6 birds have reported · 12 reports unread\. /);
+  leadPill.listeners.click?.();
+  assert.equal(leadDrawer.hidden, true, 'waiting for the lead is not a call to inspect blockers');
+  // A lead whose turn is over gets the grace and no more, and a lead that was told is said to have been told.
+  Object.assign(leadSnap.swarms[0].stage.quiet, { endsInMs: 22 * 60000 });
+  leadSnap.swarms[0].stage.quiet.lead.nudgedAt = new Date().toISOString();
+  const toldPill = pill();
+  await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': toldPill } });
+  assert.match(toldPill.title, /Starling has told the lead once\. If the lead does not act, the swarm ends by itself in 22 min\./);
   // Counterfactual: the same frame without the bridge's reading (something is in flight) still says Stalled.
   const noReading = pill();
   await loadCockpit({ snapshot: quietSnap(null), elements: { 'time-pill': noReading } });

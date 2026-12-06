@@ -641,15 +641,20 @@ function renderTimelineScrubber(snap, activeIdx) {
     // R10: a swarm nobody works on, with nothing in flight, is idle, "Finished?" or waiting for the rider
     // (bridge/swarm-quiet.mjs reads it). It is not stalled. The age counts on from the server's `since`.
     const quiet = !replaying && !ended && !complete && !awaitingIntegration && activeCount === 0
-      && ['idle', 'finished', 'waiting'].includes(stg.quiet?.state) ? stg.quiet : null;
+      && ['idle', 'finished', 'waiting', 'lead'].includes(stg.quiet?.state) ? stg.quiet : null;
     const quietMs = quiet && Number.isFinite(Date.parse(quiet.since)) ? Math.max(0, Date.now() - Date.parse(quiet.since)) : null;
     const quietAge = quietMs === null ? '' : quietMs < 3600000 ? Math.floor(quietMs / 60000) + 'm'
       : Math.floor(quietMs / 3600000) + 'h' + (Math.floor(quietMs / 60000) % 60 ? ' ' + (Math.floor(quietMs / 60000) % 60) + 'm' : '');
     const quietLeft = quiet?.line ? String(quiet.line) : '';
+    // What the pill adds after the words: what is left ("Finished?"), or who has reported ("Waiting for lead").
+    const quietNote = quiet && (quiet.state === 'finished' || quiet.state === 'lead') ? quietLeft : '';
     const quietWord = !quiet ? '' : quiet.state === 'waiting' ? 'Waiting for you · ' + quietAge
+      : quiet.state === 'lead' ? 'Waiting for lead' + (quiet.lead?.handle ? ' (@' + quiet.lead.handle + ')' : '') + ' · ' + quietAge
       : quiet.state === 'finished' ? 'Finished? idle ' + quietAge : 'Idle ' + quietAge;
     const quietHint = !quiet ? '' : quiet.state === 'waiting'
       ? `Nobody is working and nothing is in flight. ${quiet.asked === 1 ? 'A decision waits' : (quiet.asked || 'Some') + ' decisions wait'} for you on the board. The swarm does not end by itself while it waits.`
+      : quiet.state === 'lead'
+        ? `Nobody is working and no bird has work in flight: the swarm waits for its lead.${quietLeft ? ` ${quietLeft}.` : ''} ${quiet.lead?.nudgedAt ? 'Starling has told the lead once.' : 'Starling tells the lead once, after 10 minutes.'} ${Number.isFinite(quiet.endsInMs) ? `If the lead does not act, the swarm ends by itself in ${Math.max(1, Math.ceil(quiet.endsInMs / 60000))} min.` : 'The swarm does not end by itself while the lead\'s turn is not known to be over.'}`
       : quiet.state === 'finished'
         ? `Nobody has worked or posted for ${quietAge} and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ' Nothing is left open.'} ${Number.isFinite(quiet.endsInMs) && quiet.endsInMs > 0 ? `The swarm ends by itself in ${Math.max(1, Math.ceil(quiet.endsInMs / 60000))} min` : 'The swarm ends by itself shortly'}; a new dispatch keeps it open. To end it now: ./starling end --swarm ${snap.activeSwarmId || snap.defaultSwarmId || '<slug>'}`
         : `Nobody is working and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ''}`;
@@ -661,7 +666,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       : complete ? 'All work done · ./starling end'
       : awaitingIntegration ? pendingCheck
       : quiet
-        ? '<span class="live-dot is-idle"></span>' + escHtml(quietWord) + (quiet.state === 'finished' && quietLeft ? '<span class="tp-left"> · ' + escHtml(quietLeft) + '</span>' : '')
+        ? '<span class="live-dot is-idle"></span>' + escHtml(quietWord) + (quietNote ? '<span class="tp-left"> · ' + escHtml(quietNote) + '</span>' : '')
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
@@ -685,7 +690,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
       : complete ? completionHint
-      : quiet ? `${quietWord}${quiet.state === 'finished' && quietLeft ? `. Left: ${quietLeft}` : ''}. ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`
+      : quiet ? `${quietWord}${quietNote ? `. ${quiet.state === 'finished' ? 'Left: ' : ''}${quietNote}` : ''}. ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`
       : isStalled
         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
         : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);

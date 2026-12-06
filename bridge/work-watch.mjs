@@ -298,6 +298,8 @@ export function createNoticeLedger(runtimeDir, { now = Date.now, keepMs = 7 * 24
   return {
     // Asked every frame, from memory. A claim reads the file again: the file, not this process, is the record.
     has: key => load().has(key),
+    // When a notice was claimed (ISO), or null.
+    at: key => load().get(key) || null,
     claim(key) {
       const map = load(true);
       if (map.has(key)) return false;

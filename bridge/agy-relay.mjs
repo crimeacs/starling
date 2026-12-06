@@ -139,7 +139,9 @@ export function createAgyRelay({
   }
   const stillBound = job => {
     const latest = binding(job.recipient);
-    if (!latest || latest.conversationId !== job.conversationId || latest.relayIncoming === false) return false;
+    // `relayIncoming: false` keeps the birds' messages out of a lead's conversation. Starling's own notice to
+    // that lead (`asLead`: its birds all wait for it, said once) is the one message that may go in.
+    if (!latest || latest.conversationId !== job.conversationId || (latest.relayIncoming === false && job.asLead !== true)) return false;
     return job.incarnation === undefined || latest.incarnation === undefined || latest.incarnation === job.incarnation;
   };
 

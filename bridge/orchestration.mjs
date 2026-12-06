@@ -12,7 +12,8 @@ import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
-import { idleEndReason, lastSignOfWork, outsideWork, readQuiet } from './swarm-quiet.mjs';
+import { deliveredCards, idleEndReason, lastSignOfWork, leadNudge, mergeReports, outsideWork, readQuiet, reportsToLead } from './swarm-quiet.mjs';
+import { withoutDelivered } from './stalls.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -66,7 +67,7 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
   };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, getNativeStatus, refresh,
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
   deliveries = () => [], claimDeliveryNotices = () => [] }) {
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
@@ -306,6 +307,15 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       .catch(err => console.error('[starling-work] could not tell the lead about idle birds:', err.message));
   }
 
+  // R10: every bird has reported and the lead has not answered. The lead hears it once per spell, through
+  // `nudgeLead`: the bridge sends it where that lead reads (an Antigravity lead does not read its hcom inbox).
+  async function tellLeadBirdsWait(entry, leadHandle, quiet, key) {
+    if (!told.claim(key)) return;
+    await nudgeLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-lead`, body: leadNudge(quiet, entry) })
+      .catch(err => console.error('[starling-quiet] could not tell the lead that its birds wait:', err.message));
+    refresh?.();
+  }
+
   function project(swarms, descriptors, isCurrent) {
     let undelivered = [];
     try { undelivered = deliveries(); } catch (err) { console.error('[starling-work] undelivered records unavailable:', err.message); }
@@ -361,29 +371,50 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       // for the rider; never as stalled (bridge/swarm-quiet.mjs). The time of the last sign of work is kept
       // in the watch memory: it leaves the event window long before a long quiet spell ends.
       let quiet = null;
+      // Doing cards their owner has delivered: that bird is not blamed for them and not asked to resume them.
+      let delivered = new Map();
+      let nudgeKey = null;
       const quietKey = `quiet:${entry.id}:${entry.goal?.startedAt ?? ''}`;
       if (runnable) {
         try {
           const board = entry.stage.board || [];
           const members = [...new Set([...(entry.stage.agents || []).map(agent => handleOf(agent.id)), ...(registry[entry.id]?.handles || []).map(handleOf)])];
-          const sign = lastSignOfWork({ events: desc?.events || [], board, agents: entry.stage.agents || [], lead: leadHandle, members, swarm: entry.id });
-          const kept = Number(memory.get(quietKey)?.since);
-          const known = [sign, kept].filter(Number.isFinite);
-          const reading = { entry, requests, lead: leadHandle, workers, unable, since: known.length ? Math.max(...known) : null };
+          const scope = { board, agents: entry.stage.agents || [], lead: leadHandle, members, swarm: entry.id };
+          const sign = lastSignOfWork({ ...scope, events: desc?.events || [] });
+          const before = memory.get(quietKey);
+          const known = [sign, Number(before?.since)].filter(Number.isFinite);
+          delivered = deliveredCards({ ...scope, events: desc?.events || [], requests });
+          // What the birds sent the lead since it last wrote in the swarm. The lead's last post is kept once
+          // seen, and so are the reports of this quiet spell: both leave the window long before it ends.
+          const postKey = `leadpost:${entry.id}:${entry.goal?.startedAt ?? ''}`;
+          const fresh = reportsToLead({ ...scope, events: desc?.events || [], after: Number(memory.get(postKey)?.id) || 0 });
+          if (fresh.after) memory.set(postKey, { id: fresh.after });
+          const reports = mergeReports(fresh, before?.reports);
+          // hcom's own count for the lead's inbox, where the roster has it: "unread" is said only if it covers them.
+          const leadRow = (desc?.roster || []).find(row => handleOf(row.base_name || row.name) === leadHandle);
+          const unread = reports.ids.length > 0 && Number(leadRow?.unread_count) >= reports.ids.length;
+          nudgeKey = `leadwait:${entry.id}:${entry.goal?.startedAt ?? ''}:${reports.after}`;
+          const nudgedAt = Date.parse(told.at(nudgeKey) || '');
+          const reading = { entry, requests, lead: leadHandle, workers, unable, since: known.length ? Math.max(...known) : null,
+            delivered, reports: { ...reports, unread }, nudgedAt: Number.isFinite(nudgedAt) ? nudgedAt : null };
           quiet = readQuiet(reading);
           if (quiet?.left.neverStarted) {
             const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id });
             if (outside.size) quiet = readQuiet({ ...reading, outside });
           }
-          if (quiet) memory.set(quietKey, { since: Date.parse(quiet.since) });
+          if (quiet) memory.set(quietKey, { since: Date.parse(quiet.since), ...(reports.ids.length ? { reports } : {}) });
           else memory.delete(quietKey);
         } catch (err) { console.error('[starling-quiet] could not read the quiet state:', err.message); quiet = null; }
       }
-      const { endDue: quietEndDue = false, ...quietView } = quiet || {};
+      const { endDue: quietEndDue = false, nudgeDue: leadNudgeDue = false, ...quietView } = quiet || {};
       entry.stage.quiet = quiet ? quietView : null;
       // Nobody works and nothing is in flight: a blocked or idle bird is not a stall there, and the stall
-      // help it would open is work no one needs.
+      // help it would open is work no one needs. While the swarm works, a bird is still not blamed for a
+      // card it has delivered.
       if (quiet) entry.stage.stalls = [];
+      else if (delivered.size && Array.isArray(entry.stage.stalls)) {
+        entry.stage.stalls = withoutDelivered(entry.stage.stalls, { board: entry.stage.board || [], delivered });
+      }
       const finishing = quiet?.state === 'finished';
       if (finishing && quietEndDue && isCurrent()) {
         // The swarm ends by itself: one record, no message to anyone. The next frame settles its board and
@@ -415,7 +446,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         if (!finishing) {
           try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
           catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
-          try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+          try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, delivered }); }
           catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
         }
         const untold = prompts.filter(block => block.noticeDue && !told.has(`approval:${block.key}`));
@@ -476,7 +507,19 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch: seen || memory.get(dispatchKey) });
         }
         catch (err) { console.error('[starling-work] could not read idle capacity:', err.message); }
-        if (idle && !told.has(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) {
+        // R10: one notice, not two. While the birds wait for the lead with reports it has not answered, the
+        // lead is told that (below); the notice about free birds is not sent on top of it, in this quiet spell
+        // of the lead or after it.
+        const birdsWait = quiet?.state === 'lead' && quiet.lead.reports > 0;
+        const idleKey = idle ? `idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}` : null;
+        if (birdsWait && idle && told.has(nudgeKey) && !told.has(idleKey)) told.claim(idleKey);
+        if (birdsWait && leadNudgeDue && nudgeLead) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadBirdsWait(entry, leadHandle, quiet, nudgeKey)
+              .catch(err => console.error('[starling-quiet] could not report that the birds wait:', err.message));
+          });
+        }
+        if (!birdsWait && idle && !told.has(idleKey)) {
           queueMicrotask(() => {
             if (canRun(entry) && isCurrent()) tellLeadOfIdle(entry, leadHandle, idle)
               .catch(err => console.error('[starling-work] could not report idle birds:', err.message));
