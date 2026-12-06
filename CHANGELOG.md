@@ -9,6 +9,8 @@
 - The `starling-swarm` skill has an icon in Antigravity and Codex. Claude Code does not show skill icons.
 - Results of the first benchmark pilot on two Commit0 libraries: [docs/benchmark-results.md](docs/benchmark-results.md). It is a pilot with one run per arm, not the full benchmark.
 - Board cards carry a short description of the work under the title.
+- A message that fails to reach an Antigravity bird is retried, and Starling reads the conversation first so the bird never gets two copies. If it still cannot be delivered, the card says "Could not deliver" or "May not have reached" and the sender is told.
+- The lead is told once when a bird waits on a permission prompt, and once when birds sit idle while cards are open.
 
 ### Changed
 
