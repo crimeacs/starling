@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `./starling demo`: the real Flock Stage board playing back a recorded (synthetic) swarm.
+ * `./starling demo`: the real Flock Stage board replaying a scripted (synthetic) demo swarm.
  *
  * Needs only Node: no hcom, no harness, no login, no install.sh. It serves the same page and client
  * modules as the live bridge (the page is read out of bridge/live-starling-server.mjs, the modules
@@ -10,8 +10,9 @@
  * events, not a drawing of them. The help board (bridge/stalls.mjs, bridge/swarm-work.mjs: stall
  * help cards, the queue's assignment, rider alerts) runs on an in-memory work store.
  *
- * It reads nothing under runtime/, writes nothing anywhere, and listens on its own port (default
- * 4397, never the live bridge's 4399). Every POST answers 403: a recording cannot be steered.
+ * It reads nothing under runtime/, writes nothing anywhere, and listens on its own port: --port, else
+ * STARLING_DEMO_PORT, else STARLING_PORT - 2 (default 4397), never the live bridge's STARLING_PORT (4399).
+ * Every POST answers 403: a replay cannot be steered.
  */
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -40,6 +41,22 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_FIXTURE = join(ROOT, 'bridge', 'demo-fixture.json');
 export const DEFAULT_PORT = 4397;
 const LIVE_BRIDGE_PORT = 4399;
+const validPort = value => {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 3 && n <= 65535 ? n : null;
+};
+/**
+ * The demo's port and the live bridge's port from the environment (P1 #15751: a stranger who set
+ * STARLING_PORT still got :4397). STARLING_DEMO_PORT is used exactly; otherwise the demo sits two below
+ * the bridge (STARLING_PORT - 2, so the defaults stay 4397 and 4399). The demo never takes the bridge's port.
+ */
+export function demoPorts(env = process.env) {
+  const live = validPort(env.STARLING_PORT) ?? LIVE_BRIDGE_PORT;
+  const exact = validPort(env.STARLING_DEMO_PORT);
+  if (exact) return { port: exact, strict: true, live, source: 'STARLING_DEMO_PORT' };
+  if (validPort(env.STARLING_PORT)) return { port: live - 2, strict: false, live, source: 'STARLING_PORT - 2' };
+  return { port: DEFAULT_PORT, strict: false, live, source: 'default' };
+}
 
 // ---------------------------------------------------------------------------------------------
 // The page: the live bridge's own HTML, so the demo can never drift into a fork of the UI.
@@ -56,10 +73,20 @@ export function extractClientHtml(source, token) {
   if (html.includes('${')) throw new Error('demo: CLIENT_HTML gained an interpolation the demo does not fill');
   // A template literal's escapes, undone the way the bridge's own evaluation would.
   html = html.replace(/\\(`|\$|\\)/g, '$1');
-  const badge = '<div id="starling-demo-badge" role="status" style="position:fixed;left:16px;top:16px;'
-    + 'z-index:2147483647;font:500 12px/1.2 system-ui,sans-serif;padding:6px 12px;border-radius:999px;'
-    + 'background:rgba(20,22,28,.82);color:#f4f1ea;pointer-events:none;letter-spacing:.01em">'
-    + 'Recorded demo · no agents are running · ./starling up to fly your own</div>';
+  // The label matches the README and the social preview ("scripted demo replay"). It sits in the free
+  // top-left corner of the HUD row: left of the goal pill on wide screens, left of the action buttons on
+  // phones, and below the row where the centred pill comes too close (P1 #15751: it covered the goal pill
+  // at 1280 px and the buttons at 390 px). bridge/demo.test.mjs and a browser check measure the overlap.
+  const badge = '<style id="starling-demo-badge-style">'
+    + '#starling-demo-badge{position:fixed;left:16px;top:14px;z-index:2147483647;max-width:210px;box-sizing:border-box;'
+    + 'padding:5px 12px 6px;border-radius:12px;background:rgba(20,22,28,.84);color:#f4f1ea;pointer-events:none;'
+    + 'font:600 12px/1.25 system-ui,sans-serif;letter-spacing:.01em}'
+    + '#starling-demo-badge span{display:block;font-weight:400;font-size:11px;opacity:.8}'
+    + '@media (max-width:1100px) and (min-width:901px){#starling-demo-badge{top:62px}}'
+    + '@media (max-width:620px){#starling-demo-badge{left:10px;top:10px;max-width:min(232px,calc(100vw - 158px))}}'
+    + '@media (max-width:379px){#starling-demo-badge span{display:none}}'
+    + '</style>'
+    + '<div id="starling-demo-badge" role="status">Scripted demo replay<span>Nothing is running · ./starling up</span></div>';
   const meta = '<meta name="starling-demo" content="recorded">';
   html = html.replace('<meta name="starling-token"', `${meta}\n<meta name="starling-token"`);
   if (!html.includes(meta)) throw new Error('demo: cannot mark the page as a recording');
@@ -448,9 +475,9 @@ export function beatFor(event, snapshot, gen) {
  * Serve the board and play the recording. `speed` scales time (2 = twice as fast); `loop` replays
  * after the hold. Resolves once listening, with { url, port, close }.
  */
-export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, fixture = DEFAULT_FIXTURE, strictPort = false, log = () => {} } = {}) {
+export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, fixture = DEFAULT_FIXTURE, strictPort = false, livePort = demoPorts().live, log = () => {} } = {}) {
   if (!(speed > 0 && speed <= 50)) throw new Error('--speed must be a number between 0 and 50 (1 = real time)');
-  if (Number(port) === LIVE_BRIDGE_PORT) throw new Error(`port ${LIVE_BRIDGE_PORT} belongs to the live bridge; the demo will not take it. Pick another --port.`);
+  if (Number(port) === Number(livePort)) throw new Error(`port ${livePort} belongs to the live bridge (STARLING_PORT); the demo will not take it. Pick another --port.`);
   const fx = loadFixture(fixture);
   const token = randomBytes(16).toString('hex');
   const { html, version } = extractClientHtml(readFileSync(join(ROOT, 'bridge', 'live-starling-server.mjs'), 'utf8'), token);
@@ -500,7 +527,7 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, f
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'GET') return json(403, { ok: false, error: 'This is a recorded demo: nothing here can be sent or changed. Run ./starling up to lead a real swarm.' });
+    if (req.method !== 'GET') return json(403, { ok: false, error: 'This is a scripted demo replay: nothing here can be sent or changed. Run ./starling up to lead a real swarm.' });
     if (url.pathname === '/') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -542,7 +569,7 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, f
   });
   let bound = null;
   for (let p = Number(port), tries = 0; bound === null; p++, tries++) {
-    if (p === LIVE_BRIDGE_PORT) continue;
+    if (p === Number(livePort)) continue;
     try { bound = await listen(p); }
     catch (err) {
       if (err.code !== 'EADDRINUSE' || strictPort || tries >= 20 || Number(port) === 0) {
@@ -581,12 +608,14 @@ function openBrowser(url) {
   }
 }
 
-export const DEMO_USAGE = 'Usage: ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]';
+export const DEMO_USAGE = 'Usage: ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]\n'
+  + '  Port: --port, else STARLING_DEMO_PORT, else STARLING_PORT - 2 (default 4397); never the bridge\'s STARLING_PORT.';
 
 /** `./starling demo [--port N] [--speed X] [--no-open] [--once]` */
-export async function runDemoCli(args = []) {
-  let port = DEFAULT_PORT;
-  let strictPort = false;
+export async function runDemoCli(args = [], env = process.env) {
+  const ports = demoPorts(env);
+  let port = ports.port;
+  let strictPort = ports.strict;
   let speed = 1;
   let open = true;
   let loop = true;
@@ -607,9 +636,9 @@ export async function runDemoCli(args = []) {
     else if (a === '-h' || a === '--help') { console.log(DEMO_USAGE); return; }
     else throw new Error(`Unknown demo option ${a}. ${DEMO_USAGE}`);
   }
-  const demo = await startDemo({ port, speed, loop, strictPort, log: m => console.log(m) });
-  console.log(`Starling demo: ${demo.url}`);
-  console.log(`A recorded swarm (synthetic, ~${Math.round(loadFixture().duration / speed)} s${loop ? ', loops' : ''}). Nothing runs and nothing is sent. Ctrl-C to stop.`);
+  const demo = await startDemo({ port, speed, loop, strictPort, livePort: ports.live, log: m => console.log(m) });
+  console.log(`Starling demo: ${demo.url}${demo.port !== port ? ` (port ${port} was busy)` : ''}`);
+  console.log(`A scripted demo replay (synthetic swarm, ~${Math.round(loadFixture().duration / speed)} s${loop ? ', loops' : ''}). Nothing runs and nothing is sent. Ctrl-C to stop.`);
   if (open) openBrowser(demo.url);
   const stop = () => demo.close().then(() => process.exit(0));
   process.once('SIGINT', stop);
