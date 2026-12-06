@@ -138,7 +138,8 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   function detect(state, last) {
     entry.stage.agents[0].state = state;
     entry.stage.stalls = findStalls({ agents: entry.stage.agents, board: [card], now,
-      lastStatusAt: id => id === bird.id ? last : now });
+      lastStatusAt: id => id === bird.id ? last : now,
+      workingSince: id => id === bird.id && state === 'active' ? last : null });
   }
   const sent = [];
   const orchestration = () => createOrchestration({

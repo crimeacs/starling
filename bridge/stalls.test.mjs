@@ -10,7 +10,8 @@ const ago = min => new Date(NOW - min * 60000).toISOString();
 const bird = (id, state, extra = {}) => ({ id: `q/${id}`, name: 'Codex', state, task: '', children: [], ...extra });
 const key = id => id.split('/').pop();
 const run = (agents, board, last, worked = last) => findStalls({ agents, board, now: NOW,
-  lastStatusAt: id => last[key(id)] ?? null, lastActiveAt: id => worked[key(id)] ?? null });
+  lastStatusAt: id => last[key(id)] ?? null, lastActiveAt: id => worked[key(id)] ?? null,
+  workingSince: id => worked[key(id)] ?? null });
 
 // 1. A bird holding open work that has not moved for 30+ minutes; a fresh one and an idle one
 //    with nothing to do are not stalls.
@@ -66,6 +67,12 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   notify(50);
   assert.deepEqual(result(), [silent], 'a second delivery does not reset silence in the same Working period');
   assert.deepEqual(check(51, 50), [], 'activity from the bird itself resets silence');
+
+  const delivery = at(51);
+  const grace = now => findStalls({ agents: [bird('tern', 'active')], workingSince: () => at(40),
+    lastStatusAt: () => at(40), workDeliveryAt: () => delivery, now });
+  assert.deepEqual(grace(delivery + 1000), [], 'a fresh work card does not immediately open another help card');
+  assert.equal(grace(delivery + 31000)[0]?.reason, 'silent', 'grace expires without masking a true stall');
 }
 
 // 3. Fledglings (the Inspector's "stale 1h / 16h"): still listed as running, quiet 30+ minutes.
