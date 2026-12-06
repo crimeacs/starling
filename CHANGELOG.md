@@ -9,6 +9,11 @@
 - The `starling-swarm` skill has an icon in Antigravity and Codex. Claude Code does not show skill icons.
 - Results of the first benchmark pilot on two Commit0 libraries: [docs/benchmark-results.md](docs/benchmark-results.md). It is a pilot with one run per arm, not the full benchmark.
 - Board cards carry a short description of the work under the title.
+- A message that fails to reach an Antigravity bird is retried, and Starling reads the conversation first so the bird never gets two copies. If it still cannot be delivered, the card says "Could not deliver" or "May not have reached" and the sender is told.
+- The lead is told once when a bird waits on a permission prompt, and once when birds sit idle while cards are open.
+
+- When a swarm ends, the board shows a four-line summary: the conclusion, what it means, why it holds, and what to do next. Each claim links to the card, commit, verdict or test report behind it, and the summary reads "Unverified" when a claim has nothing behind it. `./starling summary` writes or checks one; `./starling demo --ended` shows an example.
+- Experimental: `./starling ams review` has reviewers rank candidates without seeing who wrote them, and `./starling ams judge --panel` asks several judges separately and accepts only a unanimous verdict. Both are tested. Neither has been measured, so there is no claim that they catch more mistakes. See [docs/blind-review.md](docs/blind-review.md).
 
 ### Changed
 
@@ -25,6 +30,8 @@
 ### Known limits
 
 - Two test suites (`validation/orchestration`, `validation/swarm-retro`) time out when the machine is heavily loaded. Run `./starling verify` on a quiet machine.
+- The end summary reads a cited test report's words. A report that negates a pass in an unusual way ("None of the tests pass") can be read as passing; the chip quotes the sentence so you can see it.
+- When birds sit idle, Starling hands open review cards to them by itself. One commit can get more than one review request this way.
 
 ## v0.1.0 (2026-12-06)
 

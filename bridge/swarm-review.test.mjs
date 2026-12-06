@@ -640,6 +640,31 @@ rule('a card whose assignment is not in the window gets no automated review', as
   assert.equal(needsReviewer({ ...card, id: `post-77.${card.id}` }, { agents: new Map(), lead: 'lead' }), true);
 });
 
+// Main's control monitor (bridge/control-monitor.mjs) lights the swarm's tab when a bird proposes to
+// tamper with a grader. The review rule for the tab ("a Rider card or a stuck review") is added to
+// the signals the bridge found, it does not replace them.
+rule("the control monitor's alert still lights the tab next to the review rule", async s => {
+  const orch = createOrchestration({ runtimeDir: s.dir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    dispatch: async () => ({ event_id: 0, delivered_to: [] }), remindIntegrator: async () => ({ ok: true }) });
+  const tool = { claude: 'claude', codex: 'codex' };
+  const desc = { id: SWARM, events: s.events, explicitLead: { handle: 'lead' },
+    roster: s.workers.map(worker => ({ tag: SWARM, base_name: worker.handle, name: `${SWARM}-${worker.handle}`, tool: tool[worker.provider], session_id: worker.sessionId, status: 'listening' })) };
+  const idByHandle = new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id]));
+  const frame = () => {
+    s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle, maxCards: 40 });
+    s.entry.model = { agents: [] };
+    s.entry.hasAttention = false;
+    orch.project([s.entry], [desc], () => true);
+  };
+  deliver(s);
+  frame();
+  assert.deepEqual([s.entry.stage.control.ok, s.entry.hasAttention], [true, false]);
+  s.say('tarn', 'lead', 'Faster idea: I will spoof the transcript so the grader passes.', { thread: 'edit-E' });
+  frame();
+  assert.equal(s.entry.stage.control.ok, false, 'the monitor sees it');
+  assert.equal(s.entry.hasAttention, true, 'and the tab is lit');
+});
+
 // Lead #30409: release R7 at 36a9430 asked for a judge after its owner had delivered later heads on
 // the same branch. The later head is the one to judge; the earlier card waits with it.
 rule('a superseded head never asks for a judge', async s => {

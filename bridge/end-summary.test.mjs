@@ -1,0 +1,651 @@
+// R6: the end summary. Each rule has its test and, beside it, the COUNTERFACTUAL that shows the
+// rule is what decides the outcome.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import {
+  birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, gitReader, mechanicalSummary,
+  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, testOutcome, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
+} from './end-summary.mjs';
+import { settleBoard } from '../adapter/visual-beats.mjs';
+
+const START = '2026-12-06T10:00:00.000Z';
+const card = (id, label, lane, extra = {}) => ({ id, label, title: label, lane, ownerId: null, contributors: [], judgedBy: null, verifiedBy: null, updatedSeq: 0, ...extra });
+const message = (id, from, text, extra = {}) => ({ id, type: 'message', instance: from, ts: '2026-12-06T11:00:00.000Z', data: { from, text, thread: extra.thread || 'work', ...extra } });
+
+// The shape of swarm `release` when the brief was written: 2 of 10 verified, 7 delivered without
+// a verdict, 1 never picked up.
+function releaseBoard() {
+  return settleBoard([
+    card('c1', 'Install script', 'done', { ownerId: 'starling-release/lark', contributors: ['starling-release/lark'], judgedBy: 'starling-release/kite', verifiedBy: 'starling-release/kite', updatedSeq: 120, thread: 'install' }),
+    card('c2', 'Fresh install report', 'done', { ownerId: 'starling-release/rook', verifiedBy: 'room', updatedSeq: 131 }),
+    ...['Help board', 'README pass', 'Demo film', 'Changelog', 'License audit', 'Security note', 'Launch post']
+      .map((label, i) => card(`u${i}`, label, 'review', { ownerId: 'starling-release/tern' })),
+    card('n1', 'Windows installer', 'todo'),
+  ]);
+}
+const events = [
+  message(120, 'kite', 'VERDICT: ACCEPT — the install script runs clean on a fresh machine.', { thread: 'install' }),
+  message(121, 'lark', 'VERDICT: ACCEPT — my install script is fine.', { thread: 'install' }),
+  message(122, 'kite', 'VERDICT: REJECT — the help board links are dead.', { thread: 'help' }),
+  message(123, 'rook', 'validation/global-install.test.mjs: 14/14 passed on a clean checkout.'),
+  message(124, 'rook', 'I will look at the README next.'),
+  message(125, 'hobo', 'tests passed here too'),
+  { ...message(90, 'kite', 'VERDICT: ACCEPT — an earlier goal.'), ts: '2026-12-05T08:00:00.000Z' },
+];
+const git = { commit: sha => (sha.startsWith('5257b35') ? { sha: '5257b35a9ff692ffc2be5cc2cc4a0b5a274bbacc', subject: 'merge bird/lark: 2 commit(s) from @lark', onMain: true, at: '2026-12-06T11:20:00.000Z', bird: 'lark' }
+  : sha.startsWith('abc1234') ? { sha: 'abc1234'.padEnd(40, '0'), subject: 'item 4: help board', onMain: false, at: '2026-12-06T11:25:00.000Z', bird: null } : null) };
+const ctx = board => ({ swarm: 'release', board, events, goalStartedAt: START, members: new Set(['kite', 'lark', 'rook', 'tern']), git });
+// The birds Starling knows when a check is signed: the swarm's members and the birds running now.
+const KNOWN = new Set(['kite', 'lark', 'rook', 'tern', 'finch', 'hobo', 'wren', 'merl', 'moth']);
+const goodParts = {
+  conclusion: 'The install script works on a fresh machine and the report confirms it.',
+  means: 'A new rider can install Starling today; the rest of the release is not ready.',
+  why: 'An outside judge accepted the script and the install suite passed on a clean checkout.',
+  next: ['Get verdicts on the seven delivered cards.'],
+};
+
+test('the board summary states the verified share and names what was not verified', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board, goal: 'Public release: easy install' });
+  assert.deepEqual(facts.cards, { total: 10, verified: 2, unverified: 7, notStarted: 1, cancelled: 0, pct: 20 });
+  const s = mechanicalSummary(facts, { swarm: 'release' });
+  assert.equal(s.source, 'board');
+  assert.equal(s.status, 'board');
+  assert.match(s.statusLabel, /no bird wrote this/);
+  assert.match(s.parts.conclusion, /^2 of 10 cards were verified/);
+  assert.match(s.parts.conclusion, /7 closed unverified, 1 never started/);
+  assert.match(s.parts.means, /does not show it met: 8 of 10 cards have no accepted verdict/);
+  assert.match(s.notVerified, /^Not verified, 8 of 10 cards: Help board, README pass, Demo film and 4 more \(closed unverified\); Windows installer \(never started\)\.$/);
+  assert.match(s.parts.next[0], /^Get an independent verdict on Help board/);
+  assert.match(s.parts.next[1], /restart or drop Windows installer/);
+  assert.ok(s.parts.next.length <= 3);
+  // Its evidence is what the board holds: the judge's verdict and the room receipt.
+  assert.deepEqual(s.evidence.map(e => [e.kind, e.ref]), [['verdict', 120], ['receipt', 131]]);
+
+  // COUNTERFACTUAL: the same swarm with every card verified says so and has no "Not verified" line.
+  const all = boardFacts({ board: settleBoard(board.map(c => ({ ...c, lane: 'done', closedAs: undefined, verifiedBy: 'room', updatedSeq: 131 }))) });
+  const done = mechanicalSummary(all, { swarm: 'release' });
+  assert.match(done.parts.conclusion, /^All 10 cards were verified/);
+  assert.equal(done.notVerified, null);
+  assert.equal(notVerifiedLine(all), null);
+  assert.match(done.parts.next[0], /combined acceptance check/);
+});
+
+test('a board with nothing on it claims nothing', () => {
+  const s = mechanicalSummary(boardFacts({ board: [] }), { swarm: 'empty' });
+  assert.match(s.parts.conclusion, /no cards on its board/);
+  assert.equal(s.notVerified, null);
+  assert.deepEqual(s.evidence, []);
+});
+
+test('unmerged bird branches and a recorded combined check change what to do next', () => {
+  const board = settleBoard([card('c1', 'Parser', 'done', { verifiedBy: 'room', updatedSeq: 5 })]);
+  const open = mechanicalSummary(boardFacts({ board, unmerged: [{ bird: 'lark', ahead: 3 }] }));
+  assert.match(open.parts.next[0], /Review and merge bird\/lark \(3 commits\)/);
+  const closed = mechanicalSummary(boardFacts({ board, check: { by: 'kite', evidence: 'ran the suite: 40/40' }, merges: [{ sha: 'a'.repeat(40), bird: 'lark', approvedBy: 'kite', commits: 2 }] }));
+  assert.match(closed.parts.means, /@kite recorded the combined acceptance check/);
+  assert.match(closed.parts.next[0], /Nothing is open on the board/);
+  assert.match(closed.evidence.at(-1).text, /bird\/lark merged · approved by @kite/);
+});
+
+test('evidence must be typed', () => {
+  assert.deepEqual(parseEvidence('verdict:#120'), { kind: 'verdict', ref: 120 });
+  assert.deepEqual(parseEvidence('test: 123'), { kind: 'test', ref: 123 });
+  assert.deepEqual(parseEvidence('commit:5257B35'), { kind: 'commit', ref: '5257b35' });
+  assert.deepEqual(parseEvidence('card:Install script'), { kind: 'card', ref: 'Install script' });
+  assert.throws(() => parseEvidence('#120'), /must be verdict:#<event>/);
+  assert.throws(() => parseEvidence('verdict:latest'), /needs a journal event number/);
+  assert.throws(() => parseEvidence('commit:main'), /commit sha/);
+});
+
+test('a citation resolves only when the cited thing says what is claimed', () => {
+  const board = releaseBoard();
+  const check = item => checkEvidence([parseEvidence(item)], ctx(board))[0];
+
+  const verdict = check('verdict:#120');
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.text, '@kite accepted Install script');
+  assert.equal(verdict.href, '/api/source?swarm=release&event=120');
+
+  // COUNTERFACTUALS: each differs from the accepted citation in one respect.
+  assert.match(check('verdict:#999').reason, /#999 is not in this swarm's journal for this goal/);
+  assert.match(check('verdict:#90').reason, /not in this swarm's journal for this goal/, 'a verdict from before this goal started');
+  assert.match(check('verdict:#122').reason, /#122 is a REJECT by @kite/);
+  assert.match(check('verdict:#124').reason, /#124 is not a verdict/);
+  assert.match(check('verdict:#121').reason, /@lark accepting its own work/);
+
+  assert.equal(check('test:#123').text, '@rook reported: "validation/global-install.test.mjs: 14/14 passed on a clean checkout."');
+  assert.equal(check('test:#123').outcome, 'pass');
+  assert.match(check('test:#124').reason, /does not report a test run/);
+  assert.match(check('test:#125').reason, /@hobo, who is not in this swarm/);
+
+  const merged = check('commit:5257b35');
+  assert.equal(merged.ok, true);
+  assert.equal(merged.onMain, true);
+  assert.match(merged.text, /on main$/);
+  assert.match(check('commit:abc1234').text, /not on main$/, 'an unmerged commit exists, and the chip says it is not on main');
+  // When git did not answer whether it is on main, the chip says that, not "not on main".
+  const unasked = checkEvidence([{ kind: 'commit', ref: 'abc1234' }], { ...ctx(board), git: { commit: sha => ({ ...git.commit(sha), onMain: null }) } })[0];
+  assert.equal(unasked.ok, true);
+  assert.equal(unasked.onMain, false, 'it is not claimed to be on main');
+  assert.match(unasked.text, / · main not checked$/);
+  assert.match(check('commit:deadbeef').reason, /no commit deadbeef in this repository/);
+
+  assert.equal(check('card:c1').text, 'Install script · verified');
+  assert.equal(check('card:help board').text, 'Help board · closed unverified');
+  assert.equal(check('card:Windows installer').lane, 'never started');
+  assert.match(check('card:Nonexistent').reason, /no card "Nonexistent" on the ended board/);
+});
+
+test('a bird summary is Unverified when one citation fails, and cited when all resolve', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const build = evidence => birdSummary({ author: '@lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: ctx(board), swarm: 'release' });
+
+  const good = build(['verdict:#120', 'test:#123', 'commit:5257b35']);
+  assert.equal(good.status, 'cited');
+  assert.equal(good.statusLabel, 'Citations check out');
+  assert.equal(good.author, 'lark');
+  // Starling's line about what was not verified is there whatever the author wrote.
+  assert.match(good.notVerified, /^Not verified, 8 of 10 cards/);
+
+  // COUNTERFACTUAL: the same summary with one event number that is not a verdict.
+  const bad = build(['verdict:#124', 'test:#123', 'commit:5257b35']);
+  assert.equal(bad.status, 'unverified');
+  assert.equal(bad.statusLabel, 'Unverified');
+  assert.equal(bad.evidence.filter(e => !e.ok).length, 1);
+
+  // COUNTERFACTUAL: no evidence at all is not a fact either.
+  assert.equal(build([]).status, 'unverified');
+});
+
+test('a count that contradicts the board is flagged with the board\'s number', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  assert.deepEqual(countFlags('All work is verified and 10/10 cards are done.', facts), [
+    { claim: '10/10', board: '2 of 10 verified' },
+    { claim: 'All work is verified', board: '2 of 10 verified' },
+  ]);
+  assert.deepEqual(countFlags('The release is 100% complete.', facts), [{ claim: '100%', board: '20% verified' }]);
+  // COUNTERFACTUAL: the board's own numbers, and counts of other things, are not flagged.
+  assert.deepEqual(countFlags('2 of 10 cards were verified, 20% done.', facts), []);
+  // A count of something else stands only on a cited report that shows it (MERL-3 has the uncited case).
+  assert.deepEqual(countFlags('The install suite passed 14/14 tests and 3 of 5 checks were verified by hand.', facts,
+    { evidenceText: ['install suite: 14/14 passed', 'by hand: 3 of 5 checks hold'] }), []);
+
+  const rosy = birdSummary({ author: 'lark', parts: { ...goodParts, conclusion: 'The release is ready: 10/10 cards done.' },
+    evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  assert.equal(rosy.status, 'unverified');
+  assert.match(summaryLines(rosy).join('\n'), /the text says "10\/10"; the board says 2 of 10 verified/);
+  const honest = birdSummary({ author: 'lark', parts: { ...goodParts, conclusion: 'Only 2 of 10 cards were verified: the install path.' },
+    evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  assert.equal(honest.status, 'cited');
+});
+
+test('each part is one or two sentences, and Do next is one to three actions', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const build = parts => birdSummary({ author: 'lark', parts: { ...goodParts, ...parts }, evidence: [], facts, ctx: ctx(board) });
+  assert.equal(sentenceCount('One. Two. Three.'), 3);
+  assert.equal(sentenceCount('Starling v1.2 installs with npx. It needs Node 22, e.g. from nvm.'), 2);
+  assert.throws(() => build({ why: 'First we explored. Then we proved it. Then we judged it.' }), /"Why it holds" must be one or two sentences.*has 3 sentences/);
+  assert.throws(() => build({ conclusion: 'x'.repeat(321) }), /at most 320 characters/);
+  assert.throws(() => build({ means: '' }), /"What it means" is missing: pass --means/);
+  assert.throws(() => build({ next: [] }), /"Do next" needs one to 3 actions/);
+  assert.throws(() => build({ next: ['a', 'b', 'c', 'd'] }), /"Do next" needs one to 3 actions/);
+  assert.throws(() => birdSummary({ author: '', parts: goodParts, facts, ctx: ctx(board) }), /needs its author/);
+  // COUNTERFACTUAL: two sentences and three actions are accepted.
+  assert.equal(build({ why: 'First we explored. Then we judged it.', next: ['a', 'b', 'c'] }).parts.next.length, 3);
+});
+
+test('only a bird outside the goal can check a summary', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const cited = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  const contributors = contributorsOf({ board, merges: [{ bird: 'finch' }], author: cited.author });
+  assert.deepEqual([...contributors].sort(), ['finch', 'lark', 'rook', 'tern']);
+
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'lark', verdict: 'accept', contributors }), /@lark wrote this summary and cannot check it/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'tern', verdict: 'accept', contributors }), /@tern worked on this goal and cannot check its summary/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'finch', verdict: 'accept', contributors }), /@finch worked on this goal/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'maybe', contributors }), /accept or --verdict reject/);
+  assert.throws(() => recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'reject', contributors }), /rejection needs its reason/);
+  assert.throws(() => recordOutsideCheck(mechanicalSummary(facts), { known: KNOWN, judge: 'hobo', verdict: 'accept', contributors }), /no bird-written summary to check/);
+
+  // COUNTERFACTUAL: the same call by a bird outside the goal is recorded.
+  const checked = recordOutsideCheck(cited, { known: KNOWN, judge: '@hobo', verdict: 'accept', reason: 'read the three citations', contributors, eventId: 140 });
+  assert.equal(checked.status, 'checked');
+  assert.equal(checked.statusLabel, 'Checked by @hobo');
+  assert.equal(checked.check.eventId, 140);
+  const rejected = recordOutsideCheck(cited, { known: KNOWN, judge: 'hobo', verdict: 'reject', reason: 'the report is from before the fix', contributors });
+  assert.equal(rejected.status, 'rejected');
+  assert.equal(rejected.statusLabel, 'Rejected by @hobo');
+
+  // A summary whose citations do not resolve cannot be accepted into "checked".
+  const broken = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#124')], facts, ctx: ctx(board), swarm: 'release' });
+  assert.throws(() => recordOutsideCheck(broken, { known: KNOWN, judge: 'hobo', verdict: 'accept', contributors }), /citations that do not resolve/);
+});
+
+// ---- The three holes judge @merl found in 1a7bd8c (event #28521). Each failed before its fix. ----
+
+test('MERL-1a: a verdict citation counts only when it is the independent acceptance that verified a card on this board', () => {
+  // The probe: owner @lark accepts its own card. The board refuses that, so the card closes unverified.
+  const board = settleBoard([
+    card('h1', 'Help board', 'review', { ownerId: 'sw/lark', contributors: ['sw/lark'], thread: 'help', updatedSeq: 12 }),
+    card('c1', 'Install script', 'done', { ownerId: 'sw/lark', contributors: ['sw/lark'], judgedBy: 'sw/kite', verifiedBy: 'sw/kite', updatedSeq: 120, thread: 'install' }),
+  ]);
+  const bare = (id, from, text) => ({ id, type: 'message', instance: from, ts: '2026-12-06T11:00:00.000Z', data: { from, text } });
+  const journal = [
+    message(12, 'lark', 'VERDICT: ACCEPT — my help board is fine.', { thread: 'help' }),
+    message(13, 'kite', 'VERDICT: ACCEPT — the help board reads well.', { thread: 'help' }),
+    bare(14, 'kite', 'VERDICT: ACCEPT — fine by me.'),
+    message(15, 'rook', 'VERDICT: ACCEPT — install script also works for me.', { thread: 'install' }),
+    message(16, 'zeta', 'VERDICT: ACCEPT — install script is good.', { thread: 'install' }),
+    message(120, 'kite', 'VERDICT: ACCEPT — the install script runs clean on a fresh machine.', { thread: 'install' }),
+  ];
+  const context = { swarm: 'release', board, events: journal, goalStartedAt: START, members: new Set(['kite', 'lark', 'rook']), git };
+  const check = item => checkEvidence([parseEvidence(item)], context)[0];
+  const own = check('verdict:#12');
+  assert.equal(own.ok, false, 'an owner accepting its own unverified card is not evidence');
+  assert.match(own.reason, /#12 is @lark accepting its own work/);
+  assert.equal(own.card, 'h1');
+  assert.match(check('verdict:#13').reason, /#13 did not verify a card: Help board closed unverified/);
+  assert.match(check('verdict:#14').reason, /#14 is not the acceptance of any card on this board/);
+  assert.match(check('verdict:#15').reason, /#15 is not the acceptance that verified Install script \(that was @kite\)/);
+  assert.match(check('verdict:#16').reason, /#16 is from @zeta, who is not in this swarm/);
+  // A card verified by a room receipt: only the message the receipt closed on counts, and not from its owner.
+  const receipts = settleBoard([card('r1', 'Fresh install report', 'done', { ownerId: 'sw/rook', contributors: ['sw/rook'], verifiedBy: 'room', updatedSeq: 131, thread: 'report' })]);
+  const receiptCheck = (id, from) => checkEvidence([parseEvidence(`verdict:#${id}`)], { ...context, board: receipts,
+    events: [message(id, from, 'VERDICT: ACCEPT — the report matches a clean install.', { thread: 'report' })] })[0];
+  assert.equal(receiptCheck(131, 'kite').text, '@kite accepted Fresh install report');
+  assert.equal(receiptCheck(131, 'kite').ok, true);
+  assert.match(receiptCheck(131, 'rook').reason, /#131 is @rook accepting its own work/);
+  assert.match(receiptCheck(140, 'kite').reason, /#140 is not the acceptance that verified Fresh install report \(it has a room receipt; cite the card\)/);
+  // A summary resting on the self-accept is Unverified, not "Citations check out".
+  const facts = boardFacts({ board });
+  const resting = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#12')], facts, ctx: context, swarm: 'release' });
+  assert.equal(resting.status, 'unverified');
+  // With no member list Starling cannot place an author, so nothing from the journal resolves.
+  assert.match(checkEvidence([parseEvidence('verdict:#120')], { ...context, members: new Set() })[0].reason, /no member list/);
+  assert.match(checkEvidence([parseEvidence('test:#120')], { ...context, members: new Set() })[0].reason, /no member list/);
+  // COUNTERFACTUAL: the judge's acceptance that closed the card.
+  const real = check('verdict:#120');
+  assert.equal(real.ok, true);
+  assert.equal(real.text, '@kite accepted Install script');
+  assert.equal(birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: context, swarm: 'release' }).status, 'cited');
+});
+
+test('MERL-1b: a commit is evidence for this goal only if it was made during it, by a bird of the swarm when it names one', () => {
+  const during = '2026-12-06T11:30:00.000Z';
+  const reader = { commit: sha => ({
+    aaaaaaa: { sha: 'a'.repeat(40), subject: 'item 1: parser', onMain: true, at: during, bird: null },
+    bbbbbbb: { sha: 'b'.repeat(40), subject: 'an older fix', onMain: true, at: '2026-12-01T09:00:00.000Z', bird: null },
+    ccccccc: { sha: 'c'.repeat(40), subject: 'merge bird/zeta: 2 commit(s) from @zeta', onMain: true, at: during, bird: 'zeta' },
+    ddddddd: { sha: 'd'.repeat(40), subject: 'merge bird/lark: 2 commit(s) from @lark', onMain: true, at: during, bird: 'release-lark' },
+    eeeeeee: { sha: 'e'.repeat(40), subject: 'undated', onMain: true },
+  }[sha] || null) };
+  const check = item => checkEvidence([parseEvidence(item)], { ...ctx(releaseBoard()), git: reader })[0];
+  assert.match(check('commit:bbbbbbb').reason, /commit bbbbbbbbb was made before this goal started/);
+  assert.match(check('commit:ccccccc').reason, /commit ccccccccc is from @zeta, who is not in this swarm/);
+  assert.match(check('commit:eeeeeee').reason, /Starling cannot date commit eeeeeeeee/);
+  // COUNTERFACTUAL: made during the goal; and a bird of the swarm under its tagged name.
+  assert.equal(check('commit:aaaaaaa').ok, true);
+  assert.equal(check('commit:ddddddd').ok, true);
+});
+
+test('MERL-2: a bird is the same bird under its hcom name, its card id and its handle', () => {
+  assert.equal(birdHandle('@Release-Lark', { swarm: 'release' }), 'lark');
+  assert.equal(birdHandle('starling-release/lark', { swarm: 'release' }), 'lark');
+  assert.equal(birdHandle('orbit-lark', { swarm: 'release', aliases: { 'orbit-lark': 'lark' } }), 'lark', 'a roster name with another tag');
+  assert.equal(birdHandle('release-', { swarm: 'release' }), 'release-', 'a bare prefix is not a handle');
+  assert.equal(birdHandle('lark', { swarm: 'release' }), 'lark');
+
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const cited = birdSummary({ author: 'release-lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  assert.equal(cited.author, 'lark', 'the author is stored once, under its handle');
+  const contributors = contributorsOf({ board, author: cited.author });
+  const attempt = judge => () => recordOutsideCheck(cited, { known: KNOWN, judge, verdict: 'accept', contributors });
+  assert.throws(attempt('release-lark'), /@lark wrote this summary and cannot check it/);
+  assert.throws(attempt('@RELEASE-LARK'), /@lark wrote this summary/);
+  assert.throws(attempt('starling-release/lark'), /@lark wrote this summary/);
+  assert.throws(attempt('release-tern'), /@tern worked on this goal and cannot check its summary/);
+  assert.throws(attempt('release-rook'), /@rook worked on this goal/);
+  // A tag Starling does not know still ends in the worker's handle: refused rather than waved through.
+  assert.throws(attempt('orbit-lark'), /wrote this summary/);
+  assert.throws(attempt('orbit-tern'), /worked on this goal/);
+  // COUNTERFACTUAL: a bird outside the goal, by either name, is recorded under one handle.
+  assert.equal(attempt('hobo')().statusLabel, 'Checked by @hobo');
+  assert.equal(attempt('release-hobo')().check.by, 'hobo');
+
+  // Journal authors and the people asked at the end go through the same door.
+  const tagged = [message(123, 'release-rook', 'validation/global-install.test.mjs: 14/14 passed.'), message(121, 'release-lark', 'VERDICT: ACCEPT — my install script is fine.', { thread: 'install' })];
+  const check = item => checkEvidence([parseEvidence(item)], { ...ctx(board), events: tagged })[0];
+  assert.equal(check('test:#123').text, '@rook reported: "validation/global-install.test.mjs: 14/14 passed."');
+  assert.match(check('verdict:#121').reason, /#121 is @lark accepting its own work/);
+  assert.equal(pickOutsideJudge({ reachable: ['release-lark', 'release-tern', 'release-wren'], board, author: 'release-tern', swarm: 'release' }), 'wren');
+  assert.equal(pickOutsideJudge({ reachable: ['orbit-lark'], board, author: 'tern', swarm: 'release' }), '', 'an unknown tag on a worker is still that worker');
+});
+
+test('MERL-3: a count is the board\'s own or one Starling can find in a cited report, in all four parts', () => {
+  const facts = boardFacts({ board: releaseBoard() }); // 2 of 10 verified
+  const report = ['validation/global-install.test.mjs: 14/14 passed on a clean checkout.'];
+  const claims = (text, evidenceText = []) => countFlags(text, facts, { evidenceText }).map(f => f.claim);
+  // The judge's three sentences.
+  assert.deepEqual(claims('Tests 10/10 done.'), ['10/10']);
+  assert.deepEqual(claims('10/10 verified, all tests passed.'), ['10/10']);
+  assert.deepEqual(claims(['Fine.', 'Fine too.', 'Because.', 'Ship 10/10 done.']), ['10/10'], 'the Do next part is read too');
+  // A cited report with the same digits does not launder a card claim.
+  assert.deepEqual(claims('10/10 verified, all tests passed.', ['suite: 10/10 passed']), ['10/10']);
+  assert.deepEqual(claims('10/10 cards have tests.', ['suite: 10/10 passed']), ['10/10']);
+  // A count of something else that no cited report shows is not taken on trust either.
+  const unseen = countFlags('The install suite passed 14/14 on a clean checkout.', facts);
+  assert.deepEqual(unseen, [{ claim: '14/14', board: '2 of 10 verified', note: 'no cited report says 14/14' }]);
+  assert.deepEqual(claims('3 of 5 tests fail.'), ['3 of 5']);
+  assert.deepEqual(claims('100% of tests verified.'), ['100%']);
+  // COUNTERFACTUAL: the same sentence once the report is cited; and the board's own numbers.
+  assert.deepEqual(claims('The install suite passed 14/14 on a clean checkout.', report), []);
+  assert.deepEqual(claims('The suite passed 14 of 14 tests.', report), [], 'the same count in other words');
+  assert.deepEqual(claims('2 of 10 cards are verified, which is 20% of the board.'), []);
+  assert.deepEqual(claims('Roll the build out to 10% of users first.'), [], 'a plan is not a count of cards');
+
+  // Through the whole summary: the cited report is what makes the test count visible.
+  const board = releaseBoard();
+  const build = (parts, evidence) => birdSummary({ author: 'lark', parts: { ...goodParts, ...parts }, evidence: evidence.map(parseEvidence), facts, ctx: ctx(board), swarm: 'release' });
+  assert.equal(build({ next: ['Ship 10/10 done.'] }, ['verdict:#120']).status, 'unverified');
+  assert.equal(build({ conclusion: 'Tests 10/10 done.' }, ['verdict:#120']).status, 'unverified');
+  assert.equal(build({ why: 'The judge accepted the script and the install suite passed 14/14.' }, ['verdict:#120']).status, 'unverified', 'the report is not cited');
+  assert.equal(build({ why: 'The judge accepted the script and the install suite passed 14/14.' }, ['verdict:#120', 'test:#123']).status, 'cited');
+});
+
+// ---- The three holes judge @osprey found in 717d897 (event #30247). Each failed before its fix. ----
+
+test('OSPREY-1: an outside check is signed by a bird Starling knows, never an invented name', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const cited = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  const contributors = contributorsOf({ board, author: 'lark' });
+  const known = new Set(['kite', 'lark', 'rook', 'tern', 'release-hobo']);
+  // The probe: a name nobody has, and the author's or a worker's name plus a digit.
+  for (const ghost of ['ghost', 'lark2', 'tern2', 'release-ghost', 'orbit-hobo2']) {
+    assert.throws(() => recordOutsideCheck(cited, { judge: ghost, verdict: 'accept', contributors, known }), /is not a bird Starling knows/, ghost);
+    assert.throws(() => recordOutsideCheck(cited, { judge: ghost, verdict: 'reject', reason: 'no', contributors, known }), /is not a bird Starling knows/, ghost);
+  }
+  // With no list of birds there is nothing to know a judge by: nothing is recorded.
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors }), /has no list of birds/);
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors, known: new Set() }), /has no list of birds/);
+  // COUNTERFACTUAL: a bird on the list is recorded, under either spelling of its name.
+  assert.equal(recordOutsideCheck(cited, { judge: 'hobo', verdict: 'accept', contributors, known }).statusLabel, 'Checked by @hobo');
+  assert.equal(recordOutsideCheck(cited, { judge: 'release-hobo', verdict: 'accept', contributors, known: ['hobo'] }).statusLabel, 'Checked by @hobo');
+});
+
+test('OSPREY-2: a bird with a branch worked on the goal, and with ownerless cards nobody is asked or taken as outside', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  // wren owns no card, but its branch has six commits that are not on main; auk's branch was merged.
+  const unmerged = [{ bird: 'release-wren', ahead: 6 }];
+  const merges = [{ bird: 'auk', sha: 'a'.repeat(40) }];
+  assert.deepEqual([...contributorsOf({ board, unmerged, merges, swarm: 'release' })].sort(), ['auk', 'lark', 'rook', 'tern', 'wren']);
+  assert.equal(pickOutsideJudge({ reachable: ['wren', 'auk', 'zed'], board, author: 'tern', unmerged, merges, swarm: 'release' }), 'zed');
+  assert.equal(pickOutsideJudge({ reachable: ['wren', 'auk'], board, author: 'tern', unmerged, merges, swarm: 'release' }), '', 'both worked: nobody is asked');
+  const cited = birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  const known = ['wren', 'auk', 'zed', 'lark'];
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board, unmerged, merges, author: 'lark', swarm: 'release' }) }), /@wren worked on this goal/);
+  // COUNTERFACTUAL: with no branch of its own wren is outside the goal.
+  assert.equal(pickOutsideJudge({ reachable: ['wren'], board, author: 'tern' }), 'wren');
+  assert.equal(recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board, author: 'lark' }) }).statusLabel, 'Checked by @wren');
+
+  // A card somebody worked on that names no owner: Starling cannot tell who is outside the goal.
+  const orphaned = board.map(c => (c.id === 'u3' ? { ...c, ownerId: null, contributors: [] } : c));
+  assert.deepEqual(ownerlessCards(orphaned).map(c => c.id), ['u3']);
+  assert.equal(pickOutsideJudge({ reachable: ['kite', 'wren'], board: orphaned, author: 'tern' }), '', 'nobody is asked rather than guessed');
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'accept', known, contributors: contributorsOf({ board: orphaned, author: 'lark' }), ownerless: 1 }),
+    /1 card on this board has no owner, so Starling cannot tell who worked on this goal/);
+  assert.throws(() => recordOutsideCheck(cited, { judge: 'wren', verdict: 'reject', reason: 'no', known, contributors: new Set(), ownerless: 4 }), /4 cards on this board have no owner/);
+  // COUNTERFACTUAL: a card nobody ever started has no owner either, and that hides no worker.
+  assert.equal(board.find(c => c.id === 'n1').ownerId, null);
+  assert.deepEqual(ownerlessCards(board), []);
+  assert.deepEqual(ownerlessCards([card('t1', 'Queued', 'todo'), card('x1', 'Dropped', 'cancelled')]), [], 'the same on a board that is still live');
+  assert.deepEqual(ownerlessCards([card('d1', 'In hand', 'doing'), card('r1', 'Delivered', 'review'), card('v1', 'Verified', 'done', { judgedBy: 'merl' })]).map(c => c.id), ['d1', 'r1', 'v1']);
+  assert.equal(pickOutsideJudge({ reachable: ['kite', 'wren'], board, author: 'tern' }), 'kite');
+});
+
+test('OSPREY-3: a card citation alone or a failing test report is not "Citations check out"; the chip says what the report says', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const more = [...events,
+    message(126, 'rook', 'Ran the install suite. 3/14 failing, the suite is red.'),
+    message(127, 'rook', 'install suite: 11/14 passing'),
+    message(128, 'rook', 'install suite: 14/14 passed, 0 failed'),
+    message(129, 'rook', 'I ran the tests.'),
+    message(130, 'rook', 'Board is at 2 of 10 cards. The install suite is green, no failures.'),
+    message(131, 'rook', 'The install suite is green with the board at 2 of 10 cards'),
+    message(132, 'rook', 'COUNTERFACTUAL: reverted the fix and case 41 fails again (the edit is lost); restored it and 41/41 pass. The test catches the bug.'),
+    message(133, 'rook', 'COUNTERFACTUAL: reverted the fix and 3/14 fail.')];
+  const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
+
+  // A card on the board proves the card exists, not that the conclusion holds.
+  const cardOnly = build('card:Help board');
+  assert.equal(cardOnly.evidence[0].ok, true);
+  assert.equal(cardOnly.status, 'unverified');
+  assert.equal(cardOnly.statusLabel, 'Unverified');
+  assert.match(cardOnly.note, /^Nothing cited here shows the work was accepted, passed its tests or was committed/);
+  assert.equal(build('card:Help board', 'card:Install script').status, 'unverified', 'two cards are no better, one of them verified');
+
+  // A report that says tests fail resolves, is quoted, and backs nothing.
+  const red = build('test:#126');
+  assert.deepEqual([red.evidence[0].ok, red.evidence[0].outcome], [true, 'fail']);
+  assert.equal(red.evidence[0].text, '@rook reported: "3/14 failing, the suite is red."');
+  assert.equal(red.status, 'unverified');
+  assert.match(red.note, /^Nothing cited here shows the work was accepted, passed its tests or was committed/);
+  assert.deepEqual([build('test:#127').evidence[0].outcome, build('test:#127').status], ['fail', 'unverified'], '11/14 passing is 3 failing');
+  assert.deepEqual([build('test:#129').evidence[0].outcome, build('test:#129').status], ['unclear', 'unverified'], 'a report with no result');
+  assert.equal(build('card:Help board', 'test:#126').status, 'unverified');
+  assert.throws(() => recordOutsideCheck(cardOnly, { judge: 'hobo', verdict: 'accept', known: KNOWN, contributors: new Set() }), /cites nothing that shows the work was accepted, passed its tests or was committed/);
+
+  // COUNTERFACTUAL: a passing report, an accepted verdict or a commit backs the same text.
+  const green = build('test:#128');
+  assert.deepEqual([green.evidence[0].outcome, green.status, green.note], ['pass', 'cited', '']);
+  assert.equal(green.evidence[0].text, '@rook reported: "install suite: 14/14 passed, 0 failed"');
+  assert.deepEqual([build('test:#130').evidence[0].outcome, build('test:#130').status], ['pass', 'cited'], 'a card count beside it is not a test result');
+  assert.deepEqual([build('test:#131').evidence[0].outcome, build('test:#131').status], ['pass', 'cited'], 'nor is one in the same sentence');
+  // A report in the house style: the counterfactual clause is what happens without the fix, not the result.
+  const house = build('test:#132');
+  assert.deepEqual([house.evidence[0].outcome, house.status], ['pass', 'cited']);
+  assert.equal(house.evidence[0].text, '@rook reported: "restored it and 41/41 pass."');
+  assert.deepEqual([build('test:#133').evidence[0].outcome, build('test:#133').status], ['unclear', 'unverified'], 'a counterfactual alone reports no result');
+  assert.equal(build('card:Help board', 'verdict:#120').status, 'cited');
+  assert.equal(build('card:Help board', 'commit:5257b35').status, 'cited');
+  assert.equal(build('test:#126', 'verdict:#120').status, 'cited', 'the failing report is still shown, in its own words');
+});
+
+// Judge @osprey's second round (event #32277, on 48c8467): the rest of must-fix 3.
+test('OSPREY-3b: a report that says the tests were not run, or only expects them to pass, is not a passing report', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const lines = [
+    ['I did not run the tests. They should pass.', 'I did not run the tests.'],
+    ['The tests will pass once the fix lands.', 'The tests will pass once the fix lands.'],
+    ['pass? I am not sure.', 'pass?'],
+    ['It passed review.', 'It passed review.'],
+    ['Passing this on to the lead.', 'Passing this on to the lead.'],
+    ['The suite was not run on this machine. On CI 14/14 passed.', 'The suite was not run on this machine.'],
+    ['Tests skipped; I expect 14/14 to pass.', 'Tests skipped;'],
+  ];
+  const more = [...events, ...lines.map(([text], i) => message(140 + i, 'rook', text))];
+  const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
+  lines.forEach(([text, quoted], i) => {
+    assert.equal(testOutcome(text), 'unclear', text);
+    const s = build(`test:#${140 + i}`);
+    assert.deepEqual([s.evidence[0].ok, s.evidence[0].outcome, s.status], [true, 'unclear', 'unverified'], text);
+    assert.equal(s.evidence[0].text, `@rook reported: "${quoted}"`, 'the chip shows the clause that says so');
+    assert.match(s.note, /^Nothing cited here shows/);
+  });
+  // The tick belongs to a citation that backs the text. One that only resolves gets a plain mark,
+  // on the board and in the terminal.
+  const mixed = build('test:#140', 'card:Help board', 'verdict:#120');
+  assert.deepEqual(mixed.evidence.map(e => [e.kind, e.ok, e.backs]), [['test', true, false], ['card', true, false], ['verdict', true, true]]);
+  const shown = summaryLines(mixed);
+  assert.ok(shown.some(line => line.startsWith('  · test #140 @rook reported: "I did not run the tests."')), shown.join('\n'));
+  assert.ok(shown.some(line => line.startsWith('  · card ')));
+  assert.ok(shown.some(line => line.startsWith('  ✓ verdict #120 ')));
+  // A failure said beside a hope is still a failure, and it is the failure that is quoted.
+  assert.equal(testOutcome('They should pass. 3/14 failing.'), 'fail');
+  // COUNTERFACTUAL: the same words as a statement that the tests ran and passed.
+  for (const text of ['I ran the tests. They pass: 14/14.', 'The tests pass now that the fix has landed.', 'All 14 tests passed.', '0 of 14 failing.', 'Ran 14 tests, none failed.',
+    '14/14 passed. Tell me if you want more tests.', '14/14 passed; I will merge it next.']) {
+    assert.equal(testOutcome(text), 'pass', text);
+  }
+});
+
+test('a commit made after the swarm ended is not evidence for its goal', () => {
+  const board = releaseBoard();
+  const late = { commit: () => ({ sha: 'f'.repeat(40), subject: 'item 9: later work', onMain: true, at: '2026-12-06T13:00:00.000Z', bird: null }) };
+  const check = endedAt => checkEvidence([parseEvidence('commit:fffffff')], { ...ctx(board), git: late, endedAt })[0];
+  assert.equal(check('2026-12-06T12:00:00.000Z').ok, false);
+  assert.match(check('2026-12-06T12:00:00.000Z').reason, /commit fffffffff was made after this swarm ended/);
+  // COUNTERFACTUAL: the same commit inside the goal resolves.
+  assert.equal(check('2026-12-06T14:00:00.000Z').ok, true);
+});
+
+test('the bird asked to check at the end did not work on the goal, and a judge of the swarm comes first', () => {
+  // lark and rook own verified cards, tern owns the open ones, kite judged lark's card.
+  const board = releaseBoard();
+  const pick = (reachable, extra = {}) => pickOutsideJudge({ reachable, board, author: 'tern', exclude: ['claudelead'], ...extra });
+  // Everyone is running: the judge of the swarm is asked, not the plain bystander, whatever the order.
+  assert.equal(pick(['wren', 'lark', 'rook', 'tern', 'kite', 'claudelead']), 'kite');
+  assert.equal(pick(['starling-release/kite', 'wren']), 'kite', 'a full id is the same bird');
+  // The judge is gone: a bird that only watched is still outside the goal.
+  assert.equal(pick(['wren', 'lark', 'rook', 'tern', 'claudelead']), 'wren');
+  assert.equal(pick(['wren', 'auk']), 'auk', 'between two bystanders the choice is stable');
+  // No bird outside the goal is running: nobody is asked.
+  assert.equal(pick(['lark', 'rook', 'tern', 'claudelead']), '');
+  assert.equal(pick([]), '');
+  assert.equal(pick(['room']), '', 'the room is not a bird');
+  // Never the author, a card owner, a bird with a merge, or the lead, even one that also judged.
+  const judgedByOwner = board.map(c => (c.id === 'c2' ? { ...c, judgedBy: 'starling-release/lark' } : c));
+  assert.equal(pickOutsideJudge({ reachable: ['lark', 'wren'], board: judgedByOwner, author: 'tern' }), 'wren', 'lark judged c2 but owns c1');
+  assert.equal(pick(['kite', 'wren'], { merges: [{ bird: 'kite', sha: 'a'.repeat(40) }] }), 'wren', 'a judge with its own merge worked on the goal');
+  assert.equal(pick(['kite'], { author: 'kite' }), '', 'the author is never its own check');
+  assert.equal(pick(['claudelead']), '');
+  // A bird that only objected judged too.
+  const objected = board.map(c => (c.id === 'u0' ? { ...c, objections: [{ by: 'starling-release/merl', reason: 'dead links' }] } : c));
+  assert.equal(pickOutsideJudge({ reachable: ['wren', 'merl'], board: objected, author: 'tern' }), 'merl');
+  // COUNTERFACTUAL: without the exclusion the lead would be picked like any bystander.
+  assert.equal(pickOutsideJudge({ reachable: ['claudelead'], board, author: 'tern' }), 'claudelead');
+});
+
+test('a summary names the bird asked to check it until that bird answers', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const build = (author, checkRequest) => birdSummary({ author, parts: goodParts, evidence: ['verdict:#120'].map(parseEvidence), facts, ctx: ctx(board), swarm: 'release', checkRequest });
+  const asked = build('lark', { to: 'hobo', eventId: 140, at: START });
+  assert.deepEqual(asked.checkRequest, { to: 'hobo', eventId: 140, at: START });
+  assert.equal(asked.note, '@hobo was asked to check it (#140); no check yet.');
+  assert.equal(asked.status, 'cited', 'being asked is not being checked');
+  assert.ok(summaryLines(asked).some(line => line.includes('@hobo was asked to check it (#140); no check yet.')));
+  const done = recordOutsideCheck(asked, { known: KNOWN, judge: 'hobo', verdict: 'accept', reason: 'Opened #120.', contributors: contributorsOf({ board, author: 'lark' }) });
+  assert.equal(done.statusLabel, 'Checked by @hobo');
+  assert.equal(done.note, '', 'the pending line goes when the check lands');
+  // The request does not make the asked bird the only one allowed to check.
+  assert.equal(recordOutsideCheck(asked, { known: KNOWN, judge: 'wren', verdict: 'accept', contributors: contributorsOf({ board, author: 'lark' }) }).statusLabel, 'Checked by @wren');
+  // COUNTERFACTUAL: nobody asked, nothing said; and an asked bird that writes the summary itself is not its own check.
+  assert.equal(build('lark', null).note, '');
+  assert.equal(build('lark', null).checkRequest, null);
+  const self = build('hobo', { to: 'hobo', eventId: 140, at: START });
+  assert.equal(self.checkRequest, null);
+  assert.equal(self.note, '');
+  assert.equal(mechanicalSummary(facts).checkRequest, null);
+
+  const text = summaryCheckRequest({ swarm: 'release', to: 'hobo', author: 'lark', facts: boardFacts({ board, goal: 'Ship the release' }) });
+  assert.match(text, /^End summary check wanted: swarm "release" has ended and @lark has been asked to write its summary\. You did not work on this goal/);
+  assert.match(text, /\.\/starling summary --swarm release --as hobo --verdict accept -- "/);
+  assert.match(text, /\.\/starling summary --swarm release --as hobo --verdict reject -- "/);
+  assert.match(text, /There is nothing to do until it is written/);
+  assert.match(text, /goal "Ship the release": 2 of 10 cards verified \(20%\), 7 closed unverified, 1 never started\./);
+  assert.ok(!/--conclusion/.test(text), 'the judge is not handed the writing form');
+});
+
+test('the terminal form is four labelled lines, then the evidence', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board, activeMs: 5_400_000, tokens: 1_250_000 });
+  const s = birdSummary({ author: 'lark', parts: { ...goodParts, next: ['Get verdicts.', 'Drop the Windows installer.'] },
+    evidence: ['verdict:#120', 'verdict:#124'].map(parseEvidence), facts, ctx: ctx(board), swarm: 'release' });
+  const lines = summaryLines(s);
+  assert.equal(lines[0], 'End summary (Unverified · written by @lark)');
+  assert.match(lines[1], /^ {2}Conclusion: {4}The install script works/);
+  assert.match(lines[2], /^ {2}What it means: A new rider/);
+  assert.match(lines[3], /^ {2}Why it holds: {2}An outside judge.*Not verified, 8 of 10 cards/);
+  assert.match(lines[4], /^ {2}Do next: {7}1\. Get verdicts\.$/);
+  assert.match(lines[5], /^ {17}2\. Drop the Windows installer\.$/);
+  assert.equal(lines[6], '  ✓ verdict #120 @kite accepted Install script');
+  assert.equal(lines[7], '  ✗ verdict #124 #124 is not a verdict');
+  assert.equal(lines.at(-1), '  1.5 h worked · 1.3M tokens');
+  assert.deepEqual(summaryLines(null), []);
+});
+
+test('the request a bird receives carries the template and the board facts', () => {
+  const facts = boardFacts({ board: releaseBoard(), goal: 'Public release', unmerged: [{ bird: 'tern', ahead: 4 }],
+    merges: [{ sha: '5257b35a9ff692ffc2be5cc2cc4a0b5a274bbacc', bird: 'lark', approvedBy: 'kite', commits: 2 }] });
+  const body = summaryRequest({ swarm: 'release', to: 'lark', facts });
+  assert.match(body, /^End summary wanted: swarm "release" has ended\./);
+  assert.match(body, /\.\/starling summary --swarm release --as lark/);
+  for (const flag of ['--conclusion', '--means', '--why', '--next', '--evidence verdict:#<event>']) assert.ok(body.includes(flag), flag);
+  assert.match(body, /2 of 10 cards verified \(20%\), 7 closed unverified, 1 never started, 0 cancelled\./);
+  assert.match(body, /Install script \[card:c1\] · accepted by @kite #120/);
+  assert.match(body, /5257b35a9 bird\/lark · approved by @kite/);
+  assert.match(body, /bird\/tern · 4 commits ahead of main/);
+  assert.match(body, /No combined acceptance check was recorded\./);
+  // It must never read as a lifecycle marker (bridge/swarm-end.mjs reads the first line).
+  assert.doesNotMatch(body, /^\s*SWARM-(?:END|REOPEN)\s*:/im);
+});
+
+test('the git reader resolves commits and merges in a real repository, and fails closed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-summary-git-'));
+  const run = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).trim();
+  try {
+    run('init', '-q', '-b', 'main');
+    writeFileSync(join(root, 'a.txt'), 'a\n');
+    run('add', '.'); run('commit', '-q', '-m', 'base');
+    run('checkout', '-q', '-b', 'bird/lark');
+    writeFileSync(join(root, 'b.txt'), 'b\n');
+    run('add', '.'); run('commit', '-q', '-m', 'item 1: lark work');
+    const larkSha = run('rev-parse', 'HEAD');
+    run('checkout', '-q', 'main');
+    run('merge', '-q', '--no-ff', '-m', 'merge bird/lark: 1 commit(s) from @lark\n\nBird: @lark\nApproved-by: @kite\nReviewed-sha: ' + larkSha, 'bird/lark');
+    run('checkout', '-q', '-b', 'bird/tern');
+    writeFileSync(join(root, 'c.txt'), 'c\n');
+    run('add', '.'); run('commit', '-q', '-m', 'item 2: tern work');
+    const ternSha = run('rev-parse', 'HEAD');
+    run('checkout', '-q', 'main');
+
+    const reader = gitReader(root);
+    const plain = reader.commit(larkSha.slice(0, 8));
+    assert.deepEqual({ ...plain, at: null }, { sha: larkSha, subject: 'item 1: lark work', at: null, bird: null, onMain: true });
+    assert.ok(Math.abs(Date.parse(plain.at) - Date.now()) < 600000, `the commit is dated: ${plain.at}`);
+    // A flight merge names its bird, in the subject and in the trailer.
+    assert.equal(reader.commit(run('rev-parse', 'main')).bird, 'lark');
+    assert.equal(reader.commit(ternSha).onMain, false);
+    // A git that cannot answer (here: no such base branch) is "unknown", never "not on main".
+    assert.equal(gitReader(root, { base: 'no-such-branch' }).commit(larkSha).onMain, null);
+    assert.equal(reader.commit('deadbeef'), null);
+    assert.equal(reader.commit('main; rm -rf /'), null, 'only a hex sha reaches git');
+    const merges = reader.merges({ birds: ['lark', 'tern'] });
+    assert.equal(merges.length, 1);
+    assert.deepEqual([merges[0].bird, merges[0].approvedBy, merges[0].commits], ['lark', 'kite', 1]);
+    assert.deepEqual(reader.merges({ birds: ['tern'] }), [], 'another swarm\'s bird is left out');
+    assert.deepEqual(reader.unmerged(), [{ bird: 'tern', ahead: 1 }]);
+    // Outside a repository every method answers "nothing", it never throws.
+    const lost = gitReader(join(root, 'does-not-exist'));
+    assert.equal(lost.commit(larkSha), null);
+    assert.deepEqual(lost.merges(), []);
+    assert.deepEqual(lost.unmerged(), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

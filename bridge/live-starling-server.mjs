@@ -48,6 +48,7 @@ import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -91,12 +92,13 @@ import { createFilePublisher, failureDetail, warnOperation } from './resilient-i
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
 import { createMergeReceipts } from './swarm-review.mjs';
-import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
+import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
+import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
 import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -165,7 +167,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v57';
+const UI_VERSION = 'fable-review-queue-v64';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -599,19 +601,42 @@ if (existsSync(JOURNAL_FILE)) {
     if (line.trim()) acc.ingestLine(line);
   }
 }
-// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers
+// R7: delivery to Antigravity peers (retries, the undelivered records the board reads): bridge/agy-relay.mjs.
+const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
+const agyRelay = createAgyRelay({
+  file: join(RUNTIME_DIR, 'agy-undelivered.json'),
+  credentials: force => getLsCredentials(force),
+  binding: recipient => loadAgySessions()[recipient] || null,
+  delivered: { has: key => relayedKeys.has(key), add: key => { relayedKeys.add(key); saveRelayedKeys(); } },
+  // Do not ask a language server the reader is already backing off from any sooner than the reader will.
+  holdOffMs: convId => {
+    const entry = agyConvCache.get(convId);
+    if (!entry?.unavailable || !entry.failures) return 0;
+    return Math.max(0, entry.checkedAt + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) - Date.now());
+  },
+  // After a send that got no answer: is its header in the conversation? Read-only, and it runs after the wait above.
+  confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker),
+  onFailure: (convId, text) => orchestration.observeQuotaFailure(convId, text),
+  onChange: () => scheduleBroadcast(true),
+  delays: relayDelays.length ? relayDelays : RELAY_RETRY_DELAYS_MS,
+  ...(Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) > 0 ? { attemptTimeoutMs: Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) } : {}),
+});
+// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers.
+// The exception is a message that was still being retried when the bridge stopped: it never arrived, or
+// (`unsure`) its last attempt got no answer and its conversation is read before anything is sent again.
+const relayResume = agyRelay.pendingAfterRestart(acc.events);
+const relayUnsure = new Set(relayResume.filter(item => item.unsure).map(item => item.key));
+const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
 for (const ev of acc.events) {
   if (ev?.type === 'message' && typeof ev.id === 'number') {
-    relayedKeys.add(String(ev.id));
+    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
     for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
-      relayedKeys.add(`${ev.id}:${r}`);
+      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
     }
   }
 }
 saveRelayedKeys();
 
-// Serialize agentapi calls per conversationId to avoid concurrent message races
-const agySendQueues = new Map();
 function canonicalReplyToken(ev) {
   const r = ev?.data?._relay;
   if (r && Number.isInteger(r.id) && typeof r.short === 'string' && /^[A-Z0-9]{4}$/.test(r.short)) {
@@ -629,12 +654,6 @@ async function relayToOfficialAntigravity(ev) {
   const delivered = Array.isArray(d.delivered_to) ? d.delivered_to : [];
   if (!delivered.length) return;
   const sessions = loadAgySessions();
-  const { agentApi, lsAddress, csrfToken } = getLsCredentials();
-  // `send-message` is a subcommand of the agentapi mode: the ~/.gemini wrapper adds it, the raw
-  // language_server binary (what ANTIGRAVITY_AGENTAPI_EXE names inside Antigravity) does not, and
-  // agentapi reads the LS address/token from the environment, not from flags.
-  const agentApiPrefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
-  const agentApiEnv = { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' };
   for (const recipient of delivered) {
     const dedupKey = `${ev.id}:${recipient}`;
     if (relayedKeys.has(dedupKey)) continue;
@@ -645,28 +664,12 @@ async function relayToOfficialAntigravity(ev) {
     const header = `[hcom #${replyToken || ev.id}${d.thread ? ` thread:${d.thread}` : ''}${d.intent ? ` intent:${d.intent}` : ''}] from ${d.from || ev.instance}:`;
     const replyFlag = replyToken ? ` --reply-to ${replyToken}` : '';
     const prompt = `${header}\n${d.text || ''}\n\n(Reply in the shared room via: ${HCOM_ENV} hcom send --name ${recipient} --json${d.thread ? ` --thread ${d.thread}` : ''}${replyFlag} --intent inform @${d.from || 'orion'} -- "<your reply>")`;
-    const convId = binding.conversationId;
-    const expectedInc = binding.incarnation;
-    const prev = agySendQueues.get(convId) || Promise.resolve();
-    const next = prev.then(async () => {
-      try {
-        // Re-verify binding still maps to the same conversationId and incarnation before sending
-        const latest = loadAgySessions()[recipient];
-        if (!latest || latest.conversationId !== convId || latest.relayIncoming === false) return;
-        if (expectedInc !== undefined && latest.incarnation !== undefined && latest.incarnation !== expectedInc) return;
-        await execFileAsync(
-          agentApi,
-          [...agentApiPrefix, 'send-message', `--title=hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, '--', convId, prompt],
-          { timeout: 10000, env: agentApiEnv },
-        );
-        relayedKeys.add(dedupKey);
-        saveRelayedKeys();
-      } catch (err) {
-        orchestration.observeQuotaFailure(convId, [err.stderr, err.stdout, err.message].filter(Boolean).join('\n'));
-        console.error(`[agy-relay] failed for ${recipient} (#${ev.id}):`, err.message);
-      }
+    // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
+    void agyRelay.deliver({
+      key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
+      conversationId: binding.conversationId, incarnation: binding.incarnation,
+      title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt, marker: header, unsure: relayUnsure.delete(dedupKey),
     });
-    agySendQueues.set(convId, next.catch(() => {}));
   }
 }
 
@@ -870,6 +873,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
       commStats.recentIngestMs.push(ingestMs);
       if (commStats.recentIngestMs.length > 40) commStats.recentIngestMs.shift();
     }
+    agyRelay.noteMessage(rec);
     void relayToOfficialAntigravity(rec);
     if (rec.type === 'life' || rec.type === 'status') cachedRosterAt = 0;
     if (rec.type === 'message') emitFastBeatSse(rec, ingestMs ?? 0);
@@ -1307,6 +1311,17 @@ async function getRoomBriefMod() {
 }
 
 let amsMod = null;
+let councilMod;
+async function getCouncilMod() {
+  if (councilMod !== undefined) return councilMod;
+  try {
+    councilMod = await import('../adapter/council-cli.mjs');
+  } catch {
+    councilMod = null;
+  }
+  return councilMod;
+}
+
 async function getAmsMod() {
   if (amsMod) return amsMod;
   try {
@@ -2111,6 +2126,17 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
+    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    try {
+      stage.endSummary = lifeRes.record?.endSummary
+        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
+          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
+          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
+        });
+    } catch (err) {
+      console.error('[end-summary] warning:', err?.message || err);
+    }
   }
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.
@@ -2131,9 +2157,31 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         ended: swarmEnded,
       }) || (swarmEnded ? { phase: 'ended', topology: 'phased', couplingRatio: 0, groupthinkRisk: false, candidateCount: 0, objectionCount: 0, counterfactualCount: 0, independentJudges: 0, ideaBasinCards: [], redelegations: [] } : null)
     : null;
+  // Judge panels (`./starling ams judge --panel`): each judge's raw text beside the verdict parsed from it.
+  if (ams) {
+    try {
+      const panels = (await import('../adapter/judge-panel.mjs')).panelViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (panels.length) ams.panels = panels;
+    } catch (err) {
+      console.error('[judge-panel] warning:', err?.message || err);
+    }
+  }
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
+  }
+  // Blind reviews of this swarm (`./starling ams review`): Candidates / Reviews / Decision in the Inspector.
+  const councilLib = await getCouncilMod();
+  if (councilLib?.councilViews) {
+    try {
+      const council = councilLib.councilViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (council.length) {
+        stage.council = council;
+        model.council = council;
+      }
+    } catch (err) {
+      console.error('[council] warning:', err?.message || err);
+    }
   }
   const stageById = new Map(stage.agents.map(a => [a.id, a]));
   model.agents = model.agents.map(a => {
@@ -3202,6 +3250,7 @@ const STATIC_FILES = new Map([
   ['/ui/cockpit-client.mjs', [join(ROOT, 'ui', 'cockpit-client.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', [join(ROOT, 'ui', 'starling.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', [join(ROOT, 'ui', 'flock-stage.mjs'), 'application/javascript; charset=utf-8']],
+  ['/ui/end-summary.mjs', [join(ROOT, 'ui', 'end-summary.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.mjs', [join(ROOT, 'ui', 'swarm-ui.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.css', [join(ROOT, 'ui', 'swarm-ui.css'), 'text/css; charset=utf-8']],
 ]);
@@ -3228,6 +3277,8 @@ const orchestration = createOrchestration({
     return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
+  deliveries: () => agyRelay.list(),
+  claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;
@@ -4472,6 +4523,9 @@ try {
 }
 
 startFollower();
+// Once per event, not once per record: relayToOfficialAntigravity goes over every recipient itself, so a message
+// to two Antigravity birds that was in flight would otherwise be queued twice for each of them.
+for (const event of new Set(relayResume.map(item => item.event))) void relayToOfficialAntigravity(event);
 const { lsAddress } = getLsCredentials();
 console.log(JSON.stringify({
   listening: `http://127.0.0.1:${PORT}`,

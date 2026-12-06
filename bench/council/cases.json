@@ -1,0 +1,196 @@
+[
+  {
+    "id": "c01",
+    "bug": "token-script-temp-targets",
+    "base": "ab5357d2e62d0f22751d19d0ae9b27716213b484",
+    "task": "Token categoriser rule v2.1: a shell call whose script writes ONLY to temp or scratchpad files that the script itself names (string literals, variables assigned a literal, Path(...), dir / \"name\") is a harness, not coding. A write target the call does not name (e.g. a variable from an earlier step) counts as project code, and so does any project target among temp ones.",
+    "author": {
+      "handle": "lana",
+      "harness": "Claude Code (Opus 5.5)"
+    },
+    "tests": [
+      "bridge/token-usage.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c02",
+    "bug": "worktree-bird-swarm",
+    "base": "81b8f768785b7ac1564e0239e400c296053a1dad",
+    "task": "A bird spawned with --worktree runs in \"<checkout>/.worktrees/<handle>\". In partitionSwarmSessions an untagged roster row from there founded a new swarm named after the worktree. Both passes (directory binding and row assignment) must map a roster directory through ownerCheckout(): \"<X>/.worktrees/<h>[/...]\" -> \"<X>\". Tagged rows keep their tag. The rule copies git/flight.mjs ownerCheckout() so the bridge stays self-contained; a test pins the copy to flight's export.",
+    "author": {
+      "handle": "lana",
+      "harness": "Claude Code (Opus 5.5)"
+    },
+    "tests": [
+      "bridge/worktree-partition.test.mjs"
+    ],
+    "split": "test"
+  },
+  {
+    "id": "c03",
+    "bug": "live-room-check-skip",
+    "base": "92ee92320f8d3bf4ae306fa227766ade130d4c69",
+    "task": "On a fresh clone ./starling verify failed on files its own setup never wrote (runtime/ is gitignored). adapter/live-room-check.mjs reads this machine's live starling room (zeno, nida, vega). Without runtime/hcom-env.sh, runtime/journal-stream.jsonl, a working `hcom list` or those birds, it must print \"LIVE_ROOM_CHECK_SKIPPED: <reason>\" and exit 0, never pass silently and never hang. validation/v2-acceptance.test.mjs keeps every offline check and guards only the live ones.",
+    "author": {
+      "handle": "claudelead",
+      "harness": "Claude Code (Opus 5.5)"
+    },
+    "tests": [
+      "validation/v2-acceptance.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c04",
+    "bug": "stalled-bird-colour",
+    "base": "fb01d47187765459196d4c157df216bb61c40d1a",
+    "task": "Stage colour: preserve harness colours on stalled birds. A stalled bird (and a stalled native subagent) must keep its harness colour (no grayscale filter); it is marked instead by a thin ring plus a small pause badge drawn by a shared drawStallMark(). The grounded bird is drawn at 0.85 alpha.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/flock-stage.test.mjs"
+    ],
+    "split": "test"
+  },
+  {
+    "id": "c05",
+    "bug": "outside-swarm-card-owner",
+    "base": "3321685fd86547797dea5c87811b472ce9bd126f",
+    "task": "A card asked of a bird in another swarm must name that bird, never a local stand-in. (1) A request whose recipients are all outside the swarm keeps them on the card (outsideTo, requestedBy); next reads \"Waiting for @guru (outside this swarm)\". A thread-only match never hands such a card to local birds who neither asked for it nor were asked. A VERDICT: ACCEPT that answers the request itself closes the card, verified by its author; a verdict that does not answer the request cannot close it. (2) The unfilled-template guard (<reason>) in readVerdict must not fire on a quoted or code literal such as '<X>/.worktrees/<h>'.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "adapter/outside-recipients.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c06",
+    "bug": "model-tier-bird-size",
+    "base": "d9f68e729f62fac004d137efe96ad3d3dbc9baf9",
+    "task": "Size and shape birds by reported model tier: a bird is drawn at its role size times its model tier scale (0.85 / 1 / 1.2; unknown ids keep the base size), frontier models get a broader \"strong\" silhouette, and the perch layout makes room for the larger birds: each slot is as wide as that bird, and each bird stands with its own toes on the wire.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/flock-stage.test.mjs"
+    ],
+    "split": "test"
+  },
+  {
+    "id": "c07",
+    "bug": "fanout-round-completion",
+    "base": "5453daf9261bc4b3188096998086ad84a93700e8",
+    "task": "Explore requests from one author within two minutes on threads that differ in exactly one hyphen segment are one round; its ACCEPT merges the sibling slice into the accepted card (never Done). A swarm led without a Work table is complete when its whole board is settled: at least one card verified, none open, no open request, and no bird working. Agents unknown (null) never complete a table-less swarm.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "adapter/phantom-cards.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c08",
+    "bug": "retro-reviewer-deadline",
+    "base": "491d6d40cabe70148d4aa5e05d51f84c8edf0fb4",
+    "task": "Swarm retrospective: close the Codex reviewer's stdin (it otherwise waits for more input) and enforce a hard wall-clock deadline: on timeout send SIGTERM to the whole process group, then SIGKILL after a grace period, and reject. A normal exit clears the deadline and resolves (exit 0) or rejects with the stderr diagnostic.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "validation/swarm-retro.test.mjs"
+    ],
+    "split": "test"
+  },
+  {
+    "id": "c09",
+    "bug": "activity-cues-poll-touch",
+    "base": "5ea08526776fe5205337f2b13fe76bb5d16f060d",
+    "task": "Preserve activity cues across polling and touch. A bird's \"first action\" spark must still show when the poll delivers that first up to 15 s after it happened (the spark itself still lasts 3 s). A touch tap sets the same hover state as a mouse hover, so tooltips open on touch. The hover tooltip always shows the bird's model (live and in replay); the weekly-capacity line shows only live.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/flock-stage.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c10",
+    "bug": "stalled-birds-strip",
+    "base": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+    "task": "Show stalled birds clearly on the stage. A strip of buttons names each stalled bird (live only: not in replay and not after the goal ended); clicking one reveals and selects that bird (or the parent of a stalled subagent) on the stage. A bird stays on the stage while it or one of its subagents is stalled, even if inactive. Grounded birds on the rail are sized to fit it. Labels come from bridge data and must be HTML-escaped.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/flock-stage.test.mjs"
+    ],
+    "split": "test"
+  },
+  {
+    "id": "c11",
+    "bug": "card-provenance-freshness",
+    "base": "9e5ba191dfa07a31567a89a3be4210b83ceaa2f3",
+    "task": "Every card shows its source and freshness: the source label links only to a local /api/source? URL (any other href is shown as plain text, never a link), plus \"Updated <age> ago\" (or \"Update time unavailable\"). \"Live\" is shown only on the live board, never on a historical replay frame.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/validate-ui.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c12",
+    "bug": "stop-goal-dialog",
+    "base": "3e084a6c70ec698e8ba72cba08aea9d45338fb4f",
+    "task": "Confirm goal stop in the cockpit. A \"Stop goal\" button (shown only when a swarm has an active, not-ended goal) opens a modal. Confirming POSTs /api/swarms/<id>/stop exactly once with the goalStartedAt seen when the dialog opened; if the active swarm or its goal changed in the meantime, nothing is sent and the dialog says so. While the stop is pending the dialog cannot be dismissed or submitted again. The result lists stopped birds, birds that remain and report delivery.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [],
+    "split": "test"
+  },
+  {
+    "id": "c13",
+    "bug": "goal-retrospective",
+    "base": "896d8dfd58828314dee313a0a721c238a66388ff",
+    "task": "Before swarm completion, an independent Codex reviewer reviews the full goal history. Build the complete journal through the cursor (journal-stream.jsonl merged with the hcom database by id; fail if it is behind or has unreadable records), scope it to this swarm and to events since the goal started, write it privately (0600), run the reviewer read-only in its own bird worktree with an environment stripped of harness and hcom identity (CLAUDE*, CODEX_THREAD*, HCOM_*, ANTIGRAVITY_*, STARLING_PORT), commit its proposal on a local branch and write a receipt. A run is idempotent per (swarm, goal, journal) and exclusive: a concurrent run fails fast.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "validation/swarm-retro.test.mjs"
+    ],
+    "split": "dev"
+  },
+  {
+    "id": "c14",
+    "bug": "weekly-capacity-seeds",
+    "base": "270bf7e26adcb1438f6c698e348dc5f9607faafd",
+    "task": "Show reported weekly capacity as five food seeds under each bird: each seed is 20% of the weekly limit (a part-seed is partly filled), amber at 20% or less, dashed outlines when unreported. A reported 0% (or state exhausted) means the bird is exhausted and is grounded on the live stage. Hover shows a capacity label; none of it is shown in replay.",
+    "author": {
+      "handle": "codex-bird",
+      "harness": "Codex (Sol)"
+    },
+    "tests": [
+      "ui/flock-stage.test.mjs"
+    ],
+    "split": "test"
+  }
+]

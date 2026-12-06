@@ -4867,7 +4867,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const doneOwned = cardsArr.filter(cs => cs.lane === 'done' && cs.ownerId === id).length;
         const doneJudged = cardsArr.filter(cs => cs.lane === 'done' && (cs.judgedBy === id || cs.reviewerId === id) && cs.ownerId !== id).length;
         const allBoardDone = sum.total > 0 && sum.done === sum.total;
-        const statePill = isBlocked
+        // R7: a message that did not reach this bird outranks "Assigned": it has not seen the work.
+        const undelivered = !replayHold && a.undelivered ? a.undelivered : null;
+        const statePill = undelivered
+          ? (undelivered.uncertain ? `${CUE.attention} May not have arrived` : undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
+          : isBlocked
           ? `${CUE.asking} Needs input`
           : isReviewerOnCard
             ? `${CUE.reviewing} ${isRunning ? 'Reviewing' : 'Review queued'}`
@@ -4893,7 +4897,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const doneSummaryBody = !isRunning && !refCard && (doneOwned > 0 || doneJudged > 0)
           ? `${allBoardDone ? 'All board tasks verified complete.' : 'Assigned slices verified complete.'} Standing by for next dispatch.`
           : '';
-        const body = (isBlocked && openReq?.question)
+        const body = (undelivered && `${plainText(undelivered.text)}: message #${undelivered.eventId}${undelivered.from ? ` from @${undelivered.from}` : ''}${undelivered.reason ? `. ${plainText(undelivered.reason)}` : ''}`)
+          || (isBlocked && openReq?.question)
           || liveAct
           || doneSummaryBody
           || rawTask
@@ -4981,6 +4986,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
   return {
     update(model, opts = {}) {
       setSnapshot(model, opts);
+    },
+    /** The board's card well in the canvas's CSS pixels: { x, y, w, h }. A host lays its own view
+     * of an ended board there (R6: the end summary, ui/end-summary.mjs). Reads the layout only. */
+    boardBody() {
+      const g = boardGeometry();
+      return { x: g.br.x + g.pad, y: g.wellY, w: g.br.w - g.pad * 2, h: g.br.h - HEAD_H - 2 - g.pad };
     },
     select(agentId) {
       selectedId = agentId;
