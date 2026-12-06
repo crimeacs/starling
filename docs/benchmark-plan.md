@@ -1,14 +1,13 @@
 # Benchmark plan: solo agent vs. agent + subagents vs. Starling swarm
 
-> Founder, 2026-12-04: "we should show gains on some benchmarks, like each individual agent - x, each agent
-> running subagents y and swarm xy*100."
+The question: does a swarm beat one agent, and one agent with its own subagents? Call the scores x (solo),
+y (agent + subagents) and z (Starling swarm).
 
-The plan measures x, y and z honestly and publishes whatever comes out, including a loss. A ×100 is not a
-target. Published evidence says swarms help on some tasks and hurt on others
+The plan measures x, y and z honestly and publishes whatever comes out, including a loss. A big multiple is not
+a target. Published evidence says swarms help on some tasks and hurt on others
 ([METR, Nov 2026, Appendix J](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)). The comparison
-that convinces people is one where the swarm got **no more budget** than the solo agent. This repo's own
-research note already makes that point (`COLLABORATION_LESSONS.md`: "a bounded comparison against independent
-attempts at a similar total budget is more informative than jumping directly to fifty agents").
+that convinces people is one where the swarm got **no more budget** than the solo agent: a bounded comparison
+against independent attempts at a similar total budget says more than jumping straight to fifty agents.
 
 ## The three arms
 
@@ -70,7 +69,7 @@ denominator. It never calls a model.
 **Dry-run status (2026-12-04):** the scorer is written and resolves instances from the dataset (all 54 rows
 fetched; wcwidth, cachetools, deprecated, tinydb and portalocker set up with no extra packages beyond pytest
 and their own extras). Running it means installing and executing third-party library code, which this
-machine's agent permissions blocked. It runs once the founder or lead allows it. The expected sanity check
+machine's agent permissions blocked. It runs once a maintainer allows it. The expected sanity check
 is `base` ≈ 0 and `reference` = 1.0 for wcwidth and cachetools; that dry run costs no model spend.
 
 ## Staged rollout and spend
@@ -78,13 +77,13 @@ is `base` ≈ 0 and `reference` = 1.0 for wcwidth and cachetools; that dry run c
 | Stage | Scope | Spend |
 |---|---|---|
 | 0 | oracle sanity on 2 libraries (above) | none |
-| 1 | x/y/z on 2 small lite libraries, 1 run each, to size tokens and wall-clock | subscription only; lead's ledger check first |
-| 2 | full `lite` × 3 arms × 3 runs (144 runs) with Claude Code | estimate from stage 1; founder approves the number before it starts |
+| 1 | x/y/z on 2 small lite libraries, 1 run each, to size tokens and wall-clock | subscription only; budget check first |
+| 2 | full `lite` × 3 arms × 3 runs (144 runs) with Claude Code | estimate from stage 1; a maintainer approves the number before it starts |
 | 3 | Terminal-Bench 2.0 control, Codex repeat | same |
 
 Subscription runs do not count as cash, but they draw the same weekly limits the swarm uses for real work.
-API-billed runs go through `mledger.py check` before starting. Nothing runs past stage 1 without the founder
-seeing the stage-1 cost per run.
+API-billed runs are checked against a spending cap before they start. Nothing runs past stage 1 until a
+maintainer has seen the stage-1 cost per run.
 
 ## What we publish
 

@@ -9,6 +9,7 @@ import { antigravityCapacityError, createCodexCapacityReader, modelTier, provide
 import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
+import { integrationLifecycle, projectIntegration } from './integrator.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -30,7 +31,7 @@ export function stopReportOrigin(entry, lead, events, target) {
   return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, getNativeStatus, refresh }) {
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
   const codex = createCodexCapacityReader();
   const store = createWorkStore(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
@@ -103,7 +104,9 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (nativeIds.has(agent.sessionId)) {
         const native = getNativeStatus(agent.sessionId);
         const observedFailure = quotaFailures.get(agent.sessionId);
-        capacity = antigravityCapacityError(native?.conv);
+        const trajectory = native?.trajectoryCapacity;
+        capacity = trajectory?.state === 'exhausted' && (!trajectory.resetsAt || Date.parse(trajectory.resetsAt) > Date.now())
+          ? trajectory : antigravityCapacityError(native?.conv);
         if (capacity.state !== 'exhausted' && observedFailure) {
           if (native?.conv?.state?.runState === 'RUN_STATE_RUNNING' && native.at > observedFailure.at) {
             quotaFailures.delete(agent.sessionId);
@@ -119,11 +122,41 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         capacity = codex(row.transcript_path);
       }
       const tier = modelTier(agent.model);
-      const fields = { capacity, ...(tier ? { modelTier: tier } : {}) };
+      const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
+      const fields = {
+        capacity, ...(tier ? { modelTier: tier } : {}),
+        ...(grounded ? { state: 'blocked', stateDetail: 'Antigravity quota reached' } : {}),
+      };
       byId.set(agent.id, fields);
       return { ...agent, ...fields };
     });
     entry.model.agents = (entry.model.agents || []).map(agent => ({ ...agent, ...(byId.get(agent.id) || { capacity: UNKNOWN_CAPACITY }) }));
+    if (Array.isArray(entry.stage.stalls)) {
+      entry.stage.stalls = entry.stage.stalls.filter(stall => stall.kind !== 'bird' || byId.get(stall.agentId)?.capacity?.state !== 'exhausted');
+    }
+  }
+
+  async function sendIntegrationReminder(entry, desc) {
+    const { handle, key } = entry.stage.integrator;
+    const agent = entry.stage.agents.find(agent => handleOf(agent.id) === handle);
+    const row = desc?.roster?.find(row => handleOf(row.base_name || row.name) === handle && liveStates.has(row.status)
+      && (row.tag === entry.id || (row.session_id && row.session_id === agent?.sessionId)));
+    const binding = desc?.sessions?.[handle];
+    const nativeTarget = binding?.swarm === entry.id && binding.relayIncoming === true ? handle : null;
+    const target = row?.name || nativeTarget;
+    if (!target) return;
+
+    const thread = `${entry.id}-integrate`;
+    const body = `The task cards are verified. Run the combined acceptance check against the room’s Finished means, then record the check and result with ./starling work integrate --swarm ${entry.id} -- "<check and result>".`;
+    const marker = store.mutate(items => {
+      if (items.some(item => item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === key)) return;
+      const item = createRequest({ swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: handle, thread, body, type: 'integration-reminder' });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: key });
+      items.push(item);
+      return item;
+    });
+    if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
   }
 
   function project(swarms, descriptors, isCurrent) {
@@ -155,10 +188,21 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
         catch (err) { console.error('[starling-who]', err.message); }
       }
+      entry.stage.integrator = projectIntegration(entry, {
+        configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
+      });
+      entry.stage.lifecycle = integrationLifecycle(entry.stage.lifecycle, entry.stage.integrator, entry.id);
       if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
       if (!runnable) continue;
+      if (remindIntegrator && entry.stage.lifecycle?.awaitingIntegration && !requests.some(item =>
+        item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === entry.stage.integrator.key)) {
+        queueMicrotask(() => {
+          if (canRun(entry) && isCurrent()) sendIntegrationReminder(entry, desc)
+            .catch(err => console.error('[starling-integration] could not notify the integrator:', err.message));
+        });
+      }
       const hasWork = entry.stage.work.requests.some(item => item.type !== 'human' && item.state !== 'done');
       const hasCapacity = workers.some(worker => worker.agent.capacity?.state === 'exhausted');
       if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;
@@ -176,10 +220,26 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const sender = handleOf(alias?.base_name || body.sender);
     const leadHandle = handleOf(lead?.handle || entry.lead?.agentId);
     const enrolled = (entry.stage.agents || []).some(agent => handleOf(agent.id) === sender);
-    if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator')) {
+    const integrator = entry.stage.integrator;
+    const recordsIntegration = body.action === 'integrate' && (sender === integrator?.handle
+      || (sender === 'operator' && integrator?.handle === 'bigboss'));
+    if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator' && !recordsIntegration)) {
       return [403, fail('Work requests require a participant in this swarm')];
     }
     if (!canRun(entry)) return [409, fail('This goal is ending or ended')];
+    if (body.action === 'integrate') {
+      if (!recordsIntegration) return [403, fail(`Only @${integrator?.handle || leadHandle} can record the combined check`)];
+      if (!integrator?.ready) return [409, fail('Verify the cards and close open requests before recording the combined check')];
+      const evidence = typeof body.body === 'string' ? body.body.trim() : '';
+      if (!evidence || evidence.length > 12000) return [400, fail('Supply the combined acceptance check and its result')];
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: integrator.handle, body: evidence, type: 'integration',
+      });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: integrator.key });
+      store.mutate(items => { items.push(item); return item; });
+      refresh();
+      return [200, { ok: true, item }];
+    }
     if (['done', 'reopen'].includes(body.action)) {
       const item = changeRequest(store, entry, { action: body.action, id: body.id, sender, lead: leadHandle });
       refresh();

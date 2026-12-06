@@ -112,11 +112,20 @@ function roomRows(lines, columns) {
 export function parseProjectRoom(markdown) {
   const sections = roomSections(typeof markdown === 'string' ? markdown : '');
   const lines = name => sections.get(name) ?? [];
+  const integrators = lines('participants').flatMap(line => {
+    const declaration = /^\s*Integrator:\s*(.*?)\s*$/i.exec(line);
+    return declaration ? [declaration[1]] : [];
+  });
+  const integratorPattern = /^@([a-z0-9][a-z0-9_-]{0,31})$/i;
+  const integrator = integrators.map(value => integratorPattern.exec(value)).find(Boolean)?.[1].toLowerCase();
+  const malformedIntegrator = integrators.some(value => value !== '@handle (defaults to the lead)' && !integratorPattern.test(value));
   return {
     goal: lines('goal').join('\n').trim(),
     finishedMeans: roomClauses(lines('finished means')),
     constraints: roomClauses(lines('constraints')),
     participants: roomRows(lines('participants'), roomColumns.participants),
+    ...(integrator ? { integrator } : {}),
+    ...(malformedIntegrator ? { integratorWarning: 'Use Integrator: @handle under Participants with only the handle on that line.' } : {}),
     work: roomRows(lines('work'), roomColumns.work),
     questions: roomRows(lines('questions awaiting answers'), roomColumns.questions),
     decisions: roomClauses(lines('accepted decisions')),
@@ -319,6 +328,8 @@ export function enrichProjectedWithRoom(projected, { roomBrief = null, collabora
     }),
     room: {
       goal: roomBrief?.goal || '', finishedMeans: records(roomBrief?.finishedMeans),
+      ...(roomBrief?.integrator ? { integrator: roomBrief.integrator } : {}),
+      ...(roomBrief?.integratorWarning ? { integratorWarning: roomBrief.integratorWarning } : {}),
       decisions: records(roomBrief?.decisions), work: records(roomBrief?.work),
       openRequests: records(collaboration?.openRequests), threads: records(collaboration?.threads),
       handoffs: records(collaboration?.handoffs),

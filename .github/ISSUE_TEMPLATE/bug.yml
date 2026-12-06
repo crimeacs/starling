@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in Starling does not work as the README or docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security problems privately through [Report a vulnerability](https://github.com/crimeacs/starling/security/advisories/new).
+        Before posting, replace private paths, names, email addresses, handles, swarm names, card text and
+        credentials with placeholders.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: One or two sentences each.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands, from `git clone` or `./install.sh` if you can.
+      placeholder: |
+        ./install.sh
+        ./starling up --task "..."
+        ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of starling doctor --json
+      description: |
+        From your Starling checkout, run `./starling doctor --json` and paste the redacted JSON, including failed checks.
+        If the command cannot start, paste the error and your Node and Git versions here.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: The error or output you saw
+      description: Paste the terminal output. For a board problem, a screenshot helps; check it for private card text first.
+      render: text
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node version
+      description: Paste the output of `node --version`, or say if Node is unavailable.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Starling commit
+      description: Output of `git rev-parse --short HEAD` in your Starling checkout.
+  - type: checkboxes
+    id: demo
+    attributes:
+      label: Does `./starling demo` work?
+      options:
+        - label: Yes, the scripted demo board loads.

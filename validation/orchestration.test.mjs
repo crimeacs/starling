@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,12 +13,36 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
 import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
-import { codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
+import { antigravityTrajectoryCapacity, codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
+import { readAntigravityTrajectoryCapacity } from '../bridge/agy-trajectory.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
 const swarm = 'orch-fixture';
+
+function quotaUpdate(conversationId, resetsAt) {
+  const error = {
+    errorCode: 429,
+    modelErrorMessage: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 59h.',
+    details: JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [
+      { metadata: { quotaResetTimeStamp: resetsAt } },
+    ] } }),
+  };
+  return {
+    conversationId, status: 'CASCADE_RUN_STATUS_IDLE',
+    mainTrajectoryUpdate: { stepsUpdate: { steps: [
+      { type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', errorMessage: { error } },
+    ] } },
+  };
+}
+
+function connectFrame(value) {
+  const message = Buffer.from(JSON.stringify(value));
+  const prefix = Buffer.alloc(5);
+  prefix.writeUInt32BE(message.length, 1);
+  return Buffer.concat([prefix, message]);
+}
 
 // Only the hcom transport is doubled. Stop sends a real SIGTERM to the fixture's own child.
 function hcomFixture() {
@@ -101,6 +126,52 @@ async function stopChild(child) {
   await exited;
 }
 
+test('verified cards wait for the assigned integrator and a check is scoped to the goal and verdicts', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-integrator-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const entry = {
+    id: swarm,
+    goal: { full: 'Reconnect and verify delivery', startedAt: '2026-12-05T02:00:00Z', finishedMeans: ['No duplicate events'] },
+    model: { room: { integrator: 'reviewer' } },
+    stage: { lifecycle: { state: 'live', cardsReady: false }, board: [
+      { id: 'reconnect', title: 'Reconnect', lane: 'done', verifiedBy: 'judge', updatedSeq: 9 },
+    ] },
+  };
+  const descriptors = [{ id: swarm, explicitLead: { handle: 'lead' } }];
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    getSnapshot: async () => ({ swarms: [entry], descriptors }),
+  });
+  const project = () => orch.project([entry], descriptors, () => true);
+  const recordCheck = async sender => {
+    let reply;
+    const res = { writeHead(status) { reply = { status }; }, end(body) { reply.body = JSON.parse(body); } };
+    await orch.route({ method: 'POST' }, res, new URL(`http://localhost/api/swarms/${swarm}/work`),
+      async () => ({ action: 'integrate', sender, body: 'Ran reconnect + retry end to end. No duplicate events.' }));
+    return reply;
+  };
+  project();
+  assert.equal(entry.stage.integrator.handle, 'reviewer');
+  assert.equal((await recordCheck('reviewer')).status, 409, 'checks cannot be recorded early');
+  entry.stage.lifecycle.cardsReady = true;
+  project();
+  assert.equal(entry.stage.lifecycle.awaitingIntegration, true);
+  assert.equal(entry.stage.lifecycle.complete, false, 'all Done without a check cannot finish the swarm');
+  assert.match(entry.stage.lifecycle.hint, /Ask @reviewer.*combined acceptance check/);
+  assert.equal((await recordCheck('lead')).status, 403, 'the lead cannot sign for an explicitly named integrator');
+  assert.equal((await recordCheck('reviewer')).status, 200);
+  project();
+  assert.equal(entry.stage.lifecycle.complete, true);
+  assert.deepEqual(entry.stage.work.requests, []);
+  assert.equal(entry.stage.integrator.check.by, 'reviewer');
+  entry.stage.board[0].updatedSeq = 10;
+  project();
+  assert.equal(entry.stage.lifecycle.complete, false, 'a new verdict requires a new combined check');
+  delete entry.model.room.integrator;
+  project();
+  assert.equal(entry.stage.integrator.handle, 'lead');
+});
+
 test('weekly capacity requires a current seven-day window; errors preserve unknown weekly data', () => {
   const now = Date.parse('2026-12-04T00:00:00Z');
   const weekly = { used_percent: 34, window_minutes: 10080, resets_at: now / 1000 + 600 };
@@ -118,6 +189,51 @@ test('weekly capacity requires a current seven-day window; errors preserve unkno
   assert.equal(providerCapacityError('antigravity', 'Individual quota reached. Resets 2026-12-08T01:08:02-05:00.', now).resetsAt, '2026-12-08T06:08:02.000Z');
   assert.deepEqual(['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5',
     'gemini-4-neon', 'gemini-4-hydrogen', 'unrecognized'].map(modelTier), [3, 2, 3, 2, 1, 2, 1, undefined]);
+});
+
+test('native trajectory quota requires the latest provider error and an unexpired reset', () => {
+  const now = Date.parse('2026-12-05T00:00:00Z');
+  const resetsAt = '2026-12-08T06:08:02.000Z';
+  const update = quotaUpdate('native-peer', resetsAt);
+  assert.deepEqual(antigravityTrajectoryCapacity(update, now), {
+    state: 'exhausted', weeklyRemainingPct: null, resetsAt, source: 'Antigravity quota error',
+  });
+  assert.equal(antigravityTrajectoryCapacity(update, Date.parse(resetsAt)).state, 'unknown');
+  assert.equal(antigravityTrajectoryCapacity({ ...update, status: 'CASCADE_RUN_STATUS_RUNNING' }, now).state, 'unknown');
+  update.mainTrajectoryUpdate.stepsUpdate.steps.push({
+    type: 'CORTEX_STEP_TYPE_USER_INPUT', text: 'Example only: RESOURCE_EXHAUSTED (code 429), Individual quota reached.',
+  });
+  assert.equal(antigravityTrajectoryCapacity(update, now).state, 'unknown', 'older quota and prompt text cannot ground a bird');
+});
+
+test('quota reader uses the native framed stream and falls back to a live local hub', async t => {
+  const hubDir = mkdtempSync(join(tmpdir(), 'starling-agy-quota-'));
+  t.after(() => rmSync(hubDir, { recursive: true, force: true }));
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const calls = [];
+  const server = createHttpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    calls.push({ path: req.url, header: req.headers['x-codeium-csrf-token'], body });
+    res.writeHead(200, { 'content-type': 'application/connect+json' });
+    res.write(connectFrame({ update: { conversationId: 'native-peer' } }));
+    const frame = connectFrame({ update: quotaUpdate('native-peer', resetsAt) });
+    res.write(frame.subarray(0, 3));
+    res.end(frame.subarray(3));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const { port } = server.address();
+  writeFileSync(join(hubDir, `hub_${port}.json`), JSON.stringify({ httpPort: port, pid: process.pid, csrfToken: 'fixture-csrf' }));
+  const stale = await freePort();
+  const result = await readAntigravityTrajectoryCapacity('native-peer', { lsAddress: `127.0.0.1:${stale}`, csrfToken: 'stale-fixture' }, { hubDir });
+  assert.equal(result?.resetsAt, resetsAt);
+  assert.equal(result?.state, 'exhausted');
+  assert.deepEqual(calls.map(call => [call.path, call.header, call.body]), [
+    ['/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates', 'fixture-csrf', connectFrame({ conversationId: 'native-peer' })],
+  ]);
 });
 
 test('a silent or stuck bird gets one scoped help card until movement, and a fledgling gets none', async t => {
@@ -240,7 +356,44 @@ test('confirmed exhaustion prompts one structured handoff and requeues the claim
   assert.deepEqual(sent.filter(message => !message.kind).map(message => message.target), ['agy', 'orch-fixture-tern']);
 });
 
-test('mounted work board schedules scoped workers and Stop kills the selected harnesses and reports to the origin thread', { timeout: 22000 }, async t => {
+test('trajectory exhaustion grounds a parked Antigravity worker and reroutes its claim instead of opening stall help', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-trajectory-handoff-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const sent = [];
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), refresh: () => {},
+    getNativeStatus: id => ({ trajectoryCapacity: antigravityTrajectoryCapacity(quotaUpdate(id, resetsAt)) }),
+    dispatch: async message => {
+      sent.push(message);
+      return { event_id: sent.length, delivered_to: [message.target] };
+    },
+  });
+  const agents = [
+    { id: 'starling/agy', sessionId: 'native-peer', state: 'inactive' },
+    { id: 'starling/tern', sessionId: 'codex-peer', state: 'listening' },
+  ];
+  const entry = {
+    id: swarm, goal: { startedAt: '2026-12-04T00:00:00Z' }, model: { agents },
+    stage: { agents, stalls: [{ agentId: agents[0].id, kind: 'bird', reason: 'silent', text: '@agy is silent' }] },
+  };
+  const descriptor = {
+    id: swarm, events: [], sessions: { agy: { swarm, conversationId: 'native-peer', relayIncoming: true } },
+    roster: [{ tag: swarm, name: 'tern', tool: 'codex', session_id: 'codex-peer', status: 'listening' }],
+  };
+  const store = createWorkStore(runtimeDir);
+  const item = createRequest({ swarm, startedAt: entry.goal.startedAt, requestedBy: 'operator', body: 'Run the release check' });
+  store.mutate(items => items.push({ ...item, state: 'claimed', assignedTo: 'agy', assignedSessionId: 'native-peer' }));
+  orch.project([entry], [descriptor], () => true);
+  assert.equal(entry.stage.agents[0].state, 'blocked');
+  assert.equal(entry.model.agents[0].capacity.resetsAt, resetsAt);
+  assert.deepEqual(entry.stage.stalls, []);
+  await eventually(() => store.load()[0]?.assignedTo === 'tern' && store.load()[0]?.state === 'claimed');
+  assert.deepEqual(store.load().map(record => record.id), [item.id], 'no automatic silent help card was opened');
+  assert.deepEqual(sent.filter(message => message.kind === 'handoff').map(message => message.target), ['agy']);
+});
+
+test('mounted work board requires a combined check, schedules scoped workers, and reports Stop to the origin thread', { timeout: 25000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-orchestration-'));
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const reviewer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -259,7 +412,7 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   mkdirSync(hcomDir, { recursive: true });
   mkdirSync(join(runtime, 'bin'));
   writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node\n(${hcomFixture})();\n`, { mode: 0o755 });
-  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\nVerify the orchestrator\n');
+  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\nVerify the orchestrator\n\n## Finished means\n- Reconnect delivers no duplicate events.\n\n## Participants\nIntegrator: @lead (QA)\n');
   const futureReset = Math.floor(Date.now() / 1000) + 600;
   const transcript = join(runtime, 'codex.jsonl');
   writeFileSync(transcript, [
@@ -281,10 +434,15 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
   writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify(rows));
-  const kickoff = { id: 1, ts: new Date().toISOString(), type: 'message', instance: 'lead', data: {
-    from: 'lead', intent: 'request', thread: 'original-room', delivered_to: ['kazu'], text: 'Verify the orchestrator',
-  } };
-  writeFileSync(file, JSON.stringify(kickoff) + '\n');
+  const taskEvents = [
+    { from: 'lead', intent: 'request', delivered_to: ['kazu'], text: '[task: Reconnect dedupe] Make reconnect idempotent so no event is delivered twice' },
+    { from: 'kazu', intent: 'inform', delivered_to: ['lead'], reply_to: '1', text: 'CANDIDATE: reconnect dedupe in bridge/reconnect.mjs, test/reconnect.test.mjs passes' },
+    { from: 'tern', intent: 'inform', delivered_to: ['lead', 'kazu'], reply_to: '1', text: 'VERDICT: ACCEPT — reran test/reconnect.test.mjs, 0 duplicates' },
+  ].map((data, index) => ({
+    id: index + 1, ts: new Date().toISOString(), type: 'message', instance: data.from,
+    data: { thread: 'original-room', ...data },
+  }));
+  writeFileSync(file, taskEvents.map(event => JSON.stringify(event)).join('\n') + '\n');
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, goal: 'Verify the orchestrator',
     handles: ['lead', 'kazu', 'tern'], lead: { handle: 'lead', provider: 'Claude Code', originThread: 'original-room', originReplyTo: '1' },
@@ -316,7 +474,22 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     assert.equal(res.status, 200, bridgeErrors);
     return res.json();
   }
-  const start = await snapshot();
+  const start = await eventually(async () => {
+    const snap = await snapshot();
+    return snap.stage.board.some(card => card.lane === 'done' && /reconnect/i.test(card.label)) ? snap : null;
+  });
+  assert.equal(start.stage.lifecycle.cardsReady, true, 'the mounted bridge must mark verified Done cards ready');
+  assert.equal(start.stage.lifecycle.awaitingIntegration, true);
+  assert.equal(start.stage.lifecycle.complete, false);
+  assert.match(start.stage.lifecycle.hint, /Ask @lead to run the combined acceptance check/);
+  assert.match(start.stage.integrator.warning, /Use Integrator: @handle/);
+  const readEvents = () => readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  const reminder = await eventually(() => readEvents().find(event => event.data?.from === 'starling-integration'));
+  assert.deepEqual(reminder.data.delivered_to, [`${swarm}-lead`]);
+  assert.match(reminder.data.text, /Run the combined acceptance check/);
+  assert.equal((await snapshot()).stage.lifecycle.awaitingIntegration, true);
+  await run('work', 'integrate', '--swarm', swarm, '--as', 'lead', '--', 'Reran the combined reconnect and scoped delivery checks. No duplicate events.');
+  assert.equal((await snapshot()).stage.lifecycle.complete, true);
   // M1: the Inspector's "Whom to ask" is built on the bridge from what birds did (here: lead's kickoff).
   let who = [];
   for (const until = Date.now() + 8000; Date.now() < until;) {
@@ -373,7 +546,8 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
   assert.equal(reviewer.signalCode, 'SIGTERM');
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
-  const events = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  const events = readEvents();
+  assert.equal(events.filter(event => event.data?.from === 'starling-integration').length, 1);
   assert.ok(!events.some(event => [alert.item.thread, alias.item.thread].includes(event.data?.thread)), 'rider alerts never enter bird inboxes');
   const reports = events.filter(event => event.data?.from === 'starling-stop');
   assert.equal(reports.length, 1);

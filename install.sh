@@ -226,7 +226,7 @@ EOF
   chmod +x "$ENV_SH"
   ok "wrote $ENV_SH"
 fi
-run chmod +x "$ROOT/starling" "$ROOT/start-swarm.sh"
+run chmod +x "$ROOT/starling"
 
 # 4. Optional per-user links ----------------------------------------------------------------------
 user_link() {

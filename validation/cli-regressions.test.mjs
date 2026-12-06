@@ -55,7 +55,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     probes.push(() => invalid([command], /Missing/));
   }
   const valueCases = [
-    ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'],
+    ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'], ['up', '--integrator'],
     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'],
     ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
@@ -68,6 +68,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     () => invalid(['git', 'commits', '--bogus'], /Unknown option "--bogus"/),
     () => invalid(['work', 'add'], /Missing message/),
     () => invalid(['work', 'add', 'assignment'], /Missing message/),
+    () => invalid(['work', 'integrate'], /Missing message/),
     () => invalid(['dispatch', '@bird', '--'], /Missing message/),
     () => invalid(['swarm', 'hide'], /Missing swarm id/),
     () => invalid(['made-up-command'], /Unknown command "made-up-command"/),
@@ -76,7 +77,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   const actionGroups = {
     git: ['start', 'status', 'review', 'merge', 'drop', 'request-commit', 'apply', 'commits'],
     ams: ['status', 'explore', 'prove', 'build', 'judge', 'redelegate'],
-    work: ['list', 'add', 'done', 'reopen'],
+    work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
   };
   for (const [group, actions] of Object.entries(actionGroups)) {
@@ -165,6 +166,7 @@ test('each AMS, work, and swarm action reaches its normal handler', async t => {
         requests.set(item.id, item);
         return json({ ok: true, item });
       }
+      if (payload.action === 'integrate') return json({ ok: true, integrated: payload.body });
       if (requests.has(payload.id)) {
         const item = requests.get(payload.id);
         item.state = payload.action === 'done' ? 'done' : 'open';
@@ -201,6 +203,8 @@ test('each AMS, work, and swarm action reaches its normal handler', async t => {
   assert.deepEqual((await cli('work', 'list', '--swarm', 'orbit')).requests, [item]);
   assert.equal((await cli('work', 'done', item.id, '--swarm', 'orbit')).item.state, 'done');
   assert.equal((await cli('work', 'reopen', item.id, '--swarm', 'orbit')).item.state, 'open');
+  const integrated = await cli('work', 'integrate', '--swarm', 'orbit', '--', 'Combined checks passed');
+  assert.equal(integrated.integrated, 'Combined checks passed');
 
   assert.deepEqual((await cli('swarm', 'list')).swarmTabs.hidden, []);
   assert.deepEqual((await cli('swarm', 'hide', 'orbit')).swarmTabs.hidden, ['orbit']);
@@ -286,6 +290,14 @@ test('ask help flags print usage without sending a message', t => {
   assert.equal(sent.at(-1), 'OPEN HELP REQUEST: --help');
 });
 
+test('dispatch with a task points the assignee at the assignment template', t => {
+  const { fixture, run, calls } = cliFixture(t);
+  run('dispatch', '@receiver', '--task', 'Reconnect events', '--', 'Find duplicate events.');
+  const sent = calls().find(args => args[1] === 'send');
+  assert.match(sent.at(-1), /\[task: Reconnect events\] Find duplicate events\./);
+  assert.ok(sent.at(-1).includes(join(fixture, 'templates', 'ASSIGNMENT.md')));
+});
+
 test('spawn uses the selected swarm tag and project directory', t => {
   const { fixture, run, calls } = cliFixture(t);
   const film = join(fixture, 'film');
@@ -368,7 +380,7 @@ else if (command === 'login') {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
   await assert.rejects(exec(process.execPath, ['starling', 'up', '--swarm', 'darkmode', '--dir', directory,
-    '--goal', 'Support dark mode', '--claude', '1', '--codex', '1', '--antigravity', '0'], { cwd: fixture, env, timeout: 8500 }), error => {
+    '--goal', 'Support dark mode', '--integrator', '@reviewer', '--claude', '1', '--codex', '1', '--antigravity', '0'], { cwd: fixture, env, timeout: 8500 }), error => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /^starling error: No bird could start: Claude Code is not logged in:[^\n]+\nCodex is not logged in: run codex login/m);
     assert.doesNotMatch(error.stderr, /Unknown swarm id/);
@@ -377,6 +389,7 @@ else if (command === 'login') {
   const swarm = JSON.parse(readFileSync(probe, 'utf8')).swarms.darkmode;
   assert.equal(swarm.directory, directory);
   assert.equal(swarm.goal, 'Support dark mode');
+  assert.equal(swarm.integrator, 'reviewer');
 });
 
 test('board refuses an unknown swarm before printing or opening its URL', async t => {

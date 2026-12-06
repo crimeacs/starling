@@ -38,20 +38,39 @@ else if (process.argv[2] === 'events' && process.argv.includes('--follow')) {
 `, { mode: 0o755 });
   writeFileSync(join(root, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\n\nKeep work available during LS timeouts.\n');
   writeFileSync(join(runtime, 'swarm-lead.json'), JSON.stringify({ provider: 'CLI', handle: 'operator' }));
-  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
-    native: { conversationId, directory: root, swarm: 'starling', role: 'peer', relayIncoming: true },
-  }));
 
   let stallBody = true;
+  let runState = 'RUN_STATE_RUNNING';
+  const resetsAt = new Date(Date.now() + 3600_000).toISOString();
   let stalledRequests = 0;
   let bridge;
   const ls = createServer((req, res) => {
     req.resume();
-    res.writeHead(200, { 'content-type': 'application/json' });
+    const trajectory = req.url.endsWith('/StreamAgentStateUpdates');
+    res.writeHead(200, { 'content-type': trajectory ? 'application/connect+json' : 'application/json' });
     res.flushHeaders();
-    if (stallBody) { stalledRequests++; return; }
+    if (stallBody) { if (!trajectory) stalledRequests++; return; }
+    if (trajectory) {
+      const update = {
+        conversationId,
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        mainTrajectoryUpdate: {
+          lastStepType: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          lastStepError: {
+            errorCode: 429,
+            userErrorMessage: 'Individual quota limit reached',
+            details: JSON.stringify({ error: { details: [{ metadata: { quotaResetTimeStamp: resetsAt } }] } }),
+          },
+        },
+      };
+      const json = Buffer.from(JSON.stringify({ update }));
+      const header = Buffer.alloc(5);
+      header.writeUInt32BE(json.length, 1);
+      res.end(Buffer.concat([header, json]));
+      return;
+    }
     res.end(JSON.stringify(req.url.endsWith('/GetConversation')
-      ? { id: conversationId, state: { runState: 'RUN_STATE_RUNNING' } }
+      ? { id: conversationId, state: { runState } }
       : { conversations: [] }));
   }).listen(0, '127.0.0.1');
   t.after(async () => {
@@ -102,6 +121,11 @@ else if (process.argv[2] === 'events' && process.argv.includes('--follow')) {
     assert.equal(result.status, 200, JSON.stringify(result.body));
     return { ...result, agent: result.body.model.agents.find(agent => agent.sessionId === conversationId) };
   };
+  // Warm the bridge's local projection before introducing the cold native session.
+  await snapshot(true);
+  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
+    native: { conversationId, directory: root, swarm: 'starling', role: 'peer', relayIncoming: true },
+  }));
   const first = await snapshot(true);
   assert.ok(first.ms < 500, `cold snapshot took ${Math.round(first.ms)} ms with a stalled LS body`);
   assert.equal(first.agent?.state, 'unknown');
@@ -137,12 +161,25 @@ else if (process.argv[2] === 'events' && process.argv.includes('--follow')) {
   assert.ok(Number.isFinite(Date.parse(recovered.observedAt)));
   assert.deepEqual(recovered.children, []);
 
+  runState = 'RUN_STATE_IDLE';
+  const grounded = await waitFor(async () => {
+    const { agent } = await snapshot(true);
+    return agent?.state === 'blocked' && agent;
+  });
+  assert.equal(grounded.capacity?.state, 'exhausted');
+  assert.equal(grounded.capacity?.resetsAt, resetsAt);
+
+  runState = 'RUN_STATE_RUNNING';
+  const running = await waitFor(async () => {
+    const { agent } = await snapshot(true);
+    return agent?.state === 'active' && agent.capacity?.state !== 'exhausted' && agent;
+  });
   stallBody = true;
   const aged = await waitFor(async () => {
     const { agent } = await snapshot(true);
     return agent?.state === 'unknown' && agent;
   });
-  assert.equal(aged.observedAt, recovered.observedAt, 'keep the last successful observation when status becomes unknown');
+  assert.equal(aged.observedAt, running.observedAt, 'keep the last successful observation when status becomes unknown');
   assert.equal(aged.children, null);
 
   const stop = await request('/api/swarms/starling/stop', {

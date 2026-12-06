@@ -985,6 +985,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let boardLanes = LANES;
   let explicitSummary = null;
   let hiddenCards = 0;
+  let hiddenOpen = 0;       // of those, still To do, Doing or Review
   let explicitAms = null;   // the room's AMS record (phase, topology, risks) when the snapshot has one
   let animatedMasterPct = null;
   let masterPctFrom = 0;
@@ -1008,6 +1009,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let pctZone = null;       // overall "77%" header figure hit box
   let doneFracZone = null;  // "✓ 5/10" header counter hit box
   let doneMoreZone = null;  // "+N" overflow pill under Done
+  let hiddenMoreZone = null; // "+N" pill for cards past the board's cap
   let cellZones = [];       // master progress bar segments [{ x0, x1, y0, y1, cardId }]
   // Lanes are as wide as their cards need (see planLanes); they glide between plans with the cards.
   let lanesFrom = null;
@@ -1811,6 +1813,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
     explicitSummary = timelineEvent?.summary || model?.summary || null;
     hiddenCards = replay ? 0 : wholeCount(model?.hidden?.count);
+    hiddenOpen = replay ? 0 : Math.min(hiddenCards, wholeCount(model?.hidden?.open));
     explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
 
     if (resetEdges || stageEnded) {
@@ -1986,7 +1989,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const seedHit = !replayHold && Math.abs(mx - x) <= 23 && Math.abs(my - foodY(n, y)) <= 6;
       if (Math.hypot(mx - x, my - y) <= radius || seedHit) {
         const mark = computeBirdMark(id, n, now);
-        return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y };
+        return { agentId: id, cardId: null, childKey: null, badge: mark?.kind ?? null, x, y, zone: seedHit && Math.hypot(mx - x, my - y) > radius ? 'seeds' : null };
       }
     }
     const childList = [...childNodes.entries()];
@@ -2014,6 +2017,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     else if (pctZone && mx >= pctZone.x0 && mx <= pctZone.x1 && my >= pctZone.y0 && my <= pctZone.y1) zone = 'pct';
     else if (doneFracZone && mx >= doneFracZone.x0 && mx <= doneFracZone.x1 && my >= doneFracZone.y0 && my <= doneFracZone.y1) zone = 'done-frac';
     else if (doneMoreZone && mx >= doneMoreZone.x0 && mx <= doneMoreZone.x1 && my >= doneMoreZone.y0 && my <= doneMoreZone.y1) zone = 'done-more';
+    else if (hiddenMoreZone && mx >= hiddenMoreZone.x0 && mx <= hiddenMoreZone.x1 && my >= hiddenMoreZone.y0 && my <= hiddenMoreZone.y1) zone = 'hidden-more';
     if (!zone && cellZones.length) {
       const cz = cellZones.find(c => mx >= c.x0 && mx <= c.x1 && my >= c.y0 && my <= c.y1);
       if (cz && cz.cardId) zone = `cell:${cz.cardId}`;
@@ -3056,13 +3060,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
       drawFigures(ctx, label, px, donePill.y + 0.5, 'center');
       ctx.restore();
     }
+    // Cards past the board's cap: the same quiet "+N" pill as Done's, in the board's corner.
+    hiddenMoreZone = null;
     if (hiddenCards > 0) {
+      const label = `+${hiddenCards}`;
       ctx.save();
-      ctx.font = `600 10px ${FONT_UI}`;
-      ctx.textAlign = 'right';
+      ctx.font = `700 11px ${FONT_NUM}`;
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = t.ink2;
-      ctx.fillText(`+${hiddenCards} more`, br.x + br.w - padX, br.y + br.h - 11);
+      const pw = Math.max(30, ctx.measureText(label).width + 16);
+      const px = br.x + br.w - padX - pw / 2;
+      const py = br.y + br.h - 11;
+      hiddenMoreZone = { x0: px - pw / 2 - 3, x1: px + pw / 2 + 3, y0: py - PILL_H / 2 - 2, y1: py + PILL_H / 2 + 2, cx: px, cy: py };
+      ctx.fillStyle = hoveredZone === 'hidden-more' ? `rgba(${t.inkRgb},0.16)` : t.track;
+      roundRect(ctx, px - pw / 2, py - PILL_H / 2, pw, PILL_H, PILL_H / 2);
+      ctx.fill();
+      ctx.fillStyle = hoveredZone === 'hidden-more' ? t.ink : t.ink2;
+      drawFigures(ctx, label, px, py + 0.5, 'center');
       ctx.restore();
     }
   }
@@ -3444,6 +3457,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     let ell = clean;
     while (ell.length > 4 && ctx.measureText(`${ell}…`).width > maxW) ell = ell.slice(0, -1).trimEnd();
     return `${ell}…`;
+  }
+
+  /** What birds and people type for a bird (@kavi); the display name is the harness's ("Codex #1"). */
+  function birdHandle(id, a) {
+    const handle = (plainText(a?.handle) || plainText(id).split('/').pop()).trim().replace(/^@/, '');
+    return handle ? `@${handle}` : '';
   }
 
   function agentCleanName(a) {
@@ -4244,6 +4263,20 @@ export function mountFlockStage(canvas, callbacks = {}) {
         };
       } else if (hoveredZone === 'ams' && amsZone) {
         hoverTooltip = buildAmsHoverTooltip(t);
+      } else if (hoveredZone === 'hidden-more' && hiddenMoreZone) {
+        hoverTooltip = {
+          x: hiddenMoreZone.cx,
+          aboveY: hiddenMoreZone.y0 - 6,
+          belowY: hiddenMoreZone.y1 + 8,
+          title: `+${hiddenCards} more ${hiddenCards === 1 ? 'card' : 'cards'} off the board`,
+          pill: hiddenOpen ? `${hiddenOpen} open` : 'All settled',
+          pillTone: hiddenOpen ? 'amber' : 'neutral',
+          body: hiddenOpen
+            ? `${hiddenOpen} of these ${hiddenOpen === 1 ? 'is still open and counts' : 'are still open and count'} against completion.`
+            : 'All of these are finished or closed.',
+          bodyLines: 3,
+          hint: 'Use Find to look one up',
+        };
       } else if (hoveredZone === 'done-more' && doneMoreZone) {
         const hiddenCards = [...cardStates.values()].filter(cs => cs.lane === 'done' && cs.hidden);
         const allAccepted = hiddenCards.every(cs => cs.badge === '✓');
@@ -4382,6 +4415,27 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.restore();
 
       if (!replayHold && grounded > 0.2) drawFood(n, px, foodY(n, py), size, t);
+      // Who is who: each bird's name, always on a wide screen with a small flock, otherwise when pointed at.
+      if (grounded > 0.2 && (isHovered || isSelected || (width >= 1280 && !compact))) {
+        // The handle is what birds and people type (@kavi); the display name is the harness's.
+        const name = birdHandle(id, a) || agentCleanName(a);
+        if (name) {
+          ctx.save();
+          ctx.font = `600 ${compact ? 10 : 11}px ${FONT_UI}`;
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = isHovered || isSelected ? t.ink : t.ink2;
+          if (a.isLead) {
+            // The lead perches on the board's edge: its name sits beside it, clear of the board header.
+            ctx.textAlign = 'left';
+            ctx.fillText(ellipsizeSingleLine(name, ctx.font, 140), px + size * 0.62, py - size * 0.18);
+          } else {
+            ctx.textAlign = 'center';
+            const y = (replayHold ? py + size * 0.63 : foodY(n, py)) + 13;
+            ctx.fillText(ellipsizeSingleLine(name, ctx.font, Math.max(60, size + 30)), px, y);
+          }
+          ctx.restore();
+        }
+      }
       if (mark && grounded > 0.2) {
         if (spark?.until > now && state !== 'asking' && state !== 'grounded') {
           drawFirstSpark(spark, n, size, t, now, allowMotion);
@@ -4570,6 +4624,26 @@ export function mountFlockStage(canvas, callbacks = {}) {
       }
     }
 
+    // The five seeds under a bird are its harness's weekly quota: say so when they are the thing pointed at.
+    if (hoveredZone === 'seeds' && hoveredId && nodes.has(hoveredId) && !hoveredCardId) {
+      const n = nodes.get(hoveredId);
+      const a = n.agent;
+      const { pct } = weeklyCapacity(a.capacity);
+      const y = foodY(n, n.drawY ?? n.y);
+      hoverTooltip = {
+        x: n.drawX ?? n.x,
+        aboveY: y - 10,
+        belowY: y + 10,
+        preferBelow: n.row < 0,
+        hue: hues[a.variant] || t.ink2,
+        title: `${birdHandle(hoveredId, a) || agentCleanName(a) || 'Bird'} · weekly quota`,
+        pill: pct === null ? 'Not reported' : `${pct}% left`,
+        pillTone: pct !== null && pct <= 20 ? 'amber' : 'neutral',
+        body: 'The five seeds show how much of the harness\'s weekly limit is left: each filled seed is a fifth. Dashed seeds: the harness has not reported it.',
+        bodyLines: 4,
+        meta: weeklyCapacityLabel(a),
+      };
+    }
     if (hoverTooltip) drawTooltip(hoverTooltip, t);
 
     ctx.restore();

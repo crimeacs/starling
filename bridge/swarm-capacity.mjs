@@ -86,6 +86,22 @@ export function antigravityCapacityError(conv) {
   return providerCapacityError('antigravity', message);
 }
 
+export function antigravityTrajectoryCapacity(update, now = Date.now()) {
+  if (update?.status && update.status !== 'CASCADE_RUN_STATUS_IDLE') return UNKNOWN;
+  const trajectory = update?.mainTrajectoryUpdate;
+  const step = (trajectory?.stepsUpdate?.steps ?? trajectory?.steps)?.at?.(-1);
+  if ((trajectory?.lastStepType ?? step?.type) !== 'CORTEX_STEP_TYPE_ERROR_MESSAGE') return UNKNOWN;
+  const error = trajectory.lastStepError ?? step?.errorMessage?.error;
+  let rpcError;
+  try { rpcError = JSON.parse(error?.details)?.error; } catch {}
+  if (error?.errorCode !== 429 && rpcError?.code !== 429) return UNKNOWN;
+  const reset = Array.isArray(rpcError?.details)
+    ? rpcError.details.find(detail => typeof detail?.metadata?.quotaResetTimeStamp === 'string')?.metadata.quotaResetTimeStamp
+    : null;
+  const message = [error?.userErrorMessage, error?.modelErrorMessage, reset].filter(value => typeof value === 'string').join(' ');
+  return providerCapacityError('antigravity', message, now);
+}
+
 // Display tiers are directional model-family groupings, with no estimate of parameter count.
 export function modelTier(model) {
   const id = String(model || '').toLowerCase().replace(/_/g, '-');
