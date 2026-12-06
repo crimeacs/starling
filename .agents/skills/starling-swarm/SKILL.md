@@ -1,6 +1,8 @@
 ---
 name: starling-swarm
 description: Lead a cross-harness Starling swarm from whichever interface the user is requesting in (Claude Code, Codex, Antigravity, or CLI), coordinating all available Claude Code, Codex, and Antigravity peers plus each harness's native subagents. Activate whenever the user asks to run or lead a multi-agent / cross-harness swarm.
+metadata:
+  logo: assets/starling.svg
 ---
 
 # Starling Swarm (Whoever You Request With Leads)
