@@ -418,9 +418,9 @@ async function stopOwnedBridgeAndLegacyFollowers() {
     }
   } catch {}
   if (killedPids.size) {
-    for (let i = 0; i < 12; i++) {
-      const alive = [...killedPids].filter(isPidRunning);
-      if (!alive.length) break;
+    // A loaded bridge can take several seconds to shut down after SIGTERM.
+    const stopDeadline = Date.now() + 8000;
+    while (Date.now() < stopDeadline && [...killedPids].some(isPidRunning)) {
       await new Promise(r => setTimeout(r, 80));
     }
   }
@@ -452,13 +452,18 @@ async function ensureBridgeRunning({ restart = false } = {}) {
     stdio: ['ignore', logFd, logFd],
   });
   child.unref();
-
-  for (let i = 0; i < 20; i++) {
+  // A busy machine can take well over 3 s to start the bridge. Wait up to 20 s, but stop at once if it exits.
+  let exited = null;
+  child.once('exit', (code, signal) => { exited = signal || code; });
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && exited === null) {
     await new Promise(r => setTimeout(r, 150));
     const health = await checkBridgeHealth();
     if (health) return health;
   }
-  throw new Error(`Starling Live Bridge failed to start on ${BASE_URL} (inspect ${BRIDGE_LOG})`);
+  throw new Error(exited === null
+    ? `Starling Live Bridge did not answer on ${BASE_URL} within 20 s (inspect ${BRIDGE_LOG})`
+    : `Starling Live Bridge exited (${exited}) before answering on ${BASE_URL} (inspect ${BRIDGE_LOG})`);
 }
 
 async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
@@ -1897,6 +1902,9 @@ async function cmdVerify(args) {
       ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]
       : []),
     ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
+    ...(existsSync(join(ROOT, 'validation', 'bridge-start.test.mjs'))
+      ? [['validation/bridge-start.test.mjs', join(ROOT, 'validation', 'bridge-start.test.mjs'), 60000]]
+      : []),
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/claude-limits.test.mjs', join(ROOT, 'validation', 'claude-limits.test.mjs')],
     ['validation/bridge-resilience.test.mjs', join(ROOT, 'validation', 'bridge-resilience.test.mjs')],
