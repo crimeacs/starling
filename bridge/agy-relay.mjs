@@ -37,7 +37,9 @@ const TAIL_CHARS = 300;
 // "The conversation is gone" ends the retries and is what the sender reads, so it is said only of output
 // that names the conversation. A bare "not found" is also a missing command (exit 127), a 404 from a
 // language server that moved, a missing token file: those are retried with the credentials read again.
-const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b/i;
+// The output is read as one line, so nothing after a colon belongs to the conversation named before it:
+// "send to conversation 53d8: sh: agentapi: command not found" is a missing command.
+const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n:]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b/i;
 
 /** The end of what the command printed, on one line, without the prompt it was given. */
 export function outputTail(err, prompt = '') {

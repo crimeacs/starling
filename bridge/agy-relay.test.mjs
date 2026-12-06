@@ -613,6 +613,7 @@ test('ibis 2: only output that names the conversation means "gone"; a 404, a mis
     ['unexpected status 404 Not Found from http://127.0.0.1:51234', 1],
     ['csrf token file not found', 1],
     ['rpc error: code = NOT_FOUND', 1],
+    ['send to conversation 53d8: sh: agentapi: command not found', 127],
   ]) {
     const seen = failure(text, code);
     assert.deepEqual([seen.gone, seen.ambiguous, seen.reason], [false, false, `agentapi exit ${code}: ${text}`], text);
