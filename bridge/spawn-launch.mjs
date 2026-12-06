@@ -216,6 +216,28 @@ export function birdBaseName(name, swarmId = '') {
   return n;
 }
 
+/**
+ * --settings for a Starling Claude bird: its status line is bridge/claude-statusline.mjs, which records the
+ * account's 5-hour and weekly limits for the board and then runs the user's own status line. Passed per
+ * launch (hcom merges a caller's --settings into its own), so ~/.claude/settings.json is never edited.
+ * No refreshInterval: the limits come from the last API response, so a timer would only rewrite old
+ * numbers with a new time.
+ */
+export function claudeStatusLineSettings(root, nodePath = process.execPath) {
+  const q = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
+  return JSON.stringify({ statusLine: { type: 'command', command: `${q(nodePath)} ${q(join(root, 'bridge', 'claude-statusline.mjs'))}` } });
+}
+
+/** hcom argv for the board's "add a Claude bird" (POST /api/scale): headless, with Starling's status line. */
+export function scaleClaudeArgv({ root, dir, tagArgs = [], extra = [], nodePath = process.execPath }) {
+  return [
+    'hcom', '1', 'claude', '--headless', ...tagArgs, '--dir', dir, '--json',
+    ...extra,
+    '--allowedTools', claudeAllowedTools(nodePath),
+    '--settings', claudeStatusLineSettings(root, nodePath),
+  ];
+}
+
 /** Claude Code tools a headless bird may use without asking; node is whichever node runs Starling. */
 export function claudeAllowedTools(nodePath = process.execPath) {
   const nodes = [...new Set(['node', nodePath].filter(Boolean))].map(n => `Bash(${n} *)`);

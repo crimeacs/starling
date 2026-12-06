@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  birdBaseName, claudeAllowedTools, claudeTrustedKey, describeHcomError, explainLaunch, launchState, parseLaunchJson,
+  birdBaseName, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch, launchState, parseLaunchJson,
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
 import { formatDoctor, runDoctor, versionAtLeast } from './doctor.mjs';
@@ -400,6 +400,17 @@ echo 'Logged in using fixture' >&2
     const tools = argAfter(r.launch, '--allowedTools');
     assert.ok(tools.includes(`Bash(${process.execPath} *)`), tools);
     assert.ok(process.execPath.startsWith('/opt/homebrew') || !tools.includes('/opt/homebrew'), tools);
+  });
+  cliCase('(C1) spawn gives a Claude bird the status line that records its limits; a Codex bird gets none', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true }, [roomOut]: { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.launch.filter(a => a === '--settings').length, 1, `one --settings: ${JSON.stringify(r.launch)}`);
+    assert.equal(argAfter(r.launch, '--settings'), claudeStatusLineSettings(root, process.execPath));
+    assert.match(JSON.parse(argAfter(r.launch, '--settings')).statusLine.command, /bridge\/claude-statusline\.mjs'$/);
+    const codex = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
+    assert.equal(codex.status, 0, codex.out);
+    assert.equal(argAfter(codex.launch, '--settings'), undefined, 'Codex has no Claude settings');
   });
 } finally {
   rmSync(base, { recursive: true, force: true });

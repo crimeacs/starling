@@ -5,7 +5,7 @@ import { whoKnows } from '../adapter/findings.mjs';
 
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { antigravityCapacityError, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
@@ -33,6 +33,7 @@ export function stopReportOrigin(entry, lead, events, target) {
 
 export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
   const codex = createCodexCapacityReader();
+  const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
   const store = createWorkStore(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
   const stopping = new Set();
@@ -120,6 +121,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         }
       } else if (row?.tool === 'codex') {
         capacity = codex(row.transcript_path);
+      } else if (row?.tool === 'claude') {
+        capacity = claude(row.session_id);
       }
       const tier = modelTier(agent.model);
       const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
