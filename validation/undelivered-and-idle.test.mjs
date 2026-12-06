@@ -403,3 +403,93 @@ test('R7: a queue item handed to a bird that never got it returns to the queue; 
   assert.equal(h.notices.length, 1, 'told once');
   records = [];
 });
+
+// ---- Must-fixes from the judges of e76ae25 (ibis #29814, osprey #29770) ----
+
+for (const [name, reason] of [
+  ['busy', 'no answer from the Antigravity language server within 20 s and its conversation was busy each time Starling looked (4 times), so the message may be waiting there: Starling cannot tell whether it arrived and did not send it again'],
+  ['unreadable', 'no answer from the Antigravity language server within 20 s and its conversation could not be read (4 times), so Starling cannot tell whether the message arrived and did not send it again'],
+]) {
+  test(`ibis 1 (${name}): a message that may have arrived tells the sender once and marks the card; no takeover, no requeue, nobody is told the bird has not seen it`, { timeout: 30000 }, async t => {
+    const failed = (eventId, from, thread) => ({ key: `${eventId}:neon`, eventId, recipient: 'neon', from, thread, intent: 'request',
+      conversationId: 'neon-session', state: 'failed', uncertain: true, attempts: 1, reason, firstAt: ago(2), lastAt: ago(1) });
+    const records = [failed(800, 'orion', 'deck'), failed(801, 'starling-work', 'help-1')];
+    const h = harness(t, { deliveries: () => records.map(record => ({ ...record })),
+      claimDeliveryNotices: () => { const untold = records.filter(record => !record.toldAt); for (const record of untold) record.toldAt = ago(0); return untold.map(record => ({ ...record })); } });
+    const item = Object.assign(createRequest({ swarm, startedAt, requestedBy: 'zane', thread: 'help-1', body: 'Check the parser.' }),
+      { state: 'claimed', assignedTo: 'neon', assignedTarget: 'neon', assignedSessionId: 'neon-session', deliveryEventId: 801 });
+    h.store.mutate(all => { all.push(item); return all; });
+    const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+      agents: [agent('neon', 'listening', { provider: 'Antigravity' }), agent('zane', 'active'), agent('kite'), agent('orion', 'active')],
+      board: [{ id: 'post-800', lane: 'todo', ownerId: 'starling/neon', title: 'Build the deck', thread: 'deck', next: 'Not started · assigned to @neon', freshness: { lastEventAt: ago(2) } }] } });
+    const desc = { id: swarm, events: [
+      { id: 800, type: 'message', ts: ago(2), data: { from: 'orion', intent: 'request', thread: 'deck', text: '[task: Build the deck] Build it.', delivered_to: ['neon'] } },
+    ], roster: [row('zane', { status: 'active' }), row('kite')],
+      sessions: { neon: { conversationId: 'neon-session', swarm, relayIncoming: true, role: 'peer' } } };
+    const orch = h.make();
+    const first = frame();
+    orch.project([first], [desc], () => true);
+    const card = first.stage.board.find(row => row.id === 'post-800');
+    assert.equal(card.next, 'May not have reached @neon');
+    assert.equal(first.stage.agents[0].undelivered.text, 'May not have reached @neon');
+    await eventually(() => h.notices.length === 2, 'both senders are told', 3000);
+    for (const instance of [orch, h.make()]) instance.project([frame()], [desc], () => true);
+    await delay(200);
+    assert.equal(h.notices.length, 2, 'once each, also from a restarted bridge');
+    const told = h.notices.find(notice => notice.replyTo === 800);
+    assert.deepEqual([told.target, told.thread], ['orion', 'deck']);
+    assert.equal(told.body, `#800 may not have reached @neon: ${reason}. Ask @neon whether it has it before you send it again or assign another bird.`);
+    assert.equal(h.notices.find(notice => notice.replyTo === 801).body,
+      `#801 may not have reached @neon: ${reason}. Ask @neon whether it has it before you send it again or assign another bird. (It was sent by starling-work.)`);
+    // Nothing is taken from the bird: it may be about to start.
+    const work = h.store.load();
+    assert.deepEqual(work.filter(row => row.takeover), [], 'no takeover request');
+    assert.deepEqual(work.map(row => [row.id, row.state, row.assignedTo, row.excluded]), [[item.id, 'claimed', 'neon', []]], 'the queue item stays with the bird');
+    assert.deepEqual(h.sent, [], 'no bird is handed the work');
+    const said = JSON.stringify([h.notices, h.sent, work, first.stage.board]);
+    assert.doesNotMatch(said, /has not seen it|never reached|did not reach|Could not deliver|Work offered/);
+  });
+}
+
+test('osprey 2: a prompt that stands longer than the event window is told once, with what was asked', { timeout: 30000 }, async t => {
+  const h = harness(t);
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('demo', 'blocked'), agent('orion', 'active')], board: [] } });
+  const prompt = { id: 27148, type: 'status', instance: 'demo', ts: ago(95), data: { status: 'blocked', context: 'approval', tool_name: 'AskUserQuestion', detail: 'Which palette?' } };
+  const roster = [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 95 * 60 })];
+  const inWindow = { id: swarm, events: [prompt], roster };
+  // 2000 events later the status event is gone from the window; the roster still says blocked.
+  const outOfWindow = { id: swarm, events: [{ id: 29500, type: 'status', instance: 'orion', ts: ago(1), data: { status: 'active' } }], roster };
+
+  h.make().project([frame()], [inWindow], () => true);
+  await eventually(() => h.notices.length, 'the lead is told', 3000);
+  assert.match(h.notices[0].body, /^@demo is waiting on a question to the user .*\nAsked for: AskUserQuestion: Which palette\?\n/);
+  for (const instance of [h.make(), h.make()]) instance.project([frame()], [outOfWindow], () => true);
+  await delay(250);
+  assert.equal(h.notices.length, 1, 'the same prompt is not told again when its event leaves the window, nor after a restart');
+  // The bird works again, then waits on a new prompt whose event is in the window: that one is told.
+  h.make().project([{ ...frame(), stage: { agents: [agent('demo', 'active'), agent('orion', 'active')], board: [] } }], [{ id: swarm, events: [], roster: [row('demo', { status: 'active' })] }], () => true);
+  const next = { ...prompt, id: 29900, ts: ago(1), data: { ...prompt.data, tool_name: 'Bash', detail: 'rm -rf build' } };
+  h.make().project([frame()], [{ id: swarm, events: [next], roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 60 })] }], () => true);
+  await eventually(() => h.notices.length === 2, 'a new prompt is a new notice', 3000);
+  assert.match(h.notices[1].body, /\nAsked for: Bash: rm -rf build\n/);
+});
+
+test('osprey 3: a quiet spell is told once however long it lasts, and its length is counted from the dispatch', { timeout: 30000 }, async t => {
+  const h = harness(t);
+  const long = ago(3060);
+  const frame = () => ({ id: swarm, goal: { startedAt: long }, model: { agents: [] }, stage: {
+    agents: [agent('kite'), agent('orion', 'active')],
+    board: [{ id: 'post-50', lane: 'todo', ownerId: null, title: 'Chart palette', thread: 'palette', freshness: { lastEventAt: ago(200) } }] } });
+  const dispatch = { id: 100, type: 'message', ts: ago(175), data: { from: 'orion', intent: 'request', thread: 'palette', text: 'Build it.', delivered_to: ['r7-kite'] } };
+  const roster = [row('kite')];
+  h.make().project([frame()], [{ id: swarm, events: [dispatch], roster }], () => true);
+  await eventually(() => h.notices.length, 'the lead is nudged', 3000);
+  assert.match(h.notices[0].body, /You have not dispatched for 175 min\./);
+  // The dispatch leaves the window. Same spell: nothing more is said, by this bridge or a restarted one.
+  const later = { id: swarm, events: [{ id: 5000, type: 'status', instance: 'kite', ts: ago(90), data: { status: 'listening' } }], roster };
+  for (const instance of [h.make(), h.make()]) instance.project([frame()], [later], () => true);
+  await delay(250);
+  assert.equal(h.notices.length, 1, 'one nudge for one quiet spell');
+  assert.doesNotMatch(JSON.stringify(h.notices), /3060/);
+});

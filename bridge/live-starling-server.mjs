@@ -4457,7 +4457,9 @@ try {
 }
 
 startFollower();
-for (const { event } of relayResume) void relayToOfficialAntigravity(event);
+// Once per event, not once per record: relayToOfficialAntigravity goes over every recipient itself, so a message
+// to two Antigravity birds that was in flight would otherwise be queued twice for each of them.
+for (const event of new Set(relayResume.map(item => item.event))) void relayToOfficialAntigravity(event);
 const { lsAddress } = getLsCredentials();
 console.log(JSON.stringify({
   listening: `http://127.0.0.1:${PORT}`,

@@ -19,6 +19,9 @@ const SECRET = 'PROMPT-TEXT-THAT-MUST-NOT-BE-LOGGED';
  *   'gone'   exit 1 saying the conversation is not found;
  *   'hang'   never answer, and deliver nothing;
  *   'hang-delivered'  deliver the message, then never answer;
+ *   'hang-last-delivered'  never answer; the last failing call also delivers the message;
+ *   'exit-delivered'  deliver the message, then exit 1;
+ *   plan.says / plan.code  what a failing call prints and its exit code;
  *   'stale'  fail only while ANTIGRAVITY_LS_ADDRESS is the stale address.
  * Every call is appended to `calls` with its arguments and the LS address it was given. What a call
  * delivers (its last argument, the prompt) is appended to `conversation`, which the fake language
@@ -42,11 +45,11 @@ fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, address, 
 const deliver = () => fs.appendFileSync(${JSON.stringify(conversationFile)}, JSON.stringify(args.at(-1)) + '\\n');
 if (!failing) { deliver(); console.log('sent'); process.exit(0); }
 if (plan.mode !== 'stale') fs.writeFileSync(${JSON.stringify(planFile)}, JSON.stringify({ ...plan, fail: plan.fail - 1 }));
-if (plan.mode === 'hang-delivered') deliver();
-if (plan.mode === 'hang' || plan.mode === 'hang-delivered') setInterval(() => {}, 1000);
+if (plan.mode === 'hang-delivered' || plan.mode === 'exit-delivered' || (plan.mode === 'hang-last-delivered' && plan.fail === 1)) deliver();
+if (plan.mode === 'hang' || plan.mode === 'hang-delivered' || plan.mode === 'hang-last-delivered') setInterval(() => {}, 1000);
 else {
-  console.error(plan.mode === 'gone' ? 'rpc error: code = NotFound desc = conversation not found' : 'rpc error: connect ECONNREFUSED ' + address + ' ' + args.at(-1));
-  process.exit(1);
+  console.error(plan.says || (plan.mode === 'gone' ? 'rpc error: code = NotFound desc = conversation not found' : 'rpc error: connect ECONNREFUSED ' + address + ' ' + args.at(-1)));
+  process.exit(plan.code || 1);
 }
 `);
   chmodSync(agentApi, 0o755);
@@ -335,7 +338,8 @@ async function withReader(t, plan, answer, options = {}) {
   const ls = await languageServer(t, n => answer(f, n));
   f.setCreds({ agentApi: f.agentApi, lsAddress: ls.address, csrfToken: 'fixture' });
   const relay = f.make({ attemptTimeoutMs: 3000,
-    confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker, { hubDir: join(f.dir, 'no-daemon'), timeoutMs: 3000, settleMs: 60 }),
+    // The read of a local fake takes milliseconds; the limit is high so that a stalled test process is not read as "cannot tell".
+    confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker, { hubDir: join(f.dir, 'no-daemon'), timeoutMs: 10000, settleMs: 60 }),
     ...options });
   return { f, ls, relay };
 }
@@ -558,3 +562,124 @@ test('a large state frame (25 MB) is searched inside the limit', async t => {
   assert.equal(await find('[hcom #77 thread:t intent:request] from lead:'), 'present');
   assert.equal(await find('[hcom #78 thread:t intent:request] from lead:'), 'absent');
 });
+
+// ---- Must-fixes from the judges of e76ae25 (ibis #29814, osprey #29770) ----
+
+test('osprey 1: a message handed in twice while it is queued is one job, so a restart cannot send what the first job would not', async t => {
+  // The bridge after a restart: the conversation is busy and does not show the message, so nothing may be sent.
+  // The server handed the same message in a second time without `unsure` (once per resume record).
+  const { f, relay } = await withReader(t, {}, () => stateOf([], { status: RUNNING }));
+  const first = relay.deliver(f.headed(5, { unsure: true }));
+  const second = relay.deliver(f.headed(5));
+  assert.equal(first, second, 'the same job');
+  assert.deepEqual([await first, await second], ['failed', 'failed']);
+  assert.equal(f.calls().length, 0, 'nothing was sent');
+  assert.equal(relay.list().length, 1);
+  // Once it has ended, handing it in again is a new job (a re-send someone asked for).
+  const { f: g, relay: again } = await withReader(t, { fail: 99 }, f => stateOf(f.conversation()));
+  assert.equal(await again.deliver(g.job(6)), 'failed');
+  const calls = g.calls().length;
+  assert.equal(await again.deliver(g.job(6)), 'failed');
+  assert.ok(g.calls().length > calls);
+});
+
+test('osprey 4: a failed message with no thread is settled when a later message reaches that bird', async t => {
+  // Five attempts for the first message, two for the second (the conversation is down: one retry), then it answers.
+  const f = fixture(t, { fail: 7 });
+  const relay = f.make();
+  assert.equal(await relay.deliver(f.job(1, { thread: '' })), 'failed');
+  assert.equal(await relay.deliver(f.job(2, { thread: 'slide-toolkit' })), 'failed', 'the conversation is down: one retry');
+  assert.deepEqual(relay.list().map(record => [record.eventId, record.thread]), [[1, ''], [2, 'slide-toolkit']]);
+  // A later message on another thread arrives: the bird is reachable again. The one with no thread goes; the one
+  // on its own thread stays until that thread is delivered to or answered.
+  assert.equal(await relay.deliver(f.job(3, { thread: 'another' })), 'delivered');
+  assert.deepEqual(relay.list().map(record => record.eventId), [2]);
+  // The bird's own message: a reply by id settles the message it answers; with no thread on either side it settles too.
+  relay.noteMessage({ id: 9, type: 'message', data: { from: 'neon', thread: 'elsewhere', reply_to: '2' } });
+  assert.deepEqual(relay.list(), []);
+  const g = fixture(t, { fail: 5 });
+  const other = g.make();
+  await other.deliver(g.job(1, { thread: '' }));
+  other.noteMessage({ id: 4, type: 'message', data: { from: 'neon', thread: 'elsewhere' } });
+  assert.equal(other.list().length, 1, 'a message on some thread says nothing about one that had none');
+  other.noteMessage({ id: 5, type: 'message', data: { from: 'neon' } });
+  assert.deepEqual(other.list(), []);
+});
+
+test('ibis 2: only output that names the conversation means "gone"; a 404, a missing command and a missing token file are retried', async t => {
+  const failure = (stderr, code = 1) => describeFailure(Object.assign(new Error('failed'), { code, stderr, stdout: '' }));
+  for (const [text, code] of [
+    ['/bin/sh: language_server: command not found', 127],
+    ['unexpected status 404 Not Found from http://127.0.0.1:51234', 1],
+    ['csrf token file not found', 1],
+    ['rpc error: code = NOT_FOUND', 1],
+  ]) {
+    const seen = failure(text, code);
+    assert.deepEqual([seen.gone, seen.ambiguous, seen.reason], [false, false, `agentapi exit ${code}: ${text}`], text);
+  }
+  for (const text of ['rpc error: code = NotFound desc = conversation not found', 'conversation 9a264d47 does not exist', 'no such conversation', 'unknown conversation 9a264d47', 'trajectory for cascade 9a264d47 no longer exists']) {
+    assert.equal(failure(text).gone, true, text);
+  }
+  // The engine: a language server that moved answers 404 once; the credentials are read again and the message arrives.
+  const f = fixture(t, { fail: 1, says: 'unexpected status 404 Not Found from http://127.0.0.1:51234' });
+  const relay = f.make();
+  assert.equal(await relay.deliver(f.job(7)), 'delivered');
+  assert.deepEqual(f.calls().map(call => call.ok), [false, true]);
+  assert.ok(f.forced.slice(1).every(Boolean), 'the retry reads the credentials from their source');
+  // A missing command on every attempt: all five attempts, and the sender is not told the conversation is gone.
+  const g = fixture(t, { fail: 99, says: '/bin/sh: language_server: command not found', code: 127 });
+  const missing = g.make();
+  assert.equal(await missing.deliver(g.job(8)), 'failed');
+  assert.equal(g.calls().length, 5);
+  assert.match(missing.list()[0].reason, /^agentapi exit 127: \/bin\/sh: language_server: command not found \(5 attempts in \d+ s\)$/);
+});
+
+test('ibis nit: the last send allowed is looked for too: it arrived (delivered), or it did not (a definite failure)', { timeout: 120000 }, async t => {
+  // Five sends, none answered; the fifth arrived.
+  const { f, ls, relay } = await withReader(t, { fail: 5, mode: 'hang-last-delivered' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(21)), 'delivered', `calls ${f.calls().length}, reads ${ls.reads.length}, copies ${f.conversation().length}\n${f.logs.join('\n')}`);
+  assert.equal(f.calls().length, 5);
+  assert.equal(f.conversation().length, 1, 'one copy');
+  assert.equal(ls.reads.length, 5, 'one read after each send, the last one included');
+  assert.deepEqual(f.added, ['21:neon']);
+  assert.deepEqual(relay.list(), []);
+});
+
+test('ibis nit and ibis 1: a last send that is not in an idle conversation is a definite failure; one that cannot be told is marked uncertain', { timeout: 120000 }, async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 99, mode: 'hang' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(22)), 'failed');
+  assert.deepEqual([f.calls().length, ls.reads.length], [5, 5]);
+  const [record] = relay.list();
+  assert.equal(record.uncertain, undefined, 'the conversation was read after the last send and does not hold it');
+  assert.match(record.reason, /^no answer from the Antigravity language server within 3 s, and the message is not in its conversation \(5 attempts in \d+ s\)$/);
+
+  // Cannot tell: busy, unreadable, a bridge restart without a reader.
+  const busy = await withReader(t, { fail: 99, mode: 'hang-delivered' }, () => stateOf([], { status: RUNNING }));
+  await busy.relay.deliver(busy.f.headed(23));
+  const unread = await withReader(t, { fail: 99, mode: 'hang' }, () => 'refuse');
+  await unread.relay.deliver(unread.f.headed(24));
+  assert.deepEqual([busy.relay.list()[0].uncertain, unread.relay.list()[0].uncertain], [true, true]);
+  assert.equal(busy.relay.claimNotices()[0].uncertain, true, 'the notice to the sender knows it too');
+  // A definite failure (the command says so) is not uncertain.
+  const refused = fixture(t, { fail: 99 });
+  const plain = refused.make();
+  await plain.deliver(refused.job(25));
+  assert.equal(plain.list()[0].uncertain, undefined);
+});
+
+test('osprey note: a command that delivers and then exits non-zero is found before it is sent again', async t => {
+  const { f, ls, relay } = await withReader(t, { fail: 1, mode: 'exit-delivered' }, f => stateOf(f.conversation()));
+  assert.equal(await relay.deliver(f.headed(31)), 'delivered');
+  assert.equal(f.calls().length, 1, 'not sent a second time');
+  assert.equal(f.conversation().length, 1);
+  assert.equal(ls.reads.length, 1, 'one read before the re-send');
+  assert.match(f.logs.join('\n'), /#31 is in neon's conversation: delivered \(the command had reported a failure\)/);
+  // A failure that delivered nothing is sent again after that one read, whatever the read says.
+  for (const answer of [f => stateOf(f.conversation()), () => stateOf([], { status: RUNNING }), () => 'refuse']) {
+    const next = await withReader(t, { fail: 1 }, answer);
+    assert.equal(await next.relay.deliver(next.f.headed(32)), 'delivered');
+    assert.deepEqual(next.f.calls().map(call => call.ok), [false, true]);
+    assert.equal(next.f.conversation().length, 1);
+  }
+});
+

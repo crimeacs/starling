@@ -3,10 +3,14 @@
 //
 //   undelivered  the assignment has not reached the bird (bridge/agy-relay.mjs keeps the records): the card
 //                and the bird say "Not delivered to @x · sending", "· retrying", then "Could not deliver to
-//                @x", never "assigned"; the sender is told once, and the card is offered to the swarm;
+//                @x", never "assigned"; the sender is told once, and the card is offered to the swarm.
+//                When Starling cannot tell whether it arrived (the send got no answer and the conversation
+//                was busy or unreadable) they say "May not have reached @x": the sender is told once, and
+//                nothing is offered or requeued, because the bird may be about to start it;
 //   approval     a bird waits on a permission prompt. It cannot answer it itself, and in a headless session
 //                nobody is at its terminal. The lead is told with the tool and command asked for; after a
-//                grace the bird counts as unable to work. Starling never approves anything;
+//                grace a headless bird counts as unable to work (a bird with a person at its terminal keeps
+//                its cards). Starling never approves anything;
 //   idle         cards wait in To do or Review, or queue items wait unclaimed, while a live bird with
 //                capacity has nothing, and the lead has not dispatched for a while: the lead is told once.
 //
@@ -58,13 +62,15 @@ export function applyUndelivered(entry, records = []) {
     if (!agent) continue;
     const handle = handleOf(agent.id);
     const failed = record.state === 'failed';
+    // A failed record marked `uncertain` may have arrived: it is said as that, and nothing is taken from the bird.
+    const uncertain = failed && record.uncertain === true;
     const state = failed ? 'failed' : record.state === 'retrying' ? 'retrying' : 'sending';
-    const line = failed ? `Could not deliver to @${handle}` : `Not delivered to @${handle} · ${state}`;
+    const line = uncertain ? `May not have reached @${handle}` : failed ? `Could not deliver to @${handle}` : `Not delivered to @${handle} · ${state}`;
     // A failure outranks a retry, a retry a first attempt: the worst is what needs someone. Then the newest.
     const prior = marks.get(agent.id);
     if (!prior || RANK[state] > RANK[prior.state] || (RANK[state] === RANK[prior.state] && record.eventId > prior.eventId)) {
       marks.set(agent.id, { state, eventId: record.eventId, from: handleOf(record.from), reason: record.reason || '',
-        text: line, count: (prior?.count || 0) + 1 });
+        text: line, count: (prior?.count || 0) + 1, ...(uncertain ? { uncertain: true } : {}) });
     } else prior.count++;
     for (const card of stage.board || []) {
       if (!card || card.workType || !OPEN.has(card.lane) || !holds(card, agent.id)) continue;
@@ -76,9 +82,10 @@ export function applyUndelivered(entry, records = []) {
       const assigned = card.lane === 'todo' && card.ownerId === agent.id;
       // A card not started says only this. A card further along keeps its line and adds what did not arrive.
       const next = assigned ? line
-        : [card.next, `#${record.eventId} ${failed ? 'could not be delivered' : 'not delivered'} to @${handle}`].filter(Boolean).join(' · ');
-      cards.set(card.id, { next, delivery: { state, to: handle, eventId: record.eventId, reason: record.reason || '' } });
-      if (failed && assigned) {
+        : [card.next, uncertain ? `#${record.eventId} may not have reached @${handle}`
+          : `#${record.eventId} ${failed ? 'could not be delivered' : 'not delivered'} to @${handle}`].filter(Boolean).join(' · ');
+      cards.set(card.id, { next, delivery: { state, to: handle, eventId: record.eventId, reason: record.reason || '', ...(uncertain ? { uncertain: true } : {}) } });
+      if (failed && assigned && !uncertain) {
         const entryFor = unable.get(agent.id) || { cause: 'undelivered', cards: new Set(), eventId: record.eventId, from: handleOf(record.from), reason: record.reason || '' };
         entryFor.cards.add(card.id);
         unable.set(agent.id, entryFor);
@@ -98,9 +105,12 @@ export function applyUndelivered(entry, records = []) {
 /**
  * Birds of one swarm that wait on a permission prompt, from the roster (the truth now) and the status
  * events in the window (what was asked, and since when). The lead is not listed: its session has a person.
- * @returns [{ agentId, handle, target, sessionId, since, tool, detail, headless, key, noticeDue, unable }]
+ * The window is the bridge's last 2000 events (about an hour and a half on a busy day), and a prompt can
+ * stand longer than that. `remembered(sessionId)` gives back what its status event said ({ eventId, since,
+ * tool, detail }, kept by the caller from an earlier frame), so the prompt keeps its key and its text.
+ * @returns [{ agentId, handle, target, sessionId, since, tool, detail, eventId, headless, key, noticeDue, unable }]
  */
-export function approvalBlocks(entry, { roster = [], events = [], lead = '', now = Date.now() } = {}) {
+export function approvalBlocks(entry, { roster = [], events = [], lead = '', now = Date.now(), remembered = () => null } = {}) {
   const out = [];
   const agents = new Map((entry?.stage?.agents || []).filter(agent => agent?.id).map(agent => [handleOf(agent.id), agent]));
   for (const row of roster) {
@@ -111,14 +121,24 @@ export function approvalBlocks(entry, { roster = [], events = [], lead = '', now
     const last = events.findLast(ev => ev?.type === 'status' && [row.name, row.base_name].includes(ev.instance));
     const asked = last?.data?.status === 'blocked' && last.data.context === 'approval' ? last : null;
     const fromAge = Number.isFinite(row.status_age_seconds) ? now - row.status_age_seconds * 1000 : NaN;
-    const since = [ms(asked?.ts || asked?.timestamp), fromAge, now].find(Number.isFinite);
+    // No status of this bird in the window at all: the prompt's own event has left it. What it said is this
+    // prompt's if the roster row began when it did. (A newer status in the window that is not a prompt means
+    // the row and the journal disagree: then nothing kept is trusted.)
+    const prior = !last ? remembered(row.session_id) : null;
+    const kept = prior && Number.isFinite(prior.since) && (!Number.isFinite(fromAge) || Math.abs(fromAge - prior.since) < 2 * 60 * 1000) ? prior : null;
+    const since = [ms(asked?.ts || asked?.timestamp), kept?.since, fromAge, now].find(Number.isFinite);
+    const eventId = asked?.id ?? kept?.eventId ?? null;
+    const headless = row.headless === true;
     out.push({
       agentId: agent.id, handle, target: row.name, sessionId: row.session_id, since,
-      tool: asked?.data?.tool_name || '', detail: clip(asked?.data?.detail || row.status_detail, 400),
-      headless: row.headless === true,
-      // One notice per prompt when its status event is at hand, otherwise one per session.
-      key: `${row.session_id}:${asked ? asked.id : 'prompt'}`,
-      noticeDue: now - since >= APPROVAL_NOTICE_AFTER_MS, unable: now - since >= APPROVAL_GRACE_MS,
+      tool: asked?.data?.tool_name || kept?.tool || '', detail: clip(asked?.data?.detail || kept?.detail || row.status_detail, 400),
+      eventId, headless,
+      // One notice per prompt: its status event names it, in the window or remembered. Otherwise one per session.
+      key: `${row.session_id}:${eventId ?? 'prompt'}`,
+      noticeDue: now - since >= APPROVAL_NOTICE_AFTER_MS,
+      // Only a headless bird's cards are offered: nobody can answer its prompt. A bird with a terminal has a
+      // person who may be away for longer than the grace; the lead is told, and its cards stay with it.
+      unable: headless && now - since >= APPROVAL_GRACE_MS,
     });
   }
   return out;
@@ -134,7 +154,8 @@ export function approvalNotice(block, entry, { now = Date.now() } = {}) {
     `Asked for: ${asked}${block.detail && /(?:\.\.\.|…)$/.test(block.detail) ? ' (hcom cuts the text here)' : ''}`,
     cards.length ? `It holds: ${cards.map(card => `"${cardTitle(card)}" [${card.lane}]`).join(', ')}.` : 'It holds no open card.',
     `Read the whole prompt with: hcom term ${block.target}. Answer it there or in the board's Inspector (native session), or tell @${block.handle} to do it another way. Starling never answers a prompt.`,
-    `If it still waits ${minutes(APPROVAL_GRACE_MS)} after it was asked, Starling offers its open cards to the other birds.`,
+    block.headless ? `If it still waits ${minutes(APPROVAL_GRACE_MS)} after it was asked, Starling offers its open cards to the other birds.`
+      : 'Its session has a terminal, so its cards stay with it: Starling offers them to nobody.',
   ].join('\n');
 }
 
@@ -143,23 +164,39 @@ export const approvalUnable = blocks => new Map(blocks.filter(block => block.una
   cause: 'approval', since: block.since, reason: `${block.tool || 'a prompt'}${block.detail ? `: ${clip(block.detail, 160)}` : ''}`,
 }]));
 
+/** The lead's latest request to one of its birds in the window: { id, at } (at in ms), or null. */
+export function lastLeadDispatch(events = [], workers = [], lead = '') {
+  const names = new Set(workers.flatMap(worker => [worker.handle, handleOf(worker.target)]));
+  const found = events.findLast(ev => ev?.type === 'message' && ev.data?.intent === 'request' && handleOf(ev.data.from) === lead
+    && (ev.data.delivered_to || []).some(name => names.has(handleOf(name))));
+  return found ? { id: found.id, at: ms(found.ts || found.timestamp) } : null;
+}
+
 /**
  * Work that waits while a bird is free. Returns null unless the lead has been quiet for `after` and there is
  * something to say.
+ * @param lastDispatch  the lead's latest dispatch as the caller knows it ({ id, at }, or null): from the window,
+ *                  or remembered from an earlier frame once it has left the window. Left out: read from `events`.
+ *                  The key and the quiet time come from it, so one quiet spell is one notice however long it
+ *                  lasts. With none known, the spell began at the goal's start if the window reaches back
+ *                  that far; otherwise all that is known is "at least since the window began" (`atLeast`).
  * @param workers   confirmedWorkers (the lead is not among them)
  * @param requests  the work journal
  * @param unable    agentId -> reason, for birds that cannot work (their cards wait whatever their state)
- * @returns { key, quietFor, free: [handle], cards: [{ id, title, lane, thread, owner, why }], queue: [{ id, title, type, why }], unstarted: [{ handle, title, thread, quietFor }] } | null
+ * @returns { key, quietFor, atLeast, free: [handle], cards: [{ id, title, lane, thread, owner, why }], queue: [{ id, title, type, why }], unstarted: [{ handle, title, thread, quietFor }] } | null
  */
-export function idleCapacity(entry, { workers = [], requests = [], events = [], lead = '', unable = new Map(), now = Date.now(), after = IDLE_NUDGE_AFTER_MS } = {}) {
+export function idleCapacity(entry, { workers = [], requests = [], events = [], lead = '', unable = new Map(), now = Date.now(), after = IDLE_NUDGE_AFTER_MS, lastDispatch } = {}) {
   const stage = entry?.stage;
   if (!stage) return null;
   const startedAt = entry.goal?.startedAt ?? null;
   const mine = requests.filter(item => item.swarm === entry.id && item.startedAt === startedAt);
-  const names = new Set(workers.flatMap(worker => [worker.handle, handleOf(worker.target)]));
-  const dispatch = events.findLast(ev => ev?.type === 'message' && ev.data?.intent === 'request' && handleOf(ev.data.from) === lead
-    && (ev.data.delivered_to || []).some(name => names.has(handleOf(name))));
-  const quietSince = Math.max(...[ms(dispatch?.ts || dispatch?.timestamp), ms(startedAt)].filter(Number.isFinite), -Infinity);
+  const known = lastDispatch === undefined ? lastLeadDispatch(events, workers, lead) : lastDispatch;
+  const dispatch = known && Number.isFinite(ms(known.at)) ? known : null;
+  const goalAt = ms(startedAt);
+  const oldest = ms(events[0]?.ts || events[0]?.timestamp);
+  // No dispatch known and a window that begins after the goal did: an earlier dispatch may have left it.
+  const atLeast = !dispatch && Number.isFinite(oldest) && Number.isFinite(goalAt) && oldest > goalAt;
+  const quietSince = dispatch ? Math.max(...[ms(dispatch.at), goalAt].filter(Number.isFinite)) : atLeast ? oldest : Number.isFinite(goalAt) ? goalAt : -Infinity;
   if (!(now - quietSince >= after)) return null;
 
   const board = (stage.board || []).filter(card => card && !card.workType && OPEN.has(card.lane));
@@ -185,6 +222,7 @@ export function idleCapacity(entry, { workers = [], requests = [], events = [], 
     let why = null;
     if (card.lane === 'todo') {
       if (!card.ownerId) why = card.outsideTo?.length ? null : 'nobody assigned';
+      else if (card.delivery?.uncertain) why = `may not have reached ${ownerName}: ask it before you give the card to another bird`;
       else if (card.delivery?.state === 'failed') why = `could not be delivered to ${ownerName}`;
       else if (unable.has(card.ownerId)) why = `${ownerName} cannot work`;
       else if (!owner) why = `${ownerName} is not in the swarm now`;
@@ -204,13 +242,13 @@ export function idleCapacity(entry, { workers = [], requests = [], events = [], 
         .filter(Boolean).join(', ') || 'no free bird fits it' }));
 
   if (!unstarted.length && !(free.length && (cards.length || queue.length))) return null;
-  return { key: String(dispatch?.id ?? 'start'), quietFor: Number.isFinite(quietSince) ? now - quietSince : null,
+  return { key: String(dispatch?.id ?? 'start'), quietFor: Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
     free: free.map(worker => worker.handle), cards, queue, unstarted };
 }
 
 /** What the lead reads when birds are free and work waits. */
 export function idleNotice(idle, entry) {
-  const quiet = idle.quietFor === null ? '' : ` You have not dispatched for ${minutes(idle.quietFor)}.`;
+  const quiet = idle.quietFor === null ? '' : ` You have not dispatched for ${idle.atLeast ? 'at least ' : ''}${minutes(idle.quietFor)}.`;
   const lines = [];
   if (idle.free.length && (idle.cards.length || idle.queue.length)) {
     lines.push(`Free now, with capacity and no card: ${idle.free.map(name => `@${name}`).join(', ')}.${quiet}`);
@@ -252,6 +290,44 @@ export function createNoticeLedger(runtimeDir, { now = Date.now, keepMs = 7 * 24
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(Object.fromEntries(map), null, 2) + '\n', { mode: 0o600 });
       renameSync(tmp, file);
+      return true;
+    },
+  };
+}
+
+/**
+ * What a frame must still know after its source has left the bridge's event window, kept in
+ * runtime/work-watch-memory.json: what a standing prompt asked (`prompt:<session>`) and the lead's last
+ * dispatch (`dispatch:<swarm>:<goal start>`). Written only when a value changes.
+ */
+export function createWatchMemory(runtimeDir) {
+  const file = join(runtimeDir, 'work-watch-memory.json');
+  let kept = null;
+  const load = () => {
+    if (kept) return kept;
+    try { kept = new Map(Object.entries(JSON.parse(readFileSync(file, 'utf8')) || {})); }
+    catch (err) { if (err.code !== 'ENOENT') console.error('[starling-work] watch memory unreadable, starting empty:', err.message); kept = new Map(); }
+    return kept;
+  };
+  const save = () => {
+    try {
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(load()), null, 2) + '\n', { mode: 0o600 });
+      renameSync(tmp, file);
+    } catch (err) { console.error('[starling-work] could not save watch memory:', err.message); }
+  };
+  return {
+    get: key => load().get(key) ?? null,
+    keys: () => [...load().keys()],
+    set(key, value) {
+      if (JSON.stringify(load().get(key)) === JSON.stringify(value)) return false;
+      load().set(key, value);
+      save();
+      return true;
+    },
+    delete(key) {
+      if (!load().delete(key)) return false;
+      save();
       return true;
     },
   };

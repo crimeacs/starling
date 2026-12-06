@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { claimTakeoverNotices, createRequest, createWorkStore, planAssignments, reconcileTakeovers, reopenUndelivered } from './swarm-work.mjs';
 import {
   APPROVAL_GRACE_MS, APPROVAL_NOTICE_AFTER_MS, IDLE_NUDGE_AFTER_MS, applyUndelivered, approvalBlocks, approvalNotice,
-  approvalUnable, createNoticeLedger, idleCapacity, idleNotice,
+  approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch,
 } from './work-watch.mjs';
 
 const NOW = Date.parse('2026-12-06T16:30:00Z');
@@ -271,3 +271,109 @@ test('the notice ledger says a key once, across restarts', t => {
   assert.equal(again.has('approval:s:1'), true);
   assert.equal(again.claim('approval:s:1'), false);
 });
+
+// ---- Must-fixes from the judges of e76ae25 (ibis #29814, osprey #29770) ----
+
+const BUSY = 'no answer from the Antigravity language server within 20 s and its conversation was busy each time Starling looked (4 times), so the message may be waiting there: Starling cannot tell whether it arrived and did not send it again';
+const UNREADABLE = 'no answer from the Antigravity language server within 20 s and its conversation could not be read (4 times), so Starling cannot tell whether the message arrived and did not send it again';
+
+test('ibis 1: a message that may have arrived is said as that, and takes no card from the bird (busy and unreadable)', () => {
+  for (const reason of [BUSY, UNREADABLE]) {
+    const entry = swarm([bird('neon'), bird('demo')], [
+      card('post-27039', 'todo', 'neon', { thread: 'slide-toolkit', title: 'Build the deck' }),
+      card('post-5', 'doing', 'neon', { thread: 'slide-toolkit' }),
+    ]);
+    const unable = applyUndelivered(entry, [record(27039, 'failed', { uncertain: true, attempts: 1, reason })]);
+    assert.equal(unable.size, 0, 'no takeover is offered for a message that may be waiting in the conversation');
+    assert.equal(entry.stage.board[0].next, 'May not have reached @neon');
+    assert.deepEqual(entry.stage.board[0].delivery, { state: 'failed', to: 'neon', eventId: 27039, reason, uncertain: true });
+    assert.equal(entry.stage.board[1].next, 'In progress · @neon · #27039 may not have reached @neon');
+    assert.deepEqual([entry.stage.agents[0].undelivered.text, entry.stage.agents[0].undelivered.uncertain], ['May not have reached @neon', true]);
+    assert.ok(!JSON.stringify(entry.stage).includes('Could not deliver'), 'nothing on the board says it did not arrive');
+  }
+  // The same record without the mark is a definite failure: the card is offered, as before.
+  const entry = swarm([bird('neon')], [card('post-27039', 'todo', 'neon', { thread: 'slide-toolkit' })]);
+  const unable = applyUndelivered(entry, [record(27039, 'failed')]);
+  assert.deepEqual([...unable.keys()], ['bain/neon']);
+  assert.equal(entry.stage.board[0].next, 'Could not deliver to @neon');
+  // The idle nudge names such a card truthfully.
+  const agents = [bird('kite'), bird('neon'), bird('lead', 'active')];
+  const waiting = swarm(agents, [card('post-27039', 'todo', 'neon', { thread: 'slide-toolkit', title: 'Build the deck' })]);
+  applyUndelivered(waiting, [record(27039, 'failed', { uncertain: true, reason: BUSY })]);
+  const idle = idleCapacity(waiting, { workers: agents.slice(0, 2).map(agent => worker(agent)), events: [], lead: 'lead', now: NOW });
+  assert.deepEqual(idle.cards.map(item => item.why), ['may not have reached @neon: ask it before you give the card to another bird']);
+});
+
+test('osprey 2: a prompt that outlasts the event window keeps its key and its text', t => {
+  const entry = swarm([bird('demo', 'blocked'), bird('lead', 'active')], []);
+  const { dir } = tempStore(t);
+  const memory = createWatchMemory(dir);
+  const read = (roster, events) => approvalBlocks(entry, { roster, events, lead: 'lead', now: NOW, remembered: id => memory.get(`prompt:${id}`) })[0];
+  // In the window: the status event names the prompt. The caller keeps what it said.
+  const row = blockedRow({ status_age_seconds: 95 * 60 });
+  const first = read([row], [asked(27148, 95, { tool_name: 'AskUserQuestion', detail: 'Which palette?' })]);
+  assert.deepEqual([first.key, first.eventId, first.tool, first.detail, first.since], ['demo-session:27148', 27148, 'AskUserQuestion', 'Which palette?', NOW - 95 * 60000]);
+  assert.equal(memory.set(`prompt:${first.sessionId}`, { eventId: first.eventId, since: first.since, tool: first.tool, detail: first.detail }), true);
+  assert.equal(memory.set(`prompt:${first.sessionId}`, { eventId: first.eventId, since: first.since, tool: first.tool, detail: first.detail }), false, 'written only when it changes');
+  // The event has left the window (no status of this bird is in it): same key, same text, same start.
+  const later = read([row], [{ id: 29000, type: 'status', instance: 'kite', ts: at(1), data: { status: 'active' } }]);
+  assert.deepEqual([later.key, later.eventId, later.tool, later.detail, later.since], ['demo-session:27148', 27148, 'AskUserQuestion', 'Which palette?', NOW - 95 * 60000]);
+  assert.match(approvalNotice(later, entry, { now: NOW }), /^@demo is waiting on a question to the user .*\nAsked for: AskUserQuestion: Which palette\?\n/);
+  // A restarted bridge reads the same memory from disk.
+  const again = approvalBlocks(entry, { roster: [row], events: [], lead: 'lead', now: NOW, remembered: id => createWatchMemory(dir).get(`prompt:${id}`) })[0];
+  assert.equal(again.key, 'demo-session:27148');
+  // Without the memory this is the degraded notice the bridge sent a second time.
+  const forgotten = approvalBlocks(entry, { roster: [row], events: [], lead: 'lead', now: NOW })[0];
+  assert.deepEqual([forgotten.key, forgotten.tool], ['demo-session:prompt', '']);
+  // What is kept is not trusted for another prompt: a roster row that began at another time, or a newer status in the window.
+  assert.equal(read([blockedRow({ status_age_seconds: 4 * 60 })], []).key, 'demo-session:prompt', 'the row began 4 minutes ago, the kept prompt 95');
+  assert.equal(read([row], [{ id: 29001, type: 'status', instance: 'demo', ts: at(3), data: { status: 'active', context: 'tool:Read' } }]).key, 'demo-session:prompt');
+  // The bird works again: the caller drops it.
+  assert.deepEqual([memory.delete('prompt:demo-session'), memory.delete('prompt:demo-session'), memory.get('prompt:demo-session')], [true, false, null]);
+});
+
+test('osprey note: a bird with a person at its terminal is reported, and its cards are never offered', () => {
+  const entry = swarm([bird('demo', 'blocked'), bird('lead', 'active')], [card('post-7', 'doing', 'demo', { title: 'Slide anatomy' })]);
+  const read = row => approvalBlocks(entry, { roster: [row], events: [asked(27006, 45)], lead: 'lead', now: NOW })[0];
+  const attended = read(blockedRow({ headless: false }));
+  assert.deepEqual([attended.noticeDue, attended.unable, attended.headless], [true, false, false], '45 minutes on a prompt, with a terminal');
+  assert.equal(approvalUnable([attended]).size, 0);
+  const text = approvalNotice(attended, entry, { now: NOW });
+  assert.match(text, /\nIts session has a terminal, so its cards stay with it: Starling offers them to nobody\.$/);
+  assert.doesNotMatch(text, /offers its open cards/);
+  const headless = read(blockedRow());
+  assert.equal(headless.unable, true);
+  assert.match(approvalNotice(headless, entry, { now: NOW }), /\nIf it still waits 5 min after it was asked, Starling offers its open cards to the other birds\.$/);
+});
+
+test('osprey 3: one quiet spell is one key and a true duration after the dispatch has left the window', () => {
+  const agents = [bird('kite'), bird('lead', 'active')];
+  const entry = swarm(agents, [card('c-free', 'todo', null, { title: 'Nobody has this' })], { goal: { startedAt: at(3060) } });
+  const workers = [worker(agents[0])];
+  const read = (events, lastDispatch) => idleCapacity(entry, { workers, requests: [], events, lead: 'lead', now: NOW, lastDispatch });
+  // The dispatch is in the window.
+  const events = [leadDispatch(100, 175)];
+  const seen = lastLeadDispatch(events, workers, 'lead');
+  assert.deepEqual(seen, { id: 100, at: NOW - 175 * 60000 });
+  const first = read(events, seen);
+  assert.deepEqual([first.key, first.quietFor, first.atLeast], ['100', 175 * 60000, false]);
+  // It has left the window; the caller remembers it. Same spell: same key, and the duration is still counted from it.
+  const window = [{ id: 5000, type: 'status', instance: 'kite', ts: at(90), data: { status: 'listening' } }];
+  assert.equal(lastLeadDispatch(window, workers, 'lead'), null);
+  const later = read(window, seen);
+  assert.deepEqual([later.key, later.quietFor, later.atLeast], ['100', 175 * 60000, false]);
+  assert.match(idleNotice(later, entry), /You have not dispatched for 175 min\./);
+  // No dispatch known at all (a bridge started late in a long swarm): the window began after the goal did, so
+  // the spell is at least as long as the window, and the notice says no more than that.
+  const unknown = read(window, null);
+  assert.deepEqual([unknown.key, unknown.quietFor, unknown.atLeast], ['start', 90 * 60000, true]);
+  assert.match(idleNotice(unknown, entry), /You have not dispatched for at least 90 min\./);
+  assert.doesNotMatch(idleNotice(unknown, entry), /3060/);
+  // A window that reaches back to the goal's start: the goal's start is the true beginning.
+  const young = swarm(agents, entry.stage.board, { goal: { startedAt: at(40) } });
+  const whole = idleCapacity(young, { workers, events: [{ id: 1, type: 'status', instance: 'kite', ts: at(45), data: {} }], lead: 'lead', now: NOW, lastDispatch: null });
+  assert.deepEqual([whole.key, whole.quietFor, whole.atLeast], ['start', 40 * 60000, false]);
+  // Left out, the dispatch is read from the events, as before.
+  assert.equal(idleCapacity(entry, { workers, events, lead: 'lead', now: NOW }).key, '100');
+});
+

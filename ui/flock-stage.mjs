@@ -4742,7 +4742,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         // R7: a message that did not reach this bird outranks "Assigned": it has not seen the work.
         const undelivered = !replayHold && a.undelivered ? a.undelivered : null;
         const statePill = undelivered
-          ? (undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
+          ? (undelivered.uncertain ? `${CUE.attention} May not have arrived` : undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
           : isBlocked
           ? `${CUE.asking} Needs input`
           : isReviewerOnCard
