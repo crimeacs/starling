@@ -21,6 +21,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,13 +33,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
   claimLeadInbox,
+  homeRoomFile,
   loadSwarmsRegistry,
   partitionSwarmSessions,
+  ownerCheckout,
   sendWithLeadInbox,
   upsertSwarmSession,
 } from './bridge/multi-swarm.mjs';
@@ -94,7 +98,10 @@ const SWARM_LEAD_FILE = join(RUNTIME_DIR, 'swarm-lead.json');
 const PID_FILE = join(RUNTIME_DIR, 'live-starling-bridge.pid');
 const IPC_TOKEN_FILE = join(RUNTIME_DIR, 'bridge-ipc.token');
 const BRIDGE_LOG = join(RUNTIME_DIR, 'live-starling-bridge.log');
-const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
+const readHomeRoom = () => {
+  const room = homeRoomFile(ROOT, RUNTIME_DIR);
+  return existsSync(room) ? readFileSync(room, 'utf-8') : '';
+};
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
@@ -116,8 +123,11 @@ function cmdBoard(args) {
   else throw new Error('Open the printed board URL in your browser');
 }
 
-// `./starling demo` is a look without installing: it creates nothing under runtime/.
-if (process.argv[2] !== 'demo') mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+// `./starling demo` is a look without installing, and `swarm move` (incl. --dry-run) only moves a room:
+// neither creates anything under runtime/.
+if (process.argv[2] !== 'demo' && !(process.argv[2] === 'swarm' && process.argv[3] === 'move')) {
+  mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
+}
 
 function refreshLsEnvIfPresent() {
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
@@ -179,76 +189,66 @@ function detectCallerLead(explicitLead = '', roster = null) {
     ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
     : {};
 
-  const norm = String(explicitLead || '').trim().replace(/^@/, '').toLowerCase();
-  if (norm && norm !== 'auto') {
-    if (norm === 'cli' || norm === 'operator' || norm === 'terminal') {
-      return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  const requested = String(explicitLead || '').trim().toLowerCase();
+  const handle = requested.replace(/^@/, '');
+  const byHandle = (row, name) => [row.base_name, row.name].some(value => value?.toLowerCase() === name);
+  const inboxProvider = name => name === 'claudelead' ? 'Claude Code' : name === 'codexlead' ? 'Codex' : null;
+  const rowLead = (row, source) => {
+    const name = row.base_name || row.name;
+    const provider = row.tool === 'claude' ? 'Claude Code' : row.tool === 'codex' ? 'Codex' : inboxProvider(name?.toLowerCase()) || 'CLI';
+    return { provider, handle: name, source };
+  };
+  const harness = requested.startsWith('@') ? null : new Map([
+    ['claude', 'Claude Code'], ['claude-code', 'Claude Code'], ['claudecode', 'Claude Code'],
+    ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['agy', 'Antigravity'],
+  ]).get(requested);
+  if (['cli', 'operator', 'terminal'].includes(requested)) {
+    return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  }
+  if (handle && requested !== 'auto' && !harness) {
+    if (Object.hasOwn(sessions, handle)) {
+      return { provider: 'Antigravity', handle, conversationId: sessions[handle].conversationId, source: 'explicit-handle' };
     }
-    if (norm === 'claude' || norm === 'claude-code' || norm === 'claudecode') {
-      const r = getRows().find(x => x.tool === 'claude' && !x.parent_name);
-      return { provider: 'Claude Code', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'codex') {
-      const r = getRows().find(x => x.tool === 'codex' && !x.parent_name);
-      return { provider: 'Codex', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'antigravity' || norm === 'agy') {
-      const [h, b] = Object.entries(sessions)[0] || [];
-      return { provider: 'Antigravity', handle: h || null, conversationId: b?.conversationId || null, source: 'explicit' };
-    }
-    // Match specific @handle
-    if (sessions[norm]) {
-      return { provider: 'Antigravity', handle: norm, conversationId: sessions[norm].conversationId, source: 'explicit-handle' };
-    }
-    const byHandle = getRows().find(x => (x.base_name || x.name).toLowerCase() === norm);
-    if (byHandle) {
-      const provider = byHandle.tool === 'claude' ? 'Claude Code' : byHandle.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: byHandle.base_name || byHandle.name, source: 'explicit-handle' };
-    }
+    const row = getRows().find(candidate => byHandle(candidate, handle));
+    if (row) return rowLead(row, 'explicit-handle');
+    const provider = inboxProvider(handle);
+    if (provider) return { provider, handle, source: 'explicit-handle' };
   }
 
-  // 1. Official Antigravity harness environment (zero subprocess!)
-  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
-    for (const [handle, b] of Object.entries(sessions)) {
-      if (b?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID) {
-        return { provider: 'Antigravity', handle, conversationId: b.conversationId, source: 'antigravity-env' };
-      }
+  const detectCaller = () => {
+    const env = process.env;
+    if (env.ANTIGRAVITY_CONVERSATION_ID) {
+      const [name] = Object.entries(sessions).find(([, binding]) => binding?.conversationId === env.ANTIGRAVITY_CONVERSATION_ID) || [];
+      return { provider: 'Antigravity', handle: name || 'orion', conversationId: env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
     }
-    return { provider: 'Antigravity', handle: 'orion', conversationId: process.env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
-  }
 
-  // 2. Bound hcom process ID (Claude Code or Codex running inside hcom hooks/PTY)
-  if (process.env.HCOM_PROCESS_ID) {
-    if (process.env.HCOM_INSTANCE_NAME) {
-      return { provider: 'Claude Code', handle: process.env.HCOM_INSTANCE_NAME, source: 'hcom-process-env' };
+    const claude = Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_SESSION_ID);
+    const codex = Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI);
+    const hcomName = env.HCOM_PROCESS_ID ? env.HCOM_INSTANCE_NAME?.toLowerCase() : '';
+    if (env.HCOM_PROCESS_ID) {
+      const bound = getRows().find(row => row.launch_context?.process_id === env.HCOM_PROCESS_ID)
+        || (hcomName && getRows().find(row => byHandle(row, hcomName)));
+      if (bound) return rowLead(bound, 'hcom-process-env');
     }
-    const bound = getRows().find(x => x.launch_context?.process_id === process.env.HCOM_PROCESS_ID);
-    if (bound) {
-      const provider = bound.tool === 'claude' ? 'Claude Code' : bound.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: bound.base_name || bound.name, source: 'hcom-process-env' };
-    }
-  }
 
-  // 3. Native Claude Code environment
-  if (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT || process.env.CLAUDE_SESSION_ID) {
-    const sid = process.env.CLAUDE_SESSION_ID || '';
-    const rows = getRows();
-    // Only this session's own row identifies it. Falling back to "any Claude row" made an interactive
-    // lead impersonate its first headless worker (messages to that worker bounced as "that's you").
-    const match = sid && rows.find(x => x.session_id === sid);
-    return { provider: 'Claude Code', handle: match ? (match.base_name || match.name) : 'claudelead', source: 'claude-env' };
-  }
+    const claudeRow = env.CLAUDE_SESSION_ID && getRows().find(row => row.tool === 'claude' && row.session_id === env.CLAUDE_SESSION_ID);
+    const codexRow = env.CODEX_THREAD_ID && getRows().find(row => row.tool === 'codex' && row.session_id === env.CODEX_THREAD_ID);
+    if (claudeRow && !codexRow) return rowLead(claudeRow, 'claude-env');
+    if (codexRow && !claudeRow) return rowLead(codexRow, 'codex-env');
 
-  // 4. Native Codex environment (Codex CLI or ChatGPT app)
-  if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX || process.env.CODEX_CI) {
-    const tid = process.env.CODEX_THREAD_ID || '';
-    const rows = getRows();
-    const match = tid && rows.find(x => x.session_id === tid);  // never borrow another Codex worker's handle
-    return { provider: 'Codex', handle: match ? (match.base_name || match.name) : 'codexlead', source: 'codex-env' };
-  }
+    // A native interactive session may have no HCOM row. Use the same reserved inbox that
+    // its dispatch and work requests use. Ambiguous or absent harness evidence cannot pick a bird.
+    if (claude && (!codex || !harness)) return { provider: 'Claude Code', handle: hcomName || 'claudelead', source: 'claude-env' };
+    if (codex && !claude) return { provider: 'Codex', handle: hcomName || 'codexlead', source: 'codex-env' };
+    if (hcomName) return { provider: inboxProvider(hcomName) || 'CLI', handle: hcomName, source: 'hcom-process-env' };
+    return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  };
 
-  // 5. Direct CLI invocation (Ghostty / zsh)
-  return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  const current = detectCaller();
+  if (harness && current.provider !== harness) {
+    throw new Error(`Cannot identify the calling ${harness} session for ${requested}. Run this command inside that harness or select a specific @handle.`);
+  }
+  return current;
 }
 
 function resolveSenderIdentity(explicitAs = '') {
@@ -473,7 +473,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   if (swarmFilter && !desc) throw new Error(`Unknown swarm id: ${swarmFilter}`);
   const scopedRoster = desc ? desc.roster : roster;
   const scopedEvents = desc ? desc.events : acc.events;
-  const roomMd = desc?.roomMd ?? (existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+  const roomMd = desc?.roomMd ?? readHomeRoom();
 
   let projected = projectHcomState({
     room: desc?.id && desc.id !== 'starling' ? `starling-${desc.id}` : 'starling-room',
@@ -678,16 +678,32 @@ async function cmdUp(args) {
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
   const { upDirectory } = await import('./bridge/spawn-launch.mjs');
-  const targetDir = upDirectory({ explicitDir, swarmId, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms, root: ROOT, slugify: slugifySwarmId });
   const effectiveSwarmId = swarmId
     ? slugifySwarmId(swarmId)
-    : targetDir !== ROOT
-      ? slugifySwarmId(targetDir.split('/').pop() || 'swarm')
+    : explicitDir && resolve(explicitDir) !== ROOT
+      ? slugifySwarmId(basename(resolve(explicitDir)))
       : 'starling';
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
+  const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
+  // Previous releases left an unregistered home room in the checkout and wrote the lead file on up.
+  const newHome = !isSecondarySwarm && !explicitDir && !swarms.starling && !existsSync(SWARM_LEAD_FILE);
+  const targetDir = newHome
+    ? join(homedir(), '.starling', 'rooms', effectiveSwarmId)
+    : upDirectory({ explicitDir, swarmId: effectiveSwarmId, swarms, root: ROOT, slugify: slugifySwarmId });
   if ((originThread && !/^[\w.:-]{1,64}$/.test(originThread))
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
+  }
+  const roster = readRosterSafe();
+  const callerLead = detectCallerLead(explicitLead, roster);
+  if (newHome) {
+    mkdirSync(targetDir, { recursive: true });
+    try {
+      copyFileSync(join(ROOT, 'templates', 'PROJECT_ROOM.md'), join(targetDir, 'PROJECT_ROOM.md'), fsConstants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST' || !statSync(join(targetDir, 'PROJECT_ROOM.md')).isFile()) throw err;
+    }
+    upsertSwarmSession(RUNTIME_DIR, { id: effectiveSwarmId, directory: targetDir });
   }
   const effectiveTaskHint = taskHint || swarmGoal;
   const catalog = discoverAllHarnessModels();
@@ -733,13 +749,12 @@ async function cmdUp(args) {
     writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
   }
 
-  let roster = readRosterSafe();
   const matchesSwarmRow = r => {
     if (r.parent_name) return false;
     if (isSecondarySwarm) {
       return r.tag === effectiveSwarmId || (r.directory && resolve(r.directory) === targetDir);
     }
-    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(r.directory) === ROOT);
+    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(ownerCheckout(r.directory)) === targetDir);
   };
   const haveClaude = roster.filter(r => r.tool === 'claude' && matchesSwarmRow(r)).length;
   const haveCodex = roster.filter(r => r.tool === 'codex' && matchesSwarmRow(r)).length;
@@ -795,9 +810,9 @@ async function cmdUp(args) {
     }
   }
 
-  // Re-read roster after launching workers so Lead resolution sees freshly spawned handles
-  roster = readRosterSafe();
-  const detectedLead = detectCallerLead(explicitLead, roster);
+  const detectedLead = boundMyHandle && callerLead.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID
+    ? { ...callerLead, handle: boundMyHandle }
+    : callerLead;
 
   // If Claude Code or Codex is leading from an interactive session not yet registered in hcom, bind its adhoc handle
   if ((detectedLead.handle === 'claudelead' || detectedLead.handle === 'codexlead') && !roster.some(r => (r.base_name || r.name) === detectedLead.handle)) {
@@ -836,14 +851,17 @@ async function cmdUp(args) {
     }
   }
 
-  if (isSecondarySwarm || swarmGoal || swarmLabel || originThread) {
+  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread) {
     upsertSwarmSession(RUNTIME_DIR, {
       id: effectiveSwarmId,
       label: swarmLabel || undefined,
       goal: swarmGoal || undefined,
       directory: targetDir,
+      ...(!isSecondarySwarm && swarms.starling?.roomFile && resolve(swarms.starling.directory || ROOT) !== targetDir
+        ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
       lead: {
         ...detectedLead,
+        conversationId: detectedLead.conversationId || null,
         ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
       },
       handles: boundMyHandle ? [boundMyHandle] : [],
@@ -942,7 +960,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    saveSwarmLead(detectCallerLead(explicitAs || ''));
+    saveSwarmLead(detectCallerLead(explicitAs ? `@${explicitAs}` : ''));
   }
 
   const ipcToken = readLocalIpcToken();
@@ -1084,9 +1102,36 @@ async function workRequest(swarm, body) {
 }
 
 async function cmdSwarm(args) {
-  const usage = 'Usage: ./starling swarm list | ./starling swarm <hide|show> <id>';
+  const moveUsage = './starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]';
+  const usage = `Usage: ./starling swarm list | ./starling swarm <hide|show> <id>\n       ${moveUsage}`;
   if (args[0] === '--help' || args[0] === '-h') return console.log(usage);
   const [action, id] = args;
+  if (action === 'move') {
+    if (id === '--help' || id === '-h') return console.log(moveUsage);
+    let to = '';
+    let dryRun = false;
+    let forceStopped = false;
+    for (let i = 2; i < args.length; i++) {
+      if (args[i] === '--to' && !to && args[i + 1] && !args[i + 1].startsWith('--')) to = args[++i];
+      else if (args[i] === '--dry-run') dryRun = true;
+      else if (args[i] === '--force-stopped') forceStopped = true;
+      else throw new Error(`Usage: ${moveUsage}`);
+    }
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id) || !to) throw new Error(`Usage: ${moveUsage}`);
+    let agyAgents = [];
+    if (existsSync(AGY_SESSIONS_FILE) && existsSync(PID_FILE)) {
+      const url = new URL('/api/snapshot', BASE_URL);
+      url.searchParams.set('swarm', id);
+      url.searchParams.set('refresh', '1');
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        if (response.ok) agyAgents = (await response.json()).model?.agents || [];
+      } catch {} // The move checks that unobservable Antigravity birds were confirmed stopped.
+    }
+    const { moveSwarmRoom } = await import('./bridge/swarm-move.mjs');
+    console.log(JSON.stringify(moveSwarmRoom({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, id, to, dryRun, forceStopped, agyAgents }), null, 2));
+    return;
+  }
   const list = action === 'list' && args.length === 1;
   if (!list && (!['hide', 'show'].includes(action) || args.length !== 2 || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id))) {
     throw new Error(usage);
@@ -1549,10 +1594,13 @@ async function cmdVerify(args) {
       : []),
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
+    ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
-    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs')],
+    ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
+    // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
+    ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs'), 60000],
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -1590,7 +1638,8 @@ async function cmdVerify(args) {
       ? [['validation/swarm-end.test.mjs', join(ROOT, 'validation', 'swarm-end.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
-      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs')]]
+      // ~340 git processes against a temp repo: 10-35 s depending on machine load, so it gets its own cap.
+      ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs'), 120000]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
       ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
@@ -1602,14 +1651,14 @@ async function cmdVerify(args) {
 
   const results = [];
   const tStart = performance.now();
-  for (const [name, scriptPath] of suites) {
+  for (const [name, scriptPath, timeout = 25000] of suites) {
     const t0 = performance.now();
     try {
       const out = execFileSync(process.execPath, [scriptPath], {
         cwd: ROOT,
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 25000,
+        timeout,
       });
       results.push({
         name,
@@ -1773,7 +1822,8 @@ async function cmdSpawn(args) {
   const normalizedName = name.trim().replace(/^@/, '').toLowerCase();
   swarmId ||= Object.keys(swarms).sort((a, b) => b.length - a.length)
     .find(id => normalizedName === id || normalizedName.startsWith(`${id}-`)) || '';
-  let swarm = Object.hasOwn(swarms, swarmId) ? swarms[swarmId] : null;
+  const directorySwarmId = swarmId || 'starling';
+  let swarm = Object.hasOwn(swarms, directorySwarmId) ? swarms[directorySwarmId] : null;
   if (swarmId && swarmId !== 'starling' && !swarm) {
     const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe() });
     swarm = descriptors.find(desc => desc.id === swarmId);
@@ -1948,9 +1998,10 @@ async function cmdGoal(args) {
   const wantJson = args.includes('--json');
   const filtered = args.filter(a => a !== '--json');
   const newGoal = filtered.join(' ').trim();
+  const roomFile = homeRoomFile(ROOT, RUNTIME_DIR);
 
   if (newGoal) {
-    const existing = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '# Project room\n\n## Goal\n\n';
+    const existing = readHomeRoom() || '# Project room\n\n## Goal\n\n';
     const lines = existing.split(/\r?\n/);
     const startIdx = lines.findIndex(l => /^##\s+goal\s*$/i.test(l.trim()));
     const nextMd = startIdx >= 0
@@ -1962,10 +2013,10 @@ async function cmdGoal(args) {
           return [...lines.slice(0, startIdx + 1), '', newGoal, '', ...lines.slice(endIdx)].join('\n');
         })()
       : `# Project room\n\n## Goal\n\n${newGoal}\n\n${existing}`;
-    writeFileSync(ROOM_FILE, nextMd);
+    writeFileSync(roomFile, nextMd);
   }
 
-  const md = existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '';
+  const md = readHomeRoom();
   const rb = await import('./adapter/room-brief.mjs');
   const brief = rb.parseProjectRoom(md);
   const headline = (brief.goal.split(/\r?\n/)[0] || '').trim().slice(0, 74);
@@ -2060,7 +2111,7 @@ async function loadScopedSwarmAmsContext(swarmId = '') {
   }
   const scopedRoster = [...outerByHandle.values()];
   const scopedEvents = desc ? desc.events : [];
-  const roomMd = desc?.roomMd ?? (effectiveSwarmId === 'starling' && existsSync(ROOM_FILE) ? readFileSync(ROOM_FILE, 'utf-8') : '');
+  const roomMd = desc?.roomMd ?? (effectiveSwarmId === 'starling' ? readHomeRoom() : '');
   return { snap, effectiveSwarmId, defaultSwarmId, scopedRoster, outerByHandle, currentOuterByHandle, rosterKnown: rosterReadOk, scopedEvents, roomMd };
 }
 
@@ -2546,6 +2597,7 @@ try {
       '  ./starling board [--swarm <id>] [--url]',
       '  ./starling board-sync',
       '  ./starling swarm list | ./starling swarm <hide|show> <id>',
+      '  ./starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]',
       '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
       '  ./starling retro --swarm <id>',

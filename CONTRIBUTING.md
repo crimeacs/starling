@@ -15,6 +15,18 @@ git clone https://github.com/crimeacs/starling.git starling && cd starling
 Starling has no npm dependencies. Please keep it that way: use Node's standard library, and put tests next to
 the code they cover (`*.test.mjs`), so `./starling verify` picks them up.
 
+### Use Starling from another project
+
+The installer links `~/.local/bin/starling` to this checkout and prints the shell `PATH` line when needed.
+Starling keeps its runtime in the Starling checkout. Use `starling up --dir <directory>` to work in your project
+or `starling up --swarm <id>` to return to a registered swarm.
+
+New harness sessions can load `starling-swarm` from the links in `~/.claude/skills`, `~/.agents/skills`, and
+`~/.gemini/config/skills`. For Claude Code, the installer uses `$CLAUDE_CONFIG_DIR/skills` when set.
+`./install.sh --no-link --no-skill` skips these per-user links. To undo an earlier install, check the targets
+with `readlink` and use `unlink` on the links pointing at this checkout. The installer leaves existing
+files and links from other checkouts in place.
+
 ## Cut a release
 
 Once the release has been approved, an authorized maintainer tags the reviewed commit as `vX.Y.Z` and pushes

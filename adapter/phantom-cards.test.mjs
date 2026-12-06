@@ -341,4 +341,32 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
   assert.equal(boardCompletion({ room: {}, board: capped, agents: idle }).complete, false, 'open card past the cap');
 }
 
+// 13. A help request that was claimed and answered does not hold completion open (release V1b).
+// Only an unclaimed request blocks by itself; a claimed one blocks while its card is open.
+{
+  const idle = [...ids.values()].map(id => ({ id, state: 'listening' }));
+  const ask = message(9301, 'hone', 'OPEN HELP REQUEST: Safari evicts the cache after 7 days. Who knows a storage API that persists?',
+    ['riko', 'kiri', 'lead'], { intent: 'request', thread: 'storage' });
+  const claim = message(9302, 'riko', 'CLAIM: I will take this.', 'hone', { intent: 'ack', thread: 'storage', reply_to: '9301' });
+  const handoff = message(9303, 'riko', 'HANDOFF: persist() works in 3 browsers. [facts: granted once installed] [next: call it on boot]',
+    'hone', { intent: 'request', thread: 'storage', reply_to: '9301' });
+  const accept = message(9304, 'hone', 'VERDICT: ACCEPT - persist() is granted on boot here too.', 'riko', { thread: 'storage', reply_to: '9303' });
+  const completion = events => {
+    const { openRequests } = summarizeCollaboration({ events });
+    const cards = distillBoardCards({ events, idByHandle: ids, room: { openRequests }, maxCards: 20 });
+    return { ...boardCompletion({ room: { openRequests }, board: cards, agents: idle }), requests: openRequests, cards };
+  };
+  const answered = completion([ask, claim, handoff, accept]);
+  assert.equal(answered.requests[0].status, 'claimed');
+  assert.deepEqual(answered.cards.map(c => c.lane), ['done']);
+  assert.deepEqual([answered.complete, answered.requests[0].claimedBy], [true, 'riko']);
+  // Counterfactuals: the same request still blocks while nobody claimed it, and while its claimed card is open.
+  const unclaimed = completion([ask]);
+  assert.deepEqual([unclaimed.complete, unclaimed.requests[0].status], [false, 'open']);
+  const stillOpen = boardCompletion({ room: { openRequests: unclaimed.requests }, board: answered.cards, agents: idle });
+  assert.equal(stillOpen.complete, false, 'an OPEN request blocks even when every card is done');
+  const working = completion([ask, claim]);
+  assert.deepEqual([working.complete, working.cards[0].lane], [false, 'doing'], 'a claimed request whose card is open still blocks');
+}
+
 console.log('PHANTOM_CARDS_OK');

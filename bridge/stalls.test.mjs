@@ -2,6 +2,7 @@
 // Run: node bridge/stalls.test.mjs
 import assert from 'node:assert/strict';
 import { findStalls, STALL_AFTER_MS, ageText } from './stalls.mjs';
+import { noteWorkingStatus } from './goal-clock.mjs';
 
 const NOW = Date.parse('2026-12-05T04:00:00Z');
 const ago = min => new Date(NOW - min * 60000).toISOString();
@@ -43,6 +44,28 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.equal(stalls[1].text, '@movu shows Working but has sent no sign of life for 14m');
   // An unknown last status is never a stall: no evidence, no claim.
   assert.deepEqual(run([bird('movu', 'active', { children: [] })], [{ id: 'x', lane: 'doing', ownerId: 'q/movu' }], {}), []);
+}
+
+// A delivery wakes a listening bird. Silence starts when it became Working.
+{
+  const starts = new Map();
+  const at = minutes => NOW + minutes * 60000;
+  const notify = minutes => noteWorkingStatus(starts, {
+    instance: 'tern', ms: at(minutes), data: { status: 'active', context: 'deliver:lead' },
+  });
+  noteWorkingStatus(starts, { instance: 'tern', ms: at(0), data: { status: 'listening' } });
+  notify(40);
+  const check = (minutes, last = 0) => findStalls({
+    agents: [bird('tern', 'active')], lastStatusAt: () => at(last), workingSince: id => starts.get(key(id)),
+    now: at(minutes),
+  });
+  assert.deepEqual(check(41), [], 'a bird woken by delivery one minute ago is not silent');
+  const silent = ['silent', new Date(at(40)).toISOString(), '@tern shows Working but has sent no sign of life for 11m'];
+  const result = () => check(51).map(stall => [stall.reason, stall.since, stall.text]);
+  assert.deepEqual(result(), [silent], '11 minutes Working without another status is silent');
+  notify(50);
+  assert.deepEqual(result(), [silent], 'a second delivery does not reset silence in the same Working period');
+  assert.deepEqual(check(51, 50), [], 'activity from the bird itself resets silence');
 }
 
 // 3. Fledglings (the Inspector's "stale 1h / 16h"): still listed as running, quiet 30+ minutes.

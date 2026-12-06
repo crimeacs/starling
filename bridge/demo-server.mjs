@@ -7,7 +7,8 @@
  * from ui/), and builds every snapshot with the same adapter the bridge uses (project-hcom,
  * room-brief, visual-beats, ams) from the hcom-shaped events in bridge/demo-fixture.json. So the
  * board, the cards, the judge verdicts and the help requests are the real projection of those
- * events, not a drawing of them.
+ * events, not a drawing of them. The help board (bridge/stalls.mjs, bridge/swarm-work.mjs: stall
+ * help cards, the queue's assignment, rider alerts) runs on an in-memory work store.
  *
  * It reads nothing under runtime/, writes nothing anywhere, and listens on its own port (default
  * 4397, never the live bridge's 4399). Every POST answers 403: a recording cannot be steered.
@@ -31,6 +32,8 @@ import { summarizeAmsHealth } from '../adapter/ams.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { agentSteps } from './agent-steps.mjs';
+import { findStalls } from './stalls.mjs';
+import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_FIXTURE = join(ROOT, 'bridge', 'demo-fixture.json');
@@ -56,6 +59,9 @@ export function extractClientHtml(source, token) {
     + 'z-index:2147483647;font:500 12px/1.2 system-ui,sans-serif;padding:6px 12px;border-radius:999px;'
     + 'background:rgba(20,22,28,.82);color:#f4f1ea;pointer-events:none;letter-spacing:.01em">'
     + 'Recorded demo · no agents are running · ./starling up to fly your own</div>';
+  const meta = '<meta name="starling-demo" content="recorded">';
+  html = html.replace('<meta name="starling-token"', `${meta}\n<meta name="starling-token"`);
+  if (!html.includes(meta)) throw new Error('demo: cannot mark the page as a recording');
   return { html: html.replace('</body></html>', `${badge}\n</body></html>`), version };
 }
 
@@ -94,6 +100,10 @@ export function compileFixture(fx, startMs, speed = 1) {
   let id = 100;
   const timeline = lines.map(line => {
     const ts = new Date(wall(line.at)).toISOString();
+    // Help-board lines change the work store (and a bird's quiet time), not the hcom journal.
+    if (line.rider) return { at: line.at, work: { rider: line.rider } };
+    if (line.riderDone) return { at: line.at, work: { riderDone: line.riderDone } };
+    if (line.quiet) return { at: line.at, quiet: line.quiet };
     id += 1;
     if (line.msg) {
       const m = line.msg;
@@ -120,22 +130,33 @@ export function compileFixture(fx, startMs, speed = 1) {
       return { at: line.at, despawn: line.despawn.who,
         event: { id, type: 'life', instance: line.despawn.who, ts, data: { action: 'stopped', reason: 'subagent finished' } } };
     }
-    throw new Error(`demo: script line at ${line.at}s has no msg, status, spawn or despawn`);
+    throw new Error(`demo: script line at ${line.at}s has no msg, status, spawn, despawn, quiet, rider or riderDone`);
   });
   const baseRoster = fx.roster.map(r => ({
     name: r.name, base_name: r.name, tool: r.tool, status: 'listening', status_context: '', status_detail: '',
     created_at: born, session_id: session(r.name), parent_name: null, directory: '/demo/offline-notes',
   }));
-  return { fx, startMs, speed, timeline, baseRoster, end: Math.max(fx.duration || 0, ...timeline.map(e => e.at)) };
+  return { fx, startMs, speed, wall, timeline, baseRoster, memo: { base: [], work: [] },
+    end: Math.max(fx.duration || 0, ...timeline.map(e => e.at)) };
 }
+
+/** How many timeline lines have played by `t` seconds into the recording. */
+const playedAt = (compiled, t) => {
+  let k = 0;
+  while (k < compiled.timeline.length && compiled.timeline[k].at <= t) k++;
+  return k;
+};
 
 /** Events and roster as they stood `t` seconds into the recording. */
 export function stateAt(compiled, t) {
+  return stateAfter(compiled, playedAt(compiled, t));
+}
+
+function stateAfter(compiled, k) {
   const roster = new Map(compiled.baseRoster.map(r => [r.base_name, { ...r }]));
   const events = [];
-  for (const item of compiled.timeline) {
-    if (item.at > t) break;
-    events.push(item.event);
+  for (const item of compiled.timeline.slice(0, k)) {
+    if (item.event) events.push(item.event);
     if (item.row) Object.assign(roster.get(item.row.who) || {}, { status: item.row.status, status_context: item.row.context, status_detail: item.row.detail });
     if (item.spawn) {
       roster.set(item.spawn.who, {
@@ -207,11 +228,106 @@ const headline = goal => {
 
 /** One snapshot in the shape of GET /api/snapshot on the live bridge. */
 export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {}) {
+  const k = playedAt(compiled, t);
+  const base = baseSnapshot(compiled, k);
+  const { items, stalls, workers, entry } = workAfter(compiled, k);
+  // As orchestration.mjs does: the work projection joins the stage after the board is settled,
+  // and stall help and rider alerts lead the board.
+  const stage = { ...base.stage, stalls, work: projectWork({ entry, workers, requests: items }) };
+  stage.board = [...workCards({ stage }), ...base.stage.board];
+  const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0
+    || items.some(item => item.type === 'human' && item.state !== 'done') };
+  return { ...base, uiVersion: version, gen, swarms: [swarm], stage };
+}
+
+// ---- The help board (H1), as the bridge runs it, on an in-memory work store. ----
+
+function memoryStore(items) {
+  return { load: () => items, mutate: fn => fn(items) };
+}
+
+const lastAtOf = (compiled, k, who, active = false) => {
+  for (let i = k - 1; i >= 0; i--) {
+    const item = compiled.timeline[i];
+    // A quiet line is a cut in the recording: that bird's last sign of life was that long before.
+    if (item.quiet?.who === who) return compiled.wall(item.at) - item.quiet.minutes * 60000;
+    const ev = item.event;
+    if (ev?.type === 'status' && ev.instance === who && (!active || ev.data.status === 'active')) return Date.parse(ev.ts);
+  }
+  return null;
+};
+
+/** The work store after `k` timeline lines: stall help reconciled, the queue's assignments made. */
+function workAfter(compiled, k) {
+  const memo = compiled.memo.work;
+  if (memo[k]) return memo[k];
+  const prev = k === 0 ? { items: [], seq: 0 } : workAfter(compiled, k - 1);
+  const items = structuredClone(prev.items);
+  const wasDone = new Set(prev.items.filter(item => item.state === 'done').map(item => item.id));
+  let seq = prev.seq;
+  const base = baseSnapshot(compiled, k);
+  const { fx } = compiled;
+  const at = k ? compiled.timeline[k - 1].at : 0;
+  const now = compiled.wall(at);
+  const lead = fx.lead;
+  const entry = { id: fx.swarm.id, goal: { startedAt: base.goal.startedAt }, ended: false, stage: { agents: base.stage.agents, board: base.stage.board } };
+  const store = memoryStore(items);
+  const line = k ? compiled.timeline[k - 1].work : null;
+  if (line?.rider) {
+    // `./starling ask --human`: POST /api/work {action:add, type:human} (orchestration.mjs).
+    const r = line.rider;
+    store.mutate(all => { all.push(createRequest({ swarm: entry.id, startedAt: entry.goal.startedAt, requestedBy: r.who, thread: r.thread, body: r.text, type: 'human' })); return all; });
+  }
+  if (line?.riderDone) {
+    // `./starling work done <id>` by the lead once the rider has answered.
+    const open = items.find(item => item.type === 'human' && item.requestedBy === line.riderDone.who && item.state !== 'done');
+    if (open) changeRequest(store, entry, { action: 'done', id: open.id, sender: line.riderDone.by, lead });
+  }
+  const handle = id => id.split('/').pop();
+  const stalls = findStalls({
+    agents: base.stage.agents, board: base.stage.board, now,
+    lastStatusAt: id => lastAtOf(compiled, k, handle(id)),
+    lastActiveAt: id => lastAtOf(compiled, k, handle(id), true),
+  });
+  entry.stage.stalls = stalls;
+  reconcileStallHelp(store, entry, items);
+  // The queue (createSwarmScheduler) hands open help to an idle peer; the recording shows it claimed.
+  const tools = new Map(fx.roster.map(r => [r.name, r.tool]));
+  const workers = base.stage.agents.filter(a => !a.isLead).map(agent => ({
+    handle: handle(agent.id), target: handle(agent.id), provider: tools.get(handle(agent.id)), sessionId: agent.sessionId, state: agent.state, agent,
+  }));
+  for (const { item, worker } of planAssignments(workers, items)) {
+    Object.assign(item, { state: 'claimed', assignedTo: worker.handle, assignedTarget: worker.target, assignedSessionId: worker.sessionId });
+  }
+  // Same recording, same ids and times: no random UUIDs or wall-clock stamps in a replay.
+  const stamp = new Date(now).toISOString();
+  for (const item of items) {
+    if (!item.id.startsWith('demo-')) {
+      seq += 1;
+      const id = `demo-${seq}`;
+      if (item.thread === `work-${item.id.slice(0, 8)}`) item.thread = `work-${id}`;
+      item.id = id;
+      item.createdAt = stamp;
+    }
+    if (item.state === 'claimed' && !item.claimedAt) item.claimedAt = stamp;
+    if (item.state === 'done' && !wasDone.has(item.id)) {
+      item.completedAt = stamp;
+      if (item.stall) item.stall.endedAt = stamp;
+    }
+  }
+  memo[k] = { items, seq, stalls, workers, entry };
+  return memo[k];
+}
+
+/** The bridge's projection of the journal after `k` timeline lines (memoized per recording). */
+function baseSnapshot(compiled, k) {
+  if (compiled.memo.base[k]) return compiled.memo.base[k];
   const { fx, startMs } = compiled;
-  const { events, roster } = stateAt(compiled, t);
+  const { events, roster } = stateAfter(compiled, k);
+  const t = k ? compiled.timeline[k - 1].at : 0;
   const room = `starling-${fx.swarm.id}`;
   const brief = parseProjectRoom(fx.room);
-  const projected = projectHcomState({ room, title: 'Starling Live Swarm', roster, events, observedAt: new Date(startMs + (t * 1000) / (compiled.speed || 1)).toISOString() });
+  const projected = projectHcomState({ room, title: 'Starling Live Swarm', roster, events, observedAt: new Date(compiled.wall(t)).toISOString() });
   const withRoom = enrichProjectedWithRoom(projected, {
     roomBrief: brief,
     collaboration: summarizeCollaboration({ events, roster, roomBrief: brief }),
@@ -279,7 +395,8 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
     edges,
     timeline,
     lifecycle: { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null,
-      stillRunning: agents.map(a => a.id), complete: completion.complete },
+      stillRunning: agents.map(a => a.id), complete: completion.complete,
+      ...(completion.complete ? { hint: `All work done · ./starling end --swarm ${fx.swarm.id}` } : {}) },
     ...(ams ? { ams } : {}),
     stalls: [],
   };
@@ -293,16 +410,17 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
     hasAttention: (summary?.blocked || 0) > 0 || (model.room?.openRequests || []).some(r => r.status === 'open'),
   };
   const cursor = events.at(-1)?.id || 0;
-  return {
-    uiVersion: version, swarmTabs: { hidden: [], order: [], revision: 0 }, defaultSwarmId: swarm.id, swarms: [swarm],
-    goal, ams: swarm.ams, model, stage, lead: swarm.lead, gen, cursor, evicted: 0,
+  compiled.memo.base[k] = {
+    uiVersion: 'demo', swarmTabs: { hidden: [], order: [], revision: 0 }, defaultSwarmId: swarm.id, swarms: [swarm],
+    goal, ams: swarm.ams, model, stage, lead: swarm.lead, gen: 0, cursor, evicted: 0,
     subagentCount: swarm.subagentCount, rssMb: null, verification: null, commStats: null, demo: true,
   };
+  return compiled.memo.base[k];
 }
 
 /** The fast `beat` frame the bridge sends the moment a message lands, for one event. */
 export function beatFor(event, snapshot, gen) {
-  if (event.type !== 'message') return null;
+  if (event?.type !== 'message') return null; // help-board lines carry no hcom event
   const idByHandle = new Map();
   for (const a of snapshot.stage.agents) {
     const raw = a.id.split('/').pop();
