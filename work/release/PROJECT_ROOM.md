@@ -53,6 +53,10 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
 | F3 `starling stop @bird`; Antigravity quota = exhausted not silent; stale LS port; work-done no-op | @dove, @hula | doing | starling, bridge/swarm-capacity.mjs |
 | R Private repo github.com/crimeacs/starling (founder OK) + v0.0.1-rc tag -> binary workflow | lead | doing: run 47591740894 | .github/workflows/hcom-binaries.yml |
+| P1 Stranger walkthrough + board polish: fresh clone, README verbatim (demo, install, up --dir, board); board at 1440/1280/390 px, first-run and empty states, Mobbin references | @pica | doing #thread release-polish | ui/, docs/assets/ |
+| P2 CLI papercuts: every command's --help, bad/missing args, unknown command, typo suggestions, exit codes, no ExperimentalWarning, no 'CLI (CLI (Terminal))' | @tern (after H1c merge-main) | to do #thread release-cli | starling (arg parsing/help only) |
+| P3 Debug hunt: verify 5x under load (flaky suites), bridge log errors/unhandled rejections, bridge RSS (463 MB) growth over 1 h | work queue (any free bird) | to do | findings only, fixes go to owners |
+| P4 Prep for success: repo description + topics, issue/PR templates, CHANGELOG + v0.1.0 release notes, 5 good-first-issues, CONTRIBUTING check | work queue (any free bird) | to do | .github/, CHANGELOG.md, docs/launch/ |
 | J Outside judges for every merge (ACCEPT at exact sha, counterfactuals) | @wren, @lark, @kite (agy judge out of quota till Dec 8) | doing | |
 
 ## Git rules
