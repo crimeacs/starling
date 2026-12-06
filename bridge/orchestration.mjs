@@ -143,6 +143,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         // usage-limit record then says what the status line has not said yet.
         const refused = capacity.state === 'exhausted' ? UNKNOWN_CAPACITY : claudeTranscript(row.transcript_path);
         if (refused.state === 'exhausted' && !(Date.parse(capacity.observedAt) >= Date.parse(refused.observedAt))) capacity = refused;
+        // No record of its own and no stated reason (a bird started before limits were recorded): the
+        // account's freshest reading, when this machine has shown only one account.
+        if (capacity.state === 'unknown' && !capacity.reason) {
+          const account = claude.soleAccount();
+          if (account) capacity = claude.forAccount(account);
+        }
       }
       if (capacity.state === 'unknown' && !nativeIds.has(agent.sessionId) && /claude/i.test(agent.provider || agent.harness || '')) {
         const account = leadAccount(handleOf(agent.id));

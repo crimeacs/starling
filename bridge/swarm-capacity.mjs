@@ -173,6 +173,7 @@ export function createClaudeTranscriptCapacityReader() {
 export const CLAUDE_NO_SUBSCRIPTION = 'Claude Code reports limits only for claude.ai subscription logins';
 const CLAUDE_SOURCE = 'Claude Code status line';
 const SCAN_MS = 2000;
+const SOLE_ACCOUNT_MS = 24 * 60 * 60 * 1000;
 
 /** One window from bridge/claude-statusline.mjs, or null when it is malformed or already past its reset. */
 function claudeWindow(w, now) {
@@ -273,6 +274,21 @@ export function createClaudeCapacityReader(dir) {
       if (!freshest || entry.at > freshest.at) freshest = entry;
     }
     return freshest ? claudeLimitsCapacity(freshest.record, now, { otherSession: true }) : UNKNOWN;
+  };
+  // The one account every recent record belongs to, or null when there are none or more than one.
+  // A Claude bird started before Starling recorded limits has no record and no key of its own; on a
+  // machine that has only ever shown one account in the last day, that account is the bird's.
+  read.soleAccount = (now = Date.now()) => {
+    scan(now);
+    let only = null;
+    for (const entry of records.values()) {
+      const account = entry.record?.account;
+      if (now - entry.at > SOLE_ACCOUNT_MS || (!entry.record?.seven_day && !entry.record?.five_hour)) continue;
+      if (typeof account !== 'string' || !/^[0-9a-f]{64}$/.test(account)) return null; // a record without a key could be anyone's
+      if (only && only !== account) return null;
+      only = account;
+    }
+    return only;
   };
   return read;
 }

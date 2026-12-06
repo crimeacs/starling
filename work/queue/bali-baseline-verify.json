@@ -1,0 +1,87 @@
+{
+  "ok": false,
+  "passed": 12,
+  "total": 13,
+  "totalMs": 16732,
+  "summary": "FAIL: 12/13 suites passed (validation/v2-acceptance.test.mjs failed).",
+  "suites": [
+    {
+      "name": "ui/validate-ui.mjs",
+      "ok": true,
+      "ms": 1934,
+      "tail": "58/58 focused validation groups passed."
+    },
+    {
+      "name": "ui/flock-stage.test.mjs",
+      "ok": true,
+      "ms": 160,
+      "tail": "FLOCK_STAGE_OK"
+    },
+    {
+      "name": "adapter/acceptance.test.mjs",
+      "ok": true,
+      "ms": 66,
+      "tail": "ACCEPTANCE_OK: all adapter projection checks passed"
+    },
+    {
+      "name": "adapter/review-probes.test.mjs",
+      "ok": true,
+      "ms": 71,
+      "tail": "REVIEW_PROBES_WORK_OWNER_OK"
+    },
+    {
+      "name": "adapter/ams.test.mjs",
+      "ok": true,
+      "ms": 123,
+      "tail": "AMS_KERNEL_OK"
+    },
+    {
+      "name": "adapter/room-brief.test.mjs",
+      "ok": true,
+      "ms": 564,
+      "tail": "ROOM_BRIEF_OK"
+    },
+    {
+      "name": "adapter/live-room-check.mjs",
+      "ok": true,
+      "ms": 271,
+      "tail": "LIVE_ROOM_CHECK_OK {\"eventsIngested\":9668,\"cursor\":9668,\"outerAgents\":[{\"id\":\"starling/claudelead\",\"provider\":\"Claude Code\",\"state\":\"inactive\",\"sessionBound\":true,\"children\":null,\"threadLen\":50},{\"id\":\"starling/lana\",\"provider\":\"Claude Code\",\"state\":\"active\",\"sessionBound\":true,\"children\":null,\"threadLen\":4},{\"id\":\"starling/loki\",\"provider\":\"Codex\",\"state\":\"active\",\"sessionBound\":true,\"children\":null,\"threadLen\":4},{\"id\":\"starling/bali\",\"provider\":\"Codex\",\"state\":\"active\",\"sessionBound\":true,\"children\":null,\"threadLen\":6},{\"id\":\"starling/swarmfilmagy1\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":0},{\"id\":\"starling/titan\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":50},{\"id\":\"starling/vega\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":9},{\"id\":\"starling/top1006315\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":48},{\"id\":\"starling/orion\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":50},{\"id\":\"starling/guru\",\"provider\":\"Claude Code\",\"state\":\"active\",\"sessionBound\":true,\"children\":null,\"threadLen\":48},{\"id\":\"starling/lipe\",\"provider\":\"Codex\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":41},{\"id\":\"starling/filmjudge\",\"provider\":\"AD-HOC\",\"state\":\"inactive\",\"sessionBound\":false,\"children\":null,\"threadLen\":17},{\"id\":\"starling/riko\",\"provider\":\"Codex\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":35},{\"id\":\"starling/hone\",\"provider\":\"Claude Code\",\"state\":\"active\",\"sessionBound\":true,\"children\":null,\"threadLen\":33},{\"id\":\"starling/mufa\",\"provider\":\"Codex\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":32},{\"id\":\"starling/dume\",\"provider\":\"Claude Code\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":18},{\"id\":\"starling/bobo\",\"provider\":\"Claude Code\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":27},{\"id\":\"starling/nida\",\"provider\":\"Codex\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":50},{\"id\":\"starling/kiri\",\"provider\":\"Claude Code\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":50},{\"id\":\"starling/sora\",\"provider\":\"Codex\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":50},{\"id\":\"starling/zeno\",\"provider\":\"Claude Code\",\"state\":\"listening\",\"sessionBound\":true,\"children\":null,\"threadLen\":50}]}"
+    },
+    {
+      "name": "validation/lead-inbox.test.mjs",
+      "ok": true,
+      "ms": 360,
+      "tail": "AGY_PEER_INBOX_RECOVERY_OK"
+    },
+    {
+      "name": "validation/cli-regressions.test.mjs",
+      "ok": true,
+      "ms": 3743,
+      "tail": "ℹ duration_ms 3692.825375"
+    },
+    {
+      "name": "adapter/swarm-end.test.mjs",
+      "ok": true,
+      "ms": 70,
+      "tail": "SWARM_END_UNIT_OK"
+    },
+    {
+      "name": "adapter/phantom-cards.test.mjs",
+      "ok": true,
+      "ms": 83,
+      "tail": "PHANTOM_CARDS_OK"
+    },
+    {
+      "name": "validation/swarm-end.test.mjs",
+      "ok": true,
+      "ms": 2837,
+      "tail": "ℹ duration_ms 2775.635209"
+    },
+    {
+      "name": "validation/v2-acceptance.test.mjs",
+      "ok": false,
+      "ms": 6451,
+      "error": "node:internal/modules/run_main:105\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Reactive /api/wait must resolve ok:true on nonce ping\n\nfalse !== true\n\n    at file:///Users/anovosel/Documents/starling/validation/v2-acceptance.test.mjs:500:12\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION'"
+    }
+  ]
+}

@@ -28,7 +28,7 @@ import {
   distillFastBeat,
   distillVisualBeats,
   settleBoard,
-  summarizeBoardProgress,
+  summarizeBoardProgress, startedCard,
 } from '../adapter/visual-beats.mjs';
 import { summarizeAmsHealth } from '../adapter/ams.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
@@ -434,7 +434,7 @@ function baseSnapshot(compiled, k) {
     if (c.lane !== 'todo' || !c.ownerId || c.waitingOn || c.badge === '?' || !executing.has(c.ownerId)
       || busy.has(c.ownerId) || activeCardByAgent.has(c.ownerId)) return c;
     activeCardByAgent.set(c.ownerId, c.id);
-    return { ...c, lane: 'doing', progress: Math.max(Number.isFinite(Number(c.progress)) ? Number(c.progress) : 0, 35) };
+    return startedCard(c);
   });
   const summary = summarizeBoardProgress(board);
   const startedAt = new Date(startMs).toISOString();
