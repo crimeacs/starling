@@ -539,6 +539,11 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
         ams: snap.ams ?? snap.stage?.ams ?? snap.model?.ams ?? null,
         board: snap.stage?.board || [],
         work: snap.stage?.work || null,
+        endSummary: snap.stage?.endSummary || null,
+        spent: {
+          activeMs: Number.isFinite(Number(snap.goal?.activeMs)) ? Number(snap.goal.activeMs) : null,
+          tokens: (snap.stage?.agents || []).reduce((sum, agent) => sum + (Number(agent?.tokens?.total) || 0), 0) || null,
+        },
         cursor: snap.cursor,
         subagentCount: snap.subagentCount || 0,
         rssMb: snap.rssMb || null,
@@ -654,6 +659,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   let lifecycle = null;
   let summary = null;
   let integration = null;
+  let endSummary = null;
   try {
     const vb = await import('./adapter/visual-beats.mjs');
     const { resolveSwarmLifecycle } = await import('./bridge/swarm-end.mjs');
@@ -676,6 +682,9 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     lifecycle = res.lifecycle;
     if (res.ended) {
       board = res.board;
+      const { boardFacts, mechanicalSummary } = await import('./bridge/end-summary.mjs');
+      endSummary = res.record?.endSummary
+        || mechanicalSummary(boardFacts({ board, goal }), { swarm: sid, endedAt: res.record?.endedAt || null });
       const amsMod = await import('./adapter/ams.mjs');
       ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: scopedRoster, board, ended: true }) || { phase: 'ended', ideaBasinCards: [], redelegations: [] };
     } else {
@@ -703,6 +712,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     lifecycle,
     integrator: integration,
     summary,
+    endSummary,
     goal: { full: desc?.explicitGoal || brief?.goal || desc?.inferredGoal?.full || '' },
     url: `${BASE_URL}/`,
     pid: null,
@@ -748,6 +758,7 @@ function printHumanStatus(snap) {
         ` · ${sm.unverified ?? 0} closed unverified · ${sm.notStarted ?? 0} not started` +
         `${still.length ? ` · still running: ${still.join(', ')}` : ''}`,
     );
+    for (const line of snap.endSummaryLines || []) console.log(line);
   }
   for (const a of snap.agents) {
     const kids = Array.isArray(a.children) ? `${a.children.length} subagents` : 'children:unknown';
@@ -1137,7 +1148,7 @@ function readLocalIpcToken() {
   try { return readFileSync(IPC_TOKEN_FILE, 'utf-8').trim(); } catch { return ''; }
 }
 
-async function runFastSend({ targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '', explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000 }) {
+async function runFastSend({ targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '', explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000, httpTimeoutMs = 12000 }) {
   const sender = resolveSenderIdentity(explicitAs);
   // An interactive lead (claudelead/codexlead) is an hcom ad-hoc identity that lapses between
   // commands; re-claim it right before sending (bridge or direct path) or the send fails with "Instance not found".
@@ -1170,7 +1181,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
           wait,
           waitTimeoutMs,
         }),
-        signal: AbortSignal.timeout(wait ? waitTimeoutMs + 5000 : 12000),
+        signal: AbortSignal.timeout(wait ? waitTimeoutMs + 5000 : httpTimeoutMs),
       });
     } catch (err) {
       const code = err?.cause?.code || err?.code || '';
@@ -1817,9 +1828,11 @@ async function cmdEnd(args) {
   let undo = false;
   let force = false;
   let withRetro = false;
+  let waitSummarySec = 0;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
-    if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
+    if (tok === '--wait-summary') waitSummarySec = Math.min(600, Math.max(0, Number(args[++i]) || 0));
+    else if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
     else if (tok === '--reason') reason = String(args[++i] || '').trim();
     else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').replace(/^@/, '');
     else if (tok === '--undo' || tok === '--reopen') undo = true;
@@ -1885,7 +1898,7 @@ async function cmdEnd(args) {
   }
 
   if (applies) {
-    console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: true, alreadyEnded: true, record: { ...current, board: undefined, boardCards: Array.isArray(current.board) ? current.board.length : null }, stillRunning }, null, 2));
+    console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: true, alreadyEnded: true, record: { ...current, board: undefined, endFacts: undefined, boardCards: Array.isArray(current.board) ? current.board.length : null }, stillRunning }, null, 2));
     return;
   }
 
@@ -1936,19 +1949,286 @@ async function cmdEnd(args) {
     record = { ...record, eventId: j.eventId, eventFence: Math.max(record.eventFence, j.eventId) };
     saveSwarmEnd(RUNTIME_DIR, record);
   }
+  // R6: the end summary. The swarm is already ended and recorded; nothing below can undo or block that.
+  let endSummary;
+  try {
+    endSummary = await writeEndSummary({ swarmId, record, snap, deliverTo, asHandle, waitSummarySec });
+  } catch (err) {
+    endSummary = { status: 'unavailable', statusLabel: 'No summary', error: String(err?.message || err).slice(0, 300) };
+  }
   const discoveries = await goalDiscoveries(swarmId, goalStartedAt || snap.goal?.startedAt);
+  if (endSummary?.parts) {
+    const { summaryLines } = await import('./bridge/end-summary.mjs');
+    for (const line of summaryLines(endSummary)) console.error(line);
+  } else if (endSummary?.error) console.error(`End summary could not be written: ${endSummary.error}`);
   console.log(JSON.stringify({
     ok: true,
     swarm: swarmId,
     ended: true,
     alreadyEnded: false,
     record: { ...record, board: undefined, boardCards: board.length },
+    endSummary,
     journal: j,
     discoveries,
     ...(retrospective ? { retrospective } : {}),
     stillRunning,
     note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
   }, null, 2));
+}
+
+// ---------- R6: the end summary (bridge/end-summary.mjs) ----------
+// Runs `work` under a wall-clock deadline. A socket timeout bounds inactivity, not elapsed time.
+function withDeadline(work, ms, label) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} exceeded ${Math.round(ms / 1000)} s`)), ms); timer.unref?.(); });
+  return Promise.race([Promise.resolve().then(work), late]).finally(() => clearTimeout(timer));
+}
+
+const SUMMARY_HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+// How long ending a swarm may spend asking a bird for the summary before it goes on without one.
+const SUMMARY_ASK_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_ASK_MS) || 10000));
+// Per git call when reading facts and citations; the reader as a whole gets three of these.
+const SUMMARY_GIT_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_GIT_MS) || 5000));
+
+// The frozen facts of an end: computed once (git is read here, never in the bridge) and kept on the record.
+async function endFactsFor(record, { snap = null } = {}) {
+  if (record.endFacts?.cards) return record.endFacts;
+  const es = await import('./bridge/end-summary.mjs');
+  const board = Array.isArray(record.board) ? record.board : [];
+  const who = summaryHandles(record.swarm, es);
+  const members = new Set();
+  const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+  for (const agent of snap?.agents || []) members.add(who(agent._rawName || agent.id));
+  for (const handle of Array.isArray(registered.handles) ? registered.handles : []) members.add(who(handle));
+  for (const card of board) for (const person of [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]) members.add(who(person));
+  if (registered.lead?.handle) members.add(who(registered.lead.handle));
+  members.delete('room');
+  members.delete('');
+  const git = es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
+  const birds = [...members].filter(handle => SUMMARY_HANDLE.test(handle));
+  const facts = es.boardFacts({
+    board,
+    goal: record.goal || '',
+    merges: birds.length ? git.merges({ since: record.goalStartedAt, birds }) : [],
+    unmerged: birds.length ? git.unmerged({ birds }) : [],
+    check: snap?.integrator?.check || null,
+    activeMs: snap?.spent?.activeMs ?? null,
+    tokens: snap?.spent?.tokens ?? null,
+  });
+  return { ...facts, members: [...members].sort() };
+}
+
+// One spelling per bird for everything the summary compares: hcom's "<tag>-<handle>", a card's
+// "<session>/<handle>" and a typed "@Handle" are the same bird (birdHandle in bridge/end-summary.mjs).
+function rosterAliases() {
+  const aliases = {};
+  for (const row of readRosterSafe()) {
+    const name = String(row?.name || '').toLowerCase();
+    const base = String(row?.base_name || '').toLowerCase();
+    if (name && base && name !== base) aliases[name] = base;
+  }
+  return aliases;
+}
+function summaryHandles(swarmId, es, aliases = rosterAliases()) {
+  return value => es.birdHandle(value, { swarm: swarmId, aliases });
+}
+
+// This swarm's journal for the ended goal. When the swarm can no longer be told apart by its
+// roster (its birds have left hcom), the events are scoped from the end record instead: written by
+// one of its members, between the goal's start and the swarm's end. Never every swarm's journal:
+// with no member list there is nothing to scope by, and nothing is returned.
+async function summaryEvents(swarmId, record, members, who) {
+  try { return await readJournalEvents(swarmId); } catch {}
+  if (!members.size) return [];
+  const from = Date.parse(record.goalStartedAt || '');
+  const to = Date.parse(record.endedAt || '');
+  return (await readJournalEvents('')).filter(ev => {
+    const at = Date.parse(ev?.ts ?? ev?.timestamp ?? '');
+    if (Number.isFinite(from) && !(at >= from)) return false;
+    if (Number.isFinite(to) && !(at <= to)) return false;
+    return members.has(who(ev?.data?.from || ev?.instance));
+  });
+}
+
+function saveEndSummary(record, endSummary, endFacts) {
+  return import('./bridge/swarm-end.mjs').then(({ loadSwarmEnds, saveSwarmEnd }) => {
+    // Re-read: the bridge may have completed the record (journal event id) since we loaded it.
+    const latest = loadSwarmEnds(RUNTIME_DIR).swarms[record.swarm];
+    const base = latest && latest.endedAt === record.endedAt ? latest : record;
+    return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts });
+  });
+}
+
+function nudgeBridge(swarmId) {
+  return fetch(`${BASE_URL}/api/snapshot?refresh=1&swarm=${encodeURIComponent(swarmId)}`, { signal: AbortSignal.timeout(3000) }).then(() => {}, () => {});
+}
+
+// Written the moment a swarm ends: Starling's own summary from the board, then one request to the
+// integrator (else the lead) to write it properly and, when a bird that did not work on the goal
+// is running, one to that bird to check it, both inside one wall-clock bound. A bird
+// that is gone, a send that fails or a bird that never answers leaves Starling's summary in place,
+// and the summary says which.
+async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle = '', waitSummarySec = 0 }) {
+  const es = await import('./bridge/end-summary.mjs');
+  const facts = await endFactsFor(record, { snap });
+  const aliases = rosterAliases();
+  const who = summaryHandles(swarmId, es, aliases);
+  const reachable = new Set(deliverTo.map(who).filter(Boolean));
+  const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
+  const integrator = who(snap.integrator?.handle);
+  const to = [integrator, lead].find(handle => handle && reachable.has(handle)) || '';
+  // No author to ask means no bird summary, so nothing for an outside bird to check. A bird with a
+  // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
+  // nobody is asked, because Starling would be guessing who is outside the goal.
+  const ownerless = es.ownerlessCards(record.board).length;
+  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
+  // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
+  const deadline = Date.now() + SUMMARY_ASK_MS;
+  const ask = async (target, body, label) => {
+    const left = deadline - Date.now();
+    if (left < 200) throw new Error(`${label} had no time left of the ${Math.round(SUMMARY_ASK_MS / 1000)} s allowed`);
+    // Reading git for the facts can take longer than the bridge keeps an idle connection open, and
+    // a send on a connection the bridge has just closed fails with ECONNRESET. A send must not be
+    // retried, so a harmless read goes first and takes that failure instead.
+    await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(Math.min(1500, left)) }).then(res => res.arrayBuffer()).catch(() => {});
+    const remaining = Math.max(200, deadline - Date.now());
+    const receipt = await withDeadline(() => runFastSend({
+      targets: [target], thread: `${swarmId}-end`, intent: 'request', explicitAs: asHandle, httpTimeoutMs: remaining,
+      body: `${body}\n[swarm: ${swarmId}]`,
+    }), remaining + 500, label);
+    const eventId = Number(receipt?.event_id ?? receipt?.eventId);
+    return { to: target, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
+  };
+  const why = err => `${String(err?.message || err)}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').slice(0, 120);
+  const ref = asked => (asked.eventId ? ` (#${asked.eventId})` : '');
+  let request = null;
+  let checkRequest = null;
+  let note = reachable.size
+    ? 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.'
+    : 'No bird was running when the swarm ended; Starling wrote this from the board.';
+  if (to) {
+    try {
+      request = await ask(to, es.summaryRequest({ swarm: swarmId, to, facts }), 'Asking for the summary');
+      let unchecked = ownerless ? `; nobody was asked to check it, because ${ownerless} ${ownerless === 1 ? 'card has' : 'cards have'} no owner and Starling cannot tell who worked on the goal` : '';
+      if (judge) {
+        try { checkRequest = await ask(judge, es.summaryCheckRequest({ swarm: swarmId, to: judge, author: to, facts }), 'Asking for the check'); }
+        catch (err) { unchecked = `; @${judge} could not be asked to check it (${why(err)})`; }
+      }
+      note = `@${to} was asked to write it${ref(request)}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
+    } catch (err) {
+      // Nobody is writing one, so nobody is asked to check one.
+      note = `@${to} could not be asked (${why(err)}); Starling wrote this from the board.`;
+    }
+  }
+  let summary = { ...es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note }), request, checkRequest };
+  await saveEndSummary(record, summary, facts);
+  if (request && waitSummarySec > 0) {
+    const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
+    const until = Date.now() + waitSummarySec * 1000;
+    while (Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const now = loadSwarmEnds(RUNTIME_DIR).swarms[swarmId]?.endSummary;
+      if (now?.source === 'bird') { summary = now; break; }
+    }
+  }
+  return summary;
+}
+
+// `./starling summary --swarm <id>`: read an ended swarm's summary; with the four parts, write it
+// (a bird of the swarm); with --verdict, check it (a bird outside the goal).
+async function cmdSummary(args) {
+  const opts = { swarm: '', as: '', conclusion: '', means: '', why: '', next: [], evidence: [], verdict: '', json: false, template: false, reason: '' };
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--') { opts.reason = args.slice(i + 1).join(' ').trim(); break; }
+    if (tok === '--json') opts.json = true;
+    else if (tok === '--template') opts.template = true;
+    else if (tok === '--swarm') opts.swarm = String(args[++i] || '').trim().toLowerCase();
+    else if (tok === '--as' || tok === '--from') opts.as = String(args[++i] || '').replace(/^@/, '').toLowerCase();
+    else if (tok === '--next') opts.next.push(args[++i] || '');
+    else if (tok === '--evidence') opts.evidence.push(args[++i] || '');
+    else if (['--conclusion', '--means', '--why', '--verdict'].includes(tok)) opts[tok.slice(2)] = args[++i] || '';
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(opts.swarm)) throw new Error('Usage: ./starling summary --swarm <id> [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <kind:ref>] [--verdict accept|reject -- "<reason>"]');
+  const es = await import('./bridge/end-summary.mjs');
+  const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
+  const record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
+  if (!record) throw new Error(`Swarm "${opts.swarm}" has not ended. Its summary is written when it ends: ./starling end --swarm ${opts.swarm}`);
+  const facts = await endFactsFor(record);
+  const current = record.endSummary || es.mechanicalSummary(facts, { swarm: opts.swarm, endedAt: record.endedAt, note: 'Starling wrote this from the board.' });
+  const show = (summary, extra = {}) => {
+    for (const line of es.summaryLines(summary)) (opts.json ? console.error : console.log)(line);
+    if (opts.json) console.log(JSON.stringify({ ok: true, swarm: opts.swarm, ...extra, endSummary: summary }, null, 2));
+  };
+  const writing = opts.conclusion || opts.means || opts.why || opts.next.length || opts.evidence.length;
+  if (!writing && !opts.verdict) {
+    if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts }));
+    if (!record.endSummary || !record.endFacts) await saveEndSummary(record, current, facts);
+    return show(current);
+  }
+  const aliases = rosterAliases();
+  const who = summaryHandles(opts.swarm, es, aliases);
+  const by = who(opts.as || resolveSenderIdentity('') || '');
+  if (!SUMMARY_HANDLE.test(by)) throw new Error('Pass --as <handle>: a summary and a check are signed.');
+  const members = new Set((facts.members || []).map(who).filter(Boolean));
+  if (current.request?.to) members.add(who(current.request.to));
+  const tell = async body => {
+    // The swarm's lead hears of it when it is still there; a lead that is gone is not an error.
+    const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[opts.swarm]?.lead?.handle);
+    if (!lead || lead === by) return null;
+    try {
+      const receipt = await withDeadline(() => runFastSend({ targets: [lead], thread: `${opts.swarm}-end`, intent: 'inform', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS, body: `${body} [swarm: ${opts.swarm}]` }), SUMMARY_ASK_MS + 500, 'Telling the lead');
+      const id = Number(receipt?.event_id ?? receipt?.eventId);
+      return Number.isFinite(id) ? id : null;
+    } catch { return null; }
+  };
+
+  if (opts.verdict) {
+    if (writing) throw new Error('Check a summary or write one, not both in one command.');
+    const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: current.author, swarm: opts.swarm, aliases });
+    // The birds Starling knows: this swarm's members, the bird it asked, and every bird running now.
+    const known = new Set(members);
+    if (current.checkRequest?.to) known.add(who(current.checkRequest.to));
+    for (const row of readRosterSafe()) for (const name of [row?.name, row?.base_name]) if (who(name)) known.add(who(name));
+    const check = { judge: by, verdict: opts.verdict, reason: opts.reason, contributors, known, ownerless: es.ownerlessCards(record.board).length, aliases };
+    // Throws for a name Starling does not know, the author, a contributor, a board with ownerless
+    // work, or an accept of a summary that is Unverified. Nothing is sent before it passes.
+    es.recordOutsideCheck(current, check);
+    const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
+    const checked = es.recordOutsideCheck(current, { ...check, eventId });
+    await saveEndSummary(record, checked, facts);
+    await nudgeBridge(opts.swarm);
+    return show(checked, { checked: true });
+  }
+
+  if (members.size && !members.has(by)) {
+    throw new Error(`@${by} is not a bird of swarm "${opts.swarm}". Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
+  }
+  const events = await summaryEvents(opts.swarm, record, members, who);
+  const summary = es.birdSummary({
+    author: by,
+    parts: { conclusion: opts.conclusion, means: opts.means, why: opts.why, next: opts.next },
+    evidence: opts.evidence.map(es.parseEvidence),
+    facts,
+    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
+    swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
+  });
+  await saveEndSummary(record, summary, facts);
+  await tell(`End summary written by @${by}: ${summary.statusLabel}.`);
+  // The bird asked at the end to check it hears when there is something it can accept: a summary
+  // whose citations resolve. Best effort and bounded; the summary is saved either way.
+  const judge = summary.checkRequest?.to;
+  if (judge && summary.status === 'cited') {
+    await withDeadline(() => runFastSend({
+      targets: [judge], thread: `${opts.swarm}-end`, intent: 'request', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS,
+      body: `End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`,
+    }), SUMMARY_ASK_MS + 500, 'Telling the judge').catch(() => {});
+  }
+  await nudgeBridge(opts.swarm);
+  show(summary, { written: true });
+  if (summary.status === 'unverified') {
+    console.error('The rider sees this summary as Unverified. Fix the lines marked ✗ and run the command again to replace it.');
+  }
 }
 
 async function cmdVerify(args) {
@@ -1997,6 +2277,15 @@ async function cmdVerify(args) {
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
     // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
     ['validation/swarm-retro.test.mjs', join(ROOT, 'validation', 'swarm-retro.test.mjs'), 60000],
+    ...(existsSync(join(ROOT, 'bridge', 'end-summary.test.mjs'))
+      ? [['bridge/end-summary.test.mjs', join(ROOT, 'bridge', 'end-summary.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'end-summary.test.mjs'))
+      ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 120000]]
+      : []),
+    ...(existsSync(join(ROOT, 'ui', 'end-summary.test.mjs'))
+      ? [['ui/end-summary.test.mjs', join(ROOT, 'ui', 'end-summary.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
       : []),
@@ -3082,7 +3371,7 @@ const CLI_COMMANDS = {
   spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]', {
     switches: '--yolo --worktree --trust --no-wait --ghostty', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
   }],
-  demo: ['[--port <n>] [--speed <x>] [--no-open] [--once]', { switches: '--no-open --once', values: '--port --speed' }],
+  demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json]', { switches: '--json' }],
   down: [''],
   up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]', {
@@ -3119,8 +3408,11 @@ const CLI_COMMANDS = {
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
   work: ['<list|add|done|reopen|integrate> ...'],
-  end: ['--swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--force]', {
-    switches: '--undo --reopen --with-retro --force', values: '--swarm --reason --as --from', max: 1,
+  end: ['--swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--wait-summary <sec>] [--force]', {
+    switches: '--undo --reopen --with-retro --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
+  }],
+  summary: ['--swarm <id> [--json] [--template] [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <verdict:#id|test:#id|commit:sha|card:id>] [--verdict accept|reject -- "<reason>"]', {
+    switches: '--json --template', values: '--swarm --as --from --conclusion --means --why --next --evidence --verdict', required: ['--swarm'], tail: true,
   }],
   retro: ['--swarm <id>', { values: '--swarm', required: ['--swarm'] }],
   reset: [''],
@@ -3314,7 +3606,10 @@ async function runStarling() {
     }
     const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
-    else printHumanStatus(snap);
+    else {
+      if (snap.endSummary) snap.endSummaryLines = (await import('./bridge/end-summary.mjs')).summaryLines(snap.endSummary);
+      printHumanStatus(snap);
+    }
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');
   else if (sub === 'work') await cmdWork(rest);
@@ -3332,6 +3627,7 @@ async function runStarling() {
     console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));
   }
   else if (sub === 'end') await cmdEnd(rest);
+  else if (sub === 'summary') await cmdSummary(rest);
   else if (sub === 'retro') await cmdRetro(rest);
   else if (sub === 'reset') await cmdReset();
 }

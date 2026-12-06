@@ -4859,6 +4859,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     update(model, opts = {}) {
       setSnapshot(model, opts);
     },
+    /** The board's card well in the canvas's CSS pixels: { x, y, w, h }. A host lays its own view
+     * of an ended board there (R6: the end summary, ui/end-summary.mjs). Reads the layout only. */
+    boardBody() {
+      const g = boardGeometry();
+      return { x: g.br.x + g.pad, y: g.wellY, w: g.br.w - g.pad * 2, h: g.br.h - HEAD_H - 2 - g.pad };
+    },
     select(agentId) {
       selectedId = agentId;
       // Selection carries the focus with it, but a card the host just opened stays the focus.
