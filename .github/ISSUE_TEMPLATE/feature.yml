@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a change to the Starling CLI, board or workflow.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and where Starling gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a successful change let you do?
+      description: A concrete command, board interaction or example workflow helps.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you handle this today?
+      description: Share a workaround, if you have one.

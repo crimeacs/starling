@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const handleOf = value => String(value || '').split('/').at(-1).toLowerCase();
+const rowHandle = row => handleOf(row?.base_name || row?.name);
+const eligibleTool = tool => ['claude', 'codex', 'antigravity'].includes(tool);
+const live = new Set(['active', 'listening', 'blocked', 'launching']);
+
+export function confirmedWorkers({ swarm, roster, bindings = {}, lead }) {
+  const scoped = new Map((swarm.stage?.agents || []).map(agent => [handleOf(agent.id), agent]));
+  const leader = handleOf(lead?.handle || swarm.lead?.agentId);
+  // Roster aliases alone are not proof of ownership. A managed worker needs the exact flock
+  // tag; an official Antigravity peer needs an explicit session binding to this flock.
+  const workers = roster.flatMap(row => {
+    const handle = rowHandle(row);
+    const agent = scoped.get(handle);
+    if (!agent || handle === leader || row.parent_name || bindings[handle] || !eligibleTool(row.tool)) return [];
+    if (row.tag !== swarm.id || row.remote || row.device_id || (row.tool !== 'claude' && row.tool !== 'codex')) return [];
+    if (!row.session_id || row.session_id !== agent.sessionId || !live.has(row.status)) return [];
+    return [{ handle, target: row.name, provider: row.tool, sessionId: row.session_id, state: row.status !== 'listening' ? row.status : (row.unread_count > 0 ? 'active' : agent.state), processBound: row.process_bound === true, agent }];
+  });
+  for (const [handle, binding] of Object.entries(bindings)) {
+    const agent = scoped.get(handle);
+    if (!agent || handle === leader || binding.role === 'lead' || binding.relayIncoming !== true) continue;
+    if (binding.swarm !== swarm.id || binding.conversationId !== agent.sessionId || !live.has(agent.state)) continue;
+    workers.push({ handle, target: handle, provider: 'antigravity', sessionId: binding.conversationId, state: agent.state, agent });
+  }
+  return workers;
+}
+
+export function workMetrics(workers, requests) {
+  const claimed = new Set(requests.filter(item => item.state === 'claimed' || item.state === 'dispatching').map(item => item.assignedTo));
+  const totals = { active: 0, available: 0, blocked: 0 };
+  for (const worker of workers) {
+    if (worker.agent.capacity?.state === 'exhausted' || worker.state === 'blocked') totals.blocked++;
+    else if (worker.state !== 'listening' || childBusy(worker.agent) || claimed.has(worker.handle)) totals.active++;
+    else totals.available++;
+  }
+  return totals;
+}
+
+export function createWorkStore(runtimeDir) {
+  const file = join(runtimeDir, 'swarm-work.json');
+  function load() {
+    try {
+      const value = JSON.parse(readFileSync(file, 'utf8'));
+      if (!Array.isArray(value)) throw new Error('Invalid work journal');
+      return value;
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+  function mutate(fn) {
+    // The local bridge is the sole writer. All reads and writes in this transaction are sync.
+    const requests = load();
+    const value = fn(requests);
+    if (value === undefined) return;
+    const temp = `${file}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(requests, null, 2) + '\n', { mode: 0o600 });
+    renameSync(temp, file);
+    return value;
+  }
+  return { load, mutate };
+}
+
+export function createRequest({ swarm, startedAt, requestedBy, thread, body, type = 'help', priorWorker = null, eventId = null }) {
+  const id = randomUUID();
+  return {
+    id, swarm, startedAt, requestedBy, thread: thread || `work-${id.slice(0, 8)}`,
+    title: body.split('\n')[0].slice(0, 180), body, type, eventId,
+    excluded: priorWorker ? [priorWorker.handle] : [],
+    avoidProvider: priorWorker?.provider || null,
+    assignedTo: null, state: 'open', createdAt: new Date().toISOString(),
+  };
+}
+
+const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
+const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatching';
+const dispatchable = item => item.type === 'help' || item.type === 'backlog';
+const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
+
+export function reconcileStallHelp(store, entry, requests) {
+  if (!Array.isArray(entry.stage.stalls)) return requests;
+  const sessions = new Map(entry.stage.agents.map(agent => [agent.id, agent.sessionId]));
+  const stalls = new Map(entry.stage.stalls.filter(stall => stall.kind === 'bird'
+    && ['stuck', 'silent'].includes(stall.reason) && sessions.has(stall.agentId))
+    .map(stall => [stall.agentId, stall]));
+  const episodes = requests.filter(item => current(item, entry) && item.stall && !item.stall.endedAt);
+  if (!stalls.size && !episodes.length) return requests;
+
+  return store.mutate(all => {
+    const scoped = all.filter(item => current(item, entry));
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const item of scoped) {
+      if (!item.stall || item.stall.endedAt) continue;
+      const { agentId, sessionId } = item.stall;
+      if (stalls.has(agentId) && sessionId === (sessions.get(agentId) ?? null)) {
+        stalls.delete(agentId);
+        continue;
+      }
+      item.stall.endedAt = now;
+      item.state = 'done';
+      item.completedAt ??= now;
+      delete item.error;
+      changed = true;
+    }
+    for (const stall of stalls.values()) {
+      const handle = handleOf(stall.agentId);
+      const claim = scoped.find(item => holdsWorker(item) && item.assignedTo === handle);
+      const card = stall.card || claim;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handle, thread: card?.thread,
+        body: [`${stall.text} (${stall.reason}).`, `Open card: ${card?.title || 'none recorded'}.`,
+          ...(stall.task && !card ? [`Reported task: ${stall.task}.`] : []),
+          'Check the blocker and report what would let the bird resume.'].join('\n'),
+      });
+      item.stall = { agentId: stall.agentId, sessionId: sessions.get(stall.agentId) ?? null, since: stall.since };
+      all.push(item);
+      changed = true;
+    }
+    return changed ? all : undefined;
+  }) || requests;
+}
+
+export function planAssignments(workers, requests) {
+  const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
+  const idle = workers.filter(worker => worker.state === 'listening' && !busy.has(worker.handle)
+    && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted')
+    .sort((a, b) => String(a.handle).localeCompare(String(b.handle)));
+  const assignments = [];
+  for (const item of requests) {
+    if (item.state !== 'open' || !dispatchable(item)) continue;
+    const index = idle.findIndex(worker => worker.handle !== item.requestedBy
+      && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider);
+    if (index < 0) continue;
+    const [worker] = idle.splice(index, 1);
+    assignments.push({ item, worker });
+  }
+  return assignments;
+}
+
+const controlTag = id => `[starling-work:${id}]`;
+
+function recipientMatches(event, handle, target = handle) {
+  return (event.data?.delivered_to || []).some(recipient => handleOf(recipient) === handle || handleOf(recipient) === target);
+}
+
+function reconcileClaims(requests, workers, events) {
+  const byHandle = new Map(workers.map(worker => [worker.handle, worker]));
+  let changed = false;
+  for (const item of requests) {
+    if (!dispatchable(item) || !holdsWorker(item)) continue;
+    const owner = byHandle.get(item.assignedTo);
+    const stopped = !owner && events.some(ev => ev.type === 'life' && ev.data?.action === 'stopped'
+      && ev.data?.snapshot?.session_id === item.assignedSessionId);
+    const delivery = item.state === 'dispatching' && events.find(ev => ev.type === 'message'
+      && ev.data?.text?.startsWith(controlTag(item.id))
+      && ev.data?.from === 'starling-work'
+      && recipientMatches(ev, item.assignedTo, item.assignedTarget));
+    if (delivery) {
+      item.state = 'claimed';
+      item.deliveryEventId = delivery.id;
+      changed = true;
+    }
+    if (stopped || owner?.agent.capacity?.state === 'exhausted' || (owner && owner.sessionId !== item.assignedSessionId)) {
+      item.excluded.push(item.assignedTo);
+      if (owner?.agent.capacity?.state === 'exhausted') item.avoidProvider = owner.provider;
+      item.assignedTo = null;
+      item.state = 'open';
+      delete item.error;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export function createSwarmScheduler({ store, send, refresh }) {
+  const running = new Set();
+  const handoffs = new Map();
+  async function schedule({ entry, workers, events, canDispatch }) {
+    if (running.has(entry.id) || !canDispatch()) return;
+    running.add(entry.id);
+    try {
+      const previous = handoffs.get(entry.id);
+      const startedAt = entry.goal?.startedAt ?? null;
+      const prompted = new Set(previous?.startedAt === startedAt ? previous.sessions : []);
+      const exhausted = workers.filter(worker => worker.agent.capacity?.state === 'exhausted');
+      const sessions = new Set(exhausted.map(worker => worker.sessionId));
+      const handoffRequests = [];
+      const plan = store.mutate(all => {
+        const requests = all.filter(item => current(item, entry));
+        for (const worker of exhausted) {
+          if (prompted.has(worker.sessionId)) continue;
+          const claims = requests.filter(item => dispatchable(item) && holdsWorker(item)
+            && item.assignedSessionId === worker.sessionId && item.assignedTo === worker.handle);
+          handoffRequests.push({ worker, claims: claims.map(({ thread, title }) => ({ thread, title })) });
+        }
+        const changed = reconcileClaims(requests, workers, events);
+        const planned = planAssignments(workers, requests);
+        for (const { item, worker } of planned) {
+          Object.assign(item, {
+            state: 'dispatching', assignedTo: worker.handle, assignedTarget: worker.target,
+            assignedSessionId: worker.sessionId, claimedAt: new Date().toISOString(),
+          });
+        }
+        return changed || planned.length ? { changed, planned } : undefined;
+      });
+      if (sessions.size) handoffs.set(entry.id, { startedAt, sessions });
+      else handoffs.delete(entry.id);
+      const sendHandoffs = handoffRequests.map(async ({ worker, claims }) => {
+        if (!canDispatch()) { sessions.delete(worker.sessionId); return; }
+        const receipt = await send({
+          target: worker.target, sender: 'starling-work', intent: 'request', kind: 'handoff', worker, canDispatch,
+          thread: claims[0]?.thread || `${entry.id}-handoff`,
+          body: [
+            'HANDOFF REQUEST: Your capacity is exhausted. If you can still respond, reply on this thread with a HANDOFF.',
+            ...claims.map(claim => `Requeued work: ${claim.title} (#${claim.thread})`),
+            '[facts: current state, confirmed findings, and blockers]',
+            '[artifact: paths or links to work and evidence]',
+            '[next: first action the next worker should take]',
+          ].join('\n'),
+        }).catch(() => null);
+        // A definite rejection is safe to retry. An ambiguous send might already be in the inbox.
+        if (receipt?.rejected) sessions.delete(worker.sessionId);
+      });
+      const outcomes = await Promise.all((plan?.planned || []).map(async ({ item, worker }) => {
+        if (!canDispatch()) {
+          store.mutate(all => {
+            const pending = all.find(record => record.id === item.id);
+            if (pending?.state !== 'dispatching') return;
+            pending.state = 'open';
+            pending.assignedTo = null;
+            return pending;
+          });
+          return;
+        }
+        const receipt = await send({
+          target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
+          canDispatch: () => canDispatch() && (!item.stall || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
+          body: [
+            `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
+            item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
+            item.body,
+            `Keep the work within the request's file ownership and acceptance checks. Reply with results on this thread, then run ./starling work done ${item.id} --swarm ${item.swarm} --as ${worker.handle}.`,
+          ].join('\n'),
+        }).catch(err => ({ error: String(err.message || err) }));
+        store.mutate(all => {
+          const claim = all.find(record => record.id === item.id);
+          if (!claim || claim.state !== 'dispatching') return;
+          if (receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === worker.handle || handleOf(recipient) === worker.target)) {
+            claim.state = 'claimed';
+            claim.deliveryEventId = receipt.event_id;
+          } else if (receipt.rejected) {
+            claim.state = 'open';
+            claim.assignedTo = null;
+            claim.error = receipt.error;
+          } else {
+            // Preserve the reservation on ambiguous transport failure. The event journal proves
+            // delivery after recovery, and the poster can explicitly reopen an undelivered claim.
+            claim.error = receipt.error || 'Delivery is awaiting journal confirmation';
+          }
+          return claim;
+        });
+        return !receipt.rejected;
+      }));
+      if (plan?.changed || outcomes.some(Boolean)) refresh();
+      await Promise.all(sendHandoffs);
+    } finally {
+      running.delete(entry.id);
+    }
+  }
+  schedule.hasHandoffs = id => handoffs.has(id);
+  return schedule;
+}
+
+export function projectWork({ entry, workers, requests }) {
+  const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
+  return {
+    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall }) => ({
+      id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,
+      ...(stall || type === 'human' ? { body } : {}),
+    })),
+    utilization: workMetrics(workers, scoped),
+  };
+}
+
+export function workCards(entry) {
+  const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
+  return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.type === 'human'))
+    .map(item => ({
+      id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
+      label: item.type === 'human' ? `Rider · @${item.requestedBy}` : `Help · @${item.requestedBy}`,
+      requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
+      badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
+    }));
+}
+
+export function changeRequest(store, entry, { action, id, sender, lead }) {
+  return store.mutate(items => {
+    const item = items.find(row => row.id === id && current(row, entry));
+    if (!item) throw new Error('Unknown work item for this goal');
+    if (action === 'done') {
+      // Already done (a stall card closes itself when the bird speaks again): a no-op success, not a claim error.
+      if (item.state === 'done') return { ...item, alreadyDone: true };
+      if (item.type === 'human') {
+        if (sender !== 'operator' && sender !== lead) throw new Error('Only the operator or lead can close a rider alert');
+      } else if (!holdsWorker(item) || item.assignedTo !== sender) {
+        throw new Error('Only the current claimant can mark this work done');
+      }
+      item.state = 'done';
+      item.completedAt = new Date().toISOString();
+    } else {
+      if (![lead, item.requestedBy, item.assignedTo].includes(sender) || !sender) throw new Error('Only the poster, lead or claimant can reopen this work');
+      if (!holdsWorker(item)) throw new Error('Only a claimed item can be reopened');
+      if (item.assignedTo) item.excluded.push(item.assignedTo);
+      item.state = 'open';
+      item.assignedTo = null;
+      delete item.error;
+    }
+    return item;
+  });
+}

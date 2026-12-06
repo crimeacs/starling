@@ -1,0 +1,137 @@
+// Item 11 (founder, 2026-12-04: "this is a bad description, it literally tells me nothing").
+// Every card says, in plain words, what it is (`what`, also the hover `detail` of a message card)
+// and what is left (`next`), and carries a readable `label` and face `tag` from the Work row or
+// the request's task, never "Work Item" / "Work7". `title` stays the matching key.
+// Run: node adapter/card-text.test.mjs
+import assert from 'node:assert/strict';
+import { distillBoardCards } from './visual-beats.mjs';
+
+const ids = new Map(['lead', 'codex', 'judge', 'kiri', 'titan', 'hone', 'riko'].map(h => [h, `q/${h}`]));
+const message = (id, from, text, to, fields = {}) => ({ id, type: 'message', instance: from,
+  data: { from, text, thread: 'q', intent: 'inform', delivered_to: Array.isArray(to) ? to : [to], ...fields } });
+const board = (events, work = [], maxCards = 30) => distillBoardCards({ events, idByHandle: ids, room: { work }, maxCards });
+const byLabel = (cards, label) => cards.find(c => c.label === label);
+
+// 1. Work rows: label and tag from the task, what = the task, next from the room's State.
+{
+  const work = [
+    { task: '9: Top 100 Traders finished but shows Stalled', owner: '@codex', state: 'done', artifact: '' },
+    { task: '11: card descriptions say nothing (e.g. "Round-2 goal-epoch-scoping v31")', owner: '@codex', state: 'to do', artifact: '' },
+    { task: '16: goal timer says 11h; track real session time per goal', owner: '', state: 'to do', artifact: '' },
+    { task: 'Final captures b09 + b13 replay', owner: '@hone', state: 'blocked: waits for judge', artifact: '' },
+    { task: 'Pick best sky take per shot', owner: '@hone', state: 'done #41', artifact: '' },
+  ];
+  const cards = board([], work);
+  const top = byLabel(cards, 'Top 100 Traders shows Stalled');
+  assert.ok(top, JSON.stringify(cards.map(c => c.label)));
+  assert.equal(top.what, 'Top 100 Traders finished but shows Stalled');
+  assert.equal(top.detail, top.what, 'the hover text of a row card is its task');
+  assert.equal(top.next, 'Marked done in the room · no receipt (#event) cited yet');
+  assert.equal(byLabel(cards, 'Card descriptions say nothing').next, 'Not started · assigned to @codex');
+  assert.equal(byLabel(cards, 'Goal timer says 11h').next, 'Not started · nobody assigned');
+  assert.equal(byLabel(cards, 'Final captures b09 + b13').next, 'Blocked: waits for judge');
+  assert.equal(byLabel(cards, 'Pick sky take per shot').next, 'Done · receipt #41 in the room');
+  // The face is the label (lead #10308): two to five words, never a lone tag word, no dangling joiner.
+  for (const card of cards) {
+    const n = card.label.split(' ').length;
+    assert.ok(n >= 2 && n <= 5 && card.label.length <= 34, `face "${card.label}"`);
+    assert.doesNotMatch(card.label, /(?:\s[+&]|->|\b(?:and|but|of|the|to))$/i, card.label);
+  }
+  assert.equal(board([], [{ task: 'Workstream C (takeover from bali): items 4, 6, 19, 8, 13', owner: '', state: 'to do', artifact: '' },
+    { task: 'Kokotajlo transcript research -> best practices (help board)', owner: '', state: 'to do', artifact: '' }])
+    .map(c => c.label).sort().join(' / '), 'Kokotajlo transcript research / Workstream C', 'item-number lists and dangling arrows dropped');
+  const tags = cards.map(c => c.tag);
+  assert.equal(new Set(tags.map(t => t.toLowerCase())).size, tags.length, `tags are unique: ${tags}`);
+  for (const tag of tags) assert.doesNotMatch(tag, /^(?:Work|Item|Top|And|Card|Goal)\d*$/i, `a telling face word, not "${tag}"`);
+  assert.equal(top.tag, 'Traders');
+  assert.equal(byLabel(cards, 'Goal timer says 11h').tag, 'Timer');
+  for (const card of cards) assert.notEqual(card.label, 'Work Item');
+}
+
+// 2. The founder's card: a HANDOFF with a [task:], AMS boilerplate and an artifact tag.
+{
+  const handoff = message(500, 'lead', 'HANDOFF: [task: Goal Epoch Stage Scoping & Subagent Retirement (#goal-epoch-scoping)] CANDIDATE: '
+    + 'Round-2 goal-epoch-scoping v31 candidate ready for outside Judge re-audit [artifact: bridge/goal-epoch.mjs]', 'codex',
+  { intent: 'request', thread: 'goal-epoch-scoping' });
+  const card = board([handoff]).find(c => c.id.startsWith('post-500'));
+  assert.equal(card.what, 'Goal Epoch Stage Scoping & Subagent Retirement');
+  assert.equal(card.detail, card.what, 'the hover text is the plain line, not the raw message');
+  assert.equal(card.next, "Waiting for @codex's verdict");
+  assert.doesNotMatch(card.label, /\[|AMS|#/);
+}
+
+// 3. Requests: judge, explore (Task: line), nested swarm tag, help. No protocol shouting.
+{
+  const events = [
+    message(600, 'lead', '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n'
+      + '[artifact: research/ETA_10USD_REPORT.md]\nDecisive & Counterfactual Check: python3 validate.py', 'judge', { intent: 'request', thread: 'eta10' }),
+    message(610, 'lead', '[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)\nTask: Top 100 crash reports forensics\n'
+      + 'Work independently without reading peers drafts.', 'kiri', { intent: 'request', thread: 'top100-orbit' }),
+    message(620, 'titan', '[phase: explore] [task: [orbit] Wave 7A Decoupled Catalog & Tape Scan] Scan the tape.', 'kiri',
+      { intent: 'request', thread: 'orbit-wave7a' }),
+    message(630, 'hone', 'OPEN HELP REQUEST: Which font does the title card use?', 'riko', { intent: 'request', thread: 'film-gfx' }),
+    message(640, 'lead', 'URGENT CAPTION PASS\nRe-time the captions to the new cut. Keep line length under 32.', 'riko', { intent: 'request', thread: 'film-sub' }),
+  ];
+  const cards = board(events);
+  const what = seq => cards.find(c => c.id.startsWith(`post-${seq}`)).what;
+  assert.equal(what(600), 'Independent review of Eta 10USD Report');
+  assert.equal(what(610), 'Explore: Top 100 crash reports forensics');
+  assert.equal(what(620), 'Explore: Wave 7A Decoupled Catalog & Tape Scan');
+  assert.equal(what(630), 'Help needed: Which font does the title card use?');
+  assert.equal(what(640), 'Re-time the captions to the new cut', 'an unknown shouted header is skipped, then the first sentence');
+  for (const card of cards) {
+    assert.doesNotMatch(card.what, /INDEPENDENT JUDGE|DECOUPLED EXPLORATION|\(AMS|\[phase/, card.what);
+    assert.equal(card.detail, card.what);
+  }
+}
+
+// 4. Closed cards say how: verified by whom, or folded into which card.
+{
+  const judge = message(700, 'lead', '[phase: judge] [task: Release playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2-orbit' });
+  const accept = message(710, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2-orbit', reply_to: '700' });
+  const cards = board([judge, accept]);
+  assert.equal(cards.find(c => c.id.startsWith('post-700')).next, 'Done · verified by @judge');
+}
+
+// 5. Work past the visible cap is counted, not silently hidden (lead #9768: "+13").
+{
+  const work = Array.from({ length: 14 }, (_, i) => ({ task: `Row task number ${i + 1} about topic${i + 1}`, owner: '', state: 'to do', artifact: '' }));
+  const cards = board([], work, 10);
+  assert.equal(cards.length, 10);
+  assert.deepEqual(cards.hidden, { count: 4, open: 4 });
+  assert.deepEqual(board([], work.slice(0, 3), 10).hidden, { count: 0, open: 0 });
+}
+
+// 6. A delivery report is never an objection (lead #10308: "ITEM 23 DONE: replay of the founder's
+// quota wording grounds the failed session ... remain unknown" showed as "Objection from Codex").
+{
+  const request = message(800, 'lead', '[task: Workstream C: items 4, 23] Take over items 4 and 23.', 'codex', { intent: 'request', thread: 'queue-run' });
+  const done = message(810, 'codex', 'ITEM 23 DONE: replay of the founder’s quota wording grounds the failed session and reassigns its queued work. '
+    + 'Numeric weekly capacity and timezone-less resets remain unknown. 8255965.', 'lead', { thread: 'queue-run' });
+  for (const text of [done.data.text, 'DONE: all six probes pass; regression test added.', 'done: the failing import is fixed']) {
+    const card = board([request, { ...done, data: { ...done.data, text } }]).find(c => c.id.startsWith('post-800'));
+    assert.deepEqual(card.objections, [], text);
+    assert.equal(card.lane, 'review', `delivered, waiting for the lead's verdict: ${text}`);
+  }
+  assert.equal(board([request]).find(c => c.id.startsWith('post-800')).label, 'Workstream C', 'a request card drops the item-number list too');
+  // Control: a real objection on the same card still lands.
+  const reject = message(820, 'lead', 'VERDICT: REJECT — item 23 still fails on a timezone-less reset.', 'codex', { thread: 'queue-run', reply_to: '810' });
+  assert.equal(board([request, done, reject]).find(c => c.id.startsWith('post-800')).objections.length, 1);
+}
+
+// 7. Item 15: every card says where it comes from and when it last moved.
+{
+  const work = [{ task: 'Goal timer says 11h', owner: '@codex', state: 'done #905', artifact: '' }];
+  const judge = { ...message(900, 'lead', '[phase: judge] [task: Release playbook] Audit it.', 'judge', { intent: 'request', thread: 'w2' }), ts: '2026-12-05T03:00:00.000000+00:00' };
+  const accept = { ...message(905, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'lead', { thread: 'w2', reply_to: '900' }), ts: '2026-12-05 03:10:00' };
+  const cards = board([judge, accept], work);
+  const row = cards.find(c => c.id.startsWith('work-'));
+  assert.deepEqual(row.provenance, { kind: 'work-row', id: 1, label: 'Work row 1' });
+  assert.deepEqual(row.freshness, { lastEventId: 905, lastEventAt: '2026-12-05T03:10:00.000Z' }, 'the cited receipt dates the row');
+  const post = cards.find(c => c.id.startsWith('post-900'));
+  assert.deepEqual(post.provenance, { kind: 'message', id: 900, label: 'Message #900 from @lead' });
+  assert.equal(post.freshness.lastEventId, 905);
+  assert.equal(post.freshness.lastEventAt, '2026-12-05T03:10:00.000Z');
+}
+
+console.log('CARD_TEXT_OK');

@@ -1,0 +1,27 @@
+# Live state, tokens and caches: never committed
+runtime/
+.ruff_cache/
+.DS_Store
+node_modules/
+*.token
+*.env
+.env*
+# hcom-swarm is its own git repository
+hcom-swarm/
+# Heavy media and generated outputs (scripts, tools and docs are tracked)
+*.mp4
+*.mov
+*.mp3
+*.wav
+*.m4a
+*.webm
+# Bird worktrees (git/flight.mjs, docs/git-flight.md)
+/.worktrees/
+
+# Private room and production paths
+/PROJECT_ROOM.md
+/adapter/PROJECT_ROOM.md
+/background/
+/film/
+/work/
+/research/

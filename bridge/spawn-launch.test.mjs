@@ -1,0 +1,423 @@
+// Release A1: a new user's first `./starling spawn` works or says exactly what stopped it.
+// The CLI cases run a copy of Starling against a fake hcom and a fake HOME: they never launch a real bird,
+// never touch the live hcom database, and never read or write the real ~/.claude.json.
+// Run: node bridge/spawn-launch.test.mjs
+//      STARLING_SRC=<another checkout> node bridge/spawn-launch.test.mjs   (the CLI cases against that tree)
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  birdBaseName, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch, launchState, parseLaunchJson,
+  planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
+} from './spawn-launch.mjs';
+import { formatDoctor, runDoctor, versionAtLeast } from './doctor.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '..');
+const SRC = resolve(process.env.STARLING_SRC || REPO);
+
+// The screen hcom recorded for @romi at 2026-12-05 05:06:55 (event 11236), verbatim.
+const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never connected; run `hcom term romi`\n'
+  + 'Saying yes trusts that whole repository, including anything added there later,\nand its settings can run commands.\n'
+  + '❯ No, exit\nYes, I trust this folder and its repository\nEnter to confirm · Esc to cancel';
+
+// ---------------------------------------------------------------------------------------------------------
+// Unit: the pieces.
+{
+  assert.ok(TRUST_PROMPT_RE.test(ROMI_BLOCKED), 'the new wording');
+  assert.ok(TRUST_PROMPT_RE.test('Do you trust the files in this folder?'), 'the old wording');
+  assert.ok(!TRUST_PROMPT_RE.test('launch blocked: screen settled before readiness\nPress Enter to continue'));
+
+  // hcom's own inline wait (inside an AI tool) reports blocked in its JSON and exits 2.
+  const inline = { names: ['romi'], batch_id: 'af2eb736', launched: 1, readiness: { status: 'blocked', blocked: 1, blockers: [`romi: ${ROMI_BLOCKED}`] } };
+  assert.deepEqual(launchState({ result: inline }), { state: 'blocked', details: inline.readiness.blockers });
+  // Outside an AI tool hcom does not wait: the batch's life events say it.
+  const quiet = { names: ['romi'], batch_id: 'af2eb736', launched: 1, readiness: null };
+  assert.equal(launchState({ result: quiet, events: [] }).state, 'pending');
+  const blockedEv = { id: 11236, instance: 'romi', data: { action: 'launch_blocked', batch_id: 'af2eb736', detail: ROMI_BLOCKED } };
+  assert.equal(launchState({ result: quiet, events: [blockedEv] }).state, 'blocked');
+  assert.equal(launchState({ result: quiet, events: [{ ...blockedEv, instance: 'nugo', data: { ...blockedEv.data, batch_id: 'other' } }] }).state, 'pending', "another launch's block is not ours");
+  assert.equal(launchState({ result: quiet, events: [{ id: 2, instance: 'romi', data: { action: 'ready', batch_id: 'af2eb736' } }] }).state, 'ready');
+  assert.equal(launchState({ result: quiet, events: [{ id: 2, instance: 'romi', data: { action: 'launch_failed', batch_id: 'af2eb736', detail: 'tool startup failed' } }] }).state, 'failed');
+
+  // The wait polls until an outcome, and gives up as 'pending'.
+  let t = 0;
+  let reads = 0;
+  const st = waitForLaunch({ result: quiet, readEvents: () => (++reads >= 3 ? [blockedEv] : []), now: () => t, sleep: ms => { t += ms; } });
+  assert.equal(st.state, 'blocked');
+  assert.equal(reads, 3);
+  t = 0;
+  assert.equal(waitForLaunch({ result: quiet, readEvents: () => [], timeoutMs: 2000, now: () => t, sleep: ms => { t += ms; } }).state, 'pending');
+
+  // The message: the bird, the folder, and the exact fixes; never just "Command failed".
+  const msg = explainLaunch({ state: 'blocked', details: [ROMI_BLOCKED], harness: 'claude', dir: '/x/rooms/council', names: ['romi'], spawnArgs: 'claude --swarm council', stopped: ['romi'] });
+  assert.match(msg, /@romi \(Claude Code\) stopped at the "trust this folder" question/);
+  assert.match(msg, /\n {2}\/x\/rooms\/council\n/);
+  assert.match(msg, /\.\/starling spawn claude --swarm council --trust/);
+  assert.match(msg, /records trust for \/x\/rooms\/council only/);
+  assert.match(msg, /Yes, I trust this folder/);
+  assert.match(msg, /stopped the waiting bird \(@romi\)/);
+  assert.match(explainLaunch({ state: 'blocked', details: ['Do you trust the files in this folder?'], harness: 'claude', dir: '/r', spawnArgs: '--swarm m', command: 'up', prelaunch: true }),
+    /^Not launched: [\s\S]*\.\/starling up --swarm m --trust/);
+  const other = explainLaunch({ state: 'blocked', details: ['mari: launch blocked: screen settled before readiness\nChoose a theme'], harness: 'claude', dir: '/r', names: ['mari'] });
+  assert.match(other, /Choose a theme/);
+  assert.match(other, /hcom term mari/);
+  assert.doesNotMatch(other, /--trust/, 'only the trust question gets the trust fix');
+
+  // A failed hcom call is described by hcom's own words.
+  const err = Object.assign(new Error('Command failed: /x/hcom-env.sh hcom 1 claude ...'), {
+    status: 1, stdout: '', stderr: 'Error: --dir path does not exist or is not a directory: /nope\n',
+  });
+  assert.equal(describeHcomError(err).text, 'Error: --dir path does not exist or is not a directory: /nope');
+  const err2 = Object.assign(new Error('Command failed'), { status: 2, stdout: `noise\n${JSON.stringify(inline)}\n`, stderr: '' });
+  assert.deepEqual(describeHcomError(err2).result, inline);
+  assert.equal(parseLaunchJson('not json'), null);
+
+  // Names: the swarm tag is hcom's, the base name is the bird's.
+  assert.equal(birdBaseName('cona', 'council'), 'cona');
+  assert.equal(birdBaseName('@council-cona', 'council'), 'cona');
+  assert.throws(() => birdBaseName('my-bird', ''), /cannot be a bird name/);
+  assert.throws(() => birdBaseName('9lives', 'x'), /cannot be a bird name/);
+
+  // Allowed tools follow the node that runs Starling, not one machine's Homebrew path.
+  assert.equal(claudeAllowedTools('/usr/local/bin/node').includes('Bash(/usr/local/bin/node *)'), true);
+  assert.equal(claudeAllowedTools('/usr/local/bin/node').includes('/opt/homebrew'), false);
+
+  // `up` without --dir keeps a registered swarm's directory.
+  const swarms = { manage: { id: 'manage', directory: '/x/rooms/manage' } };
+  assert.equal(upDirectory({ swarmId: 'manage', swarms, root: '/x/starling' }), '/x/rooms/manage');
+  assert.equal(upDirectory({ swarmId: 'Manage', swarms, root: '/x/starling', slugify: s => s.toLowerCase() }), '/x/rooms/manage');
+  assert.equal(upDirectory({ swarmId: 'newone', swarms, root: '/x/starling' }), '/x/starling', 'a new swarm starts at the root');
+  assert.equal(upDirectory({ explicitDir: '/y', swarmId: 'manage', swarms, root: '/x/starling' }), '/y', '--dir still wins');
+
+  // --worktree: the tree belongs to the code checkout, never inside a room.
+  const tops = { '/x/starling/work/council': '/x/starling', '/x/starling': '/x/starling' };
+  assert.deepEqual(planWorktree({ swarmDir: '/x/starling/work/council', codeRoot: '/x/starling', gitTop: d => tops[d] || null }),
+    { repo: '/x/starling', room: '/x/starling/work/council' });
+  assert.deepEqual(planWorktree({ swarmDir: '/x/rooms/council', codeRoot: '/x/starling', gitTop: d => tops[d] || null }),
+    { repo: '/x/starling', room: '/x/rooms/council' }, 'a room outside any repository uses the Starling checkout');
+  assert.deepEqual(planWorktree({ swarmDir: '/x/starling', codeRoot: '/x/starling', gitTop: d => tops[d] || null }), { repo: '/x/starling', room: null });
+  assert.throws(() => planWorktree({ swarmDir: '/a', codeRoot: '/b', gitTop: () => null }), /needs a git checkout/);
+
+  // Claude Code trust: the folder or a parent up to the repository's top.
+  const cfg = { projects: { '/x/starling': { hasTrustDialogAccepted: true }, '/x': { hasTrustDialogAccepted: true }, '/y/no': { hasTrustDialogAccepted: false } } };
+  assert.equal(claudeTrustedKey(cfg, '/x/starling/work/council', { repoTop: '/x/starling' }), '/x/starling');
+  assert.equal(claudeTrustedKey({ projects: { '/x': { hasTrustDialogAccepted: true } } }, '/x/starling/a', { repoTop: '/x/starling' }), null, 'not above the repository');
+  assert.equal(claudeTrustedKey(cfg, '/y/no/room', { repoTop: null }), null);
+  assert.equal(claudeTrustedKey({}, '/y', {}), null);
+}
+
+// recordClaudeTrust: exactly one key, everything else kept, an unreadable file left alone.
+{
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'a1-trust-')));
+  try {
+    const path = join(dir, '.claude.json');
+    writeFileSync(path, JSON.stringify({ userID: 'u', projects: { '/other': { hasTrustDialogAccepted: false, allowedTools: ['x'] } } }));
+    const room = join(dir, 'room');
+    mkdirSync(room);
+    assert.deepEqual(recordClaudeTrust(room, { path }), { key: room, changed: true });
+    const after = JSON.parse(readFileSync(path, 'utf-8'));
+    assert.equal(after.userID, 'u');
+    assert.deepEqual(after.projects['/other'], { hasTrustDialogAccepted: false, allowedTools: ['x'] });
+    assert.deepEqual(Object.keys(after.projects).sort(), ['/other', room].sort(), 'only that directory');
+    assert.equal(recordClaudeTrust(room, { path }).changed, false, 'idempotent');
+    const other = join(dir, 'other');
+    mkdirSync(other);
+    writeFileSync(path, JSON.stringify({ projects: { [other]: { hasTrustDialogAccepted: false, allowedTools: ['Bash(x)'] } } }));
+    recordClaudeTrust(other, { path });
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf-8')).projects[other], { hasTrustDialogAccepted: true, allowedTools: ['Bash(x)'] }, "the folder's own settings are kept");
+    writeFileSync(path, '{ broken');
+    assert.throws(() => recordClaudeTrust(room, { path }), /not valid JSON/);
+    assert.equal(readFileSync(path, 'utf-8'), '{ broken');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Doctor: each problem with its fix; it never prints the account's e-mail.
+{
+  const fake = table => (cmd, args) => {
+    const key = [cmd.split('/').pop(), ...args].join(' ');
+    const hit = Object.entries(table).find(([k]) => key === k);
+    return hit ? { status: 0, stdout: '', stderr: '', ...hit[1] } : { status: 1, stdout: '', stderr: `${key}: not found`, error: cmd.includes('nope') ? Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) : undefined };
+  };
+  const root = '/x/starling';
+  const exists = p => p.endsWith('hcom-env.sh') || p === '/x/rooms/council';
+  const good = {
+    'git --version': { stdout: 'git version 2.39.5\n' },
+    'git -C /x/starling var GIT_AUTHOR_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    'git -C /x/starling var GIT_COMMITTER_IDENT': { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    'hcom-env.sh hcom --version': { stdout: 'hcom 0.7.31\n' },
+    'hcom-env.sh hcom claude --help': { stdout: '--instance-name <name>  Name the new agent\n' },
+    'claude --version': { stdout: '2.1.337 (Claude Code)\n' },
+    'claude auth status': { stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'someone@example.com', orgName: 'Org' }) },
+    'codex --version': { stdout: 'codex-cli 0.1\n' },
+    'codex login status': { stderr: 'Logged in using ChatGPT\n' },
+    'git -C /x/starling rev-parse --path-format=absolute --git-common-dir': { stdout: '/x/starling/.git\n' },
+  };
+  const swarms = { council: { directory: '/x/rooms/council' } };
+  const trusted = { projects: { '/x/starling': { hasTrustDialogAccepted: true } } };
+  let checks = runDoctor({ root, exec: fake(good), nodeVersion: '24.4.1', home: '/h', swarms, readConfig: () => trusted, exists });
+  const by = name => checks.find(c => c.name === name);
+  assert.equal(by('node').level, 'ok');
+  assert.equal(by('git identity').level, 'ok');
+  assert.ok(!JSON.stringify(checks).includes('configured@example.invalid'));
+  assert.equal(by('hcom').level, 'ok');
+  assert.equal(by('Claude Code login').detail, 'logged in (claude.ai)');
+  assert.ok(!JSON.stringify(checks).includes('someone@example.com'), 'no e-mail in the report');
+  assert.equal(by('Codex login').level, 'ok', 'codex prints its login state on stderr');
+  assert.equal(by('trust starling').level, 'ok');
+  assert.equal(by('trust council').level, 'warn');
+  assert.match(by('trust council').fix, /\.\/starling spawn claude --swarm council --trust/);
+  assert.match(formatDoctor(checks), /Ready to spawn \(1 warning/);
+
+  const bad = { ...good, 'claude auth status': { stdout: JSON.stringify({ loggedIn: false }) }, 'hcom-env.sh hcom claude --help': { stdout: 'old help\n' } };
+  delete bad['codex --version'];
+  bad['git -C /x/starling var GIT_COMMITTER_IDENT'] = { status: 128, stderr: 'Author identity unknown' };
+  checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
+  assert.equal(by('node').level, 'fail');
+  assert.match(by('git identity').fix, /git config --global user.email/);
+  assert.match(by('node').fix, /Node >= 22\.13/);
+  // 22.12 has node:sqlite only behind a flag; 23.3 is new enough by number but still lacks it unflagged.
+  for (const [nodeVersion, hasSqlite] of [['22.12.0', false], ['23.3.0', false], ['22.13.0', true]]) {
+    checks = runDoctor({ root, exec: fake(good), nodeVersion, hasSqlite, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+    assert.equal(by('node').level, hasSqlite ? 'ok' : 'fail', nodeVersion);
+  }
+  checks = runDoctor({ root, exec: fake(good), nodeVersion: '22.13.0', hasSqlite: false, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+  assert.match(by('node').detail, /no built-in node:sqlite/);
+  checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
+  assert.equal(by('hcom').level, 'warn');
+  assert.match(by('hcom').fix, /--rebuild-hcom/);
+  assert.equal(by('Claude Code login').level, 'fail');
+  assert.equal(by('Codex').level, 'warn');
+  assert.equal(by('Codex login'), undefined, 'no login check for a harness that is not installed');
+  assert.match(formatDoctor(checks), /problem\(s\) stop a spawn/);
+  checks = runDoctor({ root, exec: fake(good), nodeVersion: '24.4.1', home: '/h', exists: () => false, readConfig: () => trusted });
+  assert.equal(by('hcom').level, 'fail');
+  assert.match(by('hcom').fix, /\.\/install\.sh/);
+  assert.ok(versionAtLeast('2.39.5', '2.38') && !versionAtLeast('2.37.9', '2.38') && versionAtLeast('22.5.0', '22.5'));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// CLI: `./starling spawn` in a throwaway copy of Starling, with a fake hcom and a fake HOME.
+const FAKE_HCOM = String.raw`
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+const rt = process.env.FAKE_RT;
+const args = process.argv.slice(2);
+appendFileSync(join(rt, 'fake-hcom.log'), JSON.stringify(args) + '\n');
+const scenario = process.env.FAKE_HCOM_SCENARIO || 'ready';
+if (args[0] !== 'hcom') process.exit(9);
+const a = args.slice(1);
+if (a[1] === '--help') { console.log(scenario === 'old-hcom' ? 'hcom Flags:\n  --tag <name>' : 'hcom Flags:\n  --instance-name <name>  Name the new agent'); process.exit(0); }
+if (a[0] === 'kill') process.exit(0);
+if (a[0] === '1' && (a[1] === 'claude' || a[1] === 'codex')) {
+  if (scenario === 'error') { console.error('Error: --dir path does not exist or is not a directory: /nope'); process.exit(1); }
+  const i = a.indexOf('--instance-name');
+  const name = scenario === 'rename' ? 'luto' : (i >= 0 ? a[i + 1] : 'romi');
+  mkdirSync(join(rt, 'hcom-state'), { recursive: true });
+  const db = new DatabaseSync(join(rt, 'hcom-state', 'hcom.db'));
+  db.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, timestamp TEXT, type TEXT, instance TEXT, data TEXT)');
+  const add = (inst, data) => db.prepare("INSERT INTO events (timestamp, type, instance, data) VALUES (datetime('now'), 'life', ?, ?)").run(inst, JSON.stringify(data));
+  const batch = 'b' + Date.now();
+  add('user', { action: 'batch_launched', batch_id: batch, instances: [name], launched: 1 });
+  const blocked = process.env.FAKE_BLOCKED_TEXT;
+  if (scenario === 'trust-blocked') add(name, { action: 'launch_blocked', batch_id: batch, detail: blocked });
+  else if (scenario !== 'inline-blocked') add(name, { action: 'ready', batch_id: batch, status: 'listening' });
+  db.close();
+  const out = { action: 'launch', tool: a[1], requested: 1, launched: 1, failed: 0, names: [name], batch_id: batch, errors: [], readiness: null };
+  if (scenario === 'inline-blocked') {
+    console.log(JSON.stringify({ ...out, readiness: { status: 'blocked', blocked: 1, blockers: [name + ': ' + blocked] } }));
+    process.exit(2);
+  }
+  console.log(JSON.stringify(out));
+  process.exit(0);
+}
+process.exit(0);
+`;
+
+const cliFailures = [];
+function cliCase(title, fn) {
+  try { fn(); } catch (err) { cliFailures.push(`${title}: ${err.message.trim().split('\n').slice(0, 3).join(' | ')}`); }
+}
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'a1-cli-')));
+try {
+  const root = join(base, 'starling');
+  mkdirSync(root);
+  for (const d of ['bridge', 'adapter', 'git', 'ui']) cpSync(join(SRC, d), join(root, d), { recursive: true });
+  cpSync(join(SRC, 'starling'), join(root, 'starling'));
+  const rt = join(root, 'runtime');
+  mkdirSync(join(rt, 'hcom-state'), { recursive: true });
+  mkdirSync(join(rt, 'bin'));
+  writeFileSync(join(rt, 'bin', 'claude'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'Claude Code fixture'; exit 0; fi
+if [ "$FAKE_HARNESS_LOGGED_OUT" = "claude" ]; then echo '{"loggedIn":false}'; exit 1; fi
+echo '{"loggedIn":true,"authMethod":"fixture"}'
+`, { mode: 0o755 });
+  writeFileSync(join(rt, 'bin', 'codex'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'Codex fixture'; exit 0; fi
+if [ "$FAKE_HARNESS_LOGGED_OUT" = "codex" ]; then echo 'Not logged in' >&2; exit 1; fi
+echo 'Logged in using fixture' >&2
+`, { mode: 0o755 });
+  writeFileSync(join(rt, 'fake-hcom.mjs'), FAKE_HCOM);
+  writeFileSync(join(rt, 'hcom-env.sh'), `#!/usr/bin/env bash\nexec "${process.execPath}" "${join(rt, 'fake-hcom.mjs')}" "$@"\n`, { mode: 0o755 });
+  const roomOut = join(base, 'rooms', 'council');
+  mkdirSync(roomOut, { recursive: true });
+  const roomIn = join(root, 'work', 'inroom');
+  mkdirSync(roomIn, { recursive: true });
+  writeFileSync(join(rt, 'swarms.json'), JSON.stringify({ defaultSwarmId: 'starling', swarms: {
+    council: { id: 'council', directory: roomOut, handles: [] },
+    inroom: { id: 'inroom', directory: roomIn, handles: [] },
+  } }));
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf-8' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(root, '.gitignore'), 'runtime/\n');
+  writeFileSync(join(roomIn, 'PROJECT_ROOM.md'), '# room\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'fixture');
+  const home = join(base, 'home');
+  mkdirSync(home);
+  const claudeJson = join(home, '.claude.json');
+  const setTrust = projects => writeFileSync(claudeJson, JSON.stringify({ userID: 'u', projects }));
+  const env = { ...process.env, HOME: home, FAKE_RT: rt, FAKE_BLOCKED_TEXT: ROMI_BLOCKED };
+  for (const k of Object.keys(env)) if (/^(HCOM_|CLAUDECODE|CLAUDE_CODE_|ANTIGRAVITY_)/.test(k)) delete env[k];
+  const logFile = join(rt, 'fake-hcom.log');
+  const starling = (args, scenario = 'ready', loggedOut = '') => {
+    writeFileSync(logFile, '');
+    const r = spawnSync(process.execPath, [join(root, 'starling'), ...args], {
+      env: { ...env, FAKE_HCOM_SCENARIO: scenario, FAKE_HARNESS_LOGGED_OUT: loggedOut }, encoding: 'utf-8', timeout: 60000,
+    });
+    const calls = readFileSync(logFile, 'utf-8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    return { ...r, out: `${r.stdout}\n${r.stderr}`, calls, launch: calls.find(c => c[1] === '1') || null, kills: calls.filter(c => c[1] === 'kill') };
+  };
+  const argAfter = (argv, flag) => (argv && argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+
+  cliCase('launch refuses a logged-out harness before HCOM and allows the same harness after login', () => {
+    const denied = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council'], 'ready', 'codex');
+    assert.equal(denied.status, 1, denied.out);
+    assert.match(denied.stderr, /Codex is not logged in: run codex login, then spawn again/);
+    assert.deepEqual(denied.calls, []);
+    const accepted = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
+    assert.equal(accepted.status, 0, accepted.out);
+    assert.ok(accepted.launch);
+    assert.doesNotMatch(accepted.stderr, /SQLite is an experimental feature/);
+
+    const claude = starling(['spawn', 'claude', '--trust', '--swarm', 'council'], 'ready', 'claude');
+    assert.equal(claude.status, 1, claude.out);
+    assert.match(claude.stderr, /Claude Code is not logged in/);
+    assert.deepEqual(claude.calls, []);
+    assert.equal(existsSync(claudeJson), false, 'login refusal happens before recording trust');
+  });
+
+  cliCase('(1) untrusted folder without --trust: not launched, says what to do, trusts nothing', () => {
+    setTrust({});
+    const before = readFileSync(claudeJson, 'utf-8');
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council']);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(r.launch, null, 'no bird launched');
+    assert.match(r.out, /trust this folder/);
+    assert.match(r.out, new RegExp(roomOut.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(r.out, /\.\/starling spawn claude --model opus --swarm council --trust/);
+    assert.doesNotMatch(r.out, /Command failed/);
+    assert.equal(readFileSync(claudeJson, 'utf-8'), before, '~/.claude.json untouched');
+  });
+  cliCase('(1) --trust records trust for that folder only, then launches', () => {
+    setTrust({ '/somewhere/else': { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council', '--trust']);
+    assert.equal(r.status, 0, r.out);
+    const projects = JSON.parse(readFileSync(claudeJson, 'utf-8')).projects;
+    assert.deepEqual(Object.keys(projects).sort(), ['/somewhere/else', roomOut].sort());
+    assert.equal(projects[roomOut].hasTrustDialogAccepted, true);
+    assert.equal(argAfter(r.launch, '--dir'), roomOut);
+    assert.match(r.stderr, /Recorded Claude Code trust for .*you passed --trust/);
+  });
+  cliCase('(1) trusted folder but the bird still stops at the trust question (hcom not waiting): clear message, bird stopped', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true }, [roomOut]: { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council'], 'trust-blocked');
+    assert.equal(r.status, 1, r.out);
+    assert.doesNotMatch(r.out, /Command failed/);
+    assert.match(r.out, /@romi \(Claude Code\) stopped at the "trust this folder" question/);
+    assert.match(r.out, /--trust/);
+    assert.deepEqual(r.kills.map(c => c[2]), ['romi'], 'the stuck bird is stopped');
+  });
+  cliCase("(1) hcom's inline wait reports the block with exit 2: same message, not 'Command failed'", () => {
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council'], 'inline-blocked');
+    assert.equal(r.status, 1, r.out);
+    assert.doesNotMatch(r.out, /Command failed/);
+    assert.match(r.out, /stopped at the "trust this folder" question/);
+  });
+  cliCase("(1) an hcom error is shown in hcom's words", () => {
+    const r = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council'], 'error');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /--dir path does not exist or is not a directory: \/nope/);
+    assert.doesNotMatch(r.out, /Command failed/);
+  });
+  cliCase('(2) --name is the bird\'s hcom name', () => {
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council', '--name', 'cona']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(argAfter(r.launch, '--instance-name'), 'cona');
+    assert.equal(argAfter(r.launch, '--tag'), 'council');
+    assert.equal(JSON.parse(r.stdout).name, 'cona');
+    const tagged = starling(['spawn', 'codex', '--model', 'x', '--name', 'council-cobi']);
+    assert.equal(tagged.status, 0, tagged.out);
+    assert.equal(argAfter(tagged.launch, '--instance-name'), 'cobi', 'swarm inferred from the name, tag not doubled');
+    assert.equal(argAfter(tagged.launch, '--tag'), 'council');
+  });
+  cliCase('(2) a name hcom did not honour, or an hcom that cannot name, is an error, never silent', () => {
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council', '--name', 'cona'], 'rename');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /named the bird @luto, not @cona/);
+    const old = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council', '--name', 'cona'], 'old-hcom');
+    assert.equal(old.status, 1, old.out);
+    assert.match(old.out, /--rebuild-hcom/);
+    assert.equal(old.launch, null);
+  });
+  cliCase('(3) --worktree from a room outside the repository: tree in the Starling checkout, room as an extra dir', () => {
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council', '--name', 'cona', '--worktree']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(argAfter(r.launch, '--dir'), join(root, '.worktrees', 'cona'));
+    assert.equal(argAfter(r.launch, '--add-dir'), roomOut);
+    assert.ok(existsSync(join(root, '.worktrees', 'cona', 'starling')), 'a checkout of the code');
+  });
+  cliCase('(3) --worktree from a room inside the repository: no tree nested in the room, room not dirtied', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'inroom', '--name', 'cobi', '--worktree']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(argAfter(r.launch, '--dir'), join(root, '.worktrees', 'cobi'));
+    assert.equal(argAfter(r.launch, '--add-dir'), roomIn);
+    assert.ok(!existsSync(join(roomIn, '.worktrees')), 'nothing nested in the room');
+    assert.ok(!existsSync(join(roomIn, '.gitignore')), 'the room gets no .gitignore');
+  });
+  cliCase('(5) the launch allows the node that runs Starling, not a Homebrew path', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true }, [roomOut]: { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council']);
+    assert.equal(r.status, 0, r.out);
+    const tools = argAfter(r.launch, '--allowedTools');
+    assert.ok(tools.includes(`Bash(${process.execPath} *)`), tools);
+    assert.ok(process.execPath.startsWith('/opt/homebrew') || !tools.includes('/opt/homebrew'), tools);
+  });
+  cliCase('(C1) spawn gives a Claude bird the status line that records its limits; a Codex bird gets none', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true }, [roomOut]: { hasTrustDialogAccepted: true } });
+    const r = starling(['spawn', 'claude', '--model', 'opus', '--swarm', 'council']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.launch.filter(a => a === '--settings').length, 1, `one --settings: ${JSON.stringify(r.launch)}`);
+    assert.equal(argAfter(r.launch, '--settings'), claudeStatusLineSettings(root, process.execPath));
+    assert.match(JSON.parse(argAfter(r.launch, '--settings')).statusLine.command, /bridge\/claude-statusline\.mjs'$/);
+    const codex = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
+    assert.equal(codex.status, 0, codex.out);
+    assert.equal(argAfter(codex.launch, '--settings'), undefined, 'Codex has no Claude settings');
+  });
+} finally {
+  rmSync(base, { recursive: true, force: true });
+}
+
+if (cliFailures.length) {
+  console.error(`${cliFailures.length} CLI case(s) failed against ${SRC}:\n  - ${cliFailures.join('\n  - ')}`);
+  process.exit(1);
+}
+console.log('SPAWN_LAUNCH_OK');

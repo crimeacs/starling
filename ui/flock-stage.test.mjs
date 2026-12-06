@@ -1,0 +1,853 @@
+// Regression checks for the stage's acceptance badge and AMS telemetry. They mount the real
+// mountFlockStage on a recording canvas (no browser) and drive its own hover and click handlers,
+// so they cover what the stage writes and what it hands the host, not how it looks.
+// Run: node ui/flock-stage.test.mjs   (prints FLOCK_STAGE_OK, exits 0)
+import assert from 'node:assert/strict';
+
+let nextFrame = null;
+globalThis.window = { devicePixelRatio: 1 };
+globalThis.matchMedia = query => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} });
+globalThis.requestAnimationFrame = fn => { nextFrame = fn; return 1; };
+globalThis.cancelAnimationFrame = () => { nextFrame = null; };
+const { mountFlockStage } = await import('./flock-stage.mjs');
+const { starlingPalette, STARLING_GRID } = await import('./starling.mjs');
+
+/** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
+function mount(model, opts = { resetEdges: true }) {
+  const words = [];
+  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0, plumage: [] };
+  const listeners = {};
+  const picks = [];
+  const gradient = () => ({ colors: [], addColorStop(_offset, color) { this.colors.push(color); } });
+  let plumage = null;
+  let previousTranslate = null, lastTranslate = null, lastMove = null;
+  const ctx = new Proxy({
+    measureText: text => ({ width: String(text).length * 6 }),
+    fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
+    filter: 'none',
+    save: () => filters.push(ctx.filter),
+    restore: () => { plumage = null; ctx.filter = filters.pop(); },
+    translate: (x, y) => {
+      previousTranslate = lastTranslate;
+      lastTranslate = { x, y };
+      if (x === -STARLING_GRID / 2 && y === -STARLING_GRID / 2) {
+        plumage = { filter: ctx.filter, colors: [] };
+        drawn.plumage.push(plumage);
+      }
+    },
+    fill: () => {
+      if (plumage) plumage.colors.push(...(ctx.fillStyle.colors || [ctx.fillStyle]));
+    },
+    scale: (x, y) => {
+      if (Math.abs(x) !== y || y >= 1) return;
+      drawn.scales.push(y);
+      if (previousTranslate && lastTranslate?.x === 0) {
+        drawn.birds.push({ x: previousTranslate.x, y: previousTranslate.y + lastTranslate.y });
+      }
+    },
+    moveTo: (x, y) => { lastMove = { x, y }; },
+    lineTo: (x, y) => {
+      if (x === 4.2 && y === -3) drawn.checks++;
+      if (ctx.lineWidth === 1.6 && lastMove?.y === y && Math.abs(Math.abs(lastMove.x - x) - 4) < 0.0001) drawn.dashes++;
+    }, // the last stroke of drawGlyph's check
+    arc: (x, y, r, a0) => {
+      if (x === 0 && y === -2 && r === 2.5 && Math.abs(a0 - Math.PI * 0.95) < 1e-6) drawn.bareQuestions++;
+      if (r > 16 && a0 === 0 && ['#f6bb42', '#e59c0e'].includes(ctx.strokeStyle)) drawn.rings.push({ x, y, r });
+    },
+    createLinearGradient: gradient,
+    createRadialGradient: gradient,
+  }, { get: (own, key) => own[key] ?? (() => {}) });
+  const filters = [];
+  const canvas = {
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 860 }),
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    removeEventListener() {},
+  };
+  const stage = mountFlockStage(canvas, { onSelect: (id, meta) => picks.push({ id, meta }) });
+  let clock = performance.now();
+  const paint = () => {
+    if (!nextFrame) return;
+    const frame = nextFrame;
+    nextFrame = null;
+    words.length = 0;
+    drawn.checks = 0;
+    drawn.bareQuestions = 0;
+    drawn.scales.length = 0;
+    drawn.birds.length = 0;
+    drawn.rings.length = 0;
+    drawn.dashes = 0;
+    drawn.plumage.length = 0;
+    clock += 1000;
+    frame(clock);
+  };
+  const update = (next, nextOpts = { resetEdges: true }) => { stage.update(next, nextOpts); paint(); };
+  const at = text => words.find(w => w.text === text) || assert.fail(`"${text}" was not drawn: ${JSON.stringify(words.map(w => w.text))}`);
+  const hoverAt = (x, y) => { listeners.mousemove({ clientX: x, clientY: y }); paint(); return words.map(w => w.text); };
+  const clickAt = (x, y) => { listeners.click({ clientX: x, clientY: y }); paint(); return picks.at(-1); };
+  const hover = text => { const w = at(text); return hoverAt(w.x + 2, w.y); };
+  const click = text => { const w = at(text); return clickAt(w.x + 2, w.y)?.meta; };
+  const leave = () => { listeners.mouseleave?.(); paint(); };
+  update(model, opts);
+  return { stage, canvas, words, drawn, picks, update, at, hoverAt, clickAt, hover, click, leave, texts: () => words.map(w => w.text) };
+}
+
+const card = (over = {}) => ({ id: 'gate', title: 'Parser Work', thread: 'parser', lane: 'done', ownerId: 'room/owner', ...over });
+const board = (...cards) => ({ agents: [], board: cards });
+
+// Stall poses preserve the theme's harness palette on adults and native children.
+{
+  const originalMedia = globalThis.matchMedia;
+  try {
+    for (const theme of ['light', 'dark']) {
+      globalThis.matchMedia = query => ({
+        matches: query.includes('reduce') || theme === 'dark',
+        addEventListener() {}, removeEventListener() {},
+      });
+      for (const variant of ['jade', 'copper', 'cobalt']) {
+        const child = { id: 'child', name: 'Child', state: 'listening' };
+        const adult = { id: 'adult', name: 'Adult', variant, state: 'listening', children: [child] };
+        const s = mount({
+          agents: [adult], board: [],
+          stalls: [{ agentId: 'adult' }, { agentId: 'child', parentId: 'adult', kind: 'fledgling' }],
+        });
+        const palette = starlingPalette(variant, theme);
+        const rgb = palette.body.slice(1).match(/../g).map(hex => parseInt(hex, 16)).join(',');
+        const [fledgling, bird] = s.drawn.plumage;
+        assert.equal(bird.filter, 'none', `${theme} ${variant} adult retains its hue`);
+        assert.equal(fledgling.filter, 'none', `${theme} ${variant} fledgling retains its hue`);
+        assert.ok(bird.colors.some(color => color === palette.body || color.startsWith(`rgba(${rgb},`)));
+        assert.ok(fledgling.colors.includes(palette.belly));
+        s.stage.destroy();
+      }
+    }
+  } finally {
+    globalThis.matchMedia = originalMedia;
+  }
+}
+
+// The raw model ID controls bird size in the actual stage. Conflicting display badges and effort
+// have no impact. Size is recalculated when a session changes models.
+{
+  const ids = ['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-3-5-haiku', 'gemini-3.1-pro', 'gemini-3-flash', null];
+  const agents = ids.map((model, i) => ({ id: `room/model-${i}`, variant: 'jade', state: 'listening', model, modelBadge: 'Astra (high)' }));
+  const s = mount({ agents, board: [] });
+  const scales = s.drawn.scales.slice();
+  assert.equal(scales.length, agents.length);
+  assert.ok(scales[0] > scales[1] && scales[2] > scales[3] && scales[3] > scales[4] && scales[5] > scales[6]);
+  assert.equal(scales[1], scales[7]);
+  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, model: 'gpt-6.2-sol' } : a), board: [] });
+  assert.equal(s.drawn.scales[0], s.drawn.scales[1]);
+  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, modelTier: 1 } : a), board: [] });
+  assert.ok(s.drawn.scales[0] < s.drawn.scales[1]);
+  s.stage.destroy();
+}
+
+// 1. The ✓ is the acceptance, not the lane. A recorded acceptance carries it everywhere.
+{
+  const accepted = card({ badge: '✓', judgedBy: 'room/judge', verifiedBy: 'room/judge', counterfactuals: 1,
+    candidates: [{ by: 'room/owner', summary: 'Count rows', seq: 1 }], objections: [], ideaBasinRisk: false });
+  const s = mount(board(accepted));
+  const checksAccepted = s.drawn.checks;
+  const tip = s.hover('Parser');
+  assert.ok(tip.includes('Done ✓'), `accepted card: hover pill, got ${JSON.stringify(tip)}`);
+  assert.ok(tip.some(t => t.includes('Judged: judge')) && tip.some(t => t.includes('1 counterfactual')), 'accepted card: judge and counterfactual count on hover');
+  const meta = s.click('Parser');
+  assert.equal(meta.cardId, 'gate');
+  assert.equal(meta.card.badge, '✓', 'a recorded acceptance still carries ✓ to the host');
+  for (const key of ['judgedBy', 'candidates', 'objections', 'counterfactuals', 'ideaBasinRisk']) {
+    assert.deepEqual(meta.card[key], accepted[key], `click metadata carries ${key}`);
+  }
+  s.leave();
+
+  // The same card as a replay frame from before the verdict: still in Done, badge explicitly null.
+  const early = card({ badge: null });
+  s.update({ agents: [], board: [accepted] }, { resetEdges: true, timelineEvent: { seq: 0, beatKind: 'sync', boardAt: [early] } });
+  assert.equal(checksAccepted - s.drawn.checks, 1, 'no check glyph on a Done card whose badge is explicitly null');
+  const earlyTip = s.hover('Parser');
+  assert.ok(earlyTip.includes('Done') && !earlyTip.some(t => t.includes('✓')), `explicit null: no ✓ on hover, got ${JSON.stringify(earlyTip)}`);
+  assert.equal(s.click('Parser').card.badge, null, 'explicit null: no ✓ handed to the host');
+  s.leave();
+
+  // A board that says nothing about badges keeps the old reading: Done means accepted.
+  s.update(board(card()));
+  assert.equal(s.drawn.checks, checksAccepted, 'absent badge: check glyph as before');
+  assert.ok(s.hover('Parser').includes('Done ✓'), 'absent badge: Done ✓ on hover');
+  assert.equal(s.click('Parser').card.badge, '✓');
+  s.stage.destroy();
+}
+
+// 2. The idea-basin count and the objection shown are those against the current candidate.
+{
+  const candidates = [{ by: 'room/author', summary: 'first', seq: 1 }, { by: 'room/author', summary: 'second', seq: 4 }];
+  const objection = (seq, reason) => ({ by: 'room/judge', reason, seq });
+  const s = mount(board(card({ lane: 'review', candidates, objections: [objection(3, 'issue with candidate one')], ideaBasinRisk: false })));
+  let tip = s.hover('Parser');
+  assert.ok(!tip.some(t => /Objection|Rejected|candidate one/.test(t)), `an objection answered by a newer candidate is not shown as current: ${JSON.stringify(tip)}`);
+  s.leave();
+
+  s.update(board(card({ lane: 'review', candidates,
+    objections: [objection(3, 'issue with candidate one'), objection(6, 'duplicate'), objection(7, 'missing rows')], ideaBasinRisk: true })));
+  tip = s.hover('Parser');
+  assert.ok(tip.some(t => t.startsWith('Idea-basin risk (2 rejections)')), `two rejections of the current candidate, not three: ${JSON.stringify(tip)}`);
+  s.leave();
+
+  s.update(board(card({ lane: 'doing', objections: [objection(3, 'retry sends twice')] })));
+  tip = s.hover('Parser');
+  assert.ok(tip.some(t => t.startsWith('Objection from judge: retry sends twice')), `no candidate on record: the latest objection is current: ${JSON.stringify(tip)}`);
+  s.leave();
+
+  s.update(board(card({ lane: 'doing', ideaBasinRisk: true })));
+  tip = s.hover('Parser');
+  assert.ok(tip.some(t => t.startsWith('Idea-basin risk · Propose')), `risk without an archive: no rejection count is invented: ${JSON.stringify(tip)}`);
+  s.leave();
+
+  // Only real objection records are counted or described: one that gives its reason.
+  const hintOf = fields => {
+    s.update(board(card({ lane: 'review', ...fields })));
+    const hint = s.hover('Parser').find(t => /^(Objection|Rejected|Idea-basin)/.test(t)) ?? null;
+    s.leave();
+    return hint;
+  };
+  const junk = [[], {}, { by: 'room/judge' }, { by: 'room/judge', reason: '  ', seq: 2 }, 'REJECT', 7, null];
+  assert.equal(hintOf({ objections: [{}] }), null, 'an empty record is not a rejection');
+  assert.equal(hintOf({ objections: junk }), null, 'entries without a reason describe nothing');
+  assert.equal(hintOf({ ideaBasinRisk: true, objections: [[], {}] }), 'Idea-basin risk · Propose a fresh CANDIDATE', 'the risk flag stands, but invalid entries are not counted');
+  assert.equal(hintOf({ objections: [{ by: 'room/judge', reason: 'REJECT', seq: 2 }] }), 'Rejected by judge · Click to inspect', 'a recorded bare verdict is still a rejection');
+  assert.ok(hintOf({ ideaBasinRisk: true, objections: [...junk, objection(6, 'duplicate'), {}, objection(7, 'missing rows')] })
+    .startsWith('Idea-basin risk (2 rejections)'), 'two real records among junk count as two');
+  assert.equal(hintOf({ candidates: [{ seq: 9 }, [], 'second'], objections: [objection(3, 'missing rows')] }), 'Objection from judge: missing rows',
+    'a candidate entry with no summary answers nothing');
+  for (const counterfactuals of [2.7, -1, '3', true, Infinity]) {
+    s.update(board(card({ lane: 'review', counterfactuals })));
+    assert.ok(!s.hover('Parser').some(t => t.includes('counterfactual')), `counterfactuals ${String(counterfactuals)} is not a count`);
+    s.leave();
+  }
+  s.stage.destroy();
+}
+
+// 3. The AMS record is read by type. A valid one shows its counts; malformed values stay unknown.
+{
+  const s = mount({ ...board(card({ badge: '✓' })), ams: { phase: 'prove', topology: 'phased', couplingRatio: 0.3, groupthinkRisk: false,
+    candidateCount: 2, independentJudges: 1, counterfactualCount: 6, ideaBasinCards: [] } });
+  let tip = s.hover('Prove').join(' | ');
+  assert.ok(tip.includes('AMS · Prove Phase') && tip.includes('Phased'), tip);
+  for (const fact of ['2 candidates', '1 outside judge', '6 counterfactuals', 'Coupling 30%']) assert.ok(tip.includes(fact), `${fact} in ${tip}`);
+  s.leave();
+
+  s.update({ ...board(card({ badge: '✓' })), ams: { phase: 'explore', candidateCount: true, independentJudges: true, counterfactualCount: '4',
+    couplingRatio: true, groupthinkRisk: 'true', ideaBasinCards: [null, false, {}, 7, ''] } });
+  tip = s.hover('Explore').join(' | ');
+  assert.ok(tip.includes('AMS · Explore Phase') && tip.includes('Decoupled exploration'), tip);
+  assert.ok(!/\d+ candidate|outside judge|\d+ counterfactual|Coupling|Repeated rejections|At risk|groupthink/.test(tip), `malformed values paint no metric and no warning: ${tip}`);
+  s.leave();
+
+  s.update({ ...board(card({ badge: '✓' })), ams: { phase: 'prove', candidateCount: 2.5, independentJudges: -1, counterfactualCount: Infinity, couplingRatio: 1.5 } });
+  tip = s.hover('Prove').join(' | ');
+  assert.ok(!/\d+ candidate|outside judge|\d+ counterfactual|Coupling/.test(tip), `a count is a whole number and a ratio lies in 0..1: ${tip}`);
+  s.leave();
+
+  // Values that cannot even be converted (JSON can carry them) must not stop the paint.
+  const hostile = '{"toString":null}';
+  s.update({ ...board(card({ badge: '✓' })), ams: JSON.parse(`{"phase":"prove","topology":${hostile},"candidateCount":${hostile},"couplingRatio":${hostile},"ideaBasinCards":[${hostile}]}`) });
+  tip = s.hover('Prove').join(' | ');
+  assert.ok(tip.includes('AMS · Prove Phase') && !/candidate ·|Coupling|At risk/.test(tip), tip);
+  s.leave();
+
+  for (const ams of [JSON.parse(`{"phase":${hostile}}`), { phase: 7 }, { phase: 'ship' }, 'prove', [], null, undefined]) {
+    s.update({ ...board(card({ badge: '✓' })), ams });
+    assert.ok(!s.texts().some(t => ['Explore', 'Prove', 'Judge', 'Backtrack'].includes(t)), `no capsule for ${JSON.stringify(ams)}`);
+  }
+
+  // The same rule for a card's own proof fields.
+  s.update(board(JSON.parse(`{"id":"gate","title":"Parser Work","lane":"review","counterfactuals":true,"judgedBy":${hostile},
+    "candidates":"x","objections":[null,"x",{"by":${hostile},"reason":${hostile},"seq":${hostile}}],"ideaBasinRisk":"true"}`)));
+  tip = s.hover('Parser').join(' | ');
+  assert.ok(!/Judged|counterfactual|Idea-basin|Objection|Rejected|\[object/.test(tip), `malformed proof fields stay unknown: ${tip}`);
+  s.stage.destroy();
+}
+
+// 4. Tasteful emoji cues replace bare '?'/'!', outer badge rim hit-tests & quotes open questions, and click opens Inspector.
+{
+  const flockModel = {
+    agents: [
+      { id: 'agy', name: 'Antigravity', variant: 'cobalt', isLead: true, state: 'active', liveActivity: 'editing ui/flock-stage.mjs' },
+      { id: 'ask-bird', name: 'Orin', variant: 'cobalt', state: 'blocked', task: 'Fallback task' },
+      { id: 'rev-bird', name: 'Codex', variant: 'jade', state: 'active', task: 'Reviewing bridge' },
+      { id: 'search-bird', name: 'Fable', variant: 'copper', state: 'active', liveActivity: 'rg hitTest ui/' },
+    ],
+    board: [
+      { id: 'c-ask', title: 'Project Setup', thread: 'v2-verify', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'ask-bird', progress: 15 },
+      { id: 'c-rev', title: 'Bridge Sync', thread: 'v2-bridge', lane: 'review', badge: '!', waitingOn: 'rework', reviewerId: 'rev-bird', ownerId: 'agy', progress: 75 },
+    ],
+    room: {
+      openRequests: [
+        { from: 'Orin', status: 'open', claimedBy: null, thread: 'v2-verify', body: 'OPEN HELP REQUEST [thread: v2-verify]: Should we keep the amber rim on light mode?' },
+        { from: 'Orin', status: 'closed', claimedBy: null, thread: 'v2-verify', body: 'Old closed question that must never show' },
+        { from: 'Codex', status: 'open', claimedBy: 'agy', thread: 'v2-bridge', body: 'Already claimed request must not show as unanswered' },
+      ],
+    },
+  };
+  const s = mount(flockModel);
+  assert.equal(s.drawn.bareQuestions, 0, 'no bare "?" glyph is ever painted for asking birds or header pills');
+  assert.ok(!s.texts().some(text => ['💬', '👀', '🛠️', '🔎'].includes(text)), 'quiet stage poses keep the activity labels on hover');
+
+  // Hovering the outer edge of the '💬' ring badge (outside 0.62 * size!) hits the badge and explains what it means + what clicking does.
+  const askBadge = s.drawn.rings.at(-1);
+  const badgeTip = s.hoverAt(askBadge.x + askBadge.r + 2, askBadge.y).join(' | ');
+  assert.equal(s.canvas.style.cursor, 'pointer', 'outer half of ring badge has pointer cursor');
+  assert.ok(badgeTip.includes('💬 Asking for Input') && badgeTip.includes('Needs reply'), `badge header: ${badgeTip}`);
+  assert.ok(badgeTip.includes('Should we keep the amber rim on light mode?'), `quotes stripped open question: ${badgeTip}`);
+  assert.ok(!badgeTip.includes('OPEN HELP REQUEST') && !badgeTip.includes('Old closed question'), `strips routing prefix and ignores closed: ${badgeTip}`);
+  assert.ok(badgeTip.includes('Click bird to open question & reply in Inspector'), `action hint: ${badgeTip}`);
+
+  // Clicking right on that outer badge edge tells the host to open the Inspector on the bird's active card/thread.
+  const picked = s.clickAt(askBadge.x + askBadge.r + 2, askBadge.y);
+  assert.equal(picked.id, 'ask-bird');
+  assert.equal(picked.meta.badge, 'asking');
+  assert.equal(picked.meta.openInspector, true);
+  assert.equal(picked.meta.activeCardId, 'c-ask');
+  assert.equal(picked.meta.openThread, 'v2-verify');
+  assert.equal(picked.meta.cardId, null, 'clicking a bird badge keeps cardId null so stage card focus is distinct');
+  s.leave();
+
+  // Hovering the '👀' reviewing badge explains the peer review role.
+  const revBadge = s.drawn.birds.at(-2);
+  const revTip = s.hoverAt(revBadge.x, revBadge.y).join(' | ');
+  assert.ok(revTip.includes('👀 Reviewing Candidate') && revTip.includes('Bridge Sync') && revTip.includes('Click bird to inspect review thread & proof'), revTip);
+  s.leave();
+
+  // Hovering the header attention pill names the stuck cards and why they wait.
+  const attnBadge = s.at('⚠️');
+  const attnTip = s.hoverAt(attnBadge.x, attnBadge.y).join(' | ');
+  assert.ok(attnTip.includes('⚠️ Needs Attention') && attnTip.includes('Project (needs reply)') && attnTip.includes('Bridge (changes requested)'), attnTip);
+  s.leave();
+
+  // Replay isolation + hostile inputs: replay does not borrow live openRequests, and {'toString':null} never throws.
+  const hostile = '{"toString":null}';
+  s.update(
+    JSON.parse(`{"agents":[{"id":"ask-bird","name":${hostile},"variant":"cobalt","state":"blocked","task":${hostile}}],
+      "board":[{"id":"c-ask","title":"Project Setup","lane":"todo","badge":"?","waitingOn":"input","ownerId":"ask-bird"}],
+      "room":{"openRequests":[null,"x",{"from":${hostile},"status":"open","body":${hostile}},{"from":"ask-bird","status":"open","body":"Live-only question"}]}}`),
+    { resetEdges: true, replay: true },
+  );
+  const replayBadge = s.drawn.rings.at(-1);
+  const replayTip = s.hoverAt(replayBadge.x + 6, replayBadge.y).join(' | ');
+  assert.ok(!replayTip.includes('Live-only question') && !replayTip.includes('[object'), `replay never leaks live openRequests or hostile objects: ${replayTip}`);
+
+  // 5. Judge counterfactuals (#5161): fallback board safety, empty-row shadow, reviewer thread priority, compact 👀, & idle rework ⚠️.
+  // 5a. Fallback board (no explicit board) survives [null], {toString:null}, ignores closed requests, and never leaks live room in replay.
+  s.update(
+    JSON.parse(`{"agents":[{"id":"a1","name":"Alpha","variant":"cobalt","state":"listening","task":${hostile}}],
+      "room":{"openRequests":[null,{"from":${hostile},"status":"open","body":${hostile}},{"from":"Alpha","status":"closed","body":"Closed old"},{"from":"Alpha","status":"open","thread":"live-q","body":"Live question"}]}}`),
+    { resetEdges: true, replay: true },
+  );
+  assert.ok(!s.texts().some(t => /Closed|live-q|Live question|\[object/i.test(t)), `fallback board in replay ignores closed & live-only requests: ${JSON.stringify(s.texts())}`);
+
+  // 5b. An empty/thread-only open row never hides a real question for the same sender & thread; reviewer 👀 opens review thread, not unrelated question.
+  s.update({
+    agents: [
+      { id: 'ask-bird', name: 'Orin', variant: 'cobalt', state: 'blocked' },
+      { id: 'rev-bird', name: 'Codex', variant: 'jade', state: 'active' },
+      { id: 'idle-owner', name: 'Lead', variant: 'copper', state: 'listening' },
+    ],
+    board: [
+      { id: 'c-ask', title: 'Project Setup', thread: 'v2-verify', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'ask-bird' },
+      { id: 'c-rev', title: 'Bridge Sync', thread: 'v2-bridge', lane: 'review', reviewerId: 'rev-bird', ownerId: 'ask-bird' },
+      { id: 'c-rework', title: 'Tasteful Cues', thread: 'tasteful-cues', lane: 'doing', badge: '!', waitingOn: 'rework', ownerId: 'idle-owner', objections: [{ by: 'room/nida', reason: 'Fix badge hit priority', seq: 2 }] },
+    ],
+    room: {
+      openRequests: [
+        { from: 'Orin', status: 'open', thread: 'v2-verify', body: '' },
+        { from: 'Orin', status: 'open', thread: 'v2-verify', body: 'Real second question?' },
+        { from: 'Codex', status: 'open', thread: 'unrelated-help', body: 'Unrelated question from Codex' },
+      ],
+    },
+  });
+  const orinAsk = s.drawn.rings.at(-1);
+  assert.ok(s.hoverAt(orinAsk.x, orinAsk.y).join(' | ').includes('Real second question?'), 'empty open row does not hide next valid question');
+  const codexEye = s.drawn.birds.at(-2);
+  const revPick = s.clickAt(codexEye.x, codexEye.y);
+  assert.equal(revPick.meta.badge, 'reviewing');
+  assert.equal(revPick.meta.openThread, 'v2-bridge', 'clicking 👀 opens the review card thread, never an unrelated open question');
+  // Idle owner of a rework card wears '⚠️' (Changes Requested · Idle), never a fake '⚡' working badge.
+  const birdRework = s.at('↺');
+  const reworkTip = s.hoverAt(birdRework.x, birdRework.y).join(' | ');
+  assert.ok(reworkTip.includes('Changes Requested') && reworkTip.includes('Idle · Needs rework') && reworkTip.includes('Fix badge hit priority'), reworkTip);
+  s.leave();
+
+  // 5c. Compact flock (>= 9 agents) still paints 👀 on a reviewing bird, 💬 on an asking bird, AND 🛠️/🔎/⚡ on working birds!
+  const nineAgents = Array.from({ length: 9 }, (_, i) => ({
+    id: `p${i}`,
+    name: `Peer ${i}`,
+    variant: i === 1 ? 'jade' : i === 2 ? 'copper' : 'cobalt',
+    state: i === 0 ? 'blocked' : (i === 1 || i === 2) ? 'active' : 'listening',
+    ...(i === 2 ? { liveActivity: 'editing bridge/live-starling-server.mjs' } : {}),
+    ...(i === 3 ? { children: [{ name: 'Sub #1', state: 'active' }] } : {}),
+  }));
+  s.update({
+    agents: nineAgents,
+    board: [
+      { id: 'k1', title: 'Ask', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'p0' },
+      { id: 'k2', title: 'Audit', lane: 'review', reviewerId: 'p1', ownerId: 'p4' },
+      { id: 'k3', title: 'Queued Slice', lane: 'todo', ownerId: 'p5', progress: 10 },
+      { id: 'k4', title: 'Finished Slice', lane: 'done', badge: '✓', ownerId: 'p6', judgedBy: 'p7', progress: 100 },
+    ],
+  });
+  const activeParent = s.drawn.birds.at(-6);
+  assert.ok(s.hoverAt(activeParent.x, activeParent.y).includes('Working'), 'compact stage identifies parents with active fledglings');
+  s.leave();
+  assert.equal(s.drawn.dashes, 0, 'no step evidence means no trail');
+  s.stage.destroy();
+}
+
+// The trail consists of unique, recent, server-reported steps. Older steps are hover history.
+{
+  const now = Date.now();
+  const event = (id, kind, age) => ({ id, kind, at: new Date(now - age).toISOString() });
+  const agent = { id: 'working', name: 'Editor', state: 'active', variant: 'jade', ticks: [
+    event(21, 'edit', 100), event(21, 'edit', 100), event(20, 'test', 900), event(18, 'post', 7000),
+  ] };
+  const s = mount({ agents: [agent], board: [] });
+  assert.equal(s.drawn.dashes, 2, 'two unique recent steps, including under reduced motion');
+  const position = s.drawn.birds.at(-1);
+  const tooltip = s.hoverAt(position.x, position.y).join(' ');
+  assert.match(tooltip, /edit.*test.*post/, 'hover keeps the older real step and its order');
+  s.update({ agents: [{ ...agent, ticks: [] }], board: [] });
+  assert.equal(s.drawn.dashes, 0);
+  s.stage.destroy();
+}
+
+// 6. Perch-swap overlap: Pass 1 checks ALL visible badges before ANY bird body so B's body never steals A's 💬 badge.
+{
+  const birds = [
+    { id: 'low', name: 'Low', state: 'active', variant: 'jade',
+      capacity: { state: 'available', weeklyRemainingPct: 7, source: 'Session rate limits' } },
+    { id: 'empty', name: 'Empty', state: 'active', variant: 'cobalt',
+      capacity: { state: 'exhausted', weeklyRemainingPct: null, source: 'Harness quota error' } },
+  ];
+  const s = mount({ agents: birds, board: [] });
+  const [low, empty] = s.drawn.birds.slice(-2);
+  const lowTip = s.hoverAt(low.x, low.y).join(' ');
+  assert.match(lowTip, /7% of weekly limit left · From Session rate limits/);
+  const emptyTip = s.hoverAt(empty.x, empty.y).join(' ');
+  assert.match(emptyTip, /Grounded/);
+  assert.match(emptyTip, /Quota reached · weekly limit unreported/);
+  assert.doesNotMatch(emptyTip, /0% of weekly limit left/);
+  s.stage.destroy();
+}
+
+// A ring keeps pointer priority when another bird overlaps it.
+{
+  let motion = true;
+  const origMatch = globalThis.matchMedia;
+  globalThis.matchMedia = query => ({ matches: query.includes('reduce') ? !motion : true, addEventListener() {}, removeEventListener() {} });
+  try {
+    const s = mount({
+      agents: [
+        { id: 'lead', name: 'Lead', variant: 'cobalt', isLead: true, state: 'listening' },
+        { id: 'A', name: 'AskA', variant: 'cobalt', state: 'blocked' },
+        { id: 'B', name: 'WorkB', variant: 'jade', state: 'active', liveActivity: 'rg foo' },
+      ],
+      board: [{ id: 'ca', title: 'Question', thread: 'q-thread', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'A' }],
+    });
+    // Swap A and B perches so they cross mid-slide, then step 80ms into the 420ms glide.
+    s.stage.update({
+      agents: [
+        { id: 'lead', name: 'Lead', variant: 'cobalt', isLead: true, state: 'listening' },
+        { id: 'B', name: 'WorkB', variant: 'jade', state: 'active', liveActivity: 'rg foo' },
+        { id: 'A', name: 'AskA', variant: 'cobalt', state: 'blocked' },
+      ],
+      board: [{ id: 'ca', title: 'Question', thread: 'q-thread', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'A' }],
+    });
+    // Advance only 80ms by invoking the scheduled animation frame at performance.now() + 80.
+    if (nextFrame) {
+      const fn = nextFrame;
+      nextFrame = null;
+      s.words.length = 0;
+      fn(performance.now() + 80);
+    }
+    const askGlyph = s.drawn.rings.at(-1);
+    assert.ok(askGlyph, 'A badge drawn mid-glide');
+    const hit = s.clickAt(askGlyph.x + askGlyph.r, askGlyph.y);
+    assert.equal(hit.id, 'A', 'center of A painted 💬 selects A even when B body overlaps');
+    assert.equal(hit.meta.badge, 'asking');
+    assert.equal(hit.meta.openInspector, true);
+    s.stage.destroy();
+  } finally {
+    globalThis.matchMedia = origMatch;
+  }
+}
+
+// 7. Meaningful-only murmurations: zero random timers on load/work/resize, auto-triggers ONLY on real human-input, supervision, phase, or 100% completion transitions.
+{
+  const origMatch = globalThis.matchMedia;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const origPerfNow = performance.now;
+  let fakeNow = 100_000;
+  performance.now = () => fakeNow;
+  const activeTimers = new Map();
+  let timerSeq = 1;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.setTimeout = (fn, ms) => {
+    const id = timerSeq++;
+    activeTimers.set(id, { fn, ms });
+    return id;
+  };
+  globalThis.clearTimeout = id => {
+    activeTimers.delete(id);
+  };
+  try {
+    const events = [];
+    const ctx = new Proxy({
+      measureText: text => ({ width: String(text).length * 6 }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+    }, { get: (own, key) => own[key] ?? (() => {}) });
+    const canvas = {
+      style: {},
+      getContext: () => ctx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 860 }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const stage = mountFlockStage(canvas, { onMurmuration: info => events.push(info) });
+    const baseAgents = [
+      { id: 'lead', name: 'Antigravity', variant: 'cobalt', isLead: true, state: 'active' },
+      { id: 'c1', name: 'Codex', variant: 'jade', state: 'active' },
+      { id: 'c2', name: 'Claude', variant: 'copper', state: 'listening' },
+      { id: 'c3', name: 'Codex #2', variant: 'jade', state: 'listening' },
+      { id: 'c4', name: 'Claude #2', variant: 'copper', state: 'listening' },
+    ];
+
+    // 7a. Initial load + routine progress updates: ZERO murmurations and ZERO random murmuration timers (>5s).
+    stage.update({
+      agents: baseAgents,
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'doing', ownerId: 'c1', progress: 40 },
+        { id: 't2', title: 'Slice B', lane: 'todo', ownerId: 'c2', progress: 10 },
+      ],
+      ams: { phase: 'prove' },
+      room: { goal: 'Ship studio cockpit' },
+    }, { resetEdges: true });
+    if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+    assert.equal(events.length, 0, 'initial load never auto-murmurates');
+    assert.equal([...activeTimers.values()].filter(t => t.ms >= 10_000).length, 0, 'zero periodic/random murmuration timers armed at rest');
+
+    fakeNow += 60_000;
+    stage.update({
+      agents: baseAgents,
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'review', reviewerId: 'c3', ownerId: 'c1', progress: 85 },
+        { id: 't2', title: 'Slice B', lane: 'doing', ownerId: 'c2', progress: 55 },
+      ],
+      ams: { phase: 'prove' },
+      room: { goal: 'Ship studio cockpit' },
+    });
+    assert.equal(events.length, 0, 'routine work progress never triggers annoying random murmurations');
+
+    // 7b. Human input micronudge: a newly opened question / blocked agent triggers 'star' and arms the 3m supervision nudge.
+    fakeNow += 60_000;
+    stage.update({
+      agents: baseAgents.map(a => (a.id === 'c2' ? { ...a, state: 'blocked' } : a)),
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'review', reviewerId: 'c3', ownerId: 'c1', progress: 85 },
+        { id: 't2', title: 'Slice B', lane: 'doing', badge: '?', waitingOn: 'input', ownerId: 'c2', progress: 35 },
+      ],
+      ams: { phase: 'prove' },
+      room: {
+        goal: 'Ship studio cockpit',
+        openRequests: [{ eventId: '99', from: 'Claude', status: 'open', thread: 'slice-b', body: 'Need API decision?' }],
+      },
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].figure, 'star', 'human input needed triggers star micronudge');
+    assert.match(events[0].reason, /Human input needed/);
+    assert.ok([...activeTimers.values()].some(t => t.ms === 180_000), 'arms 3-minute supervision reminder while unanswered');
+
+    // Continuing 8s snapshot polls with the same blocker MUST preserve the armed 3m deadline (never push it out forever).
+    const armedEntry = [...activeTimers.entries()].find(([, t]) => t.ms === 180_000);
+    assert.ok(armedEntry, '3m supervision timer exists');
+    const [armedTimerId, armedTimerObj] = armedEntry;
+    for (let i = 0; i < 23; i++) {
+      fakeNow += 8_000;
+      if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+      stage.update({
+        agents: baseAgents.map(a => (a.id === 'c2' ? { ...a, state: 'blocked' } : a)),
+        board: [
+          { id: 't1', title: 'Slice A', lane: 'review', reviewerId: 'c3', ownerId: 'c1', progress: 85 },
+          { id: 't2', title: 'Slice B', lane: 'doing', badge: '?', waitingOn: 'input', ownerId: 'c2', progress: 35 },
+        ],
+        ams: { phase: 'prove' },
+        room: {
+          goal: 'Ship studio cockpit',
+          openRequests: [{ eventId: '99', from: 'Claude', status: 'open', thread: 'slice-b', body: 'Need API decision?' }],
+        },
+      });
+    }
+    assert.equal(activeTimers.has(armedTimerId), true, '8s snapshot polls must not replace or push out the armed 3m supervision deadline');
+    activeTimers.delete(armedTimerId);
+    armedTimerObj.fn();
+    assert.equal(events.length, 2, '3m supervision reminder fires on time despite 8s polling');
+    assert.equal(events[1].figure, 'star');
+
+    // Answering the question clears the 3m supervision timer immediately and ends the flight cleanly.
+    fakeNow += 10_000;
+    if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+    stage.update({
+      agents: baseAgents,
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'done', badge: '✓', ownerId: 'c1', progress: 100 },
+        { id: 't2', title: 'Slice B', lane: 'doing', ownerId: 'c2', progress: 65 },
+      ],
+      ams: { phase: 'prove' },
+      room: { goal: 'Ship studio cockpit', openRequests: [] },
+    });
+    assert.equal([...activeTimers.values()].filter(t => t.ms >= 10_000).length, 0, 'clearing human-input blocker disarms supervision timer');
+
+    // 7c. Supervision alert (2-strike executor loop) triggers 'wave'.
+    fakeNow += 50_000;
+    stage.update({
+      agents: baseAgents,
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'done', badge: '✓', ownerId: 'c1', progress: 100 },
+        { id: 't2', title: 'Slice B', lane: 'doing', ownerId: 'c2', progress: 65 },
+      ],
+      ams: {
+        phase: 'prove',
+        redelegations: [{ thread: 'slice-b', stalledExecutor: 'c2', rejectStreak: 2, suggestedAssignee: 'c1', suggestedTool: 'codex' }],
+      },
+      room: { goal: 'Ship studio cockpit' },
+    });
+    assert.equal(events.length, 3);
+    assert.equal(events[2].figure, 'wave', '2-strike executor loop supervision alert triggers wave');
+
+    // 7d. Unverified Done card (`badge: null`) MUST NOT trigger 'crown'; verified Done (`badge: '✓'`) DOES trigger 'crown'.
+    fakeNow += 10_000;
+    if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+    stage.update({
+      agents: baseAgents.map(a => ({ ...a, state: 'listening' })),
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'done', badge: '✓', ownerId: 'c1', progress: 100 },
+        { id: 't2', title: 'Slice B', lane: 'done', badge: null, ownerId: 'c1', progress: 100 },
+      ],
+      ams: { phase: 'judge', redelegations: [] },
+      room: { goal: 'Ship studio cockpit' },
+    });
+    assert.equal(events.length, 3, 'unverified Done card (badge:null) must never celebrate crown');
+
+    stage.update({
+      agents: baseAgents.map(a => ({ ...a, state: 'listening' })),
+      board: [
+        { id: 't1', title: 'Slice A', lane: 'done', badge: '✓', ownerId: 'c1', progress: 100 },
+        { id: 't2', title: 'Slice B', lane: 'done', badge: '✓', ownerId: 'c1', progress: 100 },
+      ],
+      ams: { phase: 'judge', redelegations: [] },
+      room: { goal: 'Ship studio cockpit' },
+    });
+    assert.equal(events.length, 4);
+    assert.equal(events[3].figure, 'crown', '100% verified completion triggers crown');
+    assert.equal([...activeTimers.values()].filter(t => t.ms >= 10_000).length, 0, 'no timers left armed once goal is 100% complete');
+
+    // 7e. Switching swarms (`resetEdges: true`) to a swarm with an already-blocked bird never auto-murmurates,
+    //     and setting the first goal on an already-loaded empty-goal room triggers 'starling'.
+    fakeNow += 60_000;
+    if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+    stage.update({
+      agents: baseAgents.map(a => (a.id === 'c2' ? { ...a, state: 'blocked' } : a)),
+      board: [{ id: 'b1', title: 'Other', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'c2' }],
+      room: { goal: '' },
+    }, { resetEdges: true });
+    assert.equal(events.length, 4, 'resetEdges swarm switch with pre-existing blocker does not emit spurious star');
+
+    fakeNow += 60_000;
+    stage.update({
+      agents: baseAgents.map(a => (a.id === 'c2' ? { ...a, state: 'blocked' } : a)),
+      board: [{ id: 'b1', title: 'Other', lane: 'todo', badge: '?', waitingOn: 'input', ownerId: 'c2' }],
+      room: { goal: 'Brand new campaign in initially empty room' },
+    });
+    assert.equal(events.length, 5);
+    assert.equal(events[4].figure, 'starling', 'setting first goal on a loaded blank-goal room triggers starling');
+
+    // 7f. Manual preview (`stage.murmurate`) still works anytime on demand.
+    fakeNow += 10_000;
+    if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
+    assert.equal(stage.murmurate('infinity'), 'infinity');
+    assert.equal(events.at(-1).reason, 'Manual preview');
+    stage.destroy();
+  } finally {
+    performance.now = origPerfNow;
+    globalThis.matchMedia = origMatch;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+}
+
+// Closing changes the visible outcome, while replay keeps its historical board and phase.
+{
+  const model = {
+    agents: [{ id: 'room/owner', state: 'listening' }],
+    lifecycle: { state: 'live' },
+    ams: { phase: 'backtrack' },
+    board: [
+      card({ id: 'verified', title: 'Parser Check', lane: 'done', badge: '✓', progress: 100 }),
+      card({ id: 'review', title: 'Budget Plan', lane: 'review', badge: '!', progress: 75, ideaBasinRisk: true }),
+      card({ id: 'todo', title: 'Market Scan', lane: 'todo', progress: 10 }),
+    ],
+  };
+  const s = mount(model);
+  assert.ok(s.texts().includes('Backtrack'));
+  const ended = {
+    ...model,
+    lifecycle: { state: 'ended', source: 'operator' },
+    board: [model.board[0],
+      { ...model.board[1], lane: 'closed', closedAs: 'unverified', closedFrom: 'review' },
+      { ...model.board[2], lane: 'closed', closedAs: 'not-started', closedFrom: 'todo' }],
+    summary: { total: 3, done: 1, closed: 2, unverified: 1, notStarted: 1, blocked: 0, settled: true, pct: 33 },
+  };
+  s.update(ended);
+  for (const label of ['Ended', '33% verified', 'Closed', 'Closed · unverified', 'Closed · not started']) {
+    assert.ok(s.texts().includes(label), `${label} is visible on the settled board`);
+  }
+  assert.ok(!s.texts().includes('Backtrack') && !s.texts().includes('⚠️'));
+  const tip = s.hover('Budget');
+  assert.ok(tip.includes('Closed · unverified'));
+  assert.ok(!tip.some(t => /Backtrack|Idea-basin risk|Awaiting independent|Done ✓/.test(t)));
+  assert.equal(s.click('Budget').card.closedAs, 'unverified');
+  s.leave();
+
+  s.update(ended, { replay: true, resetEdges: true,
+    timelineEvent: { seq: 4, boardAt: model.board, ams: model.ams, summary: { total: 3, done: 1, review: 1, todo: 1, doing: 0, blocked: 1, pct: 62 } } });
+  assert.ok(s.texts().includes('Backtrack') && !s.texts().includes('Ended'));
+  assert.ok(!s.texts().includes('Closed · unverified'));
+
+  const empty = { agents: [], lifecycle: ended.lifecycle, board: [] };
+  const reopened = mount(empty);
+  assert.ok(reopened.texts().includes('Ended'));
+  assert.ok(!reopened.texts().some(t => t.includes('%')));
+  reopened.stage.destroy();
+  s.stage.destroy();
+}
+
+// Token mix: in the hover card only (one line + thin bar), unknown stated as unknown, nothing new on the wire.
+{
+  const birds = [
+    { id: 'tok', name: 'Tok', state: 'active', variant: 'copper', provider: 'Claude Code',
+      tokens: { total: 2_000_000, byCategory: { coding: 1_200_000, reading: 500_000, communication: 300_000 }, unknown: false } },
+    { id: 'unk', name: 'Unk', state: 'active', variant: 'jade', provider: 'Codex', tokens: { total: null, unknown: true, reason: 'no transcript' } },
+  ];
+  const s = mount({ agents: birds, board: [] });
+  const resting = s.texts().join(' ');
+  assert.doesNotMatch(resting, /tokens|Token use/, 'no token text on the wire until hovered');
+  const [tok, unk] = s.drawn.birds.slice(-2);
+  const tokTip = s.hoverAt(tok.x, tok.y);
+  assert.ok(tokTip.includes('2M tokens'), tokTip.join(' | '));
+  for (const k of ['Coding 60%', 'Reading 25%', 'Communication 15%']) assert.ok(tokTip.includes(k), `key names ${k}: ${tokTip.join(' | ')}`);
+  const unkTip = s.hoverAt(unk.x, unk.y).join(' ');
+  assert.match(unkTip, /Token use not reported by Codex/);
+  assert.doesNotMatch(unkTip, /0 tokens/);
+  s.stage.destroy();
+}
+
+// P1 polish: a lane never reads 0 over a card it shows, and only an empty, running board says "No tasks yet".
+{
+  const laneCount = (s, label) => {
+    const i = s.words.findIndex(w => w.text === label);
+    assert.ok(i >= 0, `lane "${label}" drawn: ${JSON.stringify(s.texts())}`);
+    return s.words[i + 1]?.text;
+  };
+  // A rider alert sits in To do but is not a task: the room's summary counts 0 there, the lane still shows its card.
+  const rider = card({ id: 'rider', title: 'Rider alert', lane: 'todo', ownerId: null, label: 'Rider · @jori', source: { workType: 'human', requestedBy: 'jori' } });
+  const task = card({ id: 'task', title: 'Sync queue', lane: 'doing' });
+  const summary = { todo: 0, doing: 1, review: 0, done: 0, total: 1, blocked: 0, pct: 25 };
+  const s = mount({ agents: [], board: [rider, task], summary });
+  assert.equal(laneCount(s, 'To do'), '1', `To do counts the rider card it shows: ${JSON.stringify(s.texts())}`);
+  assert.equal(laneCount(s, 'Doing'), '1');
+  assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never says "No tasks yet"');
+  s.stage.destroy();
+
+  const empty = mount({ agents: [], board: [] });
+  assert.ok(empty.texts().includes('No tasks yet'), `an empty running board says what will fill it: ${JSON.stringify(empty.texts())}`);
+  empty.update({ agents: [], board: [task], summary });
+  assert.ok(!empty.texts().includes('No tasks yet'), 'the hint leaves once the first task lands');
+  empty.stage.destroy();
+}
+
+// P1 (13fc554, 5eb1d2b): lane counts, the first-run chip, bird handles, the off-board "+N" pill and the seeds card.
+{
+  // The figures drawn on a lane header's line, right of its label: "To do" + "1" -> 1.
+  const laneCount = (s, label) => {
+    const head = s.at(label);
+    const digits = s.words.filter(w => Math.abs(w.y - head.y) < 2 && w.x > head.x && w.x < head.x + 120 && /^\d$/.test(w.text))
+      .sort((a, b) => a.x - b.x);
+    return Number(digits.map(w => w.text).join(''));
+  };
+  // The room's summary counts tasks only; a rider alert and a help card sit in lanes without being tasks.
+  const rider = card({ id: 'rider', title: 'Rider call', lane: 'todo', workType: 'human', ownerId: null });
+  const help = card({ id: 'help', title: 'Help remo', lane: 'doing', workType: 'help' });
+  const task = card({ id: 'task', title: 'Merge Work', lane: 'doing' });
+  const s = mount({ agents: [], board: [rider, help, task], summary: { total: 1, todo: 0, doing: 1, review: 0, done: 0, blocked: 0, pct: 40 } });
+  assert.equal(laneCount(s, 'To do'), 1, 'a lane never reads 0 over the rider alert it shows');
+  assert.equal(laneCount(s, 'Doing'), 2, 'the help card counts in its lane');
+  assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never shows the first-run chip');
+  s.stage.destroy();
+
+  const empty = mount({ agents: [], board: [] });
+  assert.ok(empty.texts().includes('No tasks yet'), 'an empty board says what will fill it');
+  empty.update({ agents: [], board: [], summary: { total: 2, todo: 2, doing: 0, review: 0, done: 0, pct: 0 } });
+  assert.ok(!empty.texts().includes('No tasks yet'), 'not when the summary counts tasks the board does not show');
+  empty.stage.destroy();
+  const ended = mount({ agents: [], board: [], lifecycle: { state: 'ended' } });
+  assert.ok(!ended.texts().includes('No tasks yet'), 'not on an ended swarm');
+  ended.stage.destroy();
+
+  // Handles under each bird on a wide stage (this canvas is 1280 px) with a small flock; a big flock shows none at rest.
+  const birds = n => Array.from({ length: n }, (_, i) => ({ id: `room/b${i}`, name: 'Codex', variant: 'jade', state: 'listening' }));
+  const small = mount({ agents: birds(3), board: [] });
+  for (const h of ['@b0', '@b1', '@b2']) assert.ok(small.texts().includes(h), `${h} under its bird: ${small.texts().join(' | ')}`);
+  small.stage.destroy();
+  const big = mount({ agents: birds(10), board: [] });
+  assert.ok(!big.texts().some(t => /^@b\d+$/.test(t)), 'more than 8 birds: no handles at rest');
+  const [first] = big.drawn.birds;
+  assert.ok(big.hoverAt(first.x, first.y).some(t => /^@b\d+$/.test(t)), 'the pointed-at bird shows its handle');
+  big.stage.destroy();
+
+  // Cards past the board's cap: a "+N" pill whose hover card says how many are still open.
+  const capped = mount({ agents: [], board: [task], hidden: { count: 4, open: 1 } });
+  const plus = capped.words.filter(w => w.text === '+').at(-1) || assert.fail(`no + pill: ${capped.texts().join(' | ')}`);
+  const tip = capped.hoverAt(plus.x + 3, plus.y).join(' | ');
+  assert.match(tip, /\+4 more cards off the board/);
+  assert.match(tip, /1 open/);
+  assert.match(tip.replaceAll(' | ', ' '), /1 of these is still open and counts against completion\./, `the explaining sentence is drawn whole: ${tip}`);
+  assert.ok(!tip.includes('…'), `nothing in the off-board card is cut short: ${tip}`);
+  capped.stage.destroy();
+  const quota = mount({ agents: [{ id: 'room/kavi', name: 'Codex', variant: 'jade', state: 'listening', capacity: { weeklyRemainingPct: 40 } }], board: [] });
+  const [k] = quota.drawn.birds;
+  const seedCard = [30, 34, 38, 42, 46, 50].map(dy => quota.hoverAt(k.x, k.y + dy).join(' | ')).find(t => t.includes('weekly quota')) || assert.fail('the seeds open no weekly quota card');
+  assert.match(seedCard, /@kavi · weekly quota/);
+  assert.match(seedCard, /40% left/);
+  quota.stage.destroy();
+}
+
+// A bird's hover card is titled with the handle shown under it; the harness and model are the subtitle.
+{
+  const s = mount({ agents: [
+    { id: 'room/lead', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'listening', isLead: true, model: 'claude-opus-5-5' },
+    { id: 'room/remo', name: 'Codex #1', provider: 'Codex', variant: 'jade', state: 'listening', model: 'gpt-6.2-sol' },
+  ], board: [] });
+  const [lead, remo] = s.drawn.birds.slice(-2);
+  const tip = s.hoverAt(remo.x, remo.y);
+  assert.equal(tip.filter(t => t === '@remo').length, 2, `title is the handle (the label under the bird is the other): ${tip.join(' | ')}`);
+  assert.ok(tip.includes('Codex · gpt-6.2-sol'), `subtitle names harness and model: ${tip.join(' | ')}`);
+  assert.ok(!tip.some(t => t.includes('Codex #1')), `the display name is not the title: ${tip.join(' | ')}`);
+  assert.ok(!tip.some(t => t.startsWith('Model:')), 'the model is in the subtitle, not repeated in the meta');
+  s.leave();
+  const leadTip = s.hoverAt(lead.x, lead.y);
+  assert.ok(leadTip.includes('👑 @lead'), `lead title: ${leadTip.join(' | ')}`);
+  assert.ok(leadTip.includes('Lead · Claude Code · claude-opus-5-5'), `lead subtitle: ${leadTip.join(' | ')}`);
+  s.stage.destroy();
+}
+
+console.log('FLOCK_STAGE_OK');

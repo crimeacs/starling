@@ -1,0 +1,1738 @@
+import { mountSwarm, goalWorkedLabel } from '/ui/swarm-ui.mjs';
+import { renderStarlingSvg } from '/ui/starling.mjs';
+import { mountFlockStage } from '/ui/flock-stage.mjs';
+
+const TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
+// `./starling demo` serves this page over a recording: it says Replay, never Live.
+const LIVE_WORD = document.querySelector('meta[name="starling-demo"]')?.content === 'recorded' ? 'Replay' : 'Live';
+const PAGE_UI_VERSION = document.querySelector('meta[name="starling-ui-version"]')?.content || '';
+// Beats that need attention are amber on the scrubber; every other beat is plain ink.
+const ATTENTION_BEATS = new Set(['help', 'finding']);
+
+const svg = body => '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">' + body + '</svg>';
+const ICONS = {
+  play: svg('<path d="M5.4 3.2v9.6L13 8Z" fill="currentColor"/>'),
+  pause: svg('<path d="M5.6 3.6v8.8M10.4 3.6v8.8" stroke-width="2.4"/>'),
+  replay: svg('<path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5"/><path d="M3.2 2.9v2.9h2.9"/>'),
+  check: svg('<path d="m3.4 8.5 3 3 6.2-6.8"/>'),
+};
+
+const GLYPH_MAP = {
+  dispatch: 'card',
+  help: '?',
+  claim: 'flag',
+  finding: 'search',
+  fix: 'code',
+  verified: 'check',
+  handoff: 'swap',
+  sync: 'bolt',
+};
+
+const root = document.getElementById('swarm-root');
+const canvas = document.getElementById('flock-canvas');
+// Connection state lives on <body data-sse>; the dock's live dot turns amber while reconnecting.
+const setSse = state => { document.body.dataset.sse = state; };
+const flockBadges = document.getElementById('flock-badges');
+const replayLive = document.getElementById('replay-live');
+const verifyBtn = document.getElementById('run-verify');
+const goalPill = document.getElementById('goal-pill');
+const goalHeadlineEl = document.getElementById('goal-headline');
+const goalHorizonEl = document.getElementById('goal-horizon');
+const goalRolesEl = document.getElementById('goal-roles');
+const goalPopover = document.getElementById('goal-popover');
+const goalPopMeta = document.getElementById('goal-pop-meta');
+const goalEditor = document.getElementById('goal-editor');
+const goalCriteria = document.getElementById('goal-criteria');
+const goalStatus = document.getElementById('goal-status');
+const goalSaveBtn = document.getElementById('goal-save');
+const stallStrip = document.createElement('section');
+stallStrip.className = 'hud-panel stage-stalls';
+stallStrip.setAttribute('aria-label', 'Stalled birds');
+stallStrip.hidden = true;
+document.body.append(stallStrip);
+const stopGoalBtn = document.createElement('button');
+stopGoalBtn.type = 'button';
+stopGoalBtn.className = 'chip-btn plain stop-goal';
+stopGoalBtn.textContent = 'Stop goal';
+stopGoalBtn.hidden = true;
+goalSaveBtn?.before(stopGoalBtn);
+
+const stepPrevBtn = document.getElementById('step-prev');
+const stepPlayBtn = document.getElementById('step-play');
+const stepNextBtn = document.getElementById('step-next');
+const beatTrack = document.getElementById('beat-track');
+const timePill = document.getElementById('time-pill');
+
+const peekCard = document.getElementById('peek-card');
+const peekAvatar = document.getElementById('peek-avatar');
+const peekSubs = document.getElementById('peek-subs');
+
+const inspectorDrawer = document.getElementById('inspector-drawer');
+const ptyDrawer = document.getElementById('native-session-drawer');
+const drawerTitle = document.getElementById('drawer-title');
+const drawerSummary = document.getElementById('drawer-summary');
+const ptyOut = document.getElementById('pty-output');
+
+let activeTarget = null;
+let selectedAgentId = null;
+let view = null;
+let latestSnap = null;      // the snapshot scoped to the active swarm: everything below reads this
+let latestRawSnap = null;   // the full multi-swarm snapshot, for tabs and switching
+let lastSeenGen = -1;
+let lastSeenLiveSeq = -1;
+let replayTimer = null;
+let replayMode = false;
+let replayIdx = 0;
+let lastReplayTouchAt = 0;
+let isDraggingTrack = false;
+
+const HARNESS_LEGEND_MAP = [
+  ['Antigravity', 'cobalt'],
+  ['Codex', 'jade'],
+  ['Claude Code', 'copper'],
+];
+
+function initBrandBirdIcons() {
+  if (!flockBadges) return;
+  document.querySelector('.dock')?.after(flockBadges);
+  flockBadges.setAttribute('role', 'group');
+  flockBadges.setAttribute('aria-label', 'Filter by harness');
+  const dark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
+  for (const [prov, variant] of HARNESS_LEGEND_MAP) {
+    const original = flockBadges.querySelector('[data-prov="' + prov + '"]');
+    if (!original) continue;
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'hb';
+    badge.dataset.prov = prov;
+    badge.dataset.variant = variant;
+    badge.setAttribute('aria-label', prov);
+    badge.setAttribute('aria-pressed', 'false');
+    const icon = document.createElement('span');
+    icon.className = 'bird-ico';
+    icon.innerHTML = renderStarlingSvg({ variant, size: 22, expression: 'idle', decorative: true, theme: dark });
+    const label = document.createElement('span');
+    label.className = 'hb-label';
+    label.textContent = prov === 'Claude Code' ? 'Claude' : prov;
+    badge.append(icon, label);
+    original.replaceWith(badge);
+  }
+  const key = document.createElement('div');
+  key.className = 'stage-state-key';
+  key.innerHTML = `<ul aria-label="Bird states">
+    <li><span>— —</span>Working</li><li><span class="asks-you">○</span>Asks you</li>
+    <li><span>···</span>Reviewing</li><li><span>↺</span>Needs rework</li>
+    <li><span>⌁</span>Listening</li><li><span>✓</span>Done</li><li><span>×</span>Grounded</li>
+    <li><span>✦</span>First action</li>
+    <li><span>●○</span>Weekly capacity</li>
+  </ul>`;
+  flockBadges.append(key);
+}
+initBrandBirdIcons();
+
+function updateLegendTooltips(snap) {
+  if (!flockBadges) return;
+  const list = snap?.stage?.agents || snap?.model?.agents || [];
+  for (const [prov, variant] of HARNESS_LEGEND_MAP) {
+    const badge = flockBadges.querySelector('[data-prov="' + prov + '"]');
+    if (!badge) continue;
+    const matching = list.filter(a => a.variant === variant || a.provider === prov);
+    const working = matching.filter(a => a.state === 'active' || a.state === 'launching').length;
+    const subs = matching.reduce((s, a) => s + (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0), 0);
+    const models = [...new Set(matching.map(a => a.modelBadge || a.model).filter(Boolean))];
+    const summaryParts = [
+      `${matching.length} ${matching.length === 1 ? 'collaborator' : 'collaborators'}${working ? ` (${working} working)` : ''}`,
+      subs ? `${subs} native ${subs === 1 ? 'subagent' : 'subagents'}` : '',
+      models.length ? `Model: ${models.join(', ')}` : '',
+    ].filter(Boolean);
+    badge.title = `${prov} — ${summaryParts.join(' · ')}\nClick to filter board & flock to ${prov}`;
+  }
+}
+
+async function apiPost(path, payload) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+// The adapter owns card progress. A card without a finite progress is "unknown" and is left
+// out of the average; the client never maps lanes to guessed percentages.
+function cardProgressValue(c) {
+  return Number.isFinite(Number(c?.progress)) ? Math.max(0, Math.min(100, Math.round(Number(c.progress)))) : null;
+}
+
+function summarizeCards(cards = []) {
+  // Retired (cancelled) cards leave the totals, matching the adapter's summarizeBoardProgress.
+  const live = cards.filter(c => c?.lane !== 'cancelled');
+  const total = live.length;
+  let todo = 0, doing = 0, review = 0, done = 0, blocked = 0, sum = 0, known = 0;
+  for (const c of live) {
+    const l = c.lane || 'todo';
+    if (l === 'done') done++;
+    else if (l === 'review') review++;
+    else if (l === 'doing') doing++;
+    else todo++;
+    if (c.badge === '?' || c.badge === '!') blocked++;
+    const p = cardProgressValue(c);
+    if (p !== null) { sum += p; known++; }
+  }
+  return { total, todo, doing, review, done, blocked, pct: known ? Math.round(sum / known) : 0 };
+}
+
+/**
+ * Point-in-time frame. Board state comes ONLY from the adapter (`beat.boardAt`/`beat.summary`).
+ * A beat without its own frame shows the nearest earlier adapter frame, or the live board if
+ * there is none. The client never re-derives lanes, badges or progress from beat kinds.
+ */
+const withoutAmsEvidence = card => {
+  if (!card || typeof card !== 'object') return card;
+  // Approval is AMS evidence too: verifiedBy names the same judge, and ✓ is its badge.
+  const { judgedBy, verifiedBy, candidates, objections, counterfactuals, ideaBasinRisk, provenance, freshness, ...rest } = card;
+  return rest.badge === '✓' ? { ...rest, badge: null } : rest;
+};
+function buildPointInTimeFrame(snap, clampedIdx) {
+  const stg = snap.stage || snap.model;
+  const tl = stg.timeline || [];
+  const ev = tl[clampedIdx];
+  const baseAgents = stg.agents || snap.model?.agents || [];
+
+  let frameBeat = null;
+  for (let i = clampedIdx; i >= 0; i--) {
+    if (Array.isArray(tl[i]?.boardAt)) { frameBeat = tl[i]; break; }
+  }
+  // With no adapter frame yet, the open board can supply lanes without its later AMS evidence.
+  // An ended board's closure belongs to the present, so it cannot supply a historical frame.
+  const boardAt = frameBeat?.boardAt?.map(card => card?.freshness ? { ...card, freshness: { ...card.freshness, live: false } } : card)
+    ?? (stg.lifecycle?.state === 'ended' ? [] : (stg.board || []).map(withoutAmsEvidence));
+  const summary = (frameBeat && frameBeat.summary) || summarizeCards(boardAt);
+  // AMS health as of this frame: the latest beat at or before it that carried one. Today's health
+  // is never painted onto the past (same rule as native children); no beat with AMS shows none.
+  let ams = null;
+  for (let i = clampedIdx; i >= 0; i--) {
+    const a = tl[i]?.ams;
+    if (a && typeof a === 'object' && !Array.isArray(a)) { ams = a; break; }
+  }
+  const agentsAtMap = new Map(
+    Array.isArray(ev?.agentsAt) ? ev.agentsAt.map(x => [x.id, x]) : [],
+  );
+
+  const agents = baseAgents.map(a => {
+    const baseWithoutTodayKids = { ...a, children: null };
+    const fromBeat = agentsAtMap.get(a.id);
+    if (fromBeat) {
+      return {
+        ...baseWithoutTodayKids,
+        children: Array.isArray(fromBeat.children) ? fromBeat.children : null,
+        state: fromBeat.state || 'listening',
+        glyph: fromBeat.glyph || null,
+        activeCardId: fromBeat.activeCardId || null,
+        progress: Number.isFinite(fromBeat.progress) ? fromBeat.progress : null,
+      };
+    }
+    const ownedActive = boardAt.find(c => (c.lane === 'doing' || c.badge === '?') && c.ownerId === a.id);
+    const reviewingActive = boardAt.find(c => c.lane === 'review' && c.reviewerId === a.id);
+    const isSpeaker = a.id === ev?.fromId;
+    if (isSpeaker && ev?.beatKind === 'help') {
+      return { ...baseWithoutTodayKids, state: 'blocked', glyph: '?', activeCardId: ownedActive?.id || null, progress: cardProgressValue(ownedActive) };
+    }
+    if (reviewingActive) {
+      return { ...baseWithoutTodayKids, state: 'active', glyph: 'search', activeCardId: reviewingActive.id, progress: cardProgressValue(reviewingActive) };
+    }
+    if (ownedActive) {
+      const blocked = ownedActive.badge === '?';
+      return {
+        ...baseWithoutTodayKids,
+        state: blocked ? 'blocked' : 'active',
+        glyph: blocked ? '?' : isSpeaker ? GLYPH_MAP[ev?.beatKind] || 'bolt' : 'code',
+        activeCardId: ownedActive.id,
+        progress: cardProgressValue(ownedActive),
+      };
+    }
+    if (isSpeaker) {
+      return { ...baseWithoutTodayKids, state: 'active', glyph: GLYPH_MAP[ev?.beatKind] || 'bolt', activeCardId: null, progress: null };
+    }
+    return { ...baseWithoutTodayKids, state: 'listening', glyph: null, activeCardId: null, progress: null };
+  });
+
+  return { ev, boardAt, summary, agents, ams };
+}
+
+let replaySnap = null;
+let displayedFrameAgents = null;
+// Board of the frame on screen while replaying; null when live. Card focus reads from it.
+let displayedFrameBoard = null;
+let displayedFrameAms = null;
+/** The inspector's agents stay live, but its AMS health follows the frame on screen in replay. */
+const inspectorModel = model => (replayMode && displayedFrameBoard && model ? { ...model, ams: displayedFrameAms } : model);
+
+function activeReplaySource() {
+  return replayMode && replaySnap ? replaySnap : latestSnap;
+}
+
+function syncPlayButtons() {
+  const src = activeReplaySource();
+  const atEnd = replayMode && src?.stage?.timeline?.length && replayIdx >= src.stage.timeline.length - 1;
+  const mode = replayTimer ? 'pause' : atEnd ? 'replay' : 'play';
+  const label = mode === 'pause' ? 'Pause' : mode === 'replay' ? 'Replay from the start' : replayMode ? 'Play' : 'Replay';
+  if (stepPlayBtn && stepPlayBtn.dataset.mode !== mode) {
+    stepPlayBtn.dataset.mode = mode;
+    stepPlayBtn.innerHTML = ICONS[mode];
+  }
+  if (stepPlayBtn) {
+    stepPlayBtn.title = label + ' (Space)';
+    stepPlayBtn.setAttribute('aria-label', label);
+  }
+  replayLive.hidden = !replayMode;
+}
+
+let activeStartedAt = null;
+
+function formatHorizon(isoTs) {
+  if (!isoTs) return '';
+  const ms = Date.now() - Date.parse(isoTs);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalMin = Math.max(1, Math.floor(ms / 60000));
+  if (totalMin < 60) return `${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h < 24) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  const rh = h % 24;
+  return rh > 0 ? `${d}d ${rh}h` : `${d}d`;
+}
+
+function renderGoalClock(snap, rawGoal) {
+  const elapsed = formatHorizon(activeStartedAt);
+  const worked = goalWorkedLabel(snap.goal);
+  const horizon = worked || elapsed;
+  const details = worked || (elapsed ? `${elapsed} elapsed` : '');
+  const setAgo = worked && elapsed ? ` · set ${elapsed} ago` : '';
+  const integration = snap.stage?.integrator;
+  let roles = '';
+  if (integration?.handle) {
+    roles = integration.handle === integration.leadHandle ? `Lead and integrator @${integration.handle}`
+      : `Lead @${integration.leadHandle} · Integrator @${integration.handle}`;
+  }
+  if (goalPill) goalPill.title = [rawGoal || 'Click to set swarm goal', roles, details, integration?.warning].filter(Boolean).join(' · ') + setAgo;
+  if (goalHorizonEl) goalHorizonEl.textContent = horizon;
+  if (goalRolesEl) goalRolesEl.textContent = roles;
+  if (goalPopMeta) goalPopMeta.textContent = ['Swarm Goal', roles, details, integration?.warning].filter(Boolean).join(' · ');
+}
+
+function renderGoalBanner(snap) {
+  const g = snap.goal || {};
+  const rawGoal = g.full || snap.model?.room?.goal || '';
+  const headline = g.headline || (rawGoal.split(/\r?\n/)[0] || '').slice(0, 74) || 'Set swarm goal…';
+  // With multiple swarms the elapsed time belongs to the active swarm's goal only: never carry
+  // another swarm's start over. A legacy snapshot may omit startedAt between frames, so keep it there.
+  activeStartedAt = g.startedAt || (snap.activeSwarmId ? null : activeStartedAt);
+  renderGoalClock(snap, rawGoal);
+  if (goalHeadlineEl) goalHeadlineEl.textContent = headline;
+  stopGoalBtn.hidden = !snap.activeSwarmId || !rawGoal || snap.stage?.lifecycle?.state === 'ended';
+  if (goalEditor && document.activeElement !== goalEditor) {
+    goalEditor.value = rawGoal;
+  }
+  if (goalCriteria) {
+    const criteria = Array.isArray(g.finishedMeans) ? g.finishedMeans : (snap.model?.room?.finishedMeans || []);
+    goalCriteria.replaceChildren(
+      ...criteria.slice(0, 6).map(item => {
+        const li = document.createElement('li');
+        li.textContent = String(item);
+        return li;
+      }),
+    );
+  }
+}
+
+setInterval(() => {
+  if (!latestSnap) return;
+  renderGoalClock(latestSnap, latestSnap.goal?.full || latestSnap.model?.room?.goal || '');
+}, 30000);
+
+function renderTopHud(snap) {
+  if (snap.uiVersion && snap.uiVersion !== PAGE_UI_VERSION) {
+    window.location.reload();
+    return;
+  }
+  renderGoalBanner(snap);
+  renderStageStalls(snap);
+  updateLegendTooltips(snap);
+  if (snap.verification) {
+    verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
+    if (snap.verification.summary) verifyBtn.title = snap.verification.summary;
+  }
+}
+
+function renderStageStalls(snap) {
+  const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
+  const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
+  stallStrip.hidden = stalls.length === 0;
+  const html = stalls.map(stall => {
+    const label = typeof stall.text === 'string' && stall.text
+      ? stall.text : `${stall.name || stall.agentId} · Stalled`;
+    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}" title="${escHtml(label)}">${escHtml(label)}</button>`;
+  }).join('');
+  if (stallStrip.innerHTML !== html) {
+    const focused = document.activeElement?.dataset?.stalledBird;
+    stallStrip.innerHTML = html;
+    if (focused) [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
+  }
+}
+
+function renderTimelineScrubber(snap, activeIdx) {
+  const stg = snap.stage || snap.model;
+  const tl = stg.timeline || [];
+  const items = tl.slice(window.innerWidth < 620 ? -12 : -34);
+  const offset = Math.max(0, tl.length - items.length);
+
+  const liveSum = stg.summary || summarizeCards(stg.board || []);
+  let shownPct = liveSum.pct;
+  let shownDone = liveSum.done;
+  let shownTotal = liveSum.total;
+
+  if (replayMode && tl.length) {
+    const frame = buildPointInTimeFrame(snap, activeIdx);
+    shownPct = frame.summary.pct;
+    shownDone = frame.summary.done;
+    shownTotal = frame.summary.total;
+  }
+
+  const agentNameById = new Map((stg.agents || snap.model?.agents || []).map(a => [a.id, a.name || a.provider || a.id]));
+  const firsts = new Map();
+  for (const agent of stg.agents || []) {
+    if (!Array.isArray(agent.firsts)) continue;
+    for (const event of agent.firsts) {
+      if (typeof event?.kind !== 'string' || !Number.isFinite(Number(event.id))) continue;
+      firsts.set(Number(event.id), event.kind.replace(/^tool:/, 'tool · '));
+    }
+  }
+  beatTrack.innerHTML = items
+    .map((ev, i) => {
+      const idx = offset + i;
+      const frameSum = ev.summary || buildPointInTimeFrame(snap, idx).summary;
+      const pct = frameSum.pct ?? 0;
+      const h = Math.round(5 + (Math.max(0, Math.min(100, Number(pct) || 0)) / 100) * 21);
+      const tone = ATTENTION_BEATS.has(ev.beatKind) ? 'amber' : 'ink';
+      const isCurrent = replayMode ? idx === activeIdx : idx === tl.length - 1;
+      const isPast = !replayMode || idx <= activeIdx;
+      const padStep = String(idx + 1).padStart(2, '0');
+      const fromName = ev.fromId ? (agentNameById.get(ev.fromId) || ev.fromName || ev.fromId.split('/').pop()) : '';
+      const toNames = Array.isArray(ev.toIds) && ev.toIds.length
+        ? ev.toIds.slice(0, 2).map(id => agentNameById.get(id) || String(id).split('/').pop()).join(', ')
+        : '';
+      const whoStr = fromName && toNames ? `${fromName} → ${toNames}` : fromName;
+      const doneFrac = Number.isFinite(Number(frameSum.total)) && frameSum.total > 0 ? ` (${frameSum.done || 0}/${frameSum.total} ✓)` : '';
+      const previous = Number(tl[idx - 1]?.seq ?? -1);
+      const firstLabels = [...firsts].filter(([id]) => id > previous && id <= Number(ev.seq)).map(([, kind]) => `First ${kind}`);
+      const title = [
+        `Beat ${padStep}/${tl.length} · ${pct}%${doneFrac}`,
+        whoStr,
+        ev.label || ev.beatKind || '',
+        ...firstLabels,
+      ].filter(Boolean).join(' · ')
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return (
+        '<button type="button" class="beat-bar" data-idx="' +
+        idx +
+        '" data-past="' +
+        String(isPast) +
+        '" aria-current="' +
+        String(isCurrent) +
+        '" data-first="' +
+        String(firstLabels.length > 0) +
+        '" data-tone="' +
+        tone +
+        '" title="' +
+        title +
+        '" aria-label="' +
+        title +
+        '"><span style="height:' +
+        h +
+        'px"></span></button>'
+      );
+    })
+    .join('');
+
+  if (timePill) {
+    // Where the swarm stands, followed by overall progress and verified cards.
+    const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
+    const replaying = replayMode && tl.length > 0;
+    const ended = !replaying && stg.lifecycle?.state === 'ended';
+    const complete = !replaying && !ended && stg.lifecycle?.complete === true;
+    const awaitingIntegration = !replaying && !ended && stg.lifecycle?.awaitingIntegration === true;
+    const integrationHandle = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(stg.integrator?.handle || '') ? stg.integrator.handle : '';
+    const pendingCheck = integrationHandle ? `Ask @${integrationHandle} for the combined check` : 'Combined check due';
+    const completionHint = stg.lifecycle?.hint || (awaitingIntegration ? pendingCheck : 'All work done · ./starling end');
+    const stepFrac = String(activeIdx + 1).padStart(2, '0') + '/' + String(tl.length).padStart(2, '0');
+    const parseUtcBeatMs = raw => {
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw > 1e12 ? raw : raw * 1000;
+      if (typeof raw !== 'string') return NaN;
+      const s = raw.trim();
+      if (!s) return NaN;
+      const norm = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s) ? s.replace(' ', 'T') + 'Z' : s;
+      return Date.parse(norm);
+    };
+    const agentsList = stg.agents || snap.model?.agents || [];
+    const activeCount = agentsList.filter(a => a && (a.state === 'active' || a.state === 'launching')).length;
+    let lastMs = parseUtcBeatMs(stg.lastBeatAt);
+    for (let i = 0; i < tl.length; i++) {
+      const tMs = parseUtcBeatMs(tl[i]?.ts ?? tl[i]?.timestamp);
+      if (Number.isFinite(tMs) && (!Number.isFinite(lastMs) || tMs > lastMs)) lastMs = tMs;
+    }
+    const beatAgeMs = Number.isFinite(lastMs) ? Math.max(0, Date.now() - lastMs) : null;
+    const shortAge = ms => (ms === null ? '' : ms < 60000 ? 'now' : ms < 3600000 ? Math.floor(ms / 60000) + 'm' : Math.floor(ms / 3600000) + 'h');
+    const ageLabel = shortAge(beatAgeMs);
+    const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
+    const isStalled = !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
+    const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : LIVE_WORD;
+    const where = replaying
+      ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
+      : ended ? 'Ended'
+      : complete ? 'All work done · ./starling end'
+      : awaitingIntegration ? pendingCheck
+      : isStalled
+        ? '⚠️ Stalled · ' + ageLabel
+        : activeCount > 0
+          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active'
+          : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
+    timePill.dataset.live = String(!replaying);
+    timePill.dataset.stalled = String(isStalled);
+    const finalResult = num(shownTotal) > 0
+      ? `${num(shownDone)} of ${num(shownTotal)} verified (${num(shownPct)}%) · ${num(liveSum.unverified)} closed unverified · ${num(liveSum.notStarted)} closed unstarted`
+      : 'No board cards';
+    timePill.title = replaying
+      ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
+      : ended ? `Ended · ${finalResult}`
+      : complete || awaitingIntegration ? completionHint
+      : isStalled
+        ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
+        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+    timePill.setAttribute('aria-label', replaying
+      ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
+      : ended ? `Ended · ${finalResult}`
+      : complete ? completionHint
+      : isStalled
+        ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
+        : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
+    const stats = ended && num(shownTotal) === 0 ? ''
+      : '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
+        '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
+    timePill.innerHTML = '<span class="tp-step">' + where + '</span>' + stats;
+  }
+}
+
+function updatePeekCard() {
+  const src = activeReplaySource();
+  if (!selectedAgentId || !src) {
+    peekCard.hidden = true;
+    return;
+  }
+  const list = (replayMode && displayedFrameAgents) || src.stage?.agents || src.model?.agents || [];
+  const a = list.find(x => x.id === selectedAgentId);
+  if (!a) {
+    peekCard.hidden = true;
+    return;
+  }
+  const dark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
+  peekAvatar.innerHTML = renderStarlingSvg({
+    variant: a.variant,
+    size: 34,
+    expression: a.state === 'blocked' ? 'asking' : a.state === 'error' ? 'error' : 'idle',
+    decorative: true,
+    theme: dark,
+  });
+  const modelNote = a.modelBadge || a.model ? ` · ${a.modelBadge || a.model}` : '';
+  peekAvatar.title = `${a.isLead ? '👑 Lead · ' : ''}${a.name || a.provider || a.id} (${a.state || 'idle'}${modelNote})${a.task ? `\nTask: ${a.task}` : ''}`;
+  const kids = Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected') : [];
+  peekSubs.innerHTML = kids.length
+    ? kids
+        .map(c => {
+          const tip = String(c.name || 'Native subagent').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          return (
+            '<span title="' + tip + ' (' + String(c.state || 'active') + ')">' +
+            renderStarlingSvg({
+              variant: a.variant,
+              size: 24,
+              chick: true,
+              decorative: true,
+              theme: dark,
+            }) +
+            '</span>'
+          );
+        })
+        .join('')
+    : '';
+  peekCard.hidden = false;
+}
+
+const inspectorBody = inspectorDrawer.querySelector?.('.inspector-body') || null;
+// Opening the drawer, or sending it to a bird or a card, always lands on the top of the panel:
+// the chosen agent's workspace is there, never below the fold.
+const setInspectorOpen = (open, toTop = false) => {
+  const wasHidden = inspectorDrawer.hidden;
+  inspectorDrawer.hidden = !open;
+  if (open && inspectorBody && (toTop || wasHidden)) inspectorBody.scrollTop = 0;
+};
+// Card currently focused in the inspector; its data is refreshed from each live snapshot.
+let focusedCardId = null;
+// The focused card always follows the board on screen: the frozen replay frame while replaying
+// (live snapshots never overwrite it), else the live board.
+const shownBoard = () => (replayMode && displayedFrameBoard) || latestSnap?.stage?.board || [];
+const shownBoardCard = id => shownBoard().find(c => c?.id === id) || null;
+function refreshFocusedCard() {
+  if (!focusedCardId) return;
+  const card = shownBoardCard(focusedCardId);
+  // Scrubbed to before the card existed: say so instead of showing a stale lane.
+  view?.focusCard?.(card ? { cardId: focusedCardId, card, refresh: true } : { cardId: focusedCardId, absent: true, refresh: true });
+}
+
+const stage = mountFlockStage(canvas, {
+  onSelect(agentId, meta) {
+    selectedAgentId = agentId;
+    // A card selects its owner through focusCard, which remembers the agent and view on screen
+    // before it, so clearing the card can put both back. Selecting here first would overwrite them.
+    const activeBadgeCard = !meta?.childKey && meta?.openInspector && meta?.activeCardId ? shownBoardCard(meta.activeCardId) : null;
+    const opensCard = !meta?.childKey && (Boolean(meta?.cardId || meta?.thread) || Boolean(activeBadgeCard));
+    const wantsComposer = Boolean(meta?.openInspector && meta?.badge !== 'reviewing');
+    // Un-hide the drawer BEFORE view.select / view.focusCard so focus() on the composer succeeds from a closed drawer.
+    if (meta?.openInspector && agentId && !meta?.childKey) {
+      setInspectorOpen(true, true);
+    }
+    if (agentId && !opensCard) {
+      if (meta?.openInspector) {
+        focusedCardId = null;
+        view?.select?.(agentId, { clearFocus: true, thread: meta.openThread || '', focusComposer: wantsComposer });
+      } else {
+        view?.select?.(agentId);
+      }
+    }
+    updatePeekCard();
+    if (meta?.childKey && agentId) {
+      view?.expandChildren?.(agentId);
+      setInspectorOpen(true, true);
+      return;
+    }
+    if (meta?.cardId || meta?.thread) {
+      const card = meta.card || (meta.cardId ? shownBoardCard(meta.cardId) : null);
+      focusedCardId = meta.cardId || card?.id || null;
+      setInspectorOpen(true, true);
+      view?.focusCard?.({ agentId, cardId: focusedCardId, thread: meta.thread || card?.thread || '', card });
+      return;
+    }
+    if (meta?.openInspector && agentId && activeBadgeCard) {
+      focusedCardId = activeBadgeCard.id;
+      view?.focusCard?.({
+        agentId,
+        cardId: activeBadgeCard.id,
+        thread: meta.openThread || activeBadgeCard.thread || '',
+        card: activeBadgeCard,
+        preferComposer: wantsComposer,
+      });
+    }
+  },
+  onFocus(f) {
+    if (!flockBadges) return;
+    for (const el of flockBadges.querySelectorAll('.hb[data-variant]')) {
+      const focused = String(Boolean(f?.variant && el.dataset.variant === f.variant));
+      el.dataset.focused = focused;
+      el.setAttribute('aria-pressed', focused);
+    }
+  },
+  onMurmuration(info) {
+    const btn = document.getElementById('trigger-murmuration');
+    if (!btn || !info?.figure) return;
+    btn.title = info.reason
+      ? `Murmuration (${info.figure}): ${info.reason} · Click or press M to preview`
+      : 'Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion';
+  },
+});
+stallStrip.addEventListener('click', event => {
+  const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
+  if (bird) stage.revealStall?.(bird);
+});
+
+flockBadges?.addEventListener?.('click', e => {
+  const hb = e.target?.closest?.('.hb[data-variant]');
+  if (hb?.dataset?.variant) {
+    stage.focus?.({ variant: hb.dataset.variant }, { toggle: true });
+  }
+});
+
+function syncStageLive(snap, isInitial = false) {
+  latestSnap = snap;
+  const snapGen = Number.isInteger(snap?.gen) ? snap.gen : 0;
+  if (snapGen !== lastSeenGen) {
+    lastSeenGen = snapGen;
+    lastSeenLiveSeq = -1;
+  }
+  const tl = snap.stage?.timeline || [];
+  const newestSeq = tl.length ? tl[tl.length - 1].seq : -1;
+  if (isInitial) {
+    lastSeenLiveSeq = newestSeq;
+    replayIdx = Math.max(0, tl.length - 1);
+    displayedFrameAgents = null;
+    stage.update(snap.stage || snap.model, { resetEdges: true, replay: false });
+    renderTimelineScrubber(snap, replayIdx);
+    syncPlayButtons();
+    return;
+  }
+  // If timeline emptied (e.g. db_reset), exit any stale frozen replay cleanly
+  if (replayMode && tl.length === 0) {
+    stopReplayAndReturnLive();
+    return;
+  }
+  let liveEvent = null;
+  if (newestSeq > lastSeenLiveSeq) {
+    liveEvent = tl[tl.length - 1];
+    lastSeenLiveSeq = newestSeq;
+  }
+  if (!replayMode) {
+    replayIdx = Math.max(0, tl.length - 1);
+    displayedFrameAgents = null;
+    // Keep authoritative live board (`snap.stage.board`), not beat.boardAt override, when live!
+    const livePulseOnly = liveEvent ? { ...liveEvent, boardAt: undefined, summary: undefined } : null;
+    stage.update(snap.stage || snap.model, { timelineEvent: livePulseOnly, replay: false });
+    renderTimelineScrubber(snap, replayIdx);
+    updatePeekCard();
+  }
+}
+
+function stopReplayAndReturnLive() {
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+  }
+  replayMode = false;
+  replaySnap = null;
+  displayedFrameAgents = null;
+  displayedFrameBoard = null;
+  displayedFrameAms = null;
+  syncPlayButtons();
+  refreshFocusedCard();
+  if (latestSnap) view?.update(latestSnap.model);
+  if (latestSnap) {
+    const tl = latestSnap.stage?.timeline || [];
+    replayIdx = Math.max(0, tl.length - 1);
+    stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
+    renderStageStalls(latestSnap);
+    renderTimelineScrubber(latestSnap, replayIdx);
+    updatePeekCard();
+  }
+}
+
+function stepReplayTo(index, resetFirst = false) {
+  const src = activeReplaySource();
+  if (!src) return;
+  const tl = src.stage?.timeline || [];
+  if (!tl.length) return;
+  const clamped = Math.max(0, Math.min(tl.length - 1, index));
+  replayIdx = clamped;
+  const { ev, boardAt, summary, agents, ams } = buildPointInTimeFrame(src, clamped);
+  displayedFrameAgents = agents;
+  displayedFrameBoard = Array.isArray(boardAt) ? boardAt : [];
+  displayedFrameAms = ams;
+  const replayStageModel = {
+    ...(src.stage || src.model),
+    agents,
+    board: boardAt,
+    summary,
+    room: ev?.room ?? null,
+    lifecycle: null,
+    edges: [],
+    ams,
+  };
+  stage.update(replayStageModel, {
+    timelineEvent: { ...ev, previousSeq: tl[clamped - 1]?.seq, boardAt, summary, ams },
+    resetEdges: resetFirst,
+    replay: true,
+  });
+  renderStageStalls(src);
+  view?.update(inspectorModel(latestSnap?.model));
+  renderTimelineScrubber(src, clamped);
+  updatePeekCard();
+  syncPlayButtons();
+  refreshFocusedCard();
+}
+
+function togglePlayPause() {
+  const src = replayMode && replaySnap ? replaySnap : latestSnap;
+  const tl = src?.stage?.timeline || [];
+  if (!tl.length) return;
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+    syncPlayButtons();
+    return;
+  }
+  if (!replayMode || replayIdx >= tl.length - 1) {
+    replayMode = true;
+    replaySnap = latestSnap;
+    replayIdx = 0;
+    stepReplayTo(0, true);
+  } else {
+    replayMode = true;
+    replaySnap ||= latestSnap;
+    stepReplayTo(replayIdx, false);
+  }
+  let holdingFinalFrame = false;
+  replayTimer = setInterval(() => {
+    const curTl = activeReplaySource()?.stage?.timeline || [];
+    if (replayIdx + 1 >= curTl.length) {
+      if (!holdingFinalFrame) {
+        holdingFinalFrame = true;
+        return;
+      }
+      stopReplayAndReturnLive();
+      return;
+    }
+    stepReplayTo(replayIdx + 1, false);
+  }, 980);
+  syncPlayButtons();
+  renderTimelineScrubber(activeReplaySource() || src, replayIdx);
+}
+
+function scrubByDelta(delta) {
+  const src = replayMode && replaySnap ? replaySnap : latestSnap;
+  const tl = src?.stage?.timeline || [];
+  if (!tl.length) return;
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+  }
+  if (!replayMode) replaySnap = latestSnap;
+  const startIdx = replayMode ? replayIdx : tl.length - 1;
+  replayMode = true;
+  lastReplayTouchAt = Date.now();
+  const next = Math.max(0, Math.min(tl.length - 1, startIdx + delta));
+  stepReplayTo(next, next === 0 && delta < 0);
+}
+
+stepPlayBtn?.addEventListener('click', togglePlayPause);
+stepPrevBtn?.addEventListener('click', () => scrubByDelta(-1));
+stepNextBtn?.addEventListener('click', () => scrubByDelta(1));
+
+function scrubFromPointer(clientX) {
+  const bars = [...beatTrack.querySelectorAll('button.beat-bar')];
+  if (!bars.length) return;
+  let best = bars[0];
+  let bestDist = Infinity;
+  for (const b of bars) {
+    const r = b.getBoundingClientRect();
+    const d = Math.abs(clientX - (r.left + r.width / 2));
+    if (d < bestDist) {
+      bestDist = d;
+      best = b;
+    }
+  }
+  const idx = Number(best.dataset.idx);
+  if (!Number.isFinite(idx)) return;
+  if (replayMode && idx === replayIdx) return;
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+  }
+  if (!replayMode) replaySnap = latestSnap;
+  replayMode = true;
+  lastReplayTouchAt = Date.now();
+  stepReplayTo(idx, false);
+}
+
+beatTrack.addEventListener('pointerdown', e => {
+  isDraggingTrack = true;
+  beatTrack.setPointerCapture?.(e.pointerId);
+  scrubFromPointer(e.clientX);
+});
+beatTrack.addEventListener('pointermove', e => {
+  if (!isDraggingTrack) return;
+  scrubFromPointer(e.clientX);
+});
+beatTrack.addEventListener('pointerup', () => {
+  isDraggingTrack = false;
+});
+beatTrack.addEventListener('pointercancel', () => {
+  isDraggingTrack = false;
+});
+
+timePill?.addEventListener('click', () => {
+  if (replayMode) {
+    stopReplayAndReturnLive();
+    return;
+  }
+  if (timePill.dataset.stalled === 'true') {
+    stage.focus?.({ stuck: true }, { toggle: false });
+    setInspectorOpen(true, true);
+  }
+});
+replayLive.addEventListener('click', stopReplayAndReturnLive);
+
+function closeGoalPopover() {
+  if (!goalPopover || goalPopover.hidden) return;
+  goalPopover.hidden = true;
+  goalPill?.setAttribute('aria-expanded', 'false');
+}
+
+goalPill?.addEventListener('click', () => {
+  if (!goalPopover) return;
+  const nextOpen = goalPopover.hidden;
+  goalPopover.hidden = !nextOpen;
+  goalPill.setAttribute('aria-expanded', String(nextOpen));
+});
+document.getElementById('goal-close')?.addEventListener('click', closeGoalPopover);
+
+const stopDialog = document.createElement('dialog');
+stopDialog.className = 'hud-panel stop-dialog';
+stopDialog.setAttribute('aria-labelledby', 'stop-goal-title');
+stopDialog.setAttribute('aria-describedby', 'stop-goal-caption');
+stopDialog.innerHTML = `
+  <h2 id="stop-goal-title">Stop goal?</h2>
+  <p id="stop-goal-caption"></p>
+  <p class="stop-goal-result" role="status" hidden></p>
+  <div class="stop-goal-actions">
+    <button type="button" class="chip-btn plain" data-stop-close autofocus>Cancel</button>
+    <button type="button" class="chip-btn plain" data-stop-hide hidden>Hide tab</button>
+    <button type="button" class="chip-btn plain stop-goal" data-stop-confirm>Stop goal</button>
+  </div>`;
+document.body.append(stopDialog);
+
+const stopCaption = stopDialog.querySelector('#stop-goal-caption');
+const stopResult = stopDialog.querySelector('.stop-goal-result');
+const stopClose = stopDialog.querySelector('[data-stop-close]');
+const stopConfirm = stopDialog.querySelector('[data-stop-confirm]');
+const stopHide = stopDialog.querySelector('[data-stop-hide]');
+let stopTarget = null;
+let stopPending = false;
+
+function openStopDialog(target) {
+  if (stopPending || stopDialog.open) return;
+  stopTarget = target;
+  stopDialog.querySelector('h2').textContent = target.fromTab ? `Close ${target.label}?` : 'Stop goal?';
+  stopCaption.textContent = target.fromTab
+    ? 'Hide tab keeps workers running. End swarm stops its workers and reports back to the calling thread.'
+    : `This ends the goal for ${target.id}, stops its worker sessions, and sends a report to the thread that started it. The lead stays available to receive the report.`;
+  stopResult.hidden = true;
+  stopHide.hidden = !target.fromTab;
+  stopConfirm.hidden = false;
+  stopConfirm.textContent = target.fromTab ? 'End swarm' : 'Stop goal';
+  stopClose.textContent = 'Cancel';
+  stopDialog.showModal();
+}
+
+stopGoalBtn.addEventListener('click', () => {
+  const id = latestSnap?.activeSwarmId;
+  if (!id || stopGoalBtn.hidden) return;
+  openStopDialog({ id, goalStartedAt: latestSnap.goal?.startedAt ?? null });
+});
+
+stopClose.addEventListener('click', () => stopDialog.close());
+stopDialog.addEventListener('cancel', event => {
+  if (stopPending) event.preventDefault();
+});
+
+stopHide.addEventListener('click', async () => {
+  if (!stopTarget?.fromTab || stopPending) return;
+  const { id, label } = stopTarget;
+  stopPending = true;
+  stopConfirm.disabled = stopHide.disabled = stopClose.disabled = true;
+  try {
+    await hideSwarmTab(id, label, 'Tab hidden · workers keep running');
+    stopDialog.close();
+    focusVisibleTab();
+  } catch (error) {
+    stopResult.hidden = false;
+    stopResult.textContent = error.message;
+  } finally {
+    stopPending = false;
+    stopConfirm.disabled = stopHide.disabled = stopClose.disabled = false;
+  }
+});
+
+stopConfirm.addEventListener('click', async () => {
+  if (!stopTarget || stopPending) return;
+  const { id, goalStartedAt, fromTab, label } = stopTarget;
+  stopResult.hidden = false;
+  stopConfirm.hidden = stopHide.hidden = true;
+  stopClose.textContent = 'Close';
+  const current = swarmList(latestRawSnap).find(sw => sw.id === id);
+  const stale = fromTab ? !current || isEndedSwarm(current) || (current.goal?.startedAt ?? null) !== goalStartedAt
+    : latestSnap?.activeSwarmId !== id || (latestSnap.goal?.startedAt ?? null) !== goalStartedAt || stopGoalBtn.hidden;
+  if (stale) {
+    stopResult.textContent = 'The goal changed. Close this dialog and review the current goal.';
+    stopClose.focus();
+    return;
+  }
+
+  stopPending = true;
+  stopClose.disabled = true;
+  stopResult.textContent = 'Stopping worker sessions…';
+  try {
+    const response = await fetch(`/api/swarms/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
+      body: JSON.stringify({ confirm: true, goalStartedAt }),
+    });
+    const result = await response.json();
+    const stopped = response.ok && result.ok === true && !result.remaining?.length;
+    const details = [stopped ? `Goal stopped for ${id}.` : result.error || `Stop failed (HTTP ${response.status}).`];
+    if (result.stopped?.length) details.push(`Stopped ${result.stopped.join(', ')}.`);
+    for (const remaining of result.remaining ?? []) details.push(`${remaining.handle} remains active (${remaining.reason}).`);
+    if (result.report?.delivered === true) details.push('Report sent to the origin thread.');
+    if (result.report?.delivered === false) details.push(`Report delivery failed${result.report.error ? ` (${result.report.error})` : ''}.`);
+    stopResult.textContent = details.join(' ');
+    if (fromTab && stopped) {
+      try {
+        const report = result.report?.delivered === false ? 'Ended and archived · report delivery failed' : 'Ended and archived';
+        await hideSwarmTab(id, label, report, { endedGoalStartedAt: goalStartedAt });
+        stopDialog.close();
+        focusVisibleTab();
+      } catch (error) {
+        stopResult.textContent += ` Could not archive the tab (${error.message}).`;
+      }
+    }
+  } catch (error) {
+    stopResult.textContent = `Could not confirm the stop (${error.message}). Check the live swarm before trying again.`;
+  } finally {
+    stopPending = false;
+    stopClose.disabled = false;
+    if (stopDialog.open) stopClose.focus();
+  }
+});
+
+goalSaveBtn?.addEventListener('click', async () => {
+  const val = goalEditor?.value?.trim() || '';
+  if (!val) return;
+  goalSaveBtn.disabled = true;
+  if (goalStatus) goalStatus.textContent = 'Saving…';
+  const savingSwarmId = activeSwarmId;
+  try {
+    const res = await apiPost('/api/goal', { goal: val, ...(savingSwarmId ? { swarmId: savingSwarmId } : {}) });
+    if (res?.goal) {
+      if (latestRawSnap && Array.isArray(latestRawSnap.swarms) && savingSwarmId) {
+        const sw = latestRawSnap.swarms.find(s => s.id === savingSwarmId);
+        if (sw) sw.goal = res.goal;
+        renderSwarmTabs(latestRawSnap);
+      }
+      if (latestSnap && (!savingSwarmId || activeSwarmId === savingSwarmId)) {
+        latestSnap.goal = res.goal;
+        renderGoalBanner(latestSnap);
+      }
+    }
+    if (goalStatus) goalStatus.textContent = 'Goal saved';
+    setTimeout(closeGoalPopover, 450);
+  } catch (err) {
+    if (goalStatus) goalStatus.textContent = err.message || 'Save failed';
+  } finally {
+    goalSaveBtn.disabled = false;
+  }
+});
+
+document.addEventListener('pointerdown', e => {
+  if (stopDialog.open) return;
+  if (goalPopover && !goalPopover.hidden && !goalPopover.contains(e.target) && !goalPill?.contains(e.target)) {
+    closeGoalPopover();
+  }
+});
+
+window.addEventListener('keydown', e => {
+  if (stopDialog.open) return;
+  if (e.key === 'Escape' && goalPopover && !goalPopover.hidden) {
+    closeGoalPopover();
+    return;
+  }
+  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (e.target?.closest?.('#swarm-tabs')) return;
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    scrubByDelta(-1);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    scrubByDelta(1);
+  } else if (e.key === ' ') {
+    if (e.target?.closest?.('button, a, summary')) return;
+    e.preventDefault();
+    togglePlayPause();
+  } else if (!e.repeat && (e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    if (replayMode) stopReplayAndReturnLive();
+    stage.murmurate?.();
+  }
+});
+
+document.getElementById('trigger-murmuration')?.addEventListener('click', () => {
+  if (replayMode) stopReplayAndReturnLive();
+  stage.murmurate?.();
+});
+
+document.getElementById('peek-close').addEventListener('click', () => {
+  selectedAgentId = null;
+  stage.select(null);
+  peekCard.hidden = true;
+});
+document.getElementById('peek-inspect').addEventListener('click', () => setInspectorOpen(true, true));
+document.getElementById('open-inspector').addEventListener('click', () => setInspectorOpen(inspectorDrawer.hidden));
+document.getElementById('close-inspector').addEventListener('click', () => setInspectorOpen(false));
+
+verifyBtn.addEventListener('click', async () => {
+  verifyBtn.disabled = true;
+  try {
+    const res = await apiPost('/api/verify', {});
+    verifyBtn.dataset.ok = String(Boolean(res.ok));
+  } catch {
+    verifyBtn.dataset.ok = 'false';
+  } finally {
+    verifyBtn.disabled = false;
+  }
+});
+
+// Spawn controls stay tucked under "Add agent" until asked for; Escape folds them away again.
+const scaleToggle = document.getElementById('toggle-scale-bar');
+const scaleBar = document.getElementById('inspector-scale-bar');
+function setScaleBarOpen(open) {
+  if (!scaleToggle || !scaleBar) return;
+  scaleBar.hidden = !open;
+  scaleToggle.setAttribute('aria-expanded', String(open));
+}
+scaleToggle?.addEventListener('click', () => setScaleBarOpen(scaleBar?.hidden === true));
+scaleBar?.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || scaleBar.hidden) return;
+  event.stopPropagation();
+  setScaleBarOpen(false);
+  scaleToggle?.focus?.();
+});
+
+const scaleModelSelect = document.getElementById('scale-model');
+fetch('/api/models')
+  .then(r => (r.ok ? r.json() : null))
+  .then(info => {
+    if (!info?.catalog || !scaleModelSelect) return;
+    const roleTag = r =>
+      r === 'workhorse' ? ' · Workhorse'
+      : r === 'workhorse_fast' ? ' · Flash Workhorse'
+      : r === 'frontier_advisor' ? ' · Advisor (heavy quota)'
+      : r === 'visual' ? ' · Visual'
+      : r === 'balanced_fast' || r === 'fast' ? ' · Fast'
+      : '';
+    const groups = [
+      ['Claude Code', 'claude', (info.catalog.claude?.models || []).filter(m => m.section === 'main' || m.section === 'alias')],
+      ['Codex', 'codex', (info.catalog.codex?.models || []).filter(m => !m.isLegacy).slice(0, 6)],
+      ['Antigravity', 'antigravity', info.catalog.antigravity?.models || []],
+    ];
+    scaleModelSelect.replaceChildren(new Option('Model: Auto (Workhorse)', 'auto'));
+    for (const [label, provKey, list] of groups) {
+      if (!list.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = label;
+      for (const m of list) {
+        const id = String(m.id || '');
+        if (id) {
+          const opt = new Option(`${id}${roleTag(m.intendedRole)}`, id);
+          opt.dataset.provider = provKey;
+          og.appendChild(opt);
+        }
+      }
+      scaleModelSelect.appendChild(og);
+    }
+  })
+  .catch(() => {});
+
+for (const btn of document.querySelectorAll('button[data-scale]')) {
+  btn.addEventListener('click', async () => {
+    const kind = btn.dataset.scale;
+    const selectedOpt = scaleModelSelect?.selectedOptions?.[0];
+    const optProv = selectedOpt?.dataset?.provider || '';
+    const chosenModel = optProv && optProv !== kind ? 'auto' : (scaleModelSelect?.value || 'auto');
+    btn.disabled = true;
+    btn.dataset.busy = 'true';
+    btn.title = '';
+    try {
+      await apiPost('/api/scale', {
+        provider: kind,
+        model: chosenModel,
+        task: latestSnap?.model?.room?.goal || '',
+        ...(activeSwarmId ? { swarmId: activeSwarmId } : {}),
+      });
+    } catch (err) {
+      btn.title = err?.message || 'Scale failed';
+      ptyDrawer.hidden = false;
+      drawerTitle.textContent = 'Scale error (' + kind + ')';
+      drawerSummary.textContent = err?.message || 'Failed to launch collaborator';
+    } finally {
+      btn.disabled = false;
+      delete btn.dataset.busy;
+    }
+  });
+}
+
+let sessionReqSeq = 0;
+
+async function openSessionInspector(target) {
+  const reqId = ++sessionReqSeq;
+  const data = await apiPost('/api/session', { target });
+  if (reqId !== sessionReqSeq) return;
+  activeTarget = target;
+  inspectorDrawer.hidden = false;
+  ptyDrawer.hidden = false;
+  drawerTitle.textContent = 'Native session: ' + target.id;
+  drawerSummary.textContent = data.summary;
+  ptyOut.textContent = data.screen || '(no PTY screen output)';
+}
+
+for (const btn of document.querySelectorAll('button[data-pty]')) {
+  btn.addEventListener('click', async () => {
+    const pinnedTarget = activeTarget;
+    if (!pinnedTarget) return;
+    const action = btn.dataset.pty;
+    if (action === 'refresh') {
+      await openSessionInspector(pinnedTarget);
+      return;
+    }
+    if ((action === 'stop' || action === 'kill') && !confirm('Confirm ' + action + '?')) return;
+    const res = await apiPost('/api/pty-action', { target: pinnedTarget, action });
+    if (activeTarget === pinnedTarget) {
+      drawerSummary.textContent = res.summary || 'Done.';
+      if (res.screen !== undefined) ptyOut.textContent = res.screen;
+    }
+  });
+}
+
+// ---- Multi-swarm tabs: one live snapshot carries every swarm; the page shows one at a time. ----
+const SWARM_KEY = 'starling:swarm';
+const SWARM_PULSE_MS = 2200;
+const swarmTabsEl = document.getElementById('swarm-tabs');
+let activeSwarmId = null;
+const backgroundPulseSwarms = new Map(); // swarmId -> expiry timer
+const escHtml = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const swarmList = snap => (Array.isArray(snap?.swarms) ? snap.swarms : []).filter(sw => sw && typeof sw.id === 'string' && sw.id);
+const isEndedSwarm = sw => Boolean(sw.ended || sw.stage?.lifecycle?.state === 'ended');
+const hasTabManagement = snap => Number.isSafeInteger(snap?.swarmTabs?.revision);
+const hiddenTabs = snap => new Set(snap?.swarmTabs?.hidden ?? []);
+function openTabs(snap) {
+  const hidden = hiddenTabs(snap);
+  const order = new Map((snap?.swarmTabs?.order ?? []).map((id, index) => [id, index]));
+  return swarmList(snap).filter(sw => !hidden.has(sw.id))
+    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+}
+function visibleTabs(snap) {
+  const list = openTabs(snap);
+  if (!hasTabManagement(snap)) return list;
+  const width = swarmTabsEl?.parentElement?.clientWidth;
+  const count = width ? Math.max(1, Math.floor((Math.min(width, 1120) - 160) / 174)) : list.length;
+  if (list.length <= count) return list;
+  const selected = list.find(sw => sw.id === activeSwarmId);
+  const priority = list.filter(sw => sw !== selected);
+  const fitting = new Set([...(selected ? [selected] : []),
+    ...priority.filter(sw => !isEndedSwarm(sw)), ...priority.filter(isEndedSwarm)].slice(0, count));
+  return list.filter(sw => fitting.has(sw));
+}
+
+function readRequestedSwarm() {
+  try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
+  try { return sessionStorage.getItem(SWARM_KEY) || null; } catch { return null; }
+}
+/** The selected swarm if it is present, else the bridge default, else the first one. */
+function resolveSwarmId(snap, wanted) {
+  const list = openTabs(snap);
+  if (!list.length) return null;
+  if (wanted && list.some(sw => sw.id === wanted)) return wanted;
+  return list.some(sw => sw.id === snap.defaultSwarmId) ? snap.defaultSwarmId : list[0].id;
+}
+/** One swarm's view of a multi-swarm snapshot. Older single-swarm snapshots pass through unchanged.
+ * A swarm with no model/stage shows as empty: another swarm's data is never borrowed. */
+// The journal generation travels with the inspector's model. After a journal reset message ids start
+// over, so the inspector must be able to tell #11 of this record from #11 of the one before it.
+const journalGeneration = snap => (Number.isInteger(snap?.gen) ? { generation: snap.gen } : {});
+// Token use is reported on stage.agents (#tokens-contract); the Inspector's model takes it from there by id.
+function withStageTokens(model, stage) {
+  const byId = new Map((stage?.agents || []).filter(a => a && a.tokens).map(a => [a.id, a.tokens]));
+  if (!model || !Array.isArray(model.agents) || !byId.size) return model;
+  return { ...model, agents: model.agents.map(a => (a && !a.tokens && byId.has(a.id) ? { ...a, tokens: byId.get(a.id) } : a)) };
+}
+
+function scopedSnap(snap) {
+  const scoped = scopedSnapRaw(snap);
+  const model = withStageTokens(scoped?.model, scoped?.stage);
+  return model === scoped?.model ? scoped : { ...scoped, model };
+}
+
+function scopedSnapRaw(snap) {
+  const list = swarmList(snap);
+  if (!list.length) {
+    // Single-swarm snapshot: unchanged, except the inspector model learns AMS health reported beside it
+    // and the journal generation it was read from.
+    const ams = snap?.model?.ams ?? snap?.ams ?? snap?.stage?.ams ?? null;
+    const extra = { ...(ams && snap.model && snap.model.ams === undefined ? { ams } : {}), ...journalGeneration(snap) };
+    return snap?.model && Object.keys(extra).length ? { ...snap, model: { ...snap.model, ...extra } } : snap;
+  }
+  const sw = list.find(x => x.id === resolveSwarmId(snap, activeSwarmId));
+  if (!sw) return { ...snap, activeSwarmId: null, goal: { headline: 'All swarm tabs are hidden' }, lead: null, ams: null,
+    model: { agents: [] }, stage: { agents: [], board: [], timeline: [] }, subagentCount: 0 };
+  // AMS health belongs to this swarm only: never the top-level snapshot's or another tab's.
+  const ams = sw.model?.ams ?? sw.ams ?? sw.stage?.ams ?? null;
+  const stg = sw.stage || { agents: [], board: [], timeline: [] };
+  return {
+    ...snap, activeSwarmId: sw.id, goal: sw.goal, lead: sw.lead, ams,
+    model: { ...(sw.model || { agents: [] }), ams, ...journalGeneration(snap) },
+    stage: stg.ams == null ? { ...stg, ams } : stg,
+    subagentCount: sw.subagentCount,
+  };
+}
+function swarmTabMeta(sw) {
+  const sum = sw.stage?.summary;
+  const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
+  if (ended) return Number(sum?.total) > 0 ? `Ended · ${Number(sum.done) || 0}/${Number(sum.total)}` : 'Ended';
+  if (Number(sum?.total) > 0) return `${Number(sum.done) || 0}/${Number(sum.total)}`;
+  const n = (sw.model?.agents || sw.stage?.agents || []).length;
+  return `${n} agent${n === 1 ? '' : 's'}`;
+}
+function renderSwarmTabs(snap = latestRawSnap) {
+  if (!swarmTabsEl) return;
+  const list = visibleTabs(snap);
+  const manage = hasTabManagement(snap);
+  const archived = hiddenTabs(snap).size;
+  const overflow = openTabs(snap).length - list.length;
+  swarmTabsEl.hidden = !list.length && !archived;
+  const focused = document.activeElement?.closest?.('#swarm-tabs') && document.activeElement.dataset;
+  const tabs = list.map(sw => {
+    const active = sw.id === activeSwarmId;
+    const ended = isEndedSwarm(sw);
+    const label = sw.label || sw.id;
+    const dot = ['swarm-tab-dot', !ended && Number(sw.activeCount) > 0 && 'is-working',
+      !ended && sw.hasAttention && 'is-attention', !ended && !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
+    const title = sw.goal?.headline || label;
+    const tab = `<button type="button" role="tab" class="swarm-tab${active ? ' is-active' : ''}" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-swarm-id="${escHtml(sw.id)}" title="${escHtml(title)}">`
+      + `<span class="${dot}" aria-hidden="true"></span><span class="swarm-tab-label">${escHtml(label)}</span>`
+      + `<span class="swarm-tab-meta">${escHtml(swarmTabMeta(sw))}</span></button>`;
+    if (!manage) return tab;
+    return `<div class="swarm-tab-slot" role="presentation">${tab}`
+      + `<button type="button" class="swarm-tab-close" data-close-swarm="${escHtml(sw.id)}" aria-label="Close ${escHtml(label)} tab" title="Close tab">×</button></div>`;
+  }).join('');
+  const markup = swarmTabsEl.hidden ? '' : !manage ? tabs : `<div role="tablist" aria-label="Open swarms" class="swarm-tab-list">${tabs}</div>`
+    + '<div class="swarm-tab-tools">'
+    + `<button type="button" data-tab-menu="open" class="swarm-tab-tool" aria-label="Find and reorder swarms" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
+    + `<button type="button" data-tab-menu="archived" class="swarm-tab-tool" aria-haspopup="dialog">Archived (${archived})</button></div>`;
+  if (swarmTabsEl.innerHTML !== markup) {
+    swarmTabsEl.innerHTML = markup;
+    if (focused) {
+      const key = ['swarmId', 'closeSwarm', 'tabMenu'].find(attr => focused[attr]);
+      if (key) [...swarmTabsEl.querySelectorAll('button')].find(b => b.dataset[key] === focused[key])?.focus?.();
+    }
+  }
+  if (tabMenu.open === true) renderTabMenu();
+}
+
+const tabMenu = document.createElement('dialog');
+tabMenu.className = 'hud-panel stop-dialog swarm-tab-menu';
+tabMenu.setAttribute('aria-labelledby', 'swarm-tab-menu-title');
+tabMenu.innerHTML = `<header><h2 id="swarm-tab-menu-title">Find swarms</h2>
+  <button type="button" class="icon-btn" aria-label="Close swarm menu" data-close-tab-menu>×</button></header>
+  <input type="search" aria-label="Search swarms" placeholder="Search swarms" autofocus>
+  <ul></ul><p class="swarm-menu-status" role="status" hidden></p>`;
+document.body.append(tabMenu);
+const tabSearch = tabMenu.querySelector('input');
+const tabMenuList = tabMenu.querySelector('ul');
+const tabMenuStatus = tabMenu.querySelector('.swarm-menu-status');
+let tabMenuMode = 'open';
+
+function renderTabMenu() {
+  const query = tabSearch.value.trim().toLowerCase();
+  const all = swarmList(latestRawSnap);
+  const list = tabMenuMode === 'archived'
+    ? [...hiddenTabs(latestRawSnap)].map(id => all.find(sw => sw.id === id) || { id }) : openTabs(latestRawSnap);
+  const openIds = new Set(visibleTabs(latestRawSnap).map(sw => sw.id));
+  const markup = list.map((sw, index) => {
+    const label = sw.label || sw.id;
+    if (!label.toLowerCase().includes(query) && !sw.id.includes(query)) return '';
+    const id = escHtml(sw.id);
+    const availability = tabMenuMode === 'archived' && !all.includes(sw) ? 'Unavailable' : swarmTabMeta(sw);
+    return `<li><button type="button" data-tab-action="${tabMenuMode === 'archived' ? 'show' : 'select'}" data-tab-target="${id}">`
+      + `<span>${escHtml(label)}</span><small>${escHtml(availability)}${tabMenuMode === 'open' && !openIds.has(sw.id) ? ' · In overflow' : ''}</small></button>`
+      + (tabMenuMode === 'archived' ? `<button type="button" data-tab-action="show" data-tab-target="${id}" aria-label="Restore ${escHtml(label)} tab">Restore</button>`
+        : `<button type="button" data-tab-action="earlier" data-tab-target="${id}" aria-label="Move ${escHtml(label)} earlier"${index === 0 ? ' disabled' : ''}>↑</button>`
+        + `<button type="button" data-tab-action="later" data-tab-target="${id}" aria-label="Move ${escHtml(label)} later"${index === list.length - 1 ? ' disabled' : ''}>↓</button>`)
+      + '</li>';
+  }).join('') || `<li class="swarm-tab-empty">${query ? 'No matching swarms' : tabMenuMode === 'archived' ? 'No archived tabs' : 'No open swarms'}</li>`;
+  if (tabMenuList.innerHTML === markup) return;
+  const previous = document.activeElement?.dataset;
+  tabMenuList.innerHTML = markup;
+  if (previous?.tabTarget) {
+    const buttons = [...tabMenuList.querySelectorAll('button')];
+    (buttons.find(el => el.dataset.tabTarget === previous.tabTarget && el.dataset.tabAction === previous.tabAction && !el.disabled)
+      || buttons.find(el => el.dataset.tabTarget === previous.tabTarget && !el.disabled) || tabSearch).focus();
+  }
+}
+
+function openTabMenu(mode) {
+  tabMenuMode = mode;
+  tabMenu.querySelector('h2').textContent = mode === 'archived' ? 'Archived tabs' : 'Find swarms';
+  tabSearch.value = '';
+  tabMenuStatus.hidden = true;
+  renderTabMenu();
+  tabMenu.showModal();
+}
+
+tabSearch.addEventListener('input', renderTabMenu);
+tabMenu.addEventListener('click', async ev => {
+  if (ev.target.closest('[data-close-tab-menu]')) return tabMenu.close();
+  const control = ev.target.closest('[data-tab-action]');
+  if (!control || control.disabled) return;
+  const { tabAction, tabTarget } = control.dataset;
+  if (tabAction === 'select') {
+    tabMenu.close();
+    switchSwarm(tabTarget);
+    focusVisibleTab();
+    return;
+  }
+  control.disabled = true;
+  try {
+    await changeSwarmTabs(tabAction === 'show'
+      ? { action: 'show', id: tabTarget } : { action: 'move', id: tabTarget, direction: tabAction });
+    if (tabAction === 'show') {
+      tabMenu.close();
+      switchSwarm(tabTarget);
+      focusVisibleTab();
+    }
+  } catch (error) {
+    tabMenuStatus.textContent = error.message;
+    tabMenuStatus.hidden = false;
+  } finally {
+    control.disabled = false;
+  }
+});
+
+const tabToast = document.createElement('div');
+tabToast.className = 'hud-panel swarm-tab-toast';
+tabToast.hidden = true;
+tabToast.innerHTML = '<span role="status"></span><button type="button" class="chip-btn plain" data-tab-undo>Undo</button>'
+  + '<button type="button" class="icon-btn" data-toast-dismiss aria-label="Dismiss tab notice">×</button>';
+document.body.append(tabToast);
+let toastTimer;
+let undoSwarmId;
+function showTabToast(message, id = null) {
+  clearTimeout(toastTimer);
+  undoSwarmId = id;
+  tabToast.hidden = false;
+  tabToast.querySelector('[role="status"]').textContent = message;
+  tabToast.querySelector('[data-tab-undo]').hidden = !id;
+  toastTimer = setTimeout(() => {
+    if (!tabToast.contains(document.activeElement)) tabToast.hidden = true;
+  }, 10000);
+}
+tabToast.addEventListener('click', async ev => {
+  if (ev.target.closest('[data-toast-dismiss]')) tabToast.hidden = true;
+  const control = ev.target.closest('[data-tab-undo]');
+  if (!control || !undoSwarmId) return;
+  const id = undoSwarmId;
+  control.disabled = true;
+  try {
+    await changeSwarmTabs({ action: 'show', id });
+    tabToast.hidden = true;
+    switchSwarm(id);
+    focusVisibleTab();
+  } catch (error) {
+    showTabToast(error.message, id);
+  } finally {
+    control.disabled = false;
+  }
+});
+
+async function changeSwarmTabs(body) {
+  const result = await apiPost('/api/swarm-tabs', body);
+  if (result.swarmTabs?.revision >= (latestRawSnap?.swarmTabs?.revision ?? 0)) {
+    applySnapshot({ ...latestRawSnap, swarmTabs: result.swarmTabs });
+  }
+}
+async function hideSwarmTab(id, label, message, extra = {}) {
+  await changeSwarmTabs({ action: 'hide', id, ...extra });
+  showTabToast(`${label} · ${message}`, id);
+}
+function focusVisibleTab() {
+  const tab = [...swarmTabsEl.querySelectorAll('.swarm-tab')].find(el => el.dataset.swarmId === activeSwarmId);
+  (tab || swarmTabsEl.querySelector?.('[data-tab-menu="archived"]'))?.focus();
+}
+
+/** Leave everything that belonged to the previous swarm: frozen replay, card focus, selected bird. */
+function resetForSwarmChange() {
+  if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+  replayMode = false;
+  replaySnap = null;
+  displayedFrameAgents = null;
+  displayedFrameBoard = null;
+  displayedFrameAms = null;
+  focusedCardId = null;
+  // A card, #thread filter, roster filter or search chosen in one swarm means nothing in the next.
+  // resetRoom drops them and keeps the tab on screen; clearing the card first would hand the panel
+  // back to the tab the card replaced. An inspector without resetRoom only clears its card.
+  if (typeof view?.resetRoom === 'function') view.resetRoom();
+  else view?.focusCard?.({});
+  selectedAgentId = null;
+  activeTarget = null;
+  sessionReqSeq++;
+  if (ptyDrawer) ptyDrawer.hidden = true;
+  lastSeenLiveSeq = -1;
+}
+/** Paint the active swarm from a raw snapshot. A swarm change re-renders from scratch with no pulse. */
+function applySnapshot(raw, { initial = false } = {}) {
+  if ((latestRawSnap?.swarmTabs?.revision ?? 0) > (raw.swarmTabs?.revision ?? 0)) {
+    raw = { ...raw, swarmTabs: latestRawSnap.swarmTabs };
+  }
+  latestRawSnap = raw;
+  const before = activeSwarmId;
+  activeSwarmId = resolveSwarmId(raw, activeSwarmId);
+  const changed = before !== activeSwarmId;
+  if (changed) {
+    resetForSwarmChange();
+    if (hiddenTabs(raw).has(before)) rememberActiveSwarm(activeSwarmId);
+  }
+  const scoped = scopedSnap(raw);
+  renderSwarmTabs(raw);
+  renderTopHud(scoped);
+  syncStageLive(scoped, initial || changed);
+  if (changed) stage.update(scoped.stage || scoped.model, { resetEdges: true, replay: false });
+  if (changed) syncPlayButtons();
+  view?.update(inspectorModel(scoped.model));
+  if (changed) updatePeekCard();
+  refreshFocusedCard();
+}
+function rememberActiveSwarm(id) {
+  try { if (id) sessionStorage.setItem(SWARM_KEY, id); else sessionStorage.removeItem(SWARM_KEY); } catch {}
+  try {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('swarm', id); else url.searchParams.delete('swarm');
+    history.replaceState(history.state, '', url);
+  } catch {}
+}
+function switchSwarm(id) {
+  if (!latestRawSnap || id === activeSwarmId || !openTabs(latestRawSnap).some(sw => sw.id === id)) return;
+  rememberActiveSwarm(id);
+  clearTimeout(backgroundPulseSwarms.get(id));
+  backgroundPulseSwarms.delete(id);
+  const before = activeSwarmId;
+  activeSwarmId = id;
+  if (before) {
+    // applySnapshot sees no change once activeSwarmId is set, so reset here first.
+    resetForSwarmChange();
+  }
+  const scoped = scopedSnap(latestRawSnap);
+  renderSwarmTabs(latestRawSnap);
+  renderTopHud(scoped);
+  syncStageLive(scoped, true);
+  stage.update(scoped.stage || scoped.model, { resetEdges: true, replay: false });
+  syncPlayButtons();
+  view?.update(scoped.model);
+  updatePeekCard();
+}
+function pulseBackgroundSwarm(id) {
+  clearTimeout(backgroundPulseSwarms.get(id));
+  backgroundPulseSwarms.set(id, setTimeout(() => { backgroundPulseSwarms.delete(id); renderSwarmTabs(); }, SWARM_PULSE_MS));
+  renderSwarmTabs();
+}
+async function closeSwarmTab(id) {
+  const sw = openTabs(latestRawSnap).find(item => item.id === id);
+  if (!sw) return;
+  const label = sw.label || sw.id;
+  const goalStartedAt = sw.goal?.startedAt ?? null;
+  if (!isEndedSwarm(sw)) {
+    openStopDialog({ id, label, goalStartedAt, fromTab: true });
+    return;
+  }
+  try {
+    await hideSwarmTab(id, label, 'Archived', { endedGoalStartedAt: goalStartedAt });
+    focusVisibleTab();
+  } catch (error) {
+    showTabToast(error.message);
+  }
+}
+swarmTabsEl?.addEventListener?.('click', ev => {
+  const close = ev.target?.closest?.('[data-close-swarm]')?.dataset.closeSwarm;
+  if (close) return closeSwarmTab(close);
+  const menu = ev.target?.closest?.('[data-tab-menu]')?.dataset.tabMenu;
+  if (menu) return openTabMenu(menu);
+  const tab = ev.target?.closest?.('.swarm-tab');
+  if (tab?.dataset?.swarmId) switchSwarm(tab.dataset.swarmId);
+});
+swarmTabsEl?.addEventListener?.('keydown', ev => {
+  if (ev.target && !ev.target.closest('.swarm-tab')) return;
+  if (ev.key === 'Delete' && hasTabManagement(latestRawSnap) && ev.target?.dataset.swarmId) {
+    ev.preventDefault();
+    closeSwarmTab(ev.target.dataset.swarmId);
+    return;
+  }
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+  const ids = visibleTabs(latestRawSnap).map(sw => sw.id);
+  if (ids.length < 2) return;
+  const at = Math.max(0, ids.indexOf(activeSwarmId));
+  const next = ev.key === 'Home' ? 0 : ev.key === 'End' ? ids.length - 1 : (at + (ev.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length;
+  ev.preventDefault?.();
+  switchSwarm(ids[next]);
+  focusVisibleTab();
+});
+if (swarmTabsEl?.parentElement && typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => renderSwarmTabs()).observe(swarmTabsEl.parentElement);
+}
+
+const first = await fetch('/api/snapshot').then(r => r.json());
+activeSwarmId = readRequestedSwarm();
+latestRawSnap = first;
+const requestedSwarm = activeSwarmId;
+activeSwarmId = resolveSwarmId(first, activeSwarmId);
+if (hiddenTabs(first).has(requestedSwarm)) rememberActiveSwarm(activeSwarmId);
+const firstScoped = scopedSnap(first);
+renderSwarmTabs(first);
+renderTopHud(firstScoped);
+syncStageLive(firstScoped, true);
+
+view = mountSwarm(root, firstScoped.model, {
+  async onSend(target, body, meta = {}) {
+    const data = await apiPost('/api/send', { target, body, meta });
+    return data.receipt;
+  },
+  async onBroadcast(payload) {
+    const body = typeof payload === 'string' ? payload : payload?.body;
+    const rawMeta = typeof payload === 'object' && payload ? payload : {};
+    const meta = activeSwarmId && !rawMeta.swarmId ? { ...rawMeta, swarmId: activeSwarmId } : rawMeta;
+    const data = await apiPost('/api/send', { broadcast: true, body, meta });
+    return data.receipt;
+  },
+  async onOpenSession(target) {
+    await openSessionInspector(target);
+  },
+});
+
+// ---- Speed telemetry: rolling window of the last 12 fast beats, surfaced only as a tooltip. ----
+const BEAT_WINDOW = 12;
+const fastBeats = [];          // [{ seq, ingestMs, deliveryMs }]
+let lastFastBeatInfo = null;   // { seq, ingestMs, deliveryMs }
+let lastCommStats = null;      // snap.commStats from the bridge, when present
+const finiteMs = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+const median = xs => {
+  const v = xs.filter(x => x !== null).sort((a, b) => a - b);
+  return v.length ? v[Math.floor((v.length - 1) / 2)] : null;
+};
+const fmtMs = v => (v === null ? '–' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
+function renderSpeedTooltip() {
+  const btn = document.getElementById('open-inspector');
+  if (!btn) return;
+  const parts = [];
+  if (fastBeats.length) {
+    parts.push(`⚡ beat ${fmtMs(median(fastBeats.map(b => b.deliveryMs)))}ms p50 · ingest ${fmtMs(median(fastBeats.map(b => b.ingestMs)))}ms (last ${fastBeats.length})`);
+  }
+  const cs = lastCommStats;
+  if (cs && typeof cs === 'object') {
+    const bits = [];
+    if (finiteMs(cs.avgIngestMs) !== null) bits.push(`avg ingest ${fmtMs(finiteMs(cs.avgIngestMs))}ms`);
+    if (Number.isFinite(cs.fastBeats)) bits.push(`${cs.fastBeats} fast`);
+    if (Number.isFinite(cs.waitersWoken)) bits.push(`${cs.waitersWoken} woken`);
+    if (typeof cs.rosterSource === 'string' && cs.rosterSource) bits.push(`roster ${cs.rosterSource}`);
+    if (bits.length) parts.push(bits.join(' · '));
+  }
+  btn.title = parts.length ? `Inspector\n${parts.join('\n')}` : 'Inspector';
+}
+
+// Malformed frames are dropped, never thrown: one bad frame must not kill the live stream handler.
+const parseFrame = data => { try { return JSON.parse(data); } catch { return null; } };
+
+let lastSseAt = Date.now();
+let watchdogInFlight = false;
+let es = null;
+
+function bindLiveStream() {
+  try { es?.close?.(); } catch {}
+  const stream = new EventSource('/api/stream');
+  es = stream;
+  stream.addEventListener('snapshot', ev => {
+    lastSseAt = Date.now();
+    setSse('connected');
+    const snap = parseFrame(ev.data);
+    if (!snap || typeof snap !== 'object') return;
+    if (snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
+    applySnapshot(snap);
+  });
+  // Fast path: the bridge emits `event: beat` the moment a message lands in hcom, before the enriched
+  // snapshot. We pulse the stage on the current (authoritative) board and advance lastSeenLiveSeq, so
+  // the snapshot that follows sees newestSeq <= lastSeenLiveSeq and does not fire the pulse twice.
+  // The beat never changes board/agent state itself: that still comes only from the snapshot.
+  stream.addEventListener('beat', ev => {
+    lastSseAt = Date.now();
+    setSse('connected');
+    const beat = parseFrame(ev.data);
+    if (!beat || typeof beat !== 'object' || !Number.isInteger(beat.seq)) return;
+    const tsMs = finiteMs(beat.ts);
+    const entry = {
+      seq: beat.seq,
+      ingestMs: finiteMs(beat.ingestMs),
+      // Client-observed delivery: wall clock now minus the bridge's ingest timestamp (same host).
+      deliveryMs: tsMs !== null && tsMs > 1e12 ? finiteMs(Date.now() - tsMs) : null,
+    };
+    if (Number.isInteger(beat.gen) && beat.gen !== lastSeenGen) {
+      lastSeenGen = beat.gen;
+      lastSeenLiveSeq = -1;
+    }
+    // A beat from a swarm in another tab never pulses this stage: its tab dot pulses instead.
+    if (typeof beat.swarmId === 'string' && beat.swarmId && swarmList(latestRawSnap).length && beat.swarmId !== activeSwarmId) {
+      pulseBackgroundSwarm(beat.swarmId);
+      return;
+    }
+    if (replayMode || !latestSnap || latestSnap.stage?.lifecycle?.state === 'ended' || beat.seq <= lastSeenLiveSeq) return;
+    // Require at least one known stage endpoint (sender OR recipient); if neither is on stage yet,
+    // leave lastSeenLiveSeq untouched so the upcoming snapshot pulses once the new bird appears.
+    const known = (latestSnap.stage?.agents || latestSnap.model?.agents || []);
+    const knownIds = new Set(known.map(a => a.id));
+    const hasSender = Boolean(beat.fromId && knownIds.has(beat.fromId));
+    const hasRecipient = Array.isArray(beat.toIds) && beat.toIds.some(id => knownIds.has(id));
+    if (!hasSender && !hasRecipient) return;
+    lastSeenLiveSeq = beat.seq;
+    // A fast beat is a pure visual pulse on the authoritative board: no lane, waitingOn or
+    // board frame is synthesized (that suppressed Review->Doing and flickered waitingOn).
+    // Every card change, including "done", waits for the next snapshot's board.
+    const liveModel = latestSnap.stage || latestSnap.model;
+    stage.update(liveModel, {
+      timelineEvent: { ...beat, targetLane: undefined, text: beat.text ?? beat.label, boardAt: undefined, summary: undefined },
+      replay: false,
+    });
+    lastFastBeatInfo = entry;
+    fastBeats.push(entry);
+    if (fastBeats.length > BEAT_WINDOW) fastBeats.shift();
+    renderSpeedTooltip();
+  });
+  stream.onerror = () => {
+    setSse('reconnecting');
+  };
+}
+
+async function pollLiveWatchdog(force = false) {
+  if (watchdogInFlight) return;
+  const now = Date.now();
+  // Auto-return to Live if a manual scrub sat idle for 90s so the board never stays accidentally frozen.
+  if (replayMode && !replayTimer && lastReplayTouchAt > 0 && now - lastReplayTouchAt > 90000) {
+    stopReplayAndReturnLive();
+  }
+  const sseClosed = es && es.readyState === 2;
+  if (sseClosed) bindLiveStream();
+  if (!force && !sseClosed && now - lastSseAt < 8000) return;
+  watchdogInFlight = true;
+  try {
+    const res = await fetch('/api/snapshot', { cache: 'no-store' });
+    if (res?.ok) {
+      const snap = await res.json();
+      if (snap && typeof snap === 'object') {
+        lastSseAt = Date.now();
+        setSse('connected');
+        if (snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
+        applySnapshot(snap);
+      }
+    }
+  } catch {} finally {
+    watchdogInFlight = false;
+  }
+}
+
+bindLiveStream();
+setInterval(() => { pollLiveWatchdog(false); }, 8000);
+window.addEventListener?.('focus', () => { pollLiveWatchdog(true); });
+document.addEventListener?.('visibilitychange', () => {
+  if (!document.hidden) pollLiveWatchdog(true);
+});

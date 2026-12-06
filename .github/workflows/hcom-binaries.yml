@@ -1,0 +1,83 @@
+name: Publish Starling hcom binaries
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: hcom (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x86_64
+          - runner: ubuntu-22.04
+            target: linux-x86_64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and package patched hcom
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ROOT="$GITHUB_WORKSPACE"
+          source "$ROOT/install/hcom-release.sh"
+          src="$RUNNER_TEMP/hcom-source"
+          git clone --quiet "$HCOM_REPO" "$src"
+          git -C "$src" -c advice.detachedHead=false checkout --quiet "$HCOM_COMMIT"
+          git -C "$src" apply "$PATCH"
+          (cd "$src" && cargo build --locked --release)
+
+          asset="$(hcom_asset_name)"
+          [[ "$asset" == hcom-"$TARGET"-* ]]
+          "$src/target/release/hcom" --version
+          stage="$RUNNER_TEMP/hcom-package"
+          mkdir -p "$stage" dist
+          cp "$src/target/release/hcom" "$stage/hcom"
+          cp "$src/LICENSE" "$stage/LICENSE"
+          COPYFILE_DISABLE=1 tar -czf "dist/$asset" -C "$stage" hcom LICENSE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hcom-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Attach hcom archives to the release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: hcom-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the four builds and checksums
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          archives=(hcom-*.tar.gz)
+          [[ ${#archives[@]} == 4 ]]
+          sha256sum "${archives[@]}" > SHA256SUMS
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${archives[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${archives[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi

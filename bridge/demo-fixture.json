@@ -1,0 +1,656 @@
+{
+  "schema": "starling-demo/1",
+  "note": "Synthetic. Every handle, path and message below was written for this demo. Nothing here was recorded from a real swarm, so there is nothing to scrub. bridge/demo.test.mjs checks that it stays that way.",
+  "swarm": {
+    "id": "demo",
+    "label": "Offline Notes"
+  },
+  "lead": "lead",
+  "duration": 54,
+  "hold": 8,
+  "room": "# Project room\n\n## Goal\n\nMake the notes app work offline: edits made on a plane sync cleanly when the laptop reconnects.\n\n## Finished means\n\n- 200 offline edits replay in order after reconnect\n- Two devices editing one note offline merge without losing a line (test/merge.spec.ts)\n- Outside judge ACCEPT with a counterfactual\n- Merged to main, tests green\n",
+  "roster": [
+    {
+      "name": "lead",
+      "tool": "claude"
+    },
+    {
+      "name": "kavi",
+      "tool": "codex"
+    },
+    {
+      "name": "remo",
+      "tool": "claude"
+    },
+    {
+      "name": "tula",
+      "tool": "antigravity"
+    },
+    {
+      "name": "jori",
+      "tool": "codex"
+    }
+  ],
+  "script": [
+    {
+      "at": 0.5,
+      "status": {
+        "who": "lead",
+        "status": "active",
+        "context": "tool:Read",
+        "detail": "reading the goal"
+      }
+    },
+    {
+      "at": 1.5,
+      "msg": {
+        "ref": "d-kavi",
+        "from": "lead",
+        "to": [
+          "kavi"
+        ],
+        "thread": "sync",
+        "intent": "request",
+        "text": "[task: Sync queue] [artifact: src/sync/queue.ts] Queue every edit made offline and replay it in order when the network returns."
+      }
+    },
+    {
+      "at": 2.2,
+      "msg": {
+        "ref": "d-remo",
+        "from": "lead",
+        "to": [
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "request",
+        "text": "[task: Merge conflicts] [artifact: src/sync/merge.ts] Two devices edit the same note offline. Merge them without losing a line."
+      }
+    },
+    {
+      "at": 2.9,
+      "msg": {
+        "ref": "d-tula",
+        "from": "lead",
+        "to": [
+          "tula"
+        ],
+        "thread": "cache",
+        "intent": "request",
+        "text": "[task: Offline cache] [artifact: src/store/cache.ts] Keep the last 500 notes readable with no network."
+      }
+    },
+    {
+      "at": 3.4,
+      "status": {
+        "who": "lead",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 4.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "reading src/sync"
+      }
+    },
+    {
+      "at": 4.4,
+      "status": {
+        "who": "remo",
+        "status": "active",
+        "context": "tool:Grep",
+        "detail": "exploring merge strategies"
+      }
+    },
+    {
+      "at": 4.8,
+      "status": {
+        "who": "tula",
+        "status": "active",
+        "context": "tool:browser",
+        "detail": "profiling IndexedDB"
+      }
+    },
+    {
+      "at": 6.5,
+      "spawn": {
+        "who": "remo-crdt",
+        "parent": "remo",
+        "tool": "claude",
+        "status": "active"
+      }
+    },
+    {
+      "at": 7.0,
+      "spawn": {
+        "who": "remo-diff3",
+        "parent": "remo",
+        "tool": "claude",
+        "status": "active"
+      }
+    },
+    {
+      "at": 8.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:apply_patch",
+        "detail": "writing the replay queue"
+      }
+    },
+    {
+      "at": 8.0,
+      "msg": {
+        "ref": "r-guess",
+        "from": "remo",
+        "to": [
+          "lead",
+          "kavi",
+          "tula",
+          "jori"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "GUESS: a three-way merge on paragraphs will beat a CRDT here, because notes are short and rarely edited on two devices at once. [doubt: long notes edited on both devices for days would favour the CRDT]"
+      }
+    },
+    {
+      "at": 9.5,
+      "status": {
+        "who": "tula",
+        "status": "active",
+        "context": "tool:browser",
+        "detail": "Safari evicts storage after 7 days"
+      }
+    },
+    {
+      "at": 11.0,
+      "msg": {
+        "ref": "help",
+        "from": "tula",
+        "to": [
+          "lead",
+          "kavi",
+          "remo",
+          "jori"
+        ],
+        "thread": "storage",
+        "intent": "request",
+        "text": "OPEN HELP REQUEST: Safari wipes the cache. It evicts IndexedDB after 7 days without a visit, so offline notes vanish. Who knows a storage API that persists?"
+      }
+    },
+    {
+      "at": 11.4,
+      "status": {
+        "who": "tula",
+        "status": "blocked",
+        "context": "waiting for help",
+        "detail": "open help request on #storage"
+      }
+    },
+    {
+      "at": 14.0,
+      "msg": {
+        "ref": "claim",
+        "from": "kavi",
+        "to": [
+          "tula"
+        ],
+        "thread": "storage",
+        "intent": "ack",
+        "replyTo": "help",
+        "text": "CLAIM: I'll take this. navigator.storage.persist() plus an export fallback should cover it."
+      }
+    },
+    {
+      "at": 14.5,
+      "status": {
+        "who": "tula",
+        "status": "listening",
+        "context": "",
+        "detail": "help claimed by kavi"
+      }
+    },
+    {
+      "at": 15.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "testing persist() in 3 browsers"
+      }
+    },
+    {
+      "at": 17.5,
+      "despawn": {
+        "who": "remo-crdt"
+      }
+    },
+    {
+      "at": 18.0,
+      "status": {
+        "who": "remo",
+        "status": "active",
+        "context": "tool:Edit",
+        "detail": "three-way merge wins over CRDT"
+      }
+    },
+    {
+      "at": 18.0,
+      "msg": {
+        "ref": "k-find",
+        "from": "kavi",
+        "to": [
+          "lead",
+          "remo",
+          "tula",
+          "jori"
+        ],
+        "thread": "storage",
+        "intent": "inform",
+        "text": "FINDING: Safari 17 keeps IndexedDB past 7 days once navigator.storage.persist() is granted, and it grants it to an installed web app. [evidence: test/storage.spec.ts persists across a simulated 8-day gap in Safari 17.4] [doubt: a plain Safari tab that was never installed may still be evicted]"
+      }
+    },
+    {
+      "at": 19.5,
+      "despawn": {
+        "who": "remo-diff3"
+      }
+    },
+    {
+      "at": 20.5,
+      "msg": {
+        "ref": "handoff",
+        "from": "kavi",
+        "to": [
+          "tula"
+        ],
+        "thread": "storage",
+        "intent": "request",
+        "text": "HANDOFF: persistent storage works in Chrome, Firefox and Safari 17 (src/store/persist.ts). [facts: persist() is granted once the app is installed; Safari 16 still evicts, so keep the export fallback; tested in 3 browsers] [next: call persist() when the cache boots]",
+        "replyTo": "help"
+      }
+    },
+    {
+      "at": 21.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:apply_patch",
+        "detail": "finishing the replay queue"
+      }
+    },
+    {
+      "at": 21.5,
+      "status": {
+        "who": "tula",
+        "status": "active",
+        "context": "tool:Edit",
+        "detail": "wiring persist() into cache boot"
+      }
+    },
+    {
+      "at": 23.0,
+      "msg": {
+        "ref": "tula-ack",
+        "from": "tula",
+        "to": [
+          "kavi"
+        ],
+        "thread": "storage",
+        "intent": "inform",
+        "replyTo": "handoff",
+        "text": "VERDICT: ACCEPT - persist() is granted on boot here too. Taking it from here."
+      }
+    },
+    {
+      "at": 25.0,
+      "msg": {
+        "ref": "judge-req",
+        "from": "remo",
+        "to": [
+          "jori"
+        ],
+        "thread": "conflicts",
+        "intent": "request",
+        "text": "[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: src/sync/merge.ts] Three-way merge for offline edits, 40 tests pass. Please try to break it."
+      }
+    },
+    {
+      "at": 25.4,
+      "status": {
+        "who": "remo",
+        "status": "listening",
+        "context": "",
+        "detail": "waiting for the judge"
+      }
+    },
+    {
+      "at": 26.0,
+      "status": {
+        "who": "jori",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "fuzzing merge.ts"
+      }
+    },
+    {
+      "at": 29.5,
+      "msg": {
+        "ref": "reject",
+        "from": "jori",
+        "to": [
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "replyTo": "judge-req",
+        "text": "VERDICT: REJECT - deleting a paragraph on one device while editing it on the other drops the edit. Repro: test/merge.spec.ts case 41."
+      }
+    },
+    {
+      "at": 30.0,
+      "status": {
+        "who": "jori",
+        "status": "blocked",
+        "context": "waiting for the rider",
+        "detail": "product call: delete vs edit"
+      }
+    },
+    {
+      "at": 30.5,
+      "status": {
+        "who": "remo",
+        "status": "active",
+        "context": "tool:Edit",
+        "detail": "fixing delete-vs-edit"
+      }
+    },
+    {
+      "at": 30.8,
+      "rider": {
+        "who": "jori",
+        "thread": "conflicts",
+        "text": "Product call for the rider: when one device deletes a paragraph that another device edited offline, should we keep both and flag it, or let the delete win? The merge can do either; the tests cannot decide it."
+      }
+    },
+    {
+      "at": 32.0,
+      "msg": {
+        "ref": "kavi-done",
+        "from": "kavi",
+        "to": [
+          "lead"
+        ],
+        "thread": "sync",
+        "intent": "request",
+        "replyTo": "d-kavi",
+        "text": "HANDOFF: sync queue is ready for review: 200 offline edits replay in order after reconnect, 18 tests pass. [artifact: src/sync/queue.ts] [next: cut the network mid-sync and check the order]"
+      }
+    },
+    {
+      "at": 32.2,
+      "quiet": {
+        "who": "remo",
+        "minutes": 12
+      }
+    },
+    {
+      "at": 32.5,
+      "status": {
+        "who": "kavi",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 33.0,
+      "status": {
+        "who": "kavi",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "looking at remo's stuck test run"
+      }
+    },
+    {
+      "at": 33.5,
+      "msg": {
+        "ref": "tula-done",
+        "from": "tula",
+        "to": [
+          "lead"
+        ],
+        "thread": "cache",
+        "intent": "request",
+        "replyTo": "d-tula",
+        "text": "HANDOFF: offline cache is ready for review: 500 notes readable with the network off, kept by persist(), per kavi's finding {#k-find}. [artifact: src/store/cache.ts] [next: airplane mode, reload, count the notes]"
+      }
+    },
+    {
+      "at": 34.0,
+      "status": {
+        "who": "tula",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 34.5,
+      "status": {
+        "who": "lead",
+        "status": "active",
+        "context": "tool:Bash",
+        "detail": "checking the sync queue and cache"
+      }
+    },
+    {
+      "at": 34.8,
+      "msg": {
+        "ref": "unstick",
+        "from": "kavi",
+        "to": [
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "Your test watcher hung on the 10k-line fixture and swallowed every status update. I killed it; rerun case 41 and you should be moving again."
+      }
+    },
+    {
+      "at": 35.2,
+      "status": {
+        "who": "remo",
+        "status": "active",
+        "context": "tool:Bash",
+        "detail": "rerunning case 41"
+      }
+    },
+    {
+      "at": 35.6,
+      "status": {
+        "who": "kavi",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 36.0,
+      "msg": {
+        "ref": "rider-call",
+        "from": "lead",
+        "to": [
+          "jori",
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "text": "The rider's call: keep both paragraphs and flag the conflict for the user. Nothing is deleted silently."
+      }
+    },
+    {
+      "at": 36.2,
+      "riderDone": {
+        "who": "jori",
+        "by": "lead"
+      }
+    },
+    {
+      "at": 36.4,
+      "status": {
+        "who": "jori",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 36.5,
+      "msg": {
+        "ref": "accept-kavi",
+        "from": "lead",
+        "to": [
+          "kavi"
+        ],
+        "thread": "sync",
+        "intent": "inform",
+        "replyTo": "kavi-done",
+        "text": "VERDICT: ACCEPT - ran the replay with the network cut mid-sync: 200/200 edits landed in order."
+      }
+    },
+    {
+      "at": 37.5,
+      "msg": {
+        "ref": "accept-tula",
+        "from": "lead",
+        "to": [
+          "tula"
+        ],
+        "thread": "cache",
+        "intent": "inform",
+        "replyTo": "tula-done",
+        "text": "VERDICT: ACCEPT - airplane mode, reload, 500 notes still there."
+      }
+    },
+    {
+      "at": 38.0,
+      "status": {
+        "who": "lead",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 39.0,
+      "msg": {
+        "ref": "fix",
+        "from": "remo",
+        "to": [
+          "jori"
+        ],
+        "thread": "conflicts",
+        "intent": "request",
+        "replyTo": "reject",
+        "text": "[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: src/sync/merge.ts] Fixed: a paragraph deleted on one device but edited on the other is kept and flagged for the user. Case 41 passes, 41/41. Please check again."
+      }
+    },
+    {
+      "at": 39.4,
+      "status": {
+        "who": "remo",
+        "status": "listening",
+        "context": "",
+        "detail": "waiting for the judge"
+      }
+    },
+    {
+      "at": 40.0,
+      "status": {
+        "who": "jori",
+        "status": "active",
+        "context": "tool:exec",
+        "detail": "reverting the fix to check the test"
+      }
+    },
+    {
+      "at": 43.5,
+      "msg": {
+        "ref": "cf",
+        "from": "jori",
+        "to": [
+          "remo"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "replyTo": "fix",
+        "text": "COUNTERFACTUAL: reverted the fix and case 41 fails again (the edit is lost); restored it and 41/41 pass. The test catches the bug."
+      }
+    },
+    {
+      "at": 45.5,
+      "msg": {
+        "ref": "accept-remo",
+        "from": "jori",
+        "to": [
+          "remo",
+          "lead"
+        ],
+        "thread": "conflicts",
+        "intent": "inform",
+        "replyTo": "fix",
+        "text": "VERDICT: ACCEPT - delete-vs-edit now keeps both sides, and the counterfactual shows the test would catch a regression."
+      }
+    },
+    {
+      "at": 46.0,
+      "status": {
+        "who": "jori",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    },
+    {
+      "at": 47.0,
+      "status": {
+        "who": "lead",
+        "status": "active",
+        "context": "tool:Bash",
+        "detail": "./starling git merge @remo --approved-by @jori"
+      }
+    },
+    {
+      "at": 50.0,
+      "msg": {
+        "ref": "merged",
+        "from": "lead",
+        "to": [
+          "kavi",
+          "remo",
+          "tula",
+          "jori"
+        ],
+        "thread": "merge",
+        "intent": "inform",
+        "text": "Merged bird/kavi, bird/tula and bird/remo into main as 7c41e9a (6 files, approved by @jori). main is green: 59 tests pass."
+      }
+    },
+    {
+      "at": 51.0,
+      "status": {
+        "who": "lead",
+        "status": "listening",
+        "context": "",
+        "detail": ""
+      }
+    }
+  ]
+}

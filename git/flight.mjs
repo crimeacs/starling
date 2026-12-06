@@ -1,0 +1,534 @@
+#!/usr/bin/env node
+/**
+ * Git-native flight: every bird works on its own branch in its own worktree, commits there, and reaches
+ * main only through an approved merge. The root checkout stays on main and is what the bridge runs from.
+ *
+ *   bird branch   bird/<handle>
+ *   bird worktree <root>/.worktrees/<handle>   (ignored by the root checkout)
+ *
+ * Rules the module enforces (each refusal names the fix):
+ *  - The root checkout must be on main, so the stage and bridge always run merged code.
+ *  - A merge needs an approver who is not the bird itself, and pins the exact commit that was reviewed:
+ *    if the branch moved after review, the merge is refused.
+ *  - Conflicts are never resolved on main. A conflicting bird merges main into its own branch inside its
+ *    own worktree, resolves, commits, and asks for review again.
+ *  - A bird with uncommitted work cannot be merged or dropped (unless dropped with force).
+ *  - One merge at a time (lock file in the git dir).
+ *
+ * Library: ensureBirdWorktree, birdStatus, reviewBird, mergeBird, dropBird, requestCommit, applyCommitRequests.
+ * CLI:     node git/flight.mjs <start|status|review|merge|drop|request-commit|apply> ...   (./starling git ... wraps these)
+ */
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const WORKTREE_DIR = '.worktrees';
+export const BRANCH_PREFIX = 'bird/';
+const GIT_TIMEOUT_MS = 20000;
+
+// Never let git block on a prompt or an editor when a bird runs it unattended.
+const GIT_ENV = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_EDITOR: 'true',
+  GIT_MERGE_AUTOEDIT: 'no',
+  GIT_PAGER: 'cat',
+  LC_ALL: 'C',
+};
+
+export class FlightError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function git(cwd, args, { allowFail = false } = {}) {
+  try {
+    return execFileSync('git', args, {
+      cwd, env: GIT_ENV, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+    }).replace(/\n$/, '');
+  } catch (err) {
+    if (allowFail) return { failed: true, status: err.status, stdout: String(err.stdout || ''), stderr: String(err.stderr || '') };
+    throw new FlightError('git', `git ${args.join(' ')} failed: ${String(err.stderr || err.message).trim()}`);
+  }
+}
+
+export function normalizeHandle(handle) {
+  const h = String(handle || '').trim().replace(/^@/, '').toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(h)) throw new FlightError('handle', `Bad bird handle: "${handle}" (use letters, digits, - or _)`);
+  return h;
+}
+
+// git reports real paths (macOS /var -> /private/var), so compare and build paths from the real root.
+function realRoot(root) {
+  const r = resolve(root);
+  try { return realpathSync(r); } catch { return r; }
+}
+
+/**
+ * The checkout a directory belongs to: <X>/.worktrees/<h>[/...] -> <X>; anything else unchanged.
+ * Swarm partitioning uses this so a bird working in its worktree still counts as a member of the swarm
+ * whose directory is <X>, instead of founding a new swarm named after its worktree.
+ */
+export function ownerCheckout(dir) {
+  const s = String(dir || '');
+  const m = s.match(/^(.*?)[\\/]\.worktrees[\\/][^\\/]+(?:[\\/].*)?$/);
+  return m && m[1] ? m[1] : s;
+}
+
+export function birdPaths(root, handle) {
+  const h = normalizeHandle(handle);
+  return { handle: h, branch: `${BRANCH_PREFIX}${h}`, path: join(realRoot(root), WORKTREE_DIR, h) };
+}
+
+function branchExists(root, branch) {
+  return !git(root, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { allowFail: true })?.failed;
+}
+
+function currentBranch(cwd) {
+  const out = git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowFail: true });
+  return typeof out === 'string' ? out : null;
+}
+
+function assertRootOnBase(root, base) {
+  const b = currentBranch(root);
+  if (b !== base) {
+    throw new FlightError('root-branch', `The root checkout is on "${b || 'detached HEAD'}", not "${base}". The bridge runs from ${base}: switch the root back with \`git -C ${root} switch ${base}\` before starting or merging birds.`);
+  }
+}
+
+function dirtyPaths(cwd) {
+  const out = git(cwd, ['status', '--porcelain=v1', '--untracked-files=all']);
+  return out ? out.split('\n').map(l => l.slice(3)) : [];
+}
+
+function listWorktrees(root) {
+  const out = git(root, ['worktree', 'list', '--porcelain']);
+  const items = [];
+  let cur = null;
+  for (const line of out.split('\n')) {
+    if (line.startsWith('worktree ')) { cur = { path: line.slice(9) }; items.push(cur); }
+    else if (cur && line.startsWith('branch ')) cur.branch = line.slice(7).replace(/^refs\/heads\//, '');
+    else if (cur && line === 'prunable') cur.prunable = true;
+  }
+  return items;
+}
+
+/** Make sure `.worktrees/` is ignored by the root checkout, so bird trees never show up as root changes. */
+export function ensureIgnored(root) {
+  const file = join(root, '.gitignore');
+  const text = existsSync(file) ? readFileSync(file, 'utf-8') : '';
+  if (text.split(/\r?\n/).some(l => l.trim() === `${WORKTREE_DIR}/` || l.trim() === `/${WORKTREE_DIR}/`)) return false;
+  writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}# Bird worktrees (git/flight.mjs)\n/${WORKTREE_DIR}/\n`);
+  return true;
+}
+
+/**
+ * Create (or reuse) the bird's branch and worktree. Idempotent: a bird that restarts gets its tree back.
+ * Returns { handle, branch, path, created, base, head }.
+ */
+export function ensureBirdWorktree({ root, handle, base = 'main' }) {
+  root = realRoot(root);
+  const p = birdPaths(root, handle);
+  assertRootOnBase(root, base);
+  ensureIgnored(root);
+  ensureFlightExcluded(root);
+  git(root, ['worktree', 'prune']);
+  const existing = listWorktrees(root).find(w => resolve(w.path) === p.path);
+  if (existing) {
+    if (existing.branch !== p.branch) {
+      throw new FlightError('worktree-branch', `${p.path} is checked out on "${existing.branch}", expected "${p.branch}".`);
+    }
+    return { ...p, created: false, base, head: git(p.path, ['rev-parse', 'HEAD']) };
+  }
+  if (existsSync(p.path)) {
+    throw new FlightError('path-taken', `${p.path} exists but is not a git worktree; move it aside first.`);
+  }
+  const args = branchExists(root, p.branch)
+    ? ['worktree', 'add', p.path, p.branch]
+    : ['worktree', 'add', '-b', p.branch, p.path, base];
+  git(root, args);
+  return { ...p, created: true, base, head: git(p.path, ['rev-parse', 'HEAD']) };
+}
+
+/** Would merging `branch` into `base` conflict? Uses merge-tree, touches no working tree. */
+export function conflictsWithBase(root, branch, base = 'main') {
+  const out = git(root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', base, branch], { allowFail: true });
+  if (typeof out === 'string') return [];
+  if (out.status === 1) {
+    // First line is the tree id; the rest are conflicted paths.
+    return out.stdout.trim().split('\n').slice(1).filter(Boolean);
+  }
+  throw new FlightError('git', `merge-tree failed: ${out.stderr.trim()}`);
+}
+
+function birdRecord(root, wt, base) {
+  const handle = wt.branch.slice(BRANCH_PREFIX.length);
+  const [behind, ahead] = git(root, ['rev-list', '--left-right', '--count', `${base}...${wt.branch}`]).split(/\s+/).map(Number);
+  const dirty = existsSync(wt.path) ? dirtyPaths(wt.path) : [];
+  const head = git(root, ['rev-parse', '--short', wt.branch]);
+  const lastSubject = git(root, ['log', '-1', '--format=%s', wt.branch]);
+  const lastAt = git(root, ['log', '-1', '--format=%cI', wt.branch]);
+  const conflicts = ahead > 0 ? conflictsWithBase(root, wt.branch, base) : [];
+  let state = 'idle';
+  if (conflicts.length) state = 'conflict';
+  else if (dirty.length) state = 'working';
+  else if (ahead > 0) state = 'ready';
+  return { handle, branch: wt.branch, path: wt.path, head, ahead, behind, dirty: dirty.length, dirtyPaths: dirty.slice(0, 20), conflicts, lastSubject, lastAt, state };
+}
+
+/** Every bird worktree with ahead/behind main, uncommitted count, conflicts and a one-word state. */
+export function birdStatus({ root, base = 'main' }) {
+  root = realRoot(root);
+  return listWorktrees(root)
+    .filter(w => w.branch?.startsWith(BRANCH_PREFIX) && !w.prunable)
+    .map(w => birdRecord(root, w, base));
+}
+
+/** What a reviewer needs: commits, diffstat against the merge base, conflicts, and the sha to approve. */
+export function reviewBird({ root, handle, base = 'main' }) {
+  root = realRoot(root);
+  const p = birdPaths(root, handle);
+  if (!branchExists(root, p.branch)) throw new FlightError('no-branch', `No branch ${p.branch}. Start the bird with --worktree first.`);
+  const mergeBase = git(root, ['merge-base', base, p.branch]);
+  const sha = git(root, ['rev-parse', p.branch]);
+  const commits = git(root, ['log', '--format=%h %s', `${base}..${p.branch}`]).split('\n').filter(Boolean);
+  const diffstat = git(root, ['diff', '--stat', mergeBase, p.branch]);
+  const files = git(root, ['diff', '--name-only', mergeBase, p.branch]).split('\n').filter(Boolean);
+  const conflicts = commits.length ? conflictsWithBase(root, p.branch, base) : [];
+  const dirty = existsSync(p.path) ? dirtyPaths(p.path) : [];
+  return { ...p, sha, mergeBase, commits, files, diffstat, conflicts, dirty, base };
+}
+
+function withMergeLock(root, fn) {
+  const gitDir = git(root, ['rev-parse', '--absolute-git-dir']);
+  const lock = join(gitDir, 'starling-merge.lock');
+  let fd;
+  try {
+    fd = openSync(lock, 'wx');
+  } catch {
+    const ageS = existsSync(lock) ? Math.round((Date.now() - statSync(lock).mtimeMs) / 1000) : 0;
+    if (ageS > 600) { rmSync(lock, { force: true }); fd = openSync(lock, 'wx'); }
+    else throw new FlightError('locked', `Another merge holds ${lock} (${ageS}s old). Retry when it finishes.`);
+  }
+  try {
+    writeFileSync(lock, String(process.pid));
+    return fn();
+  } finally {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+  }
+}
+
+/**
+ * Merge an approved bird into base with --no-ff. Required: approvedBy (not the bird), sha (the commit the
+ * approver reviewed; must equal the branch head). Refuses on conflicts, uncommitted bird work, nothing to
+ * merge, or a root checkout whose local edits overlap the merge. Returns { mergeCommit, files }.
+ */
+export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note = '' }) {
+  root = realRoot(root);
+  const p = birdPaths(root, handle);
+  const approver = String(approvedBy || '').trim().replace(/^@/, '').toLowerCase();
+  if (!approver) throw new FlightError('no-approval', `Merging ${p.branch} needs --approved-by @<lead-or-judge>.`);
+  if (approver === p.handle) throw new FlightError('self-approval', `@${p.handle} cannot approve its own merge; ask the lead or an outside judge.`);
+  if (!sha) throw new FlightError('no-sha', `Pass --sha <commit the approver reviewed> (see review: ${p.branch} head).`);
+  assertRootOnBase(root, base);
+  return withMergeLock(root, () => {
+    const r = reviewBird({ root, handle: p.handle, base });
+    const approvedSha = git(root, ['rev-parse', '--verify', `${sha}^{commit}`], { allowFail: true });
+    if (typeof approvedSha !== 'string' || approvedSha !== r.sha) {
+      throw new FlightError('moved', `${p.branch} is at ${r.sha.slice(0, 9)} but the approval was for ${String(sha).slice(0, 9)}. Review the new head and approve again.`);
+    }
+    if (r.dirty.length) throw new FlightError('bird-dirty', `@${p.handle} has ${r.dirty.length} uncommitted change(s) in ${p.path}; commit or discard them first.`);
+    if (!r.commits.length) throw new FlightError('nothing', `${p.branch} has no commits beyond ${base}.`);
+    if (r.conflicts.length) {
+      throw new FlightError('conflict', `${p.branch} conflicts with ${base} in: ${r.conflicts.join(', ')}. In the bird's worktree run \`git merge ${base}\`, resolve, commit, then get the new head approved.`);
+    }
+    const rootDirty = new Set(dirtyPaths(root));
+    const overlap = r.files.filter(f => rootDirty.has(f));
+    if (overlap.length) {
+      throw new FlightError('root-dirty', `The root checkout has uncommitted edits to ${overlap.join(', ')}, which this merge changes. Commit or move those edits first.`);
+    }
+    const msg = [
+      `merge ${p.branch}: ${r.commits.length} commit(s) from @${p.handle}`,
+      '',
+      ...(note ? [note, ''] : []),
+      `Bird: @${p.handle}`,
+      `Approved-by: @${approver}`,
+      `Reviewed-sha: ${r.sha}`,
+    ].join('\n');
+    const res = git(root, ['merge', '--no-ff', '--no-edit', '-m', msg, p.branch], { allowFail: true });
+    if (typeof res !== 'string') {
+      git(root, ['merge', '--abort'], { allowFail: true });
+      throw new FlightError('merge-failed', `git merge refused and was aborted: ${(res.stderr || res.stdout).trim()}`);
+    }
+    return { ...p, mergeCommit: git(root, ['rev-parse', 'HEAD']), files: r.files, commits: r.commits, approvedBy: approver };
+  });
+}
+
+// ---------- Commit requests (for sandboxed birds) ----------
+// Codex's workspace-write sandbox keeps .git read-only, even in a bird's own worktree, so a Codex bird
+// cannot run `git commit`. It writes a request file inside its worktree instead; a steward that runs
+// outside any sandbox (the lead, or `./starling git apply` on a timer) commits it as that bird and
+// leaves a receipt next to it. Birds that can write .git (Claude Code, the CLI) just commit directly.
+
+export const REQUEST_DIR = '.flight';
+
+/** Keep .flight/ out of every worktree's status via the shared info/exclude (no committed change). */
+function ensureFlightExcluded(root) {
+  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const file = join(common, 'info', 'exclude');
+  const text = existsSync(file) ? readFileSync(file, 'utf-8') : '';
+  if (text.split(/\r?\n/).some(l => l.trim() === `/${REQUEST_DIR}/`)) return;
+  mkdirSync(join(common, 'info'), { recursive: true });
+  writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}/${REQUEST_DIR}/\n`);
+}
+
+function safeRelPath(p) {
+  const s = String(p || '').trim();
+  if (!s || isAbsolute(s) || s.split(/[\\/]/).some(seg => seg === '..' || seg === '.git' || seg === REQUEST_DIR)) return null;
+  return s.replace(/^\.\//, '');
+}
+
+/**
+ * Called by the bird from inside its worktree (works in a read-only-.git sandbox: it writes only
+ * <worktree>/.flight/requests/<id>.json). Returns { id, file, receipt }.
+ */
+export function requestCommit({ cwd = process.cwd(), paths, message, harness = '' }) {
+  const top = git(cwd, ['rev-parse', '--show-toplevel']);
+  const parent = basename(dirname(top));
+  if (parent !== WORKTREE_DIR) throw new FlightError('not-bird', `${top} is not a bird worktree (.worktrees/<handle>); commit requests come from a bird's own tree.`);
+  const handle = normalizeHandle(basename(top));
+  const list = (Array.isArray(paths) ? paths : String(paths || '').split(',')).map(safeRelPath);
+  if (!list.length || list.some(p => !p)) throw new FlightError('paths', 'List the exact paths to commit (relative to the worktree, no .., no .git); never "all".');
+  const msg = String(message || '').trim();
+  if (!msg) throw new FlightError('message', 'A commit message is required (start it with the item number).');
+  const id = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+  const dir = join(top, REQUEST_DIR, 'requests');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${id}.json`);
+  writeFileSync(file, `${JSON.stringify({ id, handle, harness, paths: list, message: msg, createdAt: new Date().toISOString() }, null, 2)}\n`);
+  return { id, handle, file, receipt: join(top, REQUEST_DIR, 'receipts', `${id}.json`) };
+}
+
+function applyOne(root, bird, file) {
+  let req;
+  try { req = JSON.parse(readFileSync(file, 'utf-8')); } catch (e) { return { id: basename(file, '.json'), ok: false, error: `unreadable request: ${e.message}` }; }
+  const id = String(req.id || basename(file, '.json'));
+  const fail = error => ({ id, handle: bird.handle, ok: false, error });
+  if (normalizeHandle(req.handle || '') !== bird.handle) return fail(`request names @${req.handle} but sits in @${bird.handle}'s tree`);
+  const paths = (req.paths || []).map(safeRelPath);
+  if (!paths.length || paths.some(p => !p)) return fail('bad or missing paths');
+  const msg = String(req.message || '').trim();
+  if (!msg) return fail('missing message');
+  const changed = new Set(dirtyPaths(bird.path));
+  const unchanged = paths.filter(p => !changed.has(p) && ![...changed].some(c => c.startsWith(`${p.replace(/\/$/, '')}/`)));
+  if (unchanged.length) return fail(`no changes at: ${unchanged.join(', ')}`);
+  const add = git(bird.path, ['add', '--', ...paths], { allowFail: true });
+  if (typeof add !== 'string') return fail(`git add: ${add.stderr.trim()}`);
+  const who = `${bird.handle}${req.harness ? ` (${String(req.harness).replace(/[<>\n]/g, '')})` : ''} <${bird.handle}@starling.local>`;
+  const body = `${msg}\n\nCommitted-for: @${bird.handle} by the flight steward (request ${id})`;
+  const res = git(bird.path, ['commit', '--only', '--author', who, '-m', body, '--', ...paths], { allowFail: true });
+  if (typeof res !== 'string') return fail(`git commit: ${(res.stderr || res.stdout).trim()}`);
+  return { id, handle: bird.handle, ok: true, sha: git(bird.path, ['rev-parse', 'HEAD']), paths };
+}
+
+/**
+ * Steward: commit every pending request in every bird worktree, write a receipt for each, remove the
+ * request. Must run outside a sandbox that blocks .git. Returns the receipts.
+ */
+export function applyCommitRequests({ root }) {
+  root = realRoot(root);
+  ensureFlightExcluded(root);
+  const receipts = [];
+  const birds = listWorktrees(root).filter(w => w.branch?.startsWith(BRANCH_PREFIX) && !w.prunable)
+    .map(w => ({ handle: w.branch.slice(BRANCH_PREFIX.length), path: w.path }));
+  for (const bird of birds) {
+    const dir = join(bird.path, REQUEST_DIR, 'requests');
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).filter(n => n.endsWith('.json')).sort()) {
+      const file = join(dir, name);
+      const receipt = { ...applyOne(root, bird, file), appliedAt: new Date().toISOString() };
+      const rdir = join(bird.path, REQUEST_DIR, 'receipts');
+      mkdirSync(rdir, { recursive: true });
+      writeFileSync(join(rdir, `${receipt.id}.json`), `${JSON.stringify(receipt, null, 2)}\n`);
+      rmSync(file, { force: true });
+      receipts.push(receipt);
+    }
+  }
+  return receipts;
+}
+
+/** Remove the bird's worktree and branch. Refuses unmerged or uncommitted work unless force. */
+export function dropBird({ root, handle, base = 'main', force = false }) {
+  root = realRoot(root);
+  const p = birdPaths(root, handle);
+  const wt = listWorktrees(root).find(w => resolve(w.path) === p.path);
+  if (wt && !force) {
+    const dirty = dirtyPaths(p.path);
+    if (dirty.length) throw new FlightError('bird-dirty', `@${p.handle} has uncommitted work (${dirty.slice(0, 5).join(', ')}); commit it or drop with --force.`);
+  }
+  if (branchExists(root, p.branch) && !force) {
+    const unmerged = git(root, ['rev-list', '--count', `${base}..${p.branch}`]);
+    if (Number(unmerged) > 0) throw new FlightError('unmerged', `${p.branch} has ${unmerged} commit(s) not in ${base}; merge them or drop with --force.`);
+  }
+  if (wt) git(root, ['worktree', 'remove', ...(force ? ['--force'] : []), p.path]);
+  if (branchExists(root, p.branch)) git(root, ['branch', force ? '-D' : '-d', p.branch]);
+  git(root, ['worktree', 'prune']);
+  return { ...p, dropped: true };
+}
+
+// ---------- CLI ----------
+function parseFlags(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json' || a === '--force') out[a.slice(2)] = true;
+    else if (a === '-m') out.m = argv[++i];
+    else if (a.startsWith('--')) out[a.slice(2)] = argv[++i];
+    else out._.push(a);
+  }
+  return out;
+}
+
+// ---------- Who committed what (M1: "whom do I ask?") ----------
+// A file counts for a bird only through a commit git flight can tie to it:
+//   - a steward-applied commit: author <handle>@starling.local (applyOne also writes a Committed-for
+//     trailer; a trailer in any other commit is ignored, since anyone can type one);
+//   - a commit on the first-parent line of its own branch bird/<handle>, down to where that line meets
+//     <base>'s own first-parent line: what it made in its worktree, before or after the branch merged;
+//   - a commit on the first-parent line that a merge of bird/<handle> brought in, wherever that merge is
+//     (git flight's `merge bird/<handle>` on <base>, or `Merge branch 'bird/<handle>'` in another bird's
+//     branch). This keeps credit with the author after its branch is merged elsewhere or deleted.
+// A merge commit itself credits nobody: its diff is everything the merged branch brought, much of it by
+// other birds (lark #15217: bird B merging bird/A must not take A's files). A commit by a person, a
+// co-author line or a path named in a message never credits a bird.
+
+const FIELD = '\x1f';
+const RECORD = '\x1e';
+const flightEmail = email => /^([a-z0-9][a-z0-9_-]*)@starling\.local$/i.exec(String(email || '').trim())?.[1]?.toLowerCase() || null;
+const MERGED_BIRD = /^(?:merge bird\/([a-z0-9][a-z0-9_-]*)\b|Merge (?:remote-tracking )?branch '?bird\/([a-z0-9][a-z0-9_-]*)'?)/;
+const isBird = handle => /^[a-z0-9][a-z0-9_-]*$/.test(handle) && !handle.startsWith('retro-');
+
+function logRecords(root, args) {
+  const out = git(root, ['log', ...args, `--format=${RECORD}%H${FIELD}%ae${FIELD}%aI${FIELD}%s${FIELD}%b${FIELD}`], { allowFail: true });
+  if (typeof out !== 'string') return [];
+  return out.split(RECORD).filter(Boolean).map(chunk => {
+    const [sha, email, at, subject, body, names = ''] = chunk.split(FIELD);
+    return { sha, email, at, subject, body: body.trim(), files: names.split('\n').map(l => l.trim()).filter(Boolean) };
+  });
+}
+
+const revList = (root, args) => {
+  const out = git(root, ['rev-list', ...args], { allowFail: true });
+  return typeof out === 'string' ? out.split('\n').filter(Boolean) : [];
+};
+
+/**
+ * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit' }].
+ * `since` (ISO or ms) limits by author date; `limit` caps the history read.
+ */
+export function flightCommits({ root, base = 'main', since = null, limit = 3000 } = {}) {
+  root = realRoot(root);
+  const window = [`-n${limit}`, ...(since ? [`--since=${new Date(since).toISOString()}`] : [])];
+  // <base>'s own line: its direct commits and its merge commits. A bird's line stops where it meets it.
+  const baseLine = new Set(revList(root, ['--first-parent', `-n${limit * 4}`, base]));
+  const owner = new Map();
+  const heads = git(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`], { allowFail: true });
+  for (const branch of typeof heads === 'string' ? heads.split('\n').filter(Boolean) : []) {
+    const handle = branch.slice(BRANCH_PREFIX.length).toLowerCase();
+    // runSwarmRetro's reviewer trees (bird/retro-<swarm>-<key>) are not birds.
+    if (!isBird(handle)) continue;
+    for (const sha of revList(root, ['--first-parent', `-n${limit}`, branch])) {
+      if (baseLine.has(sha)) break;
+      if (!owner.has(sha)) owner.set(sha, handle);
+    }
+  }
+  // Merges of bird/<h> anywhere: their first-parent range belongs to <h> unless its own branch says otherwise.
+  for (const m of logRecords(root, ['--all', '--merges', ...window])) {
+    const match = MERGED_BIRD.exec(m.subject);
+    const handle = (match?.[1] || match?.[2] || '').toLowerCase();
+    if (!isBird(handle)) continue;
+    for (const sha of revList(root, ['--first-parent', `-n${limit}`, `${m.sha}^1..${m.sha}^2`])) {
+      if (!owner.has(sha)) owner.set(sha, handle);
+    }
+  }
+  const out = [];
+  for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window])) {
+    const by = flightEmail(c.email) || owner.get(c.sha) || null;
+    if (by && isBird(by)) out.push({ sha: c.sha, by, at: c.at, subject: c.subject, body: c.body, files: c.files, kind: 'commit' });
+  }
+  return out;
+}
+
+const USAGE = `Usage (run from the Starling root, or pass --root <dir>):
+  start  @<bird> [--base main]                          create/reuse bird/<bird> in .worktrees/<bird>
+  status [--json]                                       every bird: state, ahead/behind, dirty, conflicts
+  review @<bird> [--json]                               commits, diffstat, conflicts, sha to approve
+  merge  @<bird> --approved-by @<judge> --sha <sha> [--note "..."]   --no-ff merge into main
+  drop   @<bird> [--force]                              remove worktree and branch
+  request-commit --paths a,b -m "item N: ..." [--harness codex]   (from inside a bird tree; sandbox-safe)
+  apply  [--json]                                       steward: commit all pending requests, write receipts
+  commits [--since <iso>] [--json]                      files git flight attributes to each bird (whom to ask)`;
+
+export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
+  const f = parseFlags(argv);
+  const [sub, who] = f._;
+  root = realRoot(f.root || root);
+  const base = f.base || 'main';
+  const print = obj => log(f.json ? JSON.stringify(obj, null, 2) : obj);
+  if (sub === 'start') {
+    const r = ensureBirdWorktree({ root, handle: who, base });
+    print(f.json ? r : `${r.created ? 'created' : 'reusing'} ${r.branch} at ${r.path} (head ${r.head.slice(0, 9)})`);
+  } else if (sub === 'status') {
+    const birds = birdStatus({ root, base });
+    if (f.json) return print({ base, birds });
+    if (!birds.length) return log('no bird worktrees');
+    for (const b of birds) {
+      log(`@${b.handle.padEnd(12)} ${b.state.padEnd(8)} +${b.ahead}/-${b.behind} dirty:${b.dirty} ${b.head} ${b.lastSubject}${b.conflicts.length ? `  CONFLICTS: ${b.conflicts.join(', ')}` : ''}`);
+    }
+  } else if (sub === 'review') {
+    const r = reviewBird({ root, handle: who, base });
+    if (f.json) return print(r);
+    log(`${r.branch} head ${r.sha} (${r.commits.length} commit(s) over ${base})`);
+    for (const c of r.commits) log(`  ${c}`);
+    if (r.diffstat) log(r.diffstat);
+    if (r.dirty.length) log(`uncommitted: ${r.dirty.join(', ')}`);
+    log(r.conflicts.length ? `CONFLICTS with ${base}: ${r.conflicts.join(', ')}` : `merges cleanly into ${base}`);
+    log(`approve with: merge @${r.handle} --approved-by @<you> --sha ${r.sha.slice(0, 12)}`);
+  } else if (sub === 'merge') {
+    const r = mergeBird({ root, handle: who, approvedBy: f['approved-by'], sha: f.sha, base, note: f.note || '' });
+    print(f.json ? r : `merged ${r.branch} into ${base} as ${r.mergeCommit.slice(0, 9)} (${r.files.length} file(s), approved by @${r.approvedBy})`);
+  } else if (sub === 'request-commit') {
+    const r = requestCommit({ cwd: f.cwd || process.cwd(), paths: f.paths, message: f.m || f.message, harness: f.harness || '' });
+    print(f.json ? r : `queued commit request ${r.id} for @${r.handle}; receipt will appear at ${r.receipt}`);
+  } else if (sub === 'apply') {
+    const receipts = applyCommitRequests({ root });
+    if (f.json) return print({ receipts });
+    if (!receipts.length) log('no pending commit requests');
+    for (const r of receipts) log(r.ok ? `@${r.handle} ${r.id}: committed ${r.sha.slice(0, 9)} (${r.paths.join(', ')})` : `@${r.handle} ${r.id}: REFUSED ${r.error}`);
+  } else if (sub === 'commits') {
+    const commits = flightCommits({ root, base, since: f.since || null });
+    if (f.json) return print({ commits });
+    for (const c of commits) log(`@${c.by.padEnd(12)} ${c.kind.padEnd(6)} ${c.sha.slice(0, 9)} ${c.files.length} file(s)  ${c.subject}`);
+  } else if (sub === 'drop') {
+    const r = dropBird({ root, handle: who, base, force: !!f.force });
+    print(f.json ? r : `dropped ${r.branch} and ${r.path}`);
+  } else {
+    log(USAGE);
+    return 2;
+  }
+  return 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = runCli(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof FlightError ? `refused (${err.code}): ${err.message}` : String(err.stack || err));
+    process.exitCode = 1;
+  }
+}

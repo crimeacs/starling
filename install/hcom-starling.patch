@@ -1,0 +1,729 @@
+diff --git a/src/cli_context.rs b/src/cli_context.rs
+index c31ab94..4f00cf7 100644
+--- a/src/cli_context.rs
++++ b/src/cli_context.rs
+@@ -252,6 +252,9 @@ pub fn inline_receiver(ctx: &CommandContext) -> Option<&SenderIdentity> {
+ /// batch must be a prefix: capping per sender or per group would skip messages.
+ pub struct InlineBatch {
+     pub messages: Vec<crate::db::Message>,
++    /// Bind the acknowledgement to the row incarnation observed before reading.
++    /// A slow stdout write can outlive stop + resume of the same agent name.
++    created_at: f64,
+     /// Unread messages left after this batch.
+     pub remaining: usize,
+     /// Event id of the last unread message when the batch was taken.
+@@ -260,6 +263,9 @@ pub struct InlineBatch {
+ 
+ impl InlineBatch {
+     pub fn take(db: &HcomDb, name: &str) -> Option<Self> {
++        // Read the generation first. A replacement before/during the message
++        // read may cause a harmless retry, but must never acknowledge its inbox.
++        let created_at = db.get_instance_full(name).ok().flatten()?.created_at;
+         let mut messages = db.get_unread_messages(name);
+         if messages.is_empty() {
+             return None;
+@@ -269,6 +275,7 @@ impl InlineBatch {
+         messages.truncate(MAX_MESSAGES_PER_DELIVERY);
+         Some(Self {
+             messages,
++            created_at,
+             remaining,
+             backlog_end,
+         })
+@@ -325,8 +332,14 @@ impl InlineBatch {
+ 
+         let last = self.messages.last();
+         if let Some(id) = last.and_then(|m| m.event_id) {
+-            db.advance_instance_cursor(name, id)
++            let acknowledged = db
++                .ack_hook_delivery(name, id, false, Some(self.created_at))
+                 .map_err(|e| format!("receive acknowledgment failed: {e}"))?;
++            if !acknowledged {
++                return Err(format!(
++                    "receive acknowledgment skipped: instance {name} was stopped or replaced; unread messages retained"
++                ));
++            }
+         }
+ 
+         if set_status {
+@@ -498,6 +511,81 @@ mod tests {
+             .unwrap();
+     }
+ 
++    #[test]
++    fn inline_batch_cannot_acknowledge_a_replacement_instance() {
++        let (db, _dir) = make_test_db();
++        insert_instance(&db, "nova", "adhoc");
++        let old_created_at = db.get_instance_full("nova").unwrap().unwrap().created_at;
++        db.log_event(
++            "message",
++            "luna",
++            &serde_json::json!({"from":"luna", "text":"old delivery", "scope":"mentions", "mentions":["nova"]}),
++        )
++        .unwrap();
++        let batch = InlineBatch::take(&db, "nova").unwrap();
++
++        // stdout may block here while stop + resume replaces this name.
++        db.conn()
++            .execute("DELETE FROM instances WHERE name='nova'", [])
++            .unwrap();
++        db.conn()
++            .execute(
++                "INSERT INTO instances (name, status, created_at, tool, last_event_id)
++             VALUES ('nova', 'listening', ?1, 'adhoc', 0)",
++                [old_created_at + 1.0],
++            )
++            .unwrap();
++
++        let error = batch.emit(&db, "nova", "old delivery\n", true).unwrap_err();
++        assert!(error.contains("stopped or replaced"), "{error}");
++        let resumed = db.get_instance_full("nova").unwrap().unwrap();
++        assert_eq!(
++            resumed.last_event_id, 0,
++            "old output must not consume the resumed inbox"
++        );
++        assert_eq!(
++            resumed.status, "listening",
++            "old delivery must not change resumed status"
++        );
++        assert_eq!(db.get_unread_messages("nova").len(), 1);
++
++        // The replacement can still consume the same durable message itself.
++        let resumed_batch = InlineBatch::take(&db, "nova").unwrap();
++        resumed_batch
++            .emit(&db, "nova", "new delivery\n", false)
++            .unwrap();
++        assert!(db.get_unread_messages("nova").is_empty());
++    }
++
++    #[test]
++    fn inline_batch_still_cannot_rewind_a_concurrent_acknowledgement() {
++        let (db, _dir) = make_test_db();
++        insert_instance(&db, "nova", "adhoc");
++        db.log_event(
++            "message",
++            "luna",
++            &serde_json::json!({"from":"luna", "text":"first", "scope":"mentions", "mentions":["nova"]}),
++        ).unwrap();
++        let first = InlineBatch::take(&db, "nova").unwrap();
++        let second_id = db.log_event(
++            "message",
++            "luna",
++            &serde_json::json!({"from":"luna", "text":"second", "scope":"mentions", "mentions":["nova"]}),
++        ).unwrap();
++        let second = InlineBatch::take(&db, "nova").unwrap();
++        second
++            .emit(&db, "nova", "first and second\n", false)
++            .unwrap();
++        first
++            .emit(&db, "nova", "first (late duplicate)\n", false)
++            .unwrap();
++        assert_eq!(
++            db.get_instance_full("nova").unwrap().unwrap().last_event_id,
++            second_id
++        );
++        assert!(db.get_unread_messages("nova").is_empty());
++    }
++
+     // ── build_ctx_for_command tests ──
+ 
+     #[test]
+diff --git a/src/commands/events.rs b/src/commands/events.rs
+index 8919cde..0dbe44a 100644
+--- a/src/commands/events.rs
++++ b/src/commands/events.rs
+@@ -854,8 +854,8 @@ fn cmd_events_launch(db: &HcomDb, args: &EventsLaunchArgs, instance_name: Option
+ 
+ // ── Follow Mode ──────────────────────────────────────────────────────────
+ 
+-/// How often follow mode checks for new events.
+-const FOLLOW_POLL_INTERVAL: Duration = Duration::from_millis(250);
++/// How often follow mode checks for new events (20ms low-latency swarm stream).
++const FOLLOW_POLL_INTERVAL: Duration = Duration::from_millis(20);
+ 
+ /// Max events fetched per follow query, so a large backlog after `--after-id`
+ /// streams in chunks instead of loading at once.
+@@ -977,6 +977,9 @@ fn events_follow(
+         drop(rows);
+         drop(stmt);
+ 
++        if fetched > 0 {
++            let _ = std::io::Write::flush(&mut out);
++        }
+         if fetched < FOLLOW_BATCH {
+             // Like `tail -f`: when the reader is gone (`| head -1` done), exit
+             // now rather than on the next matching event, which may never come.
+diff --git a/src/commands/help.rs b/src/commands/help.rs
+index e286ad6..7681333 100644
+--- a/src/commands/help.rs
++++ b/src/commands/help.rs
+@@ -1026,6 +1026,10 @@ fn generate_tool_help(spec: &crate::integration_spec::IntegrationSpec) -> String
+         "    {:<29}{}",
+         "--device <name>", "Launch on a remote relay device"
+     ));
++    lines.push(format!(
++        "    {:<29}{}",
++        "--instance-name <name>", "Name the new agent (one agent; --name is you)"
++    ));
+ 
+     // Environment
+     lines.push(String::new());
+diff --git a/src/commands/launch.rs b/src/commands/launch.rs
+index 6fccc93..9d551fb 100644
+--- a/src/commands/launch.rs
++++ b/src/commands/launch.rs
+@@ -35,6 +35,11 @@ pub fn run(argv: &[String], flags: &GlobalFlags) -> Result<i32> {
+         bail!("Too many agents requested (max {}).", max_count);
+     }
+ 
++    let instance_name = validate_instance_name(hcom_flags.instance_name.as_deref(), count)?;
++    if instance_name.is_some() && hcom_flags.device.is_some() {
++        bail!("--instance-name is not supported with --device");
++    }
++
+     let tag = hcom_flags.tag;
+     let terminal = hcom_flags.terminal;
+     let headless = hcom_flags.headless;
+@@ -201,7 +206,8 @@ pub fn run(argv: &[String], flags: &GlobalFlags) -> Result<i32> {
+             launcher: Some(launcher_name.clone()),
+             run_here: hcom_flags.run_here,
+             batch_id: hcom_flags.batch_id,
+-            name: None, // --name is caller identity, not instance name
++            // --name is the caller's identity; --instance-name names the new agent.
++            name: instance_name,
+             skip_validation: false,
+             terminal,
+             append_reply_handoff: true,
+@@ -457,6 +463,9 @@ pub(crate) struct HcomLaunchFlags {
+     pub dir: Option<String>,
+     /// `--json`: report the outcome as one JSON object on stdout.
+     pub json: bool,
++    /// `--instance-name <name>`: the new agent's own name (a fresh launch of
++    /// one agent only). `--name` stays the caller's identity.
++    pub instance_name: Option<String>,
+ }
+ 
+ /// `--json` output is meant to be captured by a script, so the agent must not
+@@ -472,6 +481,27 @@ pub(crate) fn json_run_here(flags: &HcomLaunchFlags) -> Result<Option<bool>> {
+     Ok(Some(false))
+ }
+ 
++/// `--instance-name`: a plain base name (the tag, if any, is prefixed on
++/// display as `tag-name`), for exactly one agent. A name a live agent holds is
++/// refused later by the launcher (`resolve_explicit_name_conflict`).
++pub(crate) fn validate_instance_name(name: Option<&str>, count: usize) -> Result<Option<String>> {
++    let Some(raw) = name else { return Ok(None) };
++    let name = raw.trim().to_ascii_lowercase();
++    let valid = !name.is_empty()
++        && name.len() <= 24
++        && name.starts_with(|c: char| c.is_ascii_lowercase())
++        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
++    if !valid {
++        bail!(
++            "--instance-name '{raw}' is not a valid name: use a lowercase letter, then letters, digits or _ (at most 24; no '-', the tag is added as tag-name)"
++        );
++    }
++    if count != 1 {
++        bail!("--instance-name names one agent; got a count of {count}");
++    }
++    Ok(Some(name))
++}
++
+ /// hcom launch flags that take the next token as their value, matching the
+ /// arms of `extract_launch_flags` (a test keeps the two in step).
+ const LAUNCH_VALUE_FLAGS: &[&str] = &[
+@@ -484,6 +514,7 @@ const LAUNCH_VALUE_FLAGS: &[&str] = &[
+     "--hcom-prompt",
+     "--batch-id",
+     "--name",
++    "--instance-name",
+ ];
+ 
+ /// `args` minus the `--json` tokens that `extract_launch_flags` reads as the
+@@ -635,6 +666,11 @@ pub(crate) fn extract_launch_flags(args: &[String]) -> (HcomLaunchFlags, Vec<Str
+             i += 1;
+             continue;
+         }
++        if let Some(v) = args[i].strip_prefix("--instance-name=") {
++            flags.instance_name = Some(v.to_string());
++            i += 1;
++            continue;
++        }
+         match args[i].as_str() {
+             "--tag" if i + 1 < args.len() => {
+                 flags.tag = Some(args[i + 1].clone());
+@@ -676,6 +712,10 @@ pub(crate) fn extract_launch_flags(args: &[String]) -> (HcomLaunchFlags, Vec<Str
+                 flags.batch_id = Some(args[i + 1].clone());
+                 i += 2;
+             }
++            "--instance-name" if i + 1 < args.len() => {
++                flags.instance_name = Some(args[i + 1].clone());
++                i += 2;
++            }
+             "--run-here" => {
+                 flags.run_here = Some(true);
+                 i += 1;
+@@ -1178,6 +1218,29 @@ mod tests {
+         assert!(args.is_empty());
+     }
+ 
++    #[test]
++    fn test_parse_launch_argv_instance_name() {
++        let (_, _, flags, args) = parse_launch_argv(&s(&[
++            "1", "claude", "--name", "boss", "--instance-name", "cona", "--model", "haiku",
++        ]))
++        .unwrap();
++        assert_eq!(flags.instance_name, Some("cona".to_string()));
++        assert_eq!(args, s(&["--model", "haiku"]));
++        let (_, _, flags, _) =
++            parse_launch_argv(&s(&["codex", "--instance-name=Cona"])).unwrap();
++        assert_eq!(flags.instance_name, Some("Cona".to_string()));
++    }
++
++    #[test]
++    fn test_validate_instance_name() {
++        assert_eq!(validate_instance_name(None, 3).unwrap(), None);
++        assert_eq!(validate_instance_name(Some(" Cona "), 1).unwrap(), Some("cona".to_string()));
++        assert!(validate_instance_name(Some("cona"), 2).is_err(), "one agent only");
++        for bad in ["", "council-cona", "9lives", "a b", "x".repeat(25).as_str()] {
++            assert!(validate_instance_name(Some(bad), 1).is_err(), "{bad:?} must be refused");
++        }
++    }
++
+     #[test]
+     fn test_parse_launch_argv_batch_id() {
+         let (_, _, flags, args) = parse_launch_argv(&s(&[
+diff --git a/src/commands/resume.rs b/src/commands/resume.rs
+index 10032ae..1834c64 100644
+--- a/src/commands/resume.rs
++++ b/src/commands/resume.rs
+@@ -461,6 +461,9 @@ fn prepare_resume_plan_from_source(
+ 
+     // Extract hcom-level flags from extra args before tool parsing.
+     let (dir_override, launch_flags, clean_extra) = extract_resume_flags(extra_args);
++    if launch_flags.instance_name.is_some() {
++        bail!("--instance-name names a new launch; a resumed or forked agent keeps its own name");
++    }
+     let run_here = crate::commands::launch::json_run_here(&launch_flags)?;
+ 
+     // Determine effective working directory:
+diff --git a/src/hooks/claude.rs b/src/hooks/claude.rs
+index b82a72b..eba7634 100644
+--- a/src/hooks/claude.rs
++++ b/src/hooks/claude.rs
+@@ -582,9 +582,14 @@ fn route_subagent_actor_hook(
+         return subagent_stop(db, session_id, &payload.raw);
+     }
+ 
+-    // Every other subagent hook requires a known actor row. A missing row is
+-    // not proof that the hook belongs to the root, so fail closed.
+-    let Ok(Some(subagent_instance)) = db.get_instance_by_agent_id(agent_id) else {
++    // Every other subagent hook requires an actor in this root session. Child
++    // IDs alone must not select another root's row if provider IDs collide.
++    // A missing or foreign row is not proof of root identity, so fail closed.
++    let Ok(subagent_instance) = db.conn().query_row(
++        "SELECT name FROM instances WHERE agent_id = ? AND parent_session_id = ?",
++        rusqlite::params![agent_id, session_id],
++        |row| row.get::<_, String>(0),
++    ) else {
+         timing.result = Some("unknown_subagent_actor");
+         // Without a capability the CLI would fall back to the shared process
+         // binding and act as the root.
+@@ -2520,11 +2525,11 @@ fn subagent_stop(
+         SubagentStopClaimResult::RetryableError(error) => return block_subagent_stop(error),
+     };
+ 
+-    // Query subagent instance by agent_id
++    // A stop in one root must not tear down another root's same-ID child.
+     let row: Option<(String, String, Option<String>, i64)> = match db.conn().query_row(
+         "SELECT name, transcript_path, parent_name, name_announced \
+-             FROM instances WHERE agent_id = ?",
+-        rusqlite::params![agent_id],
++             FROM instances WHERE agent_id = ? AND parent_session_id = ?",
++        rusqlite::params![agent_id, root_session_id],
+         |row| {
+             Ok((
+                 row.get::<_, String>(0)?,
+@@ -6026,6 +6031,65 @@ mod tests {
+         assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+     }
+ 
++    #[test]
++    #[serial]
++    fn test_foreign_root_cannot_route_or_stop_same_id_child() {
++        let (_dir, _guard, db) = make_isolated_test_db();
++        for (name, session) in [("nova", "sess-1"), ("luna", "sess-2")] {
++            db.conn()
++                .execute(
++                    "INSERT INTO instances (name, session_id, tool, created_at) VALUES (?, ?, 'claude', 0)",
++                    rusqlite::params![name, session],
++                )
++                .unwrap();
++        }
++        insert_subagent_row(&db, "nova_task_1", "shared-agent-id", "nova", "sess-1");
++        db.conn()
++            .execute(
++                "UPDATE instances SET last_seen = 123 WHERE name = 'nova_task_1'",
++                [],
++            )
++            .unwrap();
++
++        let mut timing = DispatchTiming::default();
++        let payload = HookPayload::from_claude(serde_json::json!({
++            "session_id": "sess-2",
++            "agent_id": "shared-agent-id",
++            "tool_name": "Bash",
++            "tool_use_id": "foreign-hcom",
++            "tool_input": {"command": "hcom send @nova -- hello"},
++        }));
++        let (_, stdout, ack) = route_subagent_actor_hook(
++            &db,
++            HOOK_PRE,
++            &payload,
++            "shared-agent-id",
++            "sess-2",
++            "luna",
++            &mut timing,
++        );
++        let output: Value = serde_json::from_str(&stdout).unwrap();
++        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
++        assert!(ack.is_none());
++
++        for hook in [HOOK_POST, HOOK_SUBAGENT_STOP] {
++            let (_, stdout, ack) = route_subagent_actor_hook(
++                &db,
++                hook,
++                &payload,
++                "shared-agent-id",
++                "sess-2",
++                "luna",
++                &mut timing,
++            );
++            assert!(stdout.is_empty());
++            assert!(ack.is_none());
++            let row = db.get_instance_full("nova_task_1").unwrap().unwrap();
++            assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++            assert_eq!(row.last_seen, 123);
++        }
++    }
++
+     #[test]
+     fn test_only_agent_free_background_tasks_prove_children_finished() {
+         let stop = |tasks: Value| serde_json::json!({"background_tasks": tasks});
+diff --git a/src/hooks/common.rs b/src/hooks/common.rs
+index e112b79..0765a13 100644
+--- a/src/hooks/common.rs
++++ b/src/hooks/common.rs
+@@ -306,8 +306,16 @@ pub(crate) fn format_hook_messages_for_instance(
+ /// Returns formatted text + ack token. Caller must call `commit_delivery_ack`
+ /// after the output is successfully written (e.g. stdout flush).
+ pub fn prepare_pending_messages(db: &HcomDb, instance_name: &str) -> Option<PreparedDelivery> {
++    // The acknowledgement must carry the incarnation observed before the
++    // inbox read. Recapturing it while formatting could bind an old batch to
++    // a row recreated by stop + resume.
++    let created_at = db
++        .get_instance_full(instance_name)
++        .ok()
++        .flatten()?
++        .created_at;
+     let raw_messages = db.get_unread_messages(instance_name);
+-    prepare_raw_messages(db, instance_name, raw_messages)
++    prepare_raw_messages(db, instance_name, raw_messages, created_at)
+ }
+ 
+ /// Commit a deferred delivery ack — advance cursor and set status.
+@@ -352,6 +360,7 @@ fn prepare_raw_messages(
+     db: &HcomDb,
+     instance_name: &str,
+     raw_messages: Vec<Message>,
++    created_at: f64,
+ ) -> Option<PreparedDelivery> {
+     if raw_messages.is_empty() {
+         return None;
+@@ -381,11 +390,7 @@ fn prepare_raw_messages(
+         formatted,
+         ack: super::DeliveryAck {
+             instance_name: instance_name.to_string(),
+-            created_at: db
+-                .get_instance_full(instance_name)
+-                .ok()
+-                .flatten()
+-                .map(|row| row.created_at),
++            created_at: Some(created_at),
+             last_event_id: last_id,
+             status_context: format!("deliver:{}", sender_display),
+             msg_ts,
+@@ -400,8 +405,7 @@ fn prepare_raw_messages(
+ /// Callers that need additional formatting can use the returned messages vec.
+ ///
+ pub fn deliver_pending_messages(db: &HcomDb, instance_name: &str) -> (Vec<Value>, Option<String>) {
+-    let raw_messages = db.get_unread_messages(instance_name);
+-    let Some(prepared) = prepare_raw_messages(db, instance_name, raw_messages) else {
++    let Some(prepared) = prepare_pending_messages(db, instance_name) else {
+         return (vec![], None);
+     };
+     commit_delivery_ack(db, &prepared.ack);
+@@ -561,7 +565,9 @@ fn poll_loop(
+                 return Ok(empty());
+             }
+ 
+-            if let Some(prepared) = prepare_raw_messages(db, instance_name, raw_messages) {
++            if let Some(prepared) =
++                prepare_raw_messages(db, instance_name, raw_messages, created_at)
++            {
+                 // Do NOT commit the ack here — the caller must only advance
+                 // the cursor after `output` is actually flushed to stdout.
+                 // Claude discards stdout JSON on exit 2, so this must be
+@@ -1848,6 +1854,34 @@ mod tests {
+         assert!(db.get_unread_messages("nova").is_empty());
+     }
+ 
++    #[test]
++    fn read_before_resume_cannot_bind_old_messages_to_new_hook_ack() {
++        let (_dir, db) = make_test_db();
++        insert_test_instance(&db, "nova");
++        db.send_message_as("bigboss", "external", "@nova hi")
++            .unwrap();
++        let created_at = db.get_instance_full("nova").unwrap().unwrap().created_at;
++        let raw_messages = db.get_unread_messages("nova");
++        assert_eq!(raw_messages.len(), 1);
++
++        // Deterministic interleaving inside prepare_pending_messages: the
++        // inbox was read, then stop + resume replaced the row before formatting.
++        db.conn()
++            .execute(
++                "UPDATE instances SET created_at = 1 WHERE name = 'nova'",
++                [],
++            )
++            .unwrap();
++        let prepared = prepare_raw_messages(&db, "nova", raw_messages, created_at).unwrap();
++        assert_eq!(prepared.ack.created_at, Some(created_at));
++        commit_delivery_ack(&db, &prepared.ack);
++        assert_eq!(
++            db.get_unread_messages("nova").len(),
++            1,
++            "a hook batch selected before resume must not consume the resumed inbox"
++        );
++    }
++
+     #[test]
+     fn waiting_poll_does_not_deliver_to_a_resumed_row() {
+         let (dir, db) = make_test_db();
+diff --git a/src/instance_names.rs b/src/instance_names.rs
+index d8ec24e..1f71ea3 100644
+--- a/src/instance_names.rs
++++ b/src/instance_names.rs
+@@ -465,10 +465,11 @@ pub struct SubagentAllocation<'a> {
+ 
+ /// Allocate a structured subagent instance row `{parent}_{type}_{N}`.
+ ///
+-/// If an instance row already exists for `agent_id`, returns its name without
+-/// re-inserting (so SubagentStart can run before `hcom start --name` without
+-/// creating duplicates, and vice versa). Otherwise computes the next free
+-/// suffix and INSERTs the row.
++/// If an instance row already exists for `agent_id` in the same root session,
++/// returns its name without re-inserting (so SubagentStart can run before
++/// `hcom start --name` without creating duplicates, and vice versa). A live
++/// collision in another root fails closed instead of transferring ownership.
++/// Otherwise computes the next free suffix and INSERTs the row.
+ ///
+ /// The idempotency check, suffix scan, and INSERT share one `BEGIN IMMEDIATE`
+ /// transaction so concurrent sibling hooks cannot choose the same suffix.
+@@ -486,14 +487,28 @@ pub fn allocate_subagent_instance(db: &HcomDb, info: &SubagentAllocation) -> Res
+         // Idempotency check must live inside the transaction too: otherwise a
+         // concurrent SubagentStart and `hcom start --name <agent_id>` for the
+         // same agent_id could both miss it and insert two rows.
+-        let existing: Option<String> = txn
++        let existing: Option<(String, Option<String>, Option<String>)> = txn
+             .query_row(
+-                "SELECT name FROM instances WHERE agent_id = ?",
++                "SELECT name, parent_session_id, parent_name FROM instances WHERE agent_id = ?",
+                 rusqlite::params![info.agent_id],
+-                |row| row.get(0),
++                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+             )
+             .optional()?;
+-        if let Some(name) = existing {
++        if let Some((name, parent_session_id, parent_name)) = existing {
++            // Provider child IDs must not grant ownership of a row in another
++            // root. Keep same-session resume/name rebind behavior; legacy rows
++            // without a session can be reused only by the same named parent.
++            let same_root = match (parent_session_id.as_deref(), info.parent_session_id) {
++                (Some(existing), Some(requested)) => existing == requested,
++                (None, None) => parent_name.as_deref() == Some(info.parent_name),
++                _ => false,
++            };
++            if !same_root {
++                anyhow::bail!(
++                    "subagent agent_id {} is already owned by another root session",
++                    info.agent_id
++                );
++            }
+             txn.execute(
+                 "UPDATE instances
+                  SET parent_session_id = ?, parent_name = ?, tag = ?, directory = ?,
+@@ -676,6 +691,54 @@ mod subagent_alloc_tests {
+         assert_eq!(count, 1);
+     }
+ 
++    #[test]
++    fn allocate_rejects_live_agent_id_owned_by_another_root_session() {
++        let (_tmp, db) = setup_db();
++        for (name, session) in [("luna", "sess-1"), ("nova", "sess-2")] {
++            db.conn()
++                .execute(
++                    "INSERT INTO instances (name, session_id, created_at) VALUES (?, ?, 0)",
++                    rusqlite::params![name, session],
++                )
++                .unwrap();
++        }
++        let mut info = alloc("shared-agent-id", "reviewer");
++        info.parent_session_id = Some("sess-1");
++        let original = allocate_subagent_instance(&db, &info).unwrap();
++
++        info.parent_name = "nova";
++        info.parent_session_id = Some("sess-2");
++        let error = allocate_subagent_instance(&db, &info).unwrap_err();
++        assert!(error.to_string().contains("another root session"));
++        let row = db.get_instance_full(&original).unwrap().unwrap();
++        assert_eq!(row.parent_name.as_deref(), Some("luna"));
++        assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++    }
++
++    #[test]
++    fn allocate_live_child_allows_parent_name_rebind_in_same_session() {
++        let (_tmp, db) = setup_db();
++        db.conn()
++            .execute(
++                "INSERT INTO instances (name, session_id, created_at) VALUES ('luna', 'sess-1', 0)",
++                [],
++            )
++            .unwrap();
++        let mut info = alloc("shared-agent-id", "reviewer");
++        info.parent_session_id = Some("sess-1");
++        let original = allocate_subagent_instance(&db, &info).unwrap();
++        db.conn()
++            .execute("UPDATE instances SET name = 'nova' WHERE name = 'luna'", [])
++            .unwrap();
++
++        info.parent_name = "nova";
++        let rebound = allocate_subagent_instance(&db, &info).unwrap();
++        assert_eq!(rebound, original);
++        let row = db.get_instance_full(&rebound).unwrap().unwrap();
++        assert_eq!(row.parent_name.as_deref(), Some("nova"));
++        assert_eq!(row.parent_session_id.as_deref(), Some("sess-1"));
++    }
++
+     #[test]
+     fn allocate_resume_reuses_stopped_identity_and_announcement_state() {
+         let (_tmp, db) = setup_db();
+diff --git a/src/terminal.rs b/src/terminal.rs
+index 1267a35..20c2ba4 100644
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -1675,9 +1675,22 @@ fn substitute_open_argv(
+         .filter(|s| !s.is_empty())
+         .unwrap_or(ctx.instance_name);
+ 
++    // cmux delivers --command to the new terminal's interactive shell. The
++    // built-in command embeds the generated script path in that shell text,
++    // unlike ordinary argv placeholders. Quote only this known command slot;
++    // custom already-quoted templates retain their existing substitution.
++    let is_cmux = template.first().is_some_and(|program| {
++        Path::new(program).file_name() == Some(std::ffi::OsStr::new("cmux"))
++    });
++
+     let replaced: Vec<String> = template
+         .iter()
+-        .map(|part| {
++        .enumerate()
++        .map(|(index, part)| {
++            if is_cmux && index > 0 && template[index - 1] == "--command" && part == "bash {script}"
++            {
++                return format!("bash {}", shell_quote(ctx.script));
++            }
+             let mut part = part.clone();
+             for (placeholder, value) in [
+                 ("{process_id}", ctx.process_id),
+@@ -3997,6 +4010,81 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn test_substitute_cmux_command_quotes_script_only() {
++        let script = "/tmp/hcom sessions/Artemii's launch.sh";
++        let out = substitute_open_argv(
++            &argv(&[
++                "/opt/homebrew/bin/cmux",
++                "new-workspace",
++                "--cwd",
++                "{cwd}",
++                "--command",
++                "bash {script}",
++            ]),
++            TerminalCommandContext {
++                script,
++                cwd: "/tmp/work tree",
++                ..TerminalCommandContext::default()
++            },
++        )
++        .unwrap();
++        assert_eq!(out[3], "/tmp/work tree");
++        assert_eq!(out[5], "bash '/tmp/hcom sessions/Artemii'\\''s launch.sh'");
++
++        // A path passed as its own argv element must not acquire shell quotes.
++        let ordinary = substitute_open_argv(
++            &argv(&["open", "-a", "Terminal", "{script}"]),
++            ctx_with_script(script),
++        )
++        .unwrap();
++        assert_eq!(ordinary[3], script);
++
++        // User-authored shell templates may already own their quoting.
++        let custom = substitute_open_argv(
++            &argv(&["cmux", "new-workspace", "--command", "bash \"{script}\""]),
++            ctx_with_script(script),
++        )
++        .unwrap();
++        assert_eq!(custom[3], format!("bash \"{script}\""));
++
++        let other = substitute_open_argv(
++            &argv(&["other-terminal", "--command", "bash {script}"]),
++            ctx_with_script(script),
++        )
++        .unwrap();
++        assert_eq!(other[2], format!("bash {script}"));
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn test_substitute_cmux_command_preserves_literal_shell_characters() {
++        for script in [
++            "/tmp/launch.sh",
++            "/tmp/hcom sessions/launch.sh",
++            "/tmp/Artemii's workspace/launch.sh",
++            "/tmp/$HOME/launch.sh",
++            "/tmp/$(printf EXPANDED)/launch.sh",
++            "/tmp/`printf EXPANDED`/launch.sh",
++            "/tmp/semicolon;and&pipe|/launch.sh",
++            "/tmp/[brackets]*question?/launch.sh",
++        ] {
++            let out = substitute_open_argv(
++                &argv(&["cmux", "new-workspace", "--command", "bash {script}"]),
++                ctx_with_script(script),
++            )
++            .unwrap();
++            // Exercise the shell parse cmux requests, without running bash or
++            // the launch script: set positional arguments and print them.
++            let parsed = Command::new("sh")
++                .args(["-c", &format!("set -- {}; printf '%s\\0' \"$@\"", out[3])])
++                .output()
++                .unwrap();
++            assert!(parsed.status.success(), "{script}: {:?}", parsed.stderr);
++            assert_eq!(parsed.stdout, format!("bash\0{script}\0").into_bytes());
++        }
++    }
++
+     #[test]
+     fn test_substitute_open_argv_process_id_element() {
+         // `HCOM_PROCESS_ID={process_id}` is one element; the placeholder is

@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { test } from 'node:test';
+import { runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
+
+const swarmId = 'retro-fixture';
+const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
+
+test('retro reads the full bounded goal, rejects failed review, and commits a proposal only on its branch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Starling Fixture');
+  git('config', 'user.email', 'fixture@starling.local');
+  writeFileSync(join(root, '.gitignore'), '/runtime/\n/.worktrees/\n');
+  const room = join(root, 'PROJECT_ROOM.md');
+  writeFileSync(room, `# Fixture\n\n## Goal\n${goal.full}\n`);
+  git('add', '--', '.gitignore', 'PROJECT_ROOM.md');
+  git('commit', '-m', 'Fixture baseline');
+  const baseline = git('rev-parse', 'HEAD');
+  const runtimeDir = join(root, 'runtime');
+  mkdirSync(runtimeDir);
+  writeFileSync(join(runtimeDir, 'swarms.json'), JSON.stringify({ defaultSwarmId: 'starling', swarms: { [swarmId]: {
+    id: swarmId, goal: goal.full, directory: root, roomFile: room, handles: ['worker'],
+  } } }));
+  const activity = Array.from({ length: 2502 }, (_, i) => ({
+    id: i + 2, type: 'status', instance: `${swarmId}-worker`, ts: '2026-12-04T00:01:00Z',
+    data: { status: 'active', context: 'tool:fixture' },
+  }));
+  const events = [
+    { ...activity[0], id: 1, ts: '2026-12-03T23:59:00Z' },
+    ...activity,
+    { ...activity[0], id: 2504, instance: 'other-foreign' },
+    { ...activity[0], id: 2505 },
+  ];
+  writeFileSync(join(runtimeDir, 'journal-stream.jsonl'), events.map(value => JSON.stringify(value)).join('\n') + '\n');
+  const params = {
+    root, runtimeDir, swarmId, goal, through: 2504, model: 'fixture-model', sessions: {},
+    roster: [
+      { name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'active' },
+      { name: 'other-foreign', base_name: 'foreign', tag: 'other', tool: 'codex', status: 'active' },
+    ],
+  };
+  await assert.rejects(runSwarmRetro({
+    ...params,
+    review: async () => { throw new Error('reviewer unavailable'); },
+  }), /reviewer unavailable/);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+  let calls = 0;
+  const result = await runSwarmRetro({
+    ...params,
+    review: async ({ prompt, output, worktree, model }) => {
+      calls++;
+      assert.equal(model, 'fixture-model');
+      assert.match(worktree, /\.worktrees\/retro-/);
+      const path = /journal at ([^\n]+\.jsonl)\./.exec(prompt)?.[1];
+      assert.ok(path);
+      const rows = readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse);
+      assert.equal(rows.length, 2502);
+      assert.equal(rows[0].id, 2);
+      assert.equal(rows.at(-1).id, 2503);
+      assert.ok(rows.every(row => row.instance === `${swarmId}-worker`));
+      writeFileSync(output, '## Change proposed\n\nCheck the first event at #2 and the final event at #2503.\n');
+    },
+  });
+  assert.match(result.branch, /^bird\/retro-retro-fixture-/);
+  assert.equal(result.events, 2502);
+  assert.equal(result.through, 2504);
+  assert.equal(git('rev-parse', result.branch), result.commit);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+  const tracked = git('show', '--name-only', '--format=', result.commit).split('\n');
+  assert.equal(tracked.length, 1);
+  assert.match(tracked[0], /^docs\/retrospectives\/retro-fixture-.*\.md$/);
+  assert.match(git('show', `${result.commit}:${tracked[0]}`), /first event at #2 and the final event at #2503/);
+  assert.deepEqual(await runSwarmRetro({ ...params, review: async () => { calls++; } }), result);
+  assert.equal(calls, 1);
+});
+
+test('CLI completion waits for the fresh reviewer and leaves the goal open if review fails', { timeout: 16000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-cli-'));
+  const source = fileURLToPath(new URL('..', import.meta.url));
+  const runtime = join(root, 'runtime');
+  const binDir = join(runtime, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  for (const path of ['starling', 'adapter', 'bridge', 'git']) cpSync(join(source, path), join(root, path), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Starling Fixture');
+  git('config', 'user.email', 'fixture@starling.local');
+  writeFileSync(join(root, '.gitignore'), '/runtime/\n/.worktrees/\n');
+  const room = join(root, 'PROJECT_ROOM.md');
+  writeFileSync(room, `# Fixture\n\n## Goal\n${goal.full}\n`);
+  git('add', '--', '.gitignore', 'PROJECT_ROOM.md');
+  git('commit', '-m', 'Fixture baseline');
+  writeFileSync(join(runtime, 'goal-epochs.json'), JSON.stringify({ [swarmId]: { startedAt: goal.startedAt, gen: 1 } }));
+  writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarmId]: {
+    id: swarmId, directory: root, roomFile: room, goal: goal.full, handles: ['worker', 'helper'],
+    lead: { handle: 'lead', provider: 'CLI' },
+  } } }));
+  // M1 (c): worker shares a FINDING (#2) and cites it itself (#3); helper builds on it (#4); the lead
+  // routing it (#5) is not a bird building on it.
+  const said = (id, instance, from, text) => ({ id, ts: `2026-12-04T00:0${id}:00Z`, type: 'message', instance,
+    data: { from, text, thread: 'latency', intent: 'inform', delivered_to: ['lead'], mentions: ['lead'], sender_kind: 'instance' } });
+  writeFileSync(join(runtime, 'journal-stream.jsonl'), [{
+    id: 1, ts: '2026-12-04T00:01:00Z', type: 'status', instance: `${swarmId}-worker`,
+    data: { status: 'active', context: 'tool:fixture' },
+  },
+  said(2, `${swarmId}-worker`, 'worker', 'FINDING: the queue waits 2 s per batch [evidence: bench/latency.log line 40]'),
+  said(3, `${swarmId}-worker`, 'worker', 'Following up on my own #2.'),
+  said(4, `${swarmId}-helper`, 'helper', 'Cut the batch wait, per #2.'),
+  said(5, 'lead', 'lead', 'Routing #2 to everyone who batches.'),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  writeFileSync(join(binDir, 'hcom'), `#!/usr/bin/env node
+  console.log(${JSON.stringify(JSON.stringify([
+    { name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'listening' },
+    { name: `${swarmId}-helper`, base_name: 'helper', tag: swarmId, directory: root, tool: 'codex', status: 'listening' },
+  ]))});
+  `, { mode: 0o755 });
+  writeFileSync(join(binDir, 'codex'), `#!/usr/bin/env node
+  const { writeFileSync, existsSync } = require('node:fs');
+  if (existsSync(process.env.STARLING_RETRO_FIXTURE_FAIL)) process.exit(7);
+  if (process.argv[2] !== 'exec' || process.argv[process.argv.indexOf('--sandbox') + 1] !== 'read-only') process.exit(8);
+  process.stdin.on('data', () => process.exit(9));
+  process.stdin.on('end', () => {
+    writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '## Fixture retrospective\\nReview event #1.\\n');
+  });
+  process.stdin.resume();
+  `, { mode: 0o755 });
+  const stage = { lifecycle: { state: 'live', complete: true }, board: [{ id: 'verified', lane: 'done' }], work: { requests: [] } };
+  const bridge = createServer((_req, res) => res.end(JSON.stringify({
+    cursor: 5, defaultSwarmId: swarmId, goal, stage, model: { agents: [] }, swarms: [{ id: swarmId, goal, stage }],
+  })));
+  bridge.listen(0, '127.0.0.1');
+  await once(bridge, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => bridge.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  });
+  const failureFlag = join(runtime, 'reviewer-fails');
+  writeFileSync(failureFlag, '');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_'))),
+    STARLING_PORT: String(bridge.address().port),
+    PATH: binDir + ':' + process.env.PATH,
+    STARLING_RETRO_FIXTURE_FAIL: failureFlag,
+  };
+  const exec = promisify(execFile);
+  const end = (...args) => exec(process.execPath, ['starling', 'end', '--swarm', swarmId, ...args], { cwd: root, env, timeout: 10000 });
+  stage.lifecycle = { state: 'live', complete: false, awaitingIntegration: true, hint: 'Ask @worker to run the combined acceptance check.' };
+  await assert.rejects(end(), /Ask @worker to run the combined acceptance check/);
+  assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false, 'Done cards alone cannot close the goal');
+  stage.lifecycle = { state: 'live', complete: true };
+  await assert.rejects(end());
+  assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false);
+  rmSync(failureFlag);
+  const receipt = JSON.parse((await end()).stdout);
+  assert.equal(receipt.ended, true);
+  assert.equal(receipt.retrospective.events, 5, 'the lead\'s citation is in the goal journal');
+  assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Fixture retrospective/);
+  // Discoveries that traveled: one finding, cited by another bird; the author's own citation and the lead's do not count.
+  for (const d of [receipt.discoveries, receipt.retrospective.discoveries]) {
+    assert.deepEqual([d.findings, d.traveled, d.guesses], [1, 1, 0]);
+    assert.deepEqual(d.items[0].traveledTo, ['helper']);
+    assert.deepEqual(d.items[0].references.map(r => r.via), ['message #4']);
+  }
+  assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Discoveries that traveled: 1 of 1 finding/);
+  assert.equal(git('branch', '--show-current'), 'main');
+  assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
+
+  await end('--undo');
+  stage.lifecycle = { state: 'live', complete: false, awaitingIntegration: true, hint: 'Ask @worker to run the combined acceptance check.' };
+  await assert.rejects(end('--reason', 'abandon', '--with-retro'), /Ask @worker to run the combined acceptance check/);
+  await assert.rejects(exec(process.execPath, ['starling', 'retro', '--swarm', swarmId], { cwd: root, env, timeout: 10000 }),
+    /Ask @worker to run the combined acceptance check/);
+  const abandoned = JSON.parse((await end('--reason', 'abandon')).stdout);
+  assert.equal(abandoned.ended, true);
+  assert.equal(abandoned.record.reason, 'abandon · ended without the combined check');
+  assert.equal(abandoned.retrospective, undefined);
+});
+
+// The fixture reviewer is two node processes started one after the other, and the deadline runs
+// from the first spawn. On a loaded machine (load avg ~30) node alone can take most of 700 ms to
+// start, so the reviewer was killed before it could install its SIGTERM handler or start its child.
+// Budgets are scaled from node's measured start time here and now; the assertions are unchanged.
+function nodeStartMs() {
+  // The fixture's own shape: a node process that starts a second node process.
+  const nested = "require('node:child_process').execFileSync(process.execPath, ['-e', 'process.on(\"SIGTERM\", () => {})'])";
+  let worst = 0;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    execFileSync(process.execPath, ['-e', nested], { stdio: 'ignore' });
+    worst = Math.max(worst, performance.now() - t0);
+  }
+  return Math.ceil(worst);
+}
+const START_MS = process.platform === 'win32' ? 0 : nodeStartMs(); // both starts, worst of 3
+const DEADLINE_MS = Math.max(700, 3 * START_MS);
+const GRACE_MS = Math.max(200, START_MS);
+const CHILD_ALIVE_MS = Math.max(1400, DEADLINE_MS + GRACE_MS); // past SIGKILL, from the child's own start
+
+test('the reviewer launcher enforces its deadline against a stubborn subprocess group', {
+  skip: process.platform === 'win32', timeout: Math.max(6000, 3 * (DEADLINE_MS + GRACE_MS + CHILD_ALIVE_MS)),
+}, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-deadline-'));
+  const previousPath = process.env.PATH;
+  process.env.PATH = root + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const term = join(root, 'term-received');
+  const childStarted = join(root, 'child-started');
+  const survived = join(root, 'child-survived');
+  writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
+  const { spawn } = require('node:child_process');
+  const { writeFileSync } = require('node:fs');
+  process.on('SIGTERM', () => writeFileSync(${JSON.stringify(term)}, 'term'));
+  spawn(process.execPath, ['-e', ${JSON.stringify(`
+    const { writeFileSync } = require('node:fs');
+    process.on('SIGTERM', () => {});
+    writeFileSync(${JSON.stringify(childStarted)}, 'started');
+    setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), ${CHILD_ALIVE_MS});
+  `)}], { stdio: 'ignore' });
+  setInterval(() => {}, 1000);
+  `, { mode: 0o755 });
+
+  const startedAt = performance.now();
+  await assert.rejects(runCodex({
+    worktree: root, prompt: 'Fixture review', output: join(root, 'proposal.md'), model: 'fixture-model',
+    timeoutMs: DEADLINE_MS, killGraceMs: GRACE_MS,
+  }), new RegExp(`${DEADLINE_MS} ms wall-clock deadline`));
+  assert.ok(performance.now() - startedAt < DEADLINE_MS + GRACE_MS + Math.max(1600, 4 * START_MS), 'launcher must return after the hard cutoff');
+  assert.ok(existsSync(term), 'the reviewer should receive SIGTERM before escalation');
+  assert.ok(existsSync(childStarted), 'the reviewer started its child process');
+  // The child started before the deadline, so it would have written by DEADLINE_MS + CHILD_ALIVE_MS;
+  // the launcher returned after DEADLINE_MS + GRACE_MS, so waiting CHILD_ALIVE_MS more covers it.
+  await delay(CHILD_ALIVE_MS + Math.max(150, START_MS));
+  assert.equal(existsSync(survived), false, 'SIGKILL must reach the child as well as the reviewer');
+});

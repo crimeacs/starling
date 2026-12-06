@@ -1,0 +1,201 @@
+// M1 (founder's management-science brief, items 3-5): what a bird found, whom to ask, and which
+// discoveries another bird built on.
+//
+// 3. Sharing evidence and sharing an explanation are different acts. A FINDING carries the
+//    evidence it rests on (a test, a log, a path, a sha) and may say what would disprove it; a
+//    claim without evidence is a GUESS, whatever its author called it.
+// 4. Know whom to ask: record what each bird actually did (threads it wrote on, files git flight
+//    committed for it, findings it posted, verdicts it gave), never a title it gave itself.
+// 5. A discovery traveled when another bird built on it later: replied to it or cited its event id
+//    (#123) in a message, a handoff or its own commit. Not travel: the author citing itself, a
+//    non-bird (the work queue, the operator, an outside sender, the swarm's lead), a bare #thread
+//    mention, or a reply that rejects or objects to it (lark #15217).
+import { parseAmsSignal } from './ams.mjs';
+
+const text = value => (typeof value === 'string' ? value : value == null ? '' : String(value));
+const oneLine = value => text(value).replace(/\s+/g, ' ').trim();
+export const handleOf = value => text(value).split('/').at(-1).trim().replace(/^@/, '').toLowerCase();
+
+// Words that say "I have no evidence" are no evidence.
+const NO_EVIDENCE = /^(?:none|n\/?a|na|no|nothing|tbd|todo|unknown|-+|\?+|\.+)$/i;
+const tag = (body, name) => {
+  const m = new RegExp(`\\[${name}\\s*:\\s*([^\\]]*)\\]`, 'i').exec(body);
+  return m ? oneLine(m[1]) : '';
+};
+
+/** The text `./starling finding` posts. Without evidence it is a GUESS. */
+export function formatFinding({ claim, evidence = '', doubt = '' } = {}) {
+  const what = oneLine(claim).replace(/[[\]]/g, '');
+  if (!what) throw new Error('A finding needs a claim: what you found');
+  const ev = oneLine(evidence).replace(/[[\]]/g, '');
+  const why = oneLine(doubt).replace(/[[\]]/g, '');
+  const proven = ev && !NO_EVIDENCE.test(ev);
+  return [proven ? `FINDING: ${what}` : `GUESS: ${what}`, proven ? `[evidence: ${ev}]` : '', why ? `[doubt: ${why}]` : '']
+    .filter(Boolean).join(' ');
+}
+
+/**
+ * A posted FINDING or GUESS, or null. A FINDING whose evidence tag is missing or empty is read as a
+ * GUESS: the label follows the evidence, not the word its author chose.
+ */
+export function parseFinding(body) {
+  const raw = text(body).trim();
+  const head = /^(FINDING|GUESS)\s*:\s*/.exec(raw);
+  if (!head) return null;
+  const rest = raw.slice(head[0].length);
+  const evidence = tag(rest, 'evidence');
+  const doubt = tag(rest, 'doubt');
+  const claim = oneLine(rest.replace(/\[(?:evidence|doubt)\s*:[^\]]*\]/gi, ''));
+  if (!claim) return null;
+  const proven = head[1] === 'FINDING' && evidence && !NO_EVIDENCE.test(evidence);
+  return { kind: proven ? 'finding' : 'guess', claim, evidence: proven ? evidence : '', doubt };
+}
+
+const messages = events => (Array.isArray(events) ? events : []).filter(ev => ev?.type === 'message' && ev.data);
+const idOf = ev => Number(ev.id);
+const replyOf = ev => Number(ev.data.reply_to_local ?? ev.data.reply_to);
+
+/** Every FINDING/GUESS in the journal, oldest first. */
+export function findingsIn(events) {
+  const out = [];
+  for (const ev of messages(events)) {
+    const f = parseFinding(ev.data.text);
+    if (!f) continue;
+    out.push({ id: idOf(ev), by: handleOf(ev.data.from), thread: text(ev.data.thread), ts: text(ev.ts), ...f });
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
+/** A board card's findings: the ones posted on its thread, newest first (max 3 on the card). */
+export function findingsForThread(findings, thread, max = 3) {
+  const t = text(thread).replace(/^#/, '');
+  if (!t) return [];
+  return findings.filter(f => f.thread === t).slice(-max).reverse()
+    .map(({ id, kind, by, claim, evidence, doubt }) => ({ id, kind, by, claim, evidence, doubt }));
+}
+
+const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const citesId = (body, id) => new RegExp(`(?:^|[^\\w&])#${id}(?!\\d)`).test(body);
+/** Handles that are never birds, whatever they post. Callers add the swarm's lead. */
+export const NOT_BIRDS = ['operator', 'starling-work', 'bigboss', 'claudelead', 'codexlead'];
+// A reply that rejects or objects did not build on the finding: an AMS verdict REJECT or objection, a
+// line that starts with REJECT/OBJECTION (optionally after VERDICT: or [tags]), or a revert commit.
+const REJECTS = /(?:^|\n)\s*(?:\[[^\]\n]*\]\s*)*(?:\*\*)?(?:VERDICT\s*:\s*)?(?:REJECT(?:ED|S)?|OBJECTION)\b|^Revert\b/;
+const rejects = body => {
+  const signal = parseAmsSignal(body);
+  return signal.verdict === 'REJECT' || Boolean(signal.objection) || REJECTS.test(body);
+};
+
+/**
+ * Which findings traveled: another bird built on one later, by replying to it or citing its event id
+ * (#123) in a message, handoff or its own commit. Guesses are counted apart. Not travel: the author
+ * citing itself, a sender that is not a bird (NOT_BIRDS, `leads`, outside senders), a #thread mention,
+ * or a citation that rejects or objects to the finding.
+ * @param commits [{sha, by, at (ms or ISO), subject, body, kind}] from git flight (kind 'commit' only)
+ * @param leads the swarm's lead handle(s): the lead routes work, it is not a bird building on it
+ */
+export function traveledDiscoveries(events, commits = [], { leads = [] } = {}) {
+  const found = findingsIn(events);
+  const later = messages(events);
+  const notBird = new Set([...NOT_BIRDS, ...(Array.isArray(leads) ? leads : [leads])].map(handleOf).filter(Boolean));
+  const result = found.map(f => {
+    const by = [];
+    for (const ev of later) {
+      if (idOf(ev) <= f.id || ev.data.sender_kind === 'external') continue;
+      const who = handleOf(ev.data.from);
+      if (!who || who === f.by || notBird.has(who)) continue;
+      const body = text(ev.data.text);
+      const how = replyOf(ev) === f.id ? 'reply' : citesId(body, f.id) ? 'event id' : '';
+      if (how && !rejects(body)) by.push({ who, via: `message #${idOf(ev)}`, how });
+    }
+    const at = Date.parse(f.ts);
+    for (const c of Array.isArray(commits) ? commits : []) {
+      if (c.kind && c.kind !== 'commit') continue;
+      const who = handleOf(c.by);
+      const when = typeof c.at === 'number' ? c.at : Date.parse(c.at);
+      if (!who || who === f.by || notBird.has(who) || !(when > at)) continue;
+      const body = `${text(c.subject)}\n${text(c.body)}`;
+      if (citesId(body, f.id) && !rejects(body)) by.push({ who, via: `commit ${text(c.sha).slice(0, 9)}`, how: 'event id' });
+    }
+    return { ...f, traveledTo: [...new Set(by.map(b => b.who))], references: by };
+  });
+  const findings = result.filter(f => f.kind === 'finding');
+  const guesses = result.filter(f => f.kind === 'guess');
+  return {
+    findings: findings.length,
+    guesses: guesses.length,
+    traveled: findings.filter(f => f.traveledTo.length).length,
+    guessesTraveled: guesses.filter(f => f.traveledTo.length).length,
+    items: result.map(({ id, kind, by, thread, claim, traveledTo, references }) => ({ id, kind, by, thread, claim, traveledTo, references: references.slice(0, 5) })),
+  };
+}
+
+const WEIGHT = { file: 3, finding: 3, verdict: 2, guess: 1, thread: 1 };
+
+/**
+ * Whom to ask, from what birds did: threads they wrote on, files git flight committed for them,
+ * findings they posted, verdicts they gave. Nothing a bird says about itself counts.
+ * With `word`, only evidence that mentions it (thread, path, finding text, verdict thread) counts.
+ * @param commits [{sha, by, files: [path]}] attributed by git flight (see git/flight.mjs flightCommits)
+ * @param skip handles that are not birds (operator, the work queue)
+ */
+export function whoKnows({ events = [], commits = [], word = '', skip = ['operator', 'starling-work', 'bigboss'] } = {}) {
+  const q = text(word).trim().toLowerCase().replace(/^#/, '');
+  // The word starts a word in the evidence: "stall" finds stalls.mjs and #stall-help, not install.sh.
+  const starts = q ? new RegExp(`(?:^|[^a-z0-9])${escapeRe(q)}`, 'i') : null;
+  const hit = (...fields) => !starts || fields.some(f => starts.test(text(f)));
+  const ignore = new Set(skip.map(handleOf));
+  const birds = new Map();
+  const bird = h => {
+    if (!birds.has(h)) birds.set(h, { handle: h, threads: new Map(), files: new Map(), findings: [], verdicts: [] });
+    return birds.get(h);
+  };
+  for (const ev of messages(events)) {
+    const h = handleOf(ev.data.from);
+    if (!h || ignore.has(h) || ev.data.sender_kind === 'external') continue;
+    const thread = text(ev.data.thread);
+    const body = text(ev.data.text);
+    const f = parseFinding(body);
+    if (f && hit(thread, f.claim, f.evidence)) bird(h).findings.push({ id: idOf(ev), kind: f.kind, thread, claim: f.claim });
+    const verdict = /\bverdict\s*:/i.test(body) ? parseAmsSignal(body)?.verdict : null;
+    // A verdict names what it judged: its words count, as a finding's do.
+    if (verdict && hit(thread, body)) bird(h).verdicts.push({ id: idOf(ev), verdict, thread });
+    if (thread && hit(thread)) {
+      const row = bird(h).threads.get(thread) || { thread, messages: 0, lastId: 0 };
+      row.messages += 1;
+      row.lastId = Math.max(row.lastId, idOf(ev));
+      bird(h).threads.set(thread, row);
+    }
+  }
+  for (const c of Array.isArray(commits) ? commits : []) {
+    const h = handleOf(c.by);
+    // Only a bird's own commit credits a file: never a merge row (lark #15217).
+    if (!h || ignore.has(h) || (c.kind && c.kind !== 'commit')) continue;
+    for (const path of Array.isArray(c.files) ? c.files : []) {
+      if (!hit(path)) continue;
+      const b = bird(h);
+      if (!b.files.has(path)) b.files.set(path, { path, sha: text(c.sha).slice(0, 9), commits: 0 });
+      b.files.get(path).commits += 1;
+    }
+  }
+  return [...birds.values()].map(b => {
+    const threads = [...b.threads.values()].sort((x, y) => y.messages - x.messages || y.lastId - x.lastId);
+    const files = [...b.files.values()].sort((x, y) => y.commits - x.commits || x.path.localeCompare(y.path));
+    const score = files.length * WEIGHT.file + threads.length * WEIGHT.thread + b.verdicts.length * WEIGHT.verdict
+      + b.findings.reduce((n, f) => n + WEIGHT[f.kind], 0);
+    return { handle: b.handle, score, threads, files, findings: b.findings, verdicts: b.verdicts };
+  }).filter(b => b.score > 0).sort((a, b) => b.score - a.score || a.handle.localeCompare(b.handle));
+}
+
+/** One line per bird for the CLI and the Inspector. */
+export function whoLine(row, { max = 3 } = {}) {
+  const parts = [];
+  if (row.files.length) parts.push(`committed ${row.files.slice(0, max).map(f => `${f.path} (${f.sha})`).join(', ')}${row.files.length > max ? ` +${row.files.length - max}` : ''}`);
+  const finds = row.findings.filter(f => f.kind === 'finding');
+  if (finds.length) parts.push(`found ${finds.slice(-max).map(f => `#${f.id}`).join(', ')}${finds.length > max ? ` +${finds.length - max}` : ''}`);
+  const guesses = row.findings.length - finds.length;
+  if (guesses) parts.push(`${guesses} guess${guesses === 1 ? '' : 'es'}`);
+  if (row.verdicts.length) parts.push(`judged ${row.verdicts.slice(-max).map(v => `${v.verdict} #${v.id}`).join(', ')}${row.verdicts.length > max ? ` +${row.verdicts.length - max}` : ''}`);
+  if (row.threads.length) parts.push(`worked ${row.threads.slice(0, max).map(t => `#${t.thread} (${t.messages})`).join(', ')}${row.threads.length > max ? ` +${row.threads.length - max}` : ''}`);
+  return `@${row.handle}: ${parts.join(' · ')}`;
+}

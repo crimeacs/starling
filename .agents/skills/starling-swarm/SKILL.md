@@ -1,0 +1,140 @@
+---
+name: starling-swarm
+description: Lead a cross-harness Starling swarm from whichever interface the user is requesting in (Claude Code, Codex, Antigravity, or CLI), coordinating all available Claude Code, Codex, and Antigravity peers plus each harness's native subagents. Activate whenever the user asks to run or lead a multi-agent / cross-harness swarm.
+---
+
+# Starling Swarm (Whoever You Request With Leads)
+
+Whichever harness or CLI the user invokes (`Claude Code`, `Codex`, `Antigravity`, or `./starling` in `Ghostty`/terminal) is automatically promoted to **`👑 LEAD`** on the live Starling Flock Stage (`http://127.0.0.1:4399/`), with the other harnesses participating as peers.
+
+## 0. First Visible Action: Open the Swarm Board for the Rider
+The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
+1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
+2. Open it where the rider is looking:
+   - **Antigravity:** delegate to the native `browser` subagent with the task "open <URL> in a foreground tab and leave it open" (Model `flash`). This opens the board in Antigravity's side pane. Do not use `open`/`curl` in the shell instead.
+   - **Codex:** the built-in browser when available, otherwise `./starling board --swarm <slug>` (system browser).
+   - **Claude Code:** the connected Chrome tool when available, otherwise `./starling board --swarm <slug>` (system browser).
+3. Put the clickable board link in your first reply as well, in case the pane could not open.
+
+## 1. Mandatory Safety & ToS Rules
+- **Antigravity runs ONLY inside Google's official Antigravity harness** (`Antigravity.app` / `invoke_subagent` / official `ConversationService`).
+- **NEVER** run `hcom agy` or `hcom antigravity` (hard-blocked with exit `2` in `./runtime/hcom-env.sh`).
+- **NEVER** call `hcom listen --name <peer>` on another agent's inbox; observe progress exclusively via `./starling status`, `http://127.0.0.1:4399/api/snapshot`, or `./runtime/hcom-env.sh hcom events --full --last 20`.
+
+## 2. ALWAYS Research Official Model Roles & Local Catalog Properties First (`./starling models`)
+**NEVER guess model names from training data, and NEVER spawn frontier advisor models (`astra` / `fable`) as swarm workers!**
+
+Before spawning workers or dispatching subagents, **always run**:
+```bash
+./starling models --task "<your task or goal>"
+```
+This inspects each harness's live local model catalog on disk (`priority`, `context_window`, `additional_speed_tiers`, `notice.banner_id` subscription drawdown warnings, and `effort_options` recommended badges) and maps every model to its **official intended role**:
+
+| Harness | Workhorse (Default for Workers & Judges) | Fast / Scoped Workers & Subagents | Frontier Advisor (NEVER Auto-Spawn as Worker!) |
+| :--- | :--- | :--- | :--- |
+| **OpenAI Codex** | **`gpt-6.2-sol` (`Sol`)** — Priority #1, `500K` context, `fast`/`ultrafast` speed tiers. Primary workhorse for coding, refactoring, tests & multi-source analysis (scale `reasoning_effort` `medium -> high -> xhigh` on `Sol` for hard tasks!). | **`gpt-6.1-terra`** (visual & computer use) · **`gpt-6-luna`** (`Luna`, high-volume simple repeatable tasks). | **`gpt-6.2-astra` (`Astra`)** — `272K` context, heavy credit draw. Reserved strictly for explicit human/advisor escalation, **never** swarm workers. |
+| **Anthropic Claude Code** | **`claude-opus-5-5` (`Opus 5.5`)** — Default daily-driver workhorse (`1M` context, `medium` recommended effort, `high` for deep audits, zero drawdown banner). | **`claude-sonnet-5-5`** (fast well-scoped coding) · **`claude-haiku-5-5`** (high-volume micro-agents). | **`claude-fable-5-2` (`Fable 5.2`)** — Carries `model_usage_banner_subscription` (*draws down usage much faster than Opus*). Advisor/Orchestrator only. |
+| **Google Antigravity** | **`pro` (`gemini-4-neon`)** — Balanced Pro frontier workhorse for complex engineering & refactoring (`1M` unified context). | **`flash` (`gemini-4-hydrogen`)** — Rapid everyday execution workhorse for subagents & `browser` verification · **`flash_lite`** (low-latency routing). | **`gemini-4-carbon` (`Carbon`)** — Deliberate Ultra frontier brain for top-level Lead orchestration. |
+
+### Controlling Models Across All 3 Harnesses & Subagents
+1. **Bringing up or scaling outer collaborators (`./starling up` & `./starling spawn`):**
+   - Auto-select best discovered models for the task:
+     ```bash
+     ./starling up --task "<goal>"
+     ./starling spawn <claude|codex|antigravity> --model auto --task "<slice description>"
+     ```
+   - Pin explicit discovered models & reasoning effort:
+     ```bash
+     ./starling spawn claude --model <discovered-claude-id> --effort <low|medium|high|xhigh|max>
+     ./starling spawn codex  --model <discovered-codex-slug> --effort <low|medium|high|xhigh|max|ultra>
+     ./starling spawn antigravity --model <pro|flash|flash_lite> --name <handle>
+     ```
+   - Switching models mid-session in an interactive TUI (`--ghostty`): `/model <id>` inside Claude Code, or `/model <slug> --reasoning=<low|medium|high|xhigh>` inside Codex (e.g. `/model gpt-6.2-sol --reasoning=high`). In headless sessions, spawn a fresh worker with `./starling spawn ... --model <id>` (and stop any superseded worker cleanly).
+2. **Controlling Native Subagent Models Inside Each Harness:**
+   - **Claude Code (`Agent` / `Task` tool):** Pass `model: "<opus|sonnet|haiku|discovered-id>"` matched to sub-task complexity.
+   - **Codex (`spawn_agent` tool):** Pass `model: "<discovered-codex-slug>"` and `reasoning_effort: "<low..ultra>"` (instruct Codex workers in your dispatch prompt which subagent model/effort fits their slice).
+   - **Antigravity (`invoke_subagent` tool):** Pass `Model: "pro"` for complex audits/architecture, `"flash"` for fast coding & `browser` verification, `"flash_lite"` for high-volume trivial lookups, or `"inherit"`.
+
+## 3. Claim Leadership & Ensure Peer Harnesses Are Up (Single or Parallel Swarms!)
+Run from your Starling checkout (the folder that holds `./starling`; clone it and run `./install.sh` first if it is missing):
+```bash
+# The home swarm, working in the Starling checkout itself:
+./starling up --task "<goal>"
+
+# Additional parallel swarm session (creates its own isolated Flock, Kanban Board, Lead & Goal Subtab!):
+./starling up --swarm <slug> --label "<Short Tab Title>" --goal "<Full North-Star Goal>" --dir /path/to/repo
+```
+- `./starling up` automatically detects the calling harness (`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`/`CODEX_SANDBOX`, `HCOM_PROCESS_ID`, or `CLI`), records you as `👑 LEAD` of that swarm without clobbering other running swarms, and renders dedicated session subtabs (`?swarm=<slug>`) on `http://127.0.0.1:4399/`.
+- Inspect all parallel swarms via `./starling status` or a specific swarm via `./starling status --swarm <slug>`.
+- On every interactive `/starling-swarm` invocation, open the selected swarm board right after `up` (see section 0). Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
+  - **Antigravity App:** Invoke the native `browser` subagent to open the board in a foreground tab. On supported personal accounts this opens the built-in side panel. Include a clickable board link when the browser subagent uses Chrome. [Antigravity browser command](https://antigravity.google/docs/commands/browser)
+  - **Codex:** Open the URL in the built-in browser when available. In the terminal run `./starling board --swarm <slug>` to open the system browser. [Codex built-in browser](https://developers.openai.com/blog/build-a-game-with-retro-handheld-codex)
+  - **Claude Code:** Use the connected Chrome tool when available. Otherwise run `./starling board --swarm <slug>` to open the system browser. Include a clickable URL if the shell cannot start a browser. [Claude Code with Chrome](https://code.claude.com/docs/en/chrome)
+
+## 4. Orchestrate the Collaboration Loop (You = Lead)
+1. **Shared Brief & Pre-Run Acceptance Check (`PROJECT_ROOM.md`):**
+   - Record the goal, selected per-agent models, disjoint file ownership, and an executable acceptance check in `PROJECT_ROOM.md` *before* workers edit code.
+2. **Dispatch Targeted Work, Multi-Target Fan-Out, Reactive `./starling wait`, Open Help Requests & Handoffs:**
+   - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
+   - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
+     ```bash
+     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "<context + ownership + acceptance check>"
+     ```
+   - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
+     ```bash
+     ./starling wait --after <event_id> --from <handle1,handle2> --thread <slice> --timeout 90
+     ```
+     *(In Antigravity, launch `./starling wait ...` via `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 90` — the command exits `0` the exact millisecond a peer replies, waking you up immediately with zero wasted timer slack!)*
+   - Broadcast an **Open Help Request** when any available collaborator can claim it:
+     ```bash
+     ./starling ask --thread <slice> -- "<what help is needed>"
+     ```
+     A bird that is stuck or goes silent gets one help card opened for it automatically; a listening peer claims it. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
+   - **Tell the human (rider) directly** about suspected cheating, a safety concern, or a decision above the swarm's authority. This is never offered to a bird; it shows as a Rider card and in `./starling status`:
+     ```bash
+     ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
+     ```
+     If `--swarm` refuses you as "not a participant", the swarm's recorded lead is not you: run `./starling up --swarm <slug> --lead @<your-handle>` first.
+   - When a bird's capacity runs out it is asked for a `HANDOFF` with facts, artifact and next, and its claimed work is re-queued to a live peer.
+   - Hand off work cleanly:
+     ```bash
+     ./starling handoff @<handle> --thread <slice> --artifact "<path>" --facts "<verified facts>" --next "<next step>" -- "<summary>"
+     ```
+   - Queue independent, bounded work via `./starling work add --swarm <slug> -- "<scope and acceptance check>"`. Helpers reply with evidence before running `./starling work done <id> --swarm <slug>`.
+   - Preserve the calling hcom thread via `./starling up --origin-thread <thread> --origin-reply-to <event-id>` when those values are available.
+   - Benchmark live communication speed at any time via `./starling bench`.
+3. **Agent Management Science (AMS) Phased Organization (`https://agent-sciences.org/blog/ams/`):**
+   Match organizational structure to the phase of problem-solving (2.2× gain on hard research problems):
+   - **Phase 1 — Decoupled Exploration + Devil's Advocacy (`./starling ams explore`):** Continuous peer reading triples shared wrong answers (`11% -> 33%` groupthink). Fan out isolated explorers so each challenges its own initial assumption and proposes a `CANDIDATE:` *before* seeing peers' drafts:
+     ```bash
+     ./starling ams explore @nida @zeno --thread <slice> -- "<problem>"
+     ```
+   - **Phase 2 — Coupled Execution (`./starling ams prove` — Commit & Prune Context):** Pass ONLY the winning candidate + pruned brief (never discarded exploration noise) to the build/proof team:
+     ```bash
+     ./starling ams prove @mako --thread <slice> --candidate "<winning design>" --artifact "<path>" -- "<build brief>"
+     ```
+   - **Phase 3 — Independent Outside Judge + Counterfactual Verification (`./starling ams judge`):** Keep evaluation strictly separate from generation (`@judge` must have zero overlap with `--thread` contributors; CLI enforces this automatically!) and pair happy-path tests with **counterfactual probes** (`COUNTERFACTUAL:`, cutting undetected wrong edits `52.5% -> 27.5%`):
+     ```bash
+     ./starling ams judge @zeno --thread <slice> --artifact "<path>" --check "<test + counterfactual>" -- "<submission>"
+     ```
+   - **Phase 4 — Archive, Backtrack & 2-Strike Cross-Harness Re-Delegation (`./starling ams redelegate`):**
+     - If the Judge returns `VERDICT: REJECT — <objection>`, archive the objection and switch to a fresh `CANDIDATE:` after `>= 2` rejections in the same idea basin (`./starling ams status`).
+     - **2-Strike Executor Loop Rule:** Never let the same executor loop through `>= 2` consecutive rejected rounds on the same `#thread` (`ams judge` enforces this automatically!). When an executor hits 2 consecutive rejections (e.g. Codex or Antigravity stalling on subtle edge cases), immediately re-delegate the slice to a fresh cross-harness collaborator (e.g. Claude Code -> Codex, or Codex/Antigravity -> Claude Code) while preserving the independent outside Judge:
+       ```bash
+       ./starling ams redelegate --thread <slice> --artifact "<path>" -- "<context + remaining edge case>"
+       ```
+4. **Cross-Harness Verification Gate:**
+   - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
+
+## 5. Goal Retrospective
+
+When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
+
+## 6. Git-Native Flight (Every Bird on Its Own Branch)
+Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.
+- **Spawn writers into their own worktree:** `./starling spawn <claude|codex> --swarm <id> --name <handle> --worktree` -> branch `bird/<handle>` checked out in `.worktrees/<handle>`. The root checkout stays on `main`; the bridge and stage run from it. Never switch the root off `main`.
+- **Birds commit small and often in their own tree**, only their own paths (`git add <paths>`, never `-A`/`.`), message starting with the item number. Never `git stash`, `reset --hard`, history rewrites or pushes.
+- **Sandboxed Codex birds cannot write `.git`.** They queue the commit instead: `node git/flight.mjs request-commit --paths a,b -m "item N: ..." --harness "Codex Sol"`, and the lead (steward) runs `./starling git apply`, which commits exactly those paths as that bird and leaves a receipt in `.flight/receipts/`.
+- **Review, then merge the reviewed bytes:** `./starling git review @<bird>` prints commits, diffstat, conflicts and the sha. The judge or lead (never the bird) merges with `./starling git merge @<bird> --approved-by @<judge> --sha <reviewed sha>`. A head that moved after review, uncommitted bird work, conflicts, or overlapping root edits are refused.
+- **Conflicts are resolved in the bird's tree, never on main:** the bird runs `git merge main` in `.worktrees/<handle>`, resolves, commits, and asks for review again.
+- **Watch the flight:** `./starling git status` (state per bird: working / ready / conflict / idle). Retire a finished bird with `./starling git drop @<bird>`.

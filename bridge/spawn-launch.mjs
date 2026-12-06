@@ -1,0 +1,266 @@
+// Release A1: a new user's `./starling spawn` either works or says exactly what stopped it.
+//
+// What went wrong on 2026-12-05: once the Starling folder became a git repository, Claude Code asked
+// every new headless bird "Yes, I trust this folder and its repository" before it would start. Nobody
+// can answer a prompt in a headless bird, hcom recorded "launch blocked: ... plugin never connected" plus
+// the prompt text, and `./starling spawn` printed only "starling error: Command failed: <argv>".
+//
+// This module holds the pieces `./starling spawn`, `./starling up` and `./starling doctor` share:
+//  - Claude Code's folder trust: read it, and record it for one directory, only when the user passes
+//    --trust (never silently: trusting a folder lets its settings and hooks run commands).
+//  - hcom's launch result: its JSON (also on a non-zero exit), and the launch's life events, read until the
+//    bird is ready, blocked or failed. hcom only waits by itself when it runs inside an AI tool.
+//  - one message per outcome that names the bird, the folder and the fix.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+
+/** Claude Code's trust question (old and new wording) and Codex's. */
+export const TRUST_PROMPT_RE = /Do you trust the (?:files|contents) (?:in|of) this (?:folder|directory)|trust this folder and its repository|Yes, I trust this folder/i;
+
+export const claudeConfigPath = (home = homedir()) => join(home, '.claude.json');
+
+function realOrResolved(dir) {
+  const r = resolve(dir);
+  try { return realpathSync(r); } catch { return r; }
+}
+
+/** The main checkout's top of the git repository holding `dir` (a worktree maps to its main checkout), or null. */
+export function gitMainTop(dir, { exec = execFileSync } = {}) {
+  try {
+    const common = exec('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    }).trim();
+    return common ? realOrResolved(dirname(common)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is `dir` trusted by Claude Code? Claude reads ~/.claude.json projects[<path>].hasTrustDialogAccepted for the
+ * folder and its parents up to the repository's top. Returns the trusted key, or null.
+ * This is a pre-check: hcom's launch_blocked event (with the prompt text) stays the authority.
+ */
+export function claudeTrustedKey(config, dir, { repoTop = null } = {}) {
+  const projects = config?.projects || {};
+  const starts = [...new Set([resolve(dir), realOrResolved(dir)])];
+  for (const start of starts) {
+    let cur = start;
+    for (;;) {
+      if (projects[cur]?.hasTrustDialogAccepted === true) return cur;
+      if (repoTop && (cur === repoTop || cur === realOrResolved(repoTop))) break;
+      const up = dirname(cur);
+      if (up === cur) break;
+      cur = up;
+    }
+  }
+  return null;
+}
+
+export function readClaudeConfig(path = claudeConfigPath()) {
+  if (!existsSync(path)) return {};
+  try { return JSON.parse(readFileSync(path, 'utf-8')) || {}; } catch { return null; }
+}
+
+/**
+ * Record Claude Code trust for exactly this directory (the user passed --trust). Keeps every other key;
+ * writes through a temp file and a rename so a reader never sees half a file.
+ */
+export function recordClaudeTrust(dir, { path = claudeConfigPath() } = {}) {
+  const key = realOrResolved(dir);
+  const config = readClaudeConfig(path);
+  if (config === null) throw new Error(`${path} is not valid JSON; not touching it. Fix or move it, then retry.`);
+  const projects = config.projects || (config.projects = {});
+  if (projects[key]?.hasTrustDialogAccepted === true) return { key, changed: false };
+  projects[key] = { ...(projects[key] || {}), hasTrustDialogAccepted: true };
+  const tmp = `${path}.starling-${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
+  renameSync(tmp, path);
+  return { key, changed: true };
+}
+
+/** hcom's `--json` result: the last JSON object line on stdout (also present when hcom exits non-zero). */
+export function parseLaunchJson(stdout) {
+  const lines = String(stdout || '').split('\n').map(l => l.trim()).filter(l => l.startsWith('{'));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { return JSON.parse(lines[i]); } catch {}
+  }
+  return null;
+}
+
+/** Where hcom left the launch: from its readiness block, or from the batch's life events. */
+export function launchState({ result = null, events = [] } = {}) {
+  const r = result?.readiness;
+  if (r?.status === 'blocked' || (r?.blocked ?? 0) > 0) return { state: 'blocked', details: r.blockers || [] };
+  if (r?.status === 'failed' || (r?.failed ?? 0) > 0) return { state: 'failed', details: r.failures || [] };
+  if (Array.isArray(result?.errors) && result.errors.length && !(result.launched > 0)) {
+    return { state: 'failed', details: result.errors.map(e => e?.error || JSON.stringify(e)) };
+  }
+  const names = new Set(result?.names || []);
+  const batch = result?.batch_id || null;
+  const mine = events.filter(ev => (batch && ev.data?.batch_id === batch) || names.has(ev.instance));
+  const blocked = mine.filter(ev => ev.data?.action === 'launch_blocked');
+  if (blocked.length) return { state: 'blocked', details: blocked.map(ev => `${ev.instance}: ${ev.data.detail || 'launch blocked'}`) };
+  const failed = mine.filter(ev => ev.data?.action === 'launch_failed');
+  if (failed.length) return { state: 'failed', details: failed.map(ev => `${ev.instance}: ${ev.data.detail || ev.data.reason || 'launch failed'}`) };
+  const expected = names.size || Number(result?.launched) || 1;
+  const ready = new Set(mine.filter(ev => ev.data?.action === 'ready').map(ev => ev.instance));
+  if (r?.status === 'ready' || ready.size >= expected) return { state: 'ready', details: [] };
+  return { state: 'pending', details: [] };
+}
+
+/** The newest event id in hcom's database (0 if unreadable): life events after it belong to this launch. */
+export function lastEventId(dbPath, { DatabaseSync } = {}) {
+  if (!DatabaseSync || !existsSync(dbPath)) return 0;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    return Number(db.prepare('SELECT coalesce(max(id), 0) AS m FROM events').get()?.m) || 0;
+  } catch {
+    return 0;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+/** Life events of hcom's database after `afterId`, oldest first, read-only. */
+export function readLifeEvents(dbPath, afterId = 0, { DatabaseSync } = {}) {
+  if (!DatabaseSync || !existsSync(dbPath)) return [];
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    return db.prepare("SELECT id, instance, data FROM events WHERE type = 'life' AND id > ? ORDER BY id").all(afterId)
+      .map(row => ({ id: Number(row.id), instance: row.instance, data: (() => { try { return JSON.parse(row.data); } catch { return {}; } })() }));
+  } catch {
+    return [];
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+/** Poll until the launch is ready, blocked or failed, or `timeoutMs` passes (state 'pending'). */
+export function waitForLaunch({ result, readEvents, timeoutMs = 45000, pollMs = 500, now = Date.now, sleep }) {
+  const end = now() + timeoutMs;
+  for (;;) {
+    const st = launchState({ result, events: readEvents() });
+    if (st.state !== 'pending' || now() >= end) return st;
+    sleep(pollMs);
+  }
+}
+
+export const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+const harnessLabel = h => (h === 'codex' ? 'Codex' : 'Claude Code');
+
+/** The message for a launch that did not come up. `stopped` lists birds Starling stopped. */
+export function explainLaunch({ state, details = [], harness = 'claude', dir, names = [], spawnArgs = '', stopped = [], prelaunch = false, command = 'spawn' }) {
+  const who = names.length ? names.map(n => `@${n}`).join(', ') : 'the new bird';
+  const text = details.join('\n');
+  if (state === 'blocked' && TRUST_PROMPT_RE.test(text)) {
+    const lines = [
+      prelaunch
+        ? `Not launched: a new ${harnessLabel(harness)} bird would stop at the "trust this folder" question for`
+        : `${who} (${harnessLabel(harness)}) stopped at the "trust this folder" question for`,
+      `  ${dir}`,
+      `${harnessLabel(harness)} asks once per folder (or its git repository) before it lets that folder's settings and hooks run; a headless bird cannot answer it.`,
+      'Fix, either:',
+    ];
+    if (harness === 'claude') {
+      lines.push(`  1. ./starling ${command}${spawnArgs ? ` ${spawnArgs}` : command === 'spawn' ? ' claude' : ''} --trust`);
+      lines.push(`     records trust for ${dir} only (in ~/.claude.json), then launches. Pass it only for a folder you trust.`);
+      lines.push(`  2. or run \`claude\` once in ${dir}, choose "Yes, I trust this folder", quit, and spawn again.`);
+    } else {
+      lines.push(`  run \`codex\` once in ${dir}, answer that you trust it, quit, and spawn again.`);
+    }
+    if (stopped.length) lines.push(`Starling stopped the waiting bird${stopped.length > 1 ? 's' : ''} (${stopped.map(n => `@${n}`).join(', ')}).`);
+    return lines.join('\n');
+  }
+  if (state === 'blocked') {
+    return [
+      `${who} (${harnessLabel(harness)}) started but is waiting on its screen; hcom says:`,
+      indent(text || 'launch blocked'),
+      `Look at it with: ./runtime/hcom-env.sh hcom term ${names[0] || '<name>'}   (stop it: ./runtime/hcom-env.sh hcom kill ${names[0] || '<name>'})`,
+    ].join('\n');
+  }
+  if (state === 'failed') {
+    return [`${harnessLabel(harness)} bird did not start; hcom says:`, indent(text || 'launch failed'), 'Run ./starling doctor to check the harness, its login and hcom.'].join('\n');
+  }
+  if (state === 'pending') {
+    return `${who} launched but is not ready yet (no ready event in time). Watch it: ./runtime/hcom-env.sh hcom term ${names[0] || '<name>'}`;
+  }
+  return '';
+}
+
+/** A failed hcom call (execFileSync error): hcom's own words, never just "Command failed: <argv>". */
+export function describeHcomError(err) {
+  const result = parseLaunchJson(err?.stdout);
+  const stderr = String(err?.stderr || '').trim();
+  if (err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM') return { result, text: 'hcom did not answer in time (timed out).' };
+  if (err?.code === 'ENOENT' || err?.code === 'EACCES') return { result, text: `cannot run hcom (${err.code}); run ./install.sh (or ./starling doctor).` };
+  const fromJson = Array.isArray(result?.errors) ? result.errors.map(e => e?.error || '').filter(Boolean).join('\n') : '';
+  const lines = stderr.split('\n').filter(l => l.trim() && !/^\s*at\s/.test(l));
+  return { result, text: fromJson || lines.slice(-6).join('\n') || `hcom exited with status ${err?.status ?? '?'}` };
+}
+
+const indent = s => String(s).split('\n').map(l => `  ${l}`).join('\n');
+
+/** The bird's hcom base name from a --name value ("council-cona" in swarm council -> "cona"). */
+export function birdBaseName(name, swarmId = '') {
+  let n = String(name || '').trim().replace(/^@/, '').toLowerCase();
+  if (swarmId && n.startsWith(`${swarmId}-`)) n = n.slice(swarmId.length + 1);
+  if (!/^[a-z][a-z0-9_]{0,23}$/.test(n)) {
+    throw new Error(`--name "${name}" cannot be a bird name: use a lowercase letter, then letters, digits or _ (at most 24). The swarm tag is added for you (${swarmId || '<swarm>'}-<name>).`);
+  }
+  return n;
+}
+
+/**
+ * --settings for a Starling Claude bird: its status line is bridge/claude-statusline.mjs, which records the
+ * account's 5-hour and weekly limits for the board and then runs the user's own status line. Passed per
+ * launch (hcom merges a caller's --settings into its own), so ~/.claude/settings.json is never edited.
+ * No refreshInterval: the limits come from the last API response, so a timer would only rewrite old
+ * numbers with a new time.
+ */
+export function claudeStatusLineSettings(root, nodePath = process.execPath) {
+  const q = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
+  return JSON.stringify({ statusLine: { type: 'command', command: `${q(nodePath)} ${q(join(root, 'bridge', 'claude-statusline.mjs'))}` } });
+}
+
+/** hcom argv for the board's "add a Claude bird" (POST /api/scale): headless, with Starling's status line. */
+export function scaleClaudeArgv({ root, dir, tagArgs = [], extra = [], nodePath = process.execPath }) {
+  return [
+    'hcom', '1', 'claude', '--headless', ...tagArgs, '--dir', dir, '--json',
+    ...extra,
+    '--allowedTools', claudeAllowedTools(nodePath),
+    '--settings', claudeStatusLineSettings(root, nodePath),
+  ];
+}
+
+/** Claude Code tools a headless bird may use without asking; node is whichever node runs Starling. */
+export function claudeAllowedTools(nodePath = process.execPath) {
+  const nodes = [...new Set(['node', nodePath].filter(Boolean))].map(n => `Bash(${n} *)`);
+  return ['Read Edit Write Glob Grep Agent Task', ...nodes, 'Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)'].join(' ');
+}
+
+/**
+ * --worktree: where the bird's branch and tree go. The tree belongs to the code checkout, never inside a
+ * room: a room inside a repository -> that repository's main checkout; a room outside any repository
+ * (rooms live outside the code by design) -> the Starling checkout. The bird runs in its tree and gets the
+ * room as an extra directory.
+ */
+export function planWorktree({ swarmDir, codeRoot, gitTop = gitMainTop }) {
+  const repo = gitTop(swarmDir) || gitTop(codeRoot);
+  if (!repo) throw new Error(`--worktree needs a git checkout: neither ${swarmDir} nor ${codeRoot} is in a git repository.`);
+  const room = realOrResolved(swarmDir);
+  return { repo, room: room === repo ? null : room };
+}
+
+/** `up` without --dir keeps a registered swarm's directory; only a new swarm defaults to the root. */
+export function upDirectory({ explicitDir = '', swarmId = '', swarms = {}, root, slugify = s => s }) {
+  if (explicitDir) return resolve(explicitDir);
+  const id = swarmId ? slugify(swarmId) : '';
+  const known = id && Object.hasOwn(swarms, id) ? swarms[id]?.directory : '';
+  return known ? resolve(known) : root;
+}

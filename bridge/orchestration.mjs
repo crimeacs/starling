@@ -1,0 +1,372 @@
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { whoKnows } from '../adapter/findings.mjs';
+
+const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
+import { saveSwarmEnd } from './swarm-end.mjs';
+import { normalizeGoalKey } from './goal-epoch.mjs';
+import { integrationLifecycle, projectIntegration } from './integrator.mjs';
+
+const slug = '[a-z0-9][a-z0-9-]{0,31}';
+const threadPattern = /^[\w.:-]{1,64}$/;
+const handlePattern = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const liveStates = new Set(['active', 'listening', 'launching', 'blocked']);
+const epochOf = entry => JSON.stringify([entry.goal?.startedAt ?? null, entry.goal?.full ?? '']);
+const fail = (error, fields = {}) => ({ ok: false, error, stopped: [], remaining: [], ...fields });
+
+export function stopReportOrigin(entry, lead, events, target) {
+  if (!handlePattern.test(target)) return null;
+  if (threadPattern.test(lead?.originThread || '')) {
+    const replyTo = /^\d+(?::[A-Z0-9]{4})?$/.test(lead.originReplyTo || '') ? lead.originReplyTo : undefined;
+    return { target, thread: lead.originThread, replyTo };
+  }
+  const opened = events.find(event => event.type === 'message' && event.data?.intent === 'request'
+    && handleOf(event.data.from) === target && !event.data.reply_to && !event.data.reply_to_local
+    && (!entry.goal?.startedAt || Date.parse(event.ts) >= Date.parse(entry.goal.startedAt))
+    && threadPattern.test(event.data.thread || ''));
+  return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
+}
+
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
+  const codex = createCodexCapacityReader();
+  const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  const store = createWorkStore(runtimeDir);
+  const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
+  const stopping = new Set();
+  const paused = new Map();
+  const quotaFailures = new Map();
+  const stopReceipts = new Map();
+  let pendingWork = false;
+  // M1 "whom do I ask?" for the Inspector: git flight's attributions, refreshed at most once a minute
+  // in a child process (about a second of git on a real repo), never on the frame's event loop. The
+  // frame uses the last good list; a hung git is killed at the deadline.
+  const flight = { at: 0, commits: [], running: false };
+  function flightNow() {
+    if (!flight.running && Date.now() - flight.at > 60_000) {
+      flight.running = true;
+      execFile(process.execPath, [FLIGHT_CLI, 'commits', '--json', '--root', join(runtimeDir, '..')], {
+        timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' },
+      }, (err, stdout) => {
+        flight.running = false;
+        flight.at = Date.now();
+        if (err) return console.error('[starling-who] git flight unavailable:', String(err.message).split('\n')[0]);
+        try { flight.commits = JSON.parse(stdout).commits || []; refresh?.(); }
+        catch (parseErr) { console.error('[starling-who] git flight output unreadable:', parseErr.message); }
+      });
+    }
+    return flight.commits;
+  }
+  function readStopReceipt(id) {
+    if (!stopReceipts.has(id)) {
+      try {
+        stopReceipts.set(id, JSON.parse(readFileSync(join(runtimeDir, `${id}-stop-report.json`), 'utf8')));
+      } catch (err) {
+        if (err.code !== 'ENOENT') console.error('[starling-stop]', err.message);
+        stopReceipts.set(id, null);
+      }
+    }
+    return stopReceipts.get(id);
+  }
+
+  function context(entry, descriptors = [], snapshot = {}) {
+    const desc = (snapshot.descriptors || descriptors).find(row => row.id === entry.id);
+    const registry = getRegistry().swarms?.[entry.id];
+    const roster = desc?.roster ?? snapshot.rawRoster ?? [];
+    const bindings = desc?.sessions ?? snapshot.rawSessions ?? {};
+    const lead = registry?.lead || desc?.explicitLead || null;
+    return { desc, registry, lead, roster, workers: confirmedWorkers({ swarm: entry, roster, bindings, lead }) };
+  }
+
+  function canRun(entry) {
+    return !entry.ended && entry.stage?.lifecycle?.state !== 'ended' && !stopping.has(entry.id)
+      && paused.get(entry.id) !== epochOf(entry) && readStopReceipt(entry.id)?.epoch !== epochOf(entry);
+  }
+
+  function observeQuotaFailure(conversationId, message) {
+    const capacity = providerCapacityError('antigravity', message);
+    if (capacity.state !== 'exhausted') return;
+    if (quotaFailures.size >= 256 && !quotaFailures.has(conversationId)) quotaFailures.delete(quotaFailures.keys().next().value);
+    quotaFailures.set(conversationId, { capacity, at: Date.now() });
+    refresh();
+  }
+
+  function fillCapacities(entry, desc) {
+    const providerBySession = new Map((desc?.roster || []).map(row => [row.session_id, row]));
+    const nativeIds = new Set(Object.values(desc?.sessions || {}).map(binding => binding.conversationId));
+    const byId = new Map();
+    entry.stage.agents = (entry.stage.agents || []).map(agent => {
+      const row = providerBySession.get(agent.sessionId);
+      let capacity = UNKNOWN_CAPACITY;
+      if (nativeIds.has(agent.sessionId)) {
+        const native = getNativeStatus(agent.sessionId);
+        const observedFailure = quotaFailures.get(agent.sessionId);
+        const trajectory = native?.trajectoryCapacity;
+        capacity = trajectory?.state === 'exhausted' && (!trajectory.resetsAt || Date.parse(trajectory.resetsAt) > Date.now())
+          ? trajectory : antigravityCapacityError(native?.conv);
+        if (capacity.state !== 'exhausted' && observedFailure) {
+          if (native?.conv?.state?.runState === 'RUN_STATE_RUNNING' && native.at > observedFailure.at) {
+            quotaFailures.delete(agent.sessionId);
+          } else {
+            capacity = observedFailure.capacity;
+          }
+        }
+        if (capacity.resetsAt && Date.parse(capacity.resetsAt) <= Date.now()) {
+          quotaFailures.delete(agent.sessionId);
+          capacity = UNKNOWN_CAPACITY;
+        }
+      } else if (row?.tool === 'codex') {
+        capacity = codex(row.transcript_path);
+      } else if (row?.tool === 'claude') {
+        capacity = claude(row.session_id);
+      }
+      const tier = modelTier(agent.model);
+      const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
+      const fields = {
+        capacity, ...(tier ? { modelTier: tier } : {}),
+        ...(grounded ? { state: 'blocked', stateDetail: 'Antigravity quota reached' } : {}),
+      };
+      byId.set(agent.id, fields);
+      return { ...agent, ...fields };
+    });
+    entry.model.agents = (entry.model.agents || []).map(agent => ({ ...agent, ...(byId.get(agent.id) || { capacity: UNKNOWN_CAPACITY }) }));
+    if (Array.isArray(entry.stage.stalls)) {
+      entry.stage.stalls = entry.stage.stalls.filter(stall => stall.kind !== 'bird' || byId.get(stall.agentId)?.capacity?.state !== 'exhausted');
+    }
+  }
+
+  async function sendIntegrationReminder(entry, desc) {
+    const { handle, key } = entry.stage.integrator;
+    const agent = entry.stage.agents.find(agent => handleOf(agent.id) === handle);
+    const row = desc?.roster?.find(row => handleOf(row.base_name || row.name) === handle && liveStates.has(row.status)
+      && (row.tag === entry.id || (row.session_id && row.session_id === agent?.sessionId)));
+    const binding = desc?.sessions?.[handle];
+    const nativeTarget = binding?.swarm === entry.id && binding.relayIncoming === true ? handle : null;
+    const target = row?.name || nativeTarget;
+    if (!target) return;
+
+    const thread = `${entry.id}-integrate`;
+    const body = `The task cards are verified. Run the combined acceptance check against the room’s Finished means, then record the check and result with ./starling work integrate --swarm ${entry.id} -- "<check and result>".`;
+    const marker = store.mutate(items => {
+      if (items.some(item => item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === key)) return;
+      const item = createRequest({ swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: handle, thread, body, type: 'integration-reminder' });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: key });
+      items.push(item);
+      return item;
+    });
+    if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
+  }
+
+  function project(swarms, descriptors, isCurrent) {
+    let requests;
+    try {
+      requests = store.load();
+    } catch (err) {
+      console.error('[starling-work] journal unavailable:', err.message);
+      requests = [];
+    }
+    pendingWork = false;
+    const byId = new Map(descriptors.map(desc => [desc.id, desc]));
+    const registry = getRegistry().swarms || {};
+    for (const entry of swarms) {
+      const desc = byId.get(entry.id);
+      fillCapacities(entry, desc);
+      const workers = confirmedWorkers({
+        swarm: entry, roster: desc?.roster || [], bindings: desc?.sessions,
+        lead: registry[entry.id]?.lead || desc?.explicitLead,
+      });
+      const runnable = canRun(entry);
+      if (runnable && isCurrent()) {
+        try { requests = reconcileStallHelp(store, entry, requests); }
+        catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
+      }
+      entry.stage.work = projectWork({ entry, workers, requests });
+      // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
+      if (entry.model) {
+        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
+        catch (err) { console.error('[starling-who]', err.message); }
+      }
+      entry.stage.integrator = projectIntegration(entry, {
+        configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
+      });
+      entry.stage.lifecycle = integrationLifecycle(entry.stage.lifecycle, entry.stage.integrator, entry.id);
+      if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
+        entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
+      }
+      if (!runnable) continue;
+      if (remindIntegrator && entry.stage.lifecycle?.awaitingIntegration && !requests.some(item =>
+        item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === entry.stage.integrator.key)) {
+        queueMicrotask(() => {
+          if (canRun(entry) && isCurrent()) sendIntegrationReminder(entry, desc)
+            .catch(err => console.error('[starling-integration] could not notify the integrator:', err.message));
+        });
+      }
+      const hasWork = entry.stage.work.requests.some(item => item.type !== 'human' && item.state !== 'done');
+      const hasCapacity = workers.some(worker => worker.agent.capacity?.state === 'exhausted');
+      if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;
+      if (hasWork || hasCapacity || schedule.hasHandoffs(entry.id)) {
+        // Lifecycle projection must publish before work is sent. Changes schedule a new frame.
+        queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent() })
+          .catch(err => console.error('[starling-work]', err.message)));
+      }
+    }
+  }
+
+  async function handleWork(entry, snapshot, body) {
+    const { lead, roster } = context(entry, [], snapshot);
+    const alias = roster.find(row => handleOf(row.name) === handleOf(body.sender));
+    const sender = handleOf(alias?.base_name || body.sender);
+    const leadHandle = handleOf(lead?.handle || entry.lead?.agentId);
+    const enrolled = (entry.stage.agents || []).some(agent => handleOf(agent.id) === sender);
+    const integrator = entry.stage.integrator;
+    const recordsIntegration = body.action === 'integrate' && (sender === integrator?.handle
+      || (sender === 'operator' && integrator?.handle === 'bigboss'));
+    if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator' && !recordsIntegration)) {
+      return [403, fail('Work requests require a participant in this swarm')];
+    }
+    if (!canRun(entry)) return [409, fail('This goal is ending or ended')];
+    if (body.action === 'integrate') {
+      if (!recordsIntegration) return [403, fail(`Only @${integrator?.handle || leadHandle} can record the combined check`)];
+      if (!integrator?.ready) return [409, fail('Verify the cards and close open requests before recording the combined check')];
+      const evidence = typeof body.body === 'string' ? body.body.trim() : '';
+      if (!evidence || evidence.length > 12000) return [400, fail('Supply the combined acceptance check and its result')];
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: integrator.handle, body: evidence, type: 'integration',
+      });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: integrator.key });
+      store.mutate(items => { items.push(item); return item; });
+      refresh();
+      return [200, { ok: true, item }];
+    }
+    if (['done', 'reopen'].includes(body.action)) {
+      const item = changeRequest(store, entry, { action: body.action, id: body.id, sender, lead: leadHandle });
+      refresh();
+      return [200, { ok: true, item }];
+    }
+    if (body.action !== 'add' || !['help', 'backlog', 'human'].includes(body.type)) return [400, fail('Invalid work action')];
+    if (body.type === 'backlog' && ![leadHandle, 'operator'].includes(sender)) return [403, fail('Only the lead or operator can queue backlog work')];
+    const text = typeof body.body === 'string' ? body.body.trim() : '';
+    const thread = body.thread || '';
+    if (!text || text.length > 12000 || (thread && !threadPattern.test(thread))) return [400, fail('Supply a work description and a valid thread name')];
+    const item = createRequest({
+      swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: sender, thread, body: text, type: body.type,
+    });
+    store.mutate(items => { items.push(item); return item; });
+    refresh();
+    return [200, { ok: true, item }];
+  }
+
+  async function stop(entry, body) {
+    if (body.confirm !== true || !Object.hasOwn(body, 'goalStartedAt')) return [400, fail('Explicit confirmation and goal timestamp are required')];
+    if (body.goalStartedAt !== (entry.goal?.startedAt ?? null)) return [409, fail('The goal changed. Review the new goal before stopping.')];
+    const epoch = epochOf(entry);
+    const prior = readStopReceipt(entry.id);
+    if (prior?.epoch === epoch && prior.response?.ok) return [200, prior.response];
+    if (stopping.has(entry.id)) return [409, fail('Stop already in progress')];
+    stopping.add(entry.id);
+    paused.set(entry.id, epoch);
+    try {
+      const snap = await getSnapshot(true);
+      const fresh = snap.swarms.find(swarm => swarm.id === entry.id);
+      if (!fresh || epoch !== epochOf(fresh)) {
+        paused.delete(entry.id);
+        return [409, fail('The goal changed. Review the new goal before stopping.')];
+      }
+      const { desc, lead, workers } = context(fresh, [], snap);
+      const leadHandle = handleOf(lead?.handle || fresh.lead?.agentId);
+      const managed = new Map(workers.map(worker => [worker.handle, worker]));
+      const remaining = [];
+      const stopped = prior?.epoch === epoch ? [...prior.stopped] : [];
+      const nativeIds = new Set(Object.values(desc?.sessions || {}).map(binding => binding?.conversationId).filter(Boolean));
+      for (const agent of fresh.stage.agents || []) {
+        const handle = handleOf(agent.id);
+        if (handle === leadHandle) continue;
+        if (agent.state === 'unknown' && nativeIds.has(agent.sessionId)) {
+          remaining.push({ handle, reason: 'Native Antigravity status is unavailable' });
+          continue;
+        }
+        if (!liveStates.has(agent.state)) continue;
+        const worker = managed.get(handle);
+        if (!worker) remaining.push({ handle, reason: 'Worker ownership or current process could not be verified' });
+        else if (worker.provider === 'antigravity') {
+          const native = getNativeStatus(worker.sessionId);
+          if (native?.conv?.state?.runState !== 'RUN_STATE_IDLE'
+            || !Array.isArray(native.kidsResp?.conversations)
+            || native.kidsResp.conversations.some(child => child.state?.runState !== 'RUN_STATE_IDLE')) {
+            remaining.push({ handle, reason: 'Use Stop in the native Antigravity conversation' });
+          }
+        } else if (!worker.processBound) remaining.push({ handle, reason: 'Worker has no tracked harness process' });
+      }
+      const killable = workers.filter(worker => worker.provider !== 'antigravity' && worker.processBound);
+      const results = await Promise.allSettled(killable.map(async worker => ({ worker, outcome: await kill(worker) })));
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'fulfilled' && result.value.outcome.stopped) {
+          if (!stopped.includes(result.value.worker.handle)) stopped.push(result.value.worker.handle);
+        }
+        else remaining.push({
+          handle: killable[index].handle,
+          reason: result.status === 'fulfilled' ? (result.value.outcome.error || 'Termination unverified') : 'Termination failed',
+        });
+      }
+      const reason = 'Stopped by Starling board operator';
+      if (!remaining.length) {
+        const board = (fresh.stage?.board || []).filter(card => !card.workType)
+          .map(card => ['done', 'cancelled'].includes(card.lane) ? card : { ...card, lane: 'cancelled' });
+        saveSwarmEnd(runtimeDir, {
+          swarm: fresh.id, goalKey: normalizeGoalKey(fresh.goal?.full), goalStartedAt: fresh.goal?.startedAt,
+          goalGen: fresh.stage?.lifecycle?.goalGen || 0, endedAt: new Date().toISOString(), endedBy: 'operator',
+          reason, source: 'operator', eventId: null, eventFence: snap.cursor,
+          label: fresh.label, directory: fresh.directory, goal: fresh.goal?.full, board,
+        });
+      }
+      const summary = [
+        `Swarm ${fresh.label || fresh.id} ${remaining.length ? 'partially stopped' : 'stopped'}.`,
+        `Goal: ${fresh.goal?.full || fresh.id}`,
+        `Stopped workers: ${stopped.join(', ') || 'none'}.`,
+        ...(remaining.length ? [`Still running: ${remaining.map(worker => `@${worker.handle} (${worker.reason})`).join(', ')}.`] : []),
+        ...(fresh.stage?.board || []).map(card => `- ${card.title || 'Work item'}: ${card.lane || 'unknown'}`),
+      ].join('\n').slice(0, 7000);
+      const reportPath = join(runtimeDir, `${fresh.id}-stop-report.json`);
+      const localReport = { swarm: fresh.id, epoch, goalStartedAt: body.goalStartedAt, at: new Date().toISOString(), stopped, remaining, summary };
+      const saveReport = value => {
+        const tmp = `${reportPath}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+        renameSync(tmp, reportPath);
+        stopReceipts.set(fresh.id, value);
+      };
+      saveReport(localReport);
+      const delivery = await report({ entry: fresh, lead, events: desc?.events || [], summary, leadHandle })
+        .catch(err => ({ delivered: false, error: String(err.message || err) }));
+      const response = remaining.length
+        ? fail('Some workers are still running', { stopped, remaining, report: delivery })
+        : { ok: true, stopped, remaining, report: delivery };
+      saveReport({ ...localReport, response });
+      refresh();
+      return [remaining.length ? 409 : 200, response];
+    } finally {
+      stopping.delete(entry.id);
+    }
+  }
+
+  async function route(req, res, url, readBody) {
+    const match = new RegExp(`^/api/swarms/(${slug})/(stop|work)$`).exec(url.pathname);
+    if (!match || req.method !== 'POST') return false;
+    const [, swarmId, action] = match;
+    const input = await readBody(req);
+    const body = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const snap = await getSnapshot(true);
+    const entry = snap.swarms.find(s => s.id === swarmId);
+    const [status, payload] = !entry ? [404, fail('Unknown swarm')]
+      : action === 'stop' ? await stop(entry, body) : await handleWork(entry, snap, body);
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(payload));
+    return true;
+  }
+
+  return { project, route, observeQuotaFailure, hasPendingWork: () => pendingWork };
+}
