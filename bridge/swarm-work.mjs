@@ -78,7 +78,7 @@ export function createRequest({ swarm, startedAt, requestedBy, thread, body, typ
 
 const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
 const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatching';
-const dispatchable = item => item.type === 'help' || item.type === 'backlog';
+const dispatchable = item => item.type === 'help' || item.type === 'backlog' || item.type === 'review';
 const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
 
 export function reconcileStallHelp(store, entry, requests) {
@@ -133,8 +133,11 @@ export function planAssignments(workers, requests) {
   const assignments = [];
   for (const item of requests) {
     if (item.state !== 'open' || !dispatchable(item)) continue;
-    const index = idle.findIndex(worker => worker.handle !== item.requestedBy
-      && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider);
+    const fits = worker => worker.handle !== item.requestedBy
+      && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider;
+    // A review item lists whom to try first (bridge/swarm-review.mjs); any other item takes the first free bird.
+    const order = worker => { const at = item.prefer?.indexOf(worker.handle) ?? -1; return at < 0 ? Infinity : at; };
+    const index = idle.reduce((best, worker, at) => fits(worker) && (best < 0 || order(worker) < order(idle[best])) ? at : best, -1);
     if (index < 0) continue;
     const [worker] = idle.splice(index, 1);
     assignments.push({ item, worker });
@@ -240,7 +243,8 @@ export function createSwarmScheduler({ store, send, refresh }) {
         const receipt = await send({
           target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
           canDispatch: () => canDispatch() && (!item.stall || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
-          body: [
+          // A review carries its own text (bridge/swarm-review.mjs reviewInvitation): the judge answers with a verdict, not `work done`.
+          body: item.type === 'review' ? `${controlTag(item.id)} ${item.header}\n${item.body}` : [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
             item.body,

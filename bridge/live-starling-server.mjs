@@ -90,6 +90,7 @@ import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { createMergeReceipts } from './swarm-review.mjs';
 import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
@@ -1653,6 +1654,15 @@ function enrichClaudeNativeSubagents(projected, roster) {
   };
 }
 
+// R4: a card accepted on a bird branch reads Done once its head is in main. One git reader per checkout
+// a swarm works in; an answer that changes rebuilds the boards.
+const mergeReceiptsByDir = new Map();
+function mergeReceiptsFor(directory) {
+  const dir = directory || ROOT;
+  if (!mergeReceiptsByDir.has(dir)) mergeReceiptsByDir.set(dir, createMergeReceipts({ root: dir, onChange: () => scheduleBroadcast(true) }));
+  return mergeReceiptsByDir.get(dir);
+}
+
 function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity, eventsList, rawRoom = null, snapFence = {}) {
   const { genSnap = 0, cursorSnap = 0, evictedSnap = 0, roomLenSnap = 0 } = snapFence;
   const idByHandle = new Map();
@@ -1706,7 +1716,8 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
 
   const swarmKey = snapFence.swarmId || 'starling';
   const prevMemo = cachedStageMemoBySwarm.get(swarmKey) || (swarmKey === 'starling' ? cachedStageMemo : null);
-  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
+  const mergeReceipts = mergeReceiptsFor(snapFence.directory);
+  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:m${mergeReceipts.version()}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
   let edges, board, summary, timeline, nextMemo = null;
   if (prevMemo && prevMemo.key === memoKey) {
     ({ edges, board, summary, timeline } = prevMemo);
@@ -1741,6 +1752,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           events: eventsList,
           idByHandle,
           maxCards: 10,
+          mergedHeads: mergeReceipts.lookup,
         })
       : undefined;
 
@@ -1989,7 +2001,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     cleaned._replaceIdentity,
     epochEvents,
     withRoom.room,
-    { swarmId: desc.id, genSnap, cursorSnap: swCursor, evictedSnap, roomLenSnap },
+    { swarmId: desc.id, genSnap, cursorSnap: swCursor, evictedSnap, roomLenSnap, directory: desc.directory },
   );
   const amsLib = await getAmsMod();
   const rawDescHandles = new Set(

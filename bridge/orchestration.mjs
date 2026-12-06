@@ -10,6 +10,7 @@ import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore,
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
+import { claimReviewNotices, projectReviews, reconcileReviews, reviewNoticesDue } from './swarm-review.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -181,6 +182,19 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
   }
 
+  // R4: what a settled review still owes a bird: a REJECT that did not reach the card's owner, or the
+  // merge command for an accepted head that is not in main. One message each, on the card's thread; the
+  // journal is marked before the send, so a crash or an ambiguous delivery never tells twice.
+  async function tellOfReviews(entry, desc, leadHandle) {
+    const name = handle => desc?.roster?.find(row => handleOf(row.base_name || row.name) === handle && liveStates.has(row.status))?.name || handle;
+    const notices = claimReviewNotices(store, entry, { events: desc?.events || [], integrator: entry.stage.integrator?.handle, lead: leadHandle });
+    for (const notice of notices) {
+      if (!handlePattern.test(notice.target)) continue;
+      await remindIntegrator({ target: name(notice.target), sender: 'starling-work', intent: 'inform', thread: notice.thread, body: notice.body })
+        .catch(err => console.error(`[starling-work] review notice (${notice.kind}) to @${notice.target} failed:`, err.message));
+    }
+  }
+
   function project(swarms, descriptors, isCurrent) {
     let requests;
     try {
@@ -204,6 +218,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         try { requests = reconcileStallHelp(store, entry, requests); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
       }
+      // R4: a card waiting in Review gets its judge from the queue (after stall help and takeovers).
+      const reviewLead = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
+      if (runnable && isCurrent()) {
+        try { requests = reconcileReviews(store, entry, requests, { workers, events: desc?.events || [], lead: reviewLead }); }
+        catch (err) { console.error('[starling-work] could not update reviews:', err.message); }
+      }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
       if (entry.model) {
@@ -217,7 +237,17 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
+      // Each waiting card says where its review stands; the queue is the swarm's, the stuck ones the rider's.
+      const reviews = projectReviews(entry, requests);
+      entry.stage.board = reviews.board;
+      entry.stage.reviews = reviews.queue;
       if (!runnable) continue;
+      if (remindIntegrator && reviewNoticesDue(entry, requests)) {
+        queueMicrotask(() => {
+          if (canRun(entry) && isCurrent()) tellOfReviews(entry, desc, reviewLead)
+            .catch(err => console.error('[starling-work] could not send review notices:', err.message));
+        });
+      }
       if (remindIntegrator && entry.stage.lifecycle?.awaitingIntegration && !requests.some(item =>
         item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === entry.stage.integrator.key)) {
         queueMicrotask(() => {

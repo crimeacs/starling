@@ -1,0 +1,343 @@
+// R4 (founder, 2026-12-06: "its not my attention they will get, we need to deal with it within a
+// swarm"). A card that waits in Review is the swarm's work, not the rider's and not something the
+// lead has to remember. For each such card Starling keeps one work-queue item of type "review",
+// keyed by the card and the head it submitted:
+//
+//   open      no free bird yet that did not work on the card (it waits in the queue), or nobody
+//             can judge it at all (review.stuck: the one case the rider is asked to decide);
+//   claimed   the scheduler sent the invitation to a free bird (see reviewInvitation);
+//   done      the card left Review at that head: accepted, rejected, redelivered or retired.
+//
+// The verdict itself is read from the journal by the board adapter (adapter/visual-beats.mjs): the
+// invitation names the card and the head, the judge answers "VERDICT: ACCEPT|REJECT — <head>".
+// This module never moves a card.
+import { execFile } from 'node:child_process';
+import { createRequest, handleOf } from './swarm-work.mjs';
+
+const LIVE = new Set(['active', 'listening', 'blocked', 'launching']);
+const MAX_QUOTE = 1200;
+const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
+const holds = item => item.state === 'claimed' || item.state === 'dispatching';
+const cardKey = card => String(card?.id || '').split('.')[0];
+const submission = card => card.replay?.submissionSeq ?? card.replay?.reviewSeq ?? card.updatedSeq ?? 0;
+const exhausted = worker => worker.agent?.capacity?.state === 'exhausted';
+
+/** The card as people read it on the board: its face, never its one-word tag. */
+export const cardTitle = card => String(card?.label || card?.what || card?.detail || card?.title || 'Untitled card').replace(/\s+/g, ' ').trim();
+
+/** One review per card and per submitted head; a delivery without a commit is dated by its message. */
+export const reviewKey = card => `${cardKey(card)}@${card.head || `s${submission(card)}`}`;
+
+/**
+ * A card that needs Starling to find its judge: delivered by a bird of this swarm, waiting for a
+ * verdict, and carrying something to judge (a submitted head or an artifact; a plain question and
+ * its answer never opens a review). A card whose judges a person chose stays with them while one
+ * of them is still in the swarm.
+ */
+export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
+  if (!card?.id || card.workType || card.lane !== 'review' || card.waitingOn !== 'review' || !card.ownerId) return false;
+  if (!card.head && !card.hasDeliverable) return false;
+  const chosen = card.replay?.autoReview ? [] : card.replay?.judgeIds || [];
+  return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && LIVE.has(agents.get(id)?.state));
+}
+
+const quote = (text, id) => {
+  const body = String(text || '').trim();
+  const cut = body.length > MAX_QUOTE ? `${body.slice(0, MAX_QUOTE)}… (cut here: the whole text is message #${id})` : body;
+  // Quoted lines cannot issue a verdict or a candidate of their own (adapter/ams.mjs authoredLines).
+  return cut.split(/\r?\n/).map(line => `> ${line}`).join('\n');
+};
+const messages = events => (events || []).filter(ev => ev?.type === 'message' && typeof ev.data?.text === 'string');
+const eventById = (events, id) => Number.isSafeInteger(id) ? messages(events).find(ev => ev.id === id) : null;
+
+/** The text of the invitation, after its "[starling-work:<id>] " tag. Its first line is what the adapter reads. */
+export function reviewInvitation({ entry, card, lead = '', events = [], id = '<id>' }) {
+  const owner = handleOf(card.ownerId);
+  const title = cardTitle(card);
+  const head = card.head || '';
+  const thread = card.thread || `${entry.id}-review`;
+  const asked = eventById(events, Number(/^post-(\d+)/.exec(card.id)?.[1]));
+  const said = messages(events).filter(ev => handleOf(ev.data.from) === owner && (!card.thread || ev.data.thread === card.thread));
+  const last = said.findLast(ev => ev.id === submission(card)) || (head && said.findLast(ev => ev.data.text.toLowerCase().includes(head))) || said.at(-1);
+  const artifacts = [...new Set([...(asked?.data.text || '').matchAll(/\[artifact\s*:\s*([^\]\n]+)\]/gi)].map(match => match[1].trim()))];
+  const to = [...new Set([owner, lead].filter(Boolean))].map(handle => `@${handle}`).join(' and ');
+  const line = head ? ` — ${head}` : '';
+  return [
+    `Review request [card: ${cardKey(card)}]${head ? ` [head: ${head}]` : ''}`,
+    `Swarm ${entry.id}: "${title}" by @${owner} waits in Review and nobody has judged it. You did not work on it, so you are its judge.`,
+    `Thread: #${thread}`,
+    ...(head ? [`Head: ${head} on bird/${owner} (see it with: git diff main...${head})`] : []),
+    ...(artifacts.length ? [`Artifact: ${artifacts.join(', ')}`] : []),
+    ...(asked ? [`What was asked (message #${asked.id} from @${handleOf(asked.data.from)}):`, quote(asked.data.text, asked.id)] : []),
+    ...(last ? [`@${owner}'s last reply (message #${last.id}):`, quote(last.data.text, last.id)] : [`@${owner}'s delivery is no longer in the bridge's event window: read thread #${thread}.`]),
+    'Judge the work, not the report: read the diff or the artifact and run what can be run.',
+    `Answer as a reply to this message, on #${thread}, to ${to || 'the lead'}. Start with these two lines:`,
+    // "line 1:" keeps these two from reading as a verdict or a counterfactual of Starling's own.
+    `  line 1: VERDICT: <ACCEPT or REJECT>${line}`,
+    '  line 2: COUNTERFACTUAL: <one check that would have failed if the work were wrong, and what it showed>',
+    `After a REJECT, list what must change: @${owner} fixes it and delivers a new head on this thread, and Starling asks for a new verdict.`,
+    `If you cannot judge it, hand it back: ./starling work reopen ${id} --swarm ${entry.id} --as <your handle>`,
+  ].join('\n');
+}
+
+const providerOf = (handle, workers, agents) => workers.find(worker => worker.handle === handle)?.provider
+  || ['codex', 'claude', 'antigravity'].find(key => new RegExp(key, 'i').test(
+    [...agents.values()].filter(agent => handleOf(agent.id) === handle).map(agent => `${agent.provider || ''} ${agent.harness || ''}`).join(' '))) || null;
+
+/** Free birds are tried in this order: one already judging on this swarm, then one on another provider than the author. */
+function reviewerOrder(owner, workers, judges, agents) {
+  const authorProvider = providerOf(owner, workers, agents);
+  const rank = worker => (judges.has(worker.handle) ? 0 : 2) + (authorProvider && worker.provider !== authorProvider ? 0 : 1);
+  return [...workers].sort((a, b) => rank(a) - rank(b) || String(a.handle).localeCompare(String(b.handle))).map(worker => worker.handle);
+}
+
+/** Why no bird can take this review, with the decision it leaves to the rider; null while some bird could. */
+function stuckReason(item, card, workers, lead, entry) {
+  const title = cardTitle(card);
+  const eligible = workers.filter(worker => worker.handle !== item.requestedBy && !item.excluded.includes(worker.handle));
+  const ask = lead ? ` or ask @${lead} for the verdict` : '';
+  if (!eligible.length) {
+    return { reason: 'no-reviewer', text: `No bird in this swarm can judge "${title}": every bird here worked on it or has left.`,
+      decide: `Add a bird to swarm ${entry.id}${ask}.` };
+  }
+  if (eligible.every(exhausted)) {
+    const resets = eligible.map(worker => Date.parse(worker.agent.capacity?.resetsAt)).filter(Number.isFinite).sort((a, b) => a - b)[0];
+    const until = Number.isFinite(resets) ? ` until ${new Date(resets).toISOString()}` : '';
+    return { reason: 'capacity', text: `Every bird that could judge "${title}" is out of capacity${until} (${eligible.map(worker => `@${worker.handle}`).join(', ')}).`,
+      decide: `Wait for the reset, add a bird on another provider${ask}.` };
+  }
+  return null;
+}
+
+/** How a card that no longer waits at this item's head left it. */
+function outcomeOf(item, card) {
+  if (!card || card.lane === 'cancelled' || card.lane === 'closed') return 'withdrawn';
+  if (reviewKey(card) !== item.review.key) return 'redelivered';
+  if (card.lane === 'done' || card.waitingOn === 'merge') return 'accepted';
+  if (card.waitingOn === 'rework' || card.lane === 'doing') return 'rejected';
+  return 'withdrawn';
+}
+
+/**
+ * Bring the review items in line with the board. Returns the journal (unchanged when nothing moved).
+ * Never two items for one card and head; an item nobody settled (its judge ran `work done` without a
+ * verdict, or left) reopens for another bird.
+ */
+export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '' } = {}) {
+  const board = (entry.stage.board || []).filter(card => card?.id && !card.workType);
+  const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
+  const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead })).map(card => [reviewKey(card), card]));
+  const merging = new Map(board.filter(card => card.waitingOn === 'merge' && card.ownerId && card.head).map(card => [reviewKey(card), card]));
+  const mine = requests.filter(item => current(item, entry) && item.review);
+  if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done')) return requests;
+  const byKey = new Map(board.map(card => [cardKey(card), card]));
+  const judges = new Set(board.flatMap(card => [card.judgedBy, card.acceptedBy,
+    ...(card.objections || []).map(objection => objection?.by).filter(by => by && by !== card.ownerId)])
+    .filter(id => id && id !== 'room').map(handleOf));
+
+  return store.mutate(all => {
+    const scoped = all.filter(item => current(item, entry) && item.review);
+    const now = new Date().toISOString();
+    let changed = false;
+    const set = (target, fields) => {
+      for (const [key, value] of Object.entries(fields)) {
+        if (JSON.stringify(target[key]) === JSON.stringify(value)) continue;
+        if (value === undefined) delete target[key]; else target[key] = value;
+        changed = true;
+      }
+    };
+    const seen = new Set();
+    for (const item of scoped) {
+      const { key } = item.review;
+      const card = waiting.get(key);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!card) {
+        if (item.state === 'done') continue;
+        const left = byKey.get(item.review.card);
+        const outcome = outcomeOf(item, left);
+        const objection = outcome === 'rejected' ? (left.objections || []).at(-1) : null;
+        Object.assign(item.review, { outcome, ...(objection ? { reject: { by: handleOf(objection.by), seq: objection.seq } } : {}),
+          ...(outcome === 'accepted' ? { acceptedBy: handleOf(left.acceptedBy || left.judgedBy) } : {}) });
+        delete item.review.stuck;
+        Object.assign(item, { state: 'done', completedAt: now });
+        delete item.error;
+        changed = true;
+        continue;
+      }
+      if (item.state === 'done') {
+        // Closed without a verdict on the card (its judge ran `work done`, or the verdict was withdrawn).
+        if (item.assignedTo && !item.excluded.includes(item.assignedTo)) item.excluded.push(item.assignedTo);
+        Object.assign(item, { state: 'open', assignedTo: null });
+        delete item.completedAt;
+        delete item.review.outcome;
+        changed = true;
+      }
+      // Everyone who worked on the card is out, whenever they joined it.
+      const authors = [...new Set([card.ownerId, ...(card.contributors || [])].map(handleOf).filter(Boolean))];
+      for (const handle of authors) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+      if (holds(item)) { set(item.review, { stuck: undefined }); continue; }
+      set(item, { prefer: reviewerOrder(item.requestedBy, workers, judges, agents) });
+      set(item.review, { stuck: stuckReason(item, card, workers, lead, entry) ?? undefined });
+    }
+    for (const [key, card] of waiting) {
+      if (seen.has(key)) continue;
+      const owner = handleOf(card.ownerId);
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: owner, thread: card.thread, type: 'review',
+        body: `Review: ${cardTitle(card)}`,
+      });
+      item.excluded = [...new Set([owner, ...(card.contributors || []).map(handleOf)].filter(Boolean))].filter(handle => handle !== owner);
+      item.review = { key, card: cardKey(card), cardId: card.id, head: card.head || null, title: cardTitle(card) };
+      item.header = `Review request [card: ${cardKey(card)}]${card.head ? ` [head: ${card.head}]` : ''}`;
+      item.body = reviewInvitation({ entry, card, lead, events, id: item.id }).split('\n').slice(1).join('\n');
+      item.prefer = reviewerOrder(owner, workers, judges, agents);
+      const stuck = stuckReason(item, card, workers, lead, entry);
+      if (stuck) item.review.stuck = stuck;
+      all.push(item);
+      changed = true;
+    }
+    // An ACCEPT given outside the queue (a judge the lead ran) still needs its merge: keep one settled
+    // record per card and head, so the integrator is told once.
+    for (const [key, card] of merging) {
+      if (scoped.some(item => item.review.key === key) || all.some(item => current(item, entry) && item.review?.key === key)) continue;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handleOf(card.ownerId), thread: card.thread, type: 'review',
+        body: `Review: ${cardTitle(card)}`,
+      });
+      Object.assign(item, { state: 'done', completedAt: now });
+      item.review = { key, card: cardKey(card), cardId: card.id, head: card.head, title: cardTitle(card), outcome: 'accepted', acceptedBy: handleOf(card.acceptedBy) };
+      all.push(item);
+      changed = true;
+    }
+    return changed ? all : undefined;
+  }) || requests;
+}
+
+/**
+ * What a settled review still owes somebody, each marked as told in the journal before it is returned
+ * (a crash or an ambiguous send never tells twice):
+ *   reject  the REJECT did not go to the card's owner (the judge answered someone else), so Starling
+ *           passes it on, on the card's thread;
+ *   merge   the head was accepted on a bird branch and is not in main: the integrator gets the command.
+ */
+export function claimReviewNotices(store, entry, { events = [], integrator = '', lead = '' } = {}) {
+  const board = new Map((entry.stage.board || []).filter(card => card?.id && !card.workType).map(card => [cardKey(card), card]));
+  return store.mutate(all => {
+    const settled = all.filter(item => current(item, entry) && item.review && item.state === 'done');
+    const now = new Date().toISOString();
+    const notices = [];
+    const mergesTold = new Set(settled.filter(item => item.review.mergeToldAt).map(item => `${item.requestedBy}@${item.review.mergeHead}`));
+    for (const item of settled) {
+      const { review } = item;
+      const card = board.get(review.card);
+      const owner = item.requestedBy;
+      const thread = item.thread;
+      if (review.outcome === 'rejected' && review.reject && !review.ownerToldAt) {
+        review.ownerToldAt = now;
+        const verdict = eventById(events, review.reject.seq);
+        const reached = (verdict?.data.delivered_to || []).some(name => handleOf(name) === owner || handleOf(name).endsWith(`-${owner}`));
+        if (!reached && card && card.waitingOn === 'rework') {
+          notices.push({ kind: 'reject', target: owner, thread, body: [
+            `[starling-work:${item.id}] Review notice: changes requested on "${review.title}"${review.head ? ` (${review.head})` : ''}`,
+            `@${review.reject.by} judged it REJECT${verdict ? ` in message #${verdict.id}${verdict.data.thread && verdict.data.thread !== thread ? ` on #${verdict.data.thread}` : ''}, which did not go to you` : ''}.`,
+            ...(verdict ? [quote(verdict.data.text, verdict.id)] : []),
+            `Fix it, commit on bird/${owner}, and reply on #${thread} with the new head ("<sha> on bird/${owner}"). Starling then asks for a new verdict.`,
+          ].join('\n') });
+        }
+      }
+      if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !review.mergeToldAt) {
+        const head = card.coveredBy ? (entry.stage.board || []).find(other => other.id === card.coveredBy)?.head || card.head : card.head;
+        const by = handleOf(card.acceptedBy) || review.acceptedBy;
+        review.mergeToldAt = now;
+        review.mergeHead = head;
+        if (!head || !by || mergesTold.has(`${owner}@${head}`)) continue;
+        mergesTold.add(`${owner}@${head}`);
+        const target = integrator && integrator !== owner ? integrator : lead;
+        if (!target || target === 'operator') continue;
+        notices.push({ kind: 'merge', target, thread, body: [
+          `[starling-work:${item.id}] Review notice: merge needed for "${review.title}"`,
+          `@${by} accepted @${owner}'s head ${head}. The card stays in Review until that head is in main.`,
+          `Merge it: ./starling git merge @${owner} --approved-by @${by} --sha ${head}`,
+        ].join('\n') });
+      }
+    }
+    return notices.length || settled.some(item => item.review.ownerToldAt === now || item.review.mergeToldAt === now) ? notices : undefined;
+  }) || [];
+}
+
+/** Whether claimReviewNotices has anything to send: asked on every frame, so it never opens the journal. */
+export function reviewNoticesDue(entry, requests) {
+  const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge').map(cardKey));
+  return requests.some(item => current(item, entry) && item.review && item.state === 'done'
+    && ((item.review.outcome === 'rejected' && item.review.reject && !item.review.ownerToldAt)
+      || (item.review.outcome === 'accepted' && !item.review.mergeToldAt && waitsForMerge.has(item.review.card))));
+}
+
+/**
+ * The board with each waiting card saying where its review stands, and the queue as one record:
+ *   review.state  with     a bird has the invitation (reviewer)
+ *                 queued   waits for a free bird
+ *                 stuck    no bird can judge it (text, decide): the rider's call
+ * Cards are copied, never changed in place.
+ */
+export function projectReviews(entry, requests) {
+  const items = new Map(requests.filter(item => current(item, entry) && item.review && item.state !== 'done').map(item => [item.review.key, item]));
+  const queue = { inReview: 0, with: {}, unassigned: 0, merge: 0, stuck: [] };
+  const board = (entry.stage.board || []).map(card => {
+    if (!card?.id || card.workType || card.lane !== 'review') return card;
+    queue.inReview++;
+    if (card.waitingOn === 'merge') { queue.merge++; return card; }
+    const item = card.waitingOn === 'review' ? items.get(reviewKey(card)) : null;
+    const reviewer = item ? (holds(item) ? item.assignedTo : null) : handleOf(card.reviewerId || card.awaitingId) || null;
+    if (!item) {
+      if (reviewer) queue.with[reviewer] = (queue.with[reviewer] || 0) + 1; else queue.unassigned++;
+      return card;
+    }
+    if (reviewer) {
+      queue.with[reviewer] = (queue.with[reviewer] || 0) + 1;
+      return { ...card, review: { state: 'with', reviewer, item: item.id }, next: `Waiting for @${reviewer}'s verdict · asked by Starling` };
+    }
+    queue.unassigned++;
+    if (item.review.stuck) {
+      queue.stuck.push({ cardId: card.id, title: cardTitle(card), ...item.review.stuck });
+      return { ...card, review: { state: 'stuck', item: item.id, ...item.review.stuck }, next: `${item.review.stuck.text} ${item.review.stuck.decide}` };
+    }
+    return { ...card, review: { state: 'queued', item: item.id }, next: 'In the review queue · the next free bird that did not work on it judges it' };
+  });
+  return { board, queue };
+}
+
+/**
+ * Which heads are in main, asked of git off the event loop and remembered. lookup(head) answers true
+ * (merged), false (not yet; asked again every `ttlMs`), null (git does not know the commit or the base:
+ * nothing to wait for), or undefined while the first answer is on its way. `onChange` fires when an
+ * answer arrives that differs from the last one, so the caller can rebuild its board.
+ */
+export function createMergeReceipts({ root, base = 'main', onChange = () => {}, ttlMs = 30_000, run = execFile } = {}) {
+  const heads = new Map();
+  let version = 0;
+  function ask(head, entry) {
+    entry.running = true;
+    run('git', ['merge-base', '--is-ancestor', head, base], {
+      cwd: root, timeout: 10_000, killSignal: 'SIGKILL', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', LC_ALL: 'C' },
+    }, err => {
+      entry.running = false;
+      entry.at = Date.now();
+      // Exit 0: an ancestor of base. Exit 1: not one. Anything else (128: unknown commit or base, a timeout): cannot tell.
+      const merged = !err ? true : err.code === 1 ? false : null;
+      if (merged === entry.merged && entry.known) return;
+      Object.assign(entry, { merged, known: true });
+      version++;
+      onChange();
+    });
+  }
+  function lookup(head) {
+    if (!/^[0-9a-f]{7,40}$/.test(String(head || ''))) return null;
+    let entry = heads.get(head);
+    if (!entry) heads.set(head, entry = { merged: undefined, known: false, running: false, at: 0 });
+    if (!entry.running && (!entry.known || (entry.merged !== true && Date.now() - entry.at > ttlMs))) ask(head, entry);
+    return entry.known ? entry.merged : undefined;
+  }
+  return { lookup, version: () => version };
+}

@@ -1,0 +1,214 @@
+// R4 (founder, 2026-12-06): waiting reviews are the swarm's job. The board rules that make a
+// card's review state true: a delivery is not an objection, a verdict reaches the card it judges,
+// an accepted head covers the earlier ones, Done on a branch needs the merge, and Starling's own
+// invitation seats a judge. The journal below is shaped like swarm `edit` on that day.
+import assert from 'node:assert/strict';
+import { distillBoardCards, summarizeBoardProgress } from './visual-beats.mjs';
+import { parseAmsSignal } from './ams.mjs';
+
+const SWARM = 'starling-edit';
+const handles = ['lead', 'vire', 'wick', 'sable', 'tarn'];
+const agents = handles.map(h => ({ id: `${SWARM}/${h}`, name: h, isLead: h === 'lead' }));
+const idByHandle = new Map(handles.map(h => [h, `${SWARM}/${h}`]));
+const id = h => `${SWARM}/${h}`;
+
+function journal() {
+  let seq = 100;
+  const events = [];
+  const say = (from, to, text, { thread, replyTo, intent = 'inform', external = false } = {}) => {
+    const ev = { id: ++seq, type: 'message', instance: external ? `ext_${from}` : from, ts: new Date(Date.UTC(2026, 11, 6, 14, 0, seq)).toISOString(),
+      data: { from, delivered_to: [].concat(to), text, intent, sender_kind: external ? 'external' : 'instance', ...(thread ? { thread } : {}),
+        ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } };
+    events.push(ev);
+    return ev.id;
+  };
+  return { events, say };
+}
+const board = (events, extra = {}) => distillBoardCards({ room: null, agents, events, idByHandle, maxCards: 40, ...extra });
+const cardOf = (cards, origin) => cards.find(card => card.id.split('.')[0] === `post-${origin}`);
+// Every rule runs, so a run against older code lists each rule it breaks.
+const failed = [];
+function rule(name, check) {
+  try { check(); console.log(`ok    ${name}`); }
+  catch (err) { failed.push(name); console.log(`FAIL  ${name}\n      ${String(err.message).split('\n').slice(0, 8).join('\n      ')}`); }
+}
+
+// 1. A delivery is not an objection. The owner's own reply names a commit on its own branch; words
+//    like "Two issues remain" describe a file. Before: badge "!" and "Changes requested".
+rule('a delivery with a head is not an objection', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Drop rider alert issue] Drop it, commit on top of 22f825d and reply with the sha.', { thread: 'edit-E', intent: 'request' });
+  say('wick', 'lead', "Dropped 'Complete the rider alert example': 216edd9 on bird/wick, on top of 22f825d. Two issues remain: 'Make the commands copyable' and 'Offer a doctor report'. Nothing else changed.", { thread: 'edit-E', replyTo: task });
+  const cards = board(events);
+  const card = cardOf(cards, task);
+  assert.deepEqual([card.lane, card.badge, card.waitingOn, card.head, card.ownerId], ['review', '⇄', 'review', '216edd9', id('wick')]);
+  assert.equal(card.objections.length, 0, 'the owner reported a delivery, nobody objected');
+  assert.doesNotMatch(card.next, /changes requested/i);
+  assert.equal(summarizeBoardProgress(cards).blocked, 0);
+});
+
+// 2. "Commit <sha>" after a done-lead is the same delivery; a request that only mentions a commit is not.
+rule("Commit <sha> delivers; naming another bird's head does not", () => {
+  const { events, say } = journal();
+  const task = say('lead', 'sable', '[task: Copy-edit slice C] Edit the four pages.', { thread: 'edit-C', intent: 'request' });
+  say('sable', 'lead', 'EDIT-C done. Commit 44eea8e on bird/sable.\nThe cut is far short of a third: three tests failed before the fix.', { thread: 'edit-C', replyTo: task, intent: 'ack' });
+  const other = say('lead', 'tarn', "[task: Read wick's head] Wick's follow-up landed: bird/wick 216edd9. Tell me what it changed.", { thread: 'edit-D', intent: 'request' });
+  const cards = board(events);
+  assert.deepEqual([cardOf(cards, task).lane, cardOf(cards, task).head, cardOf(cards, task).badge], ['review', '44eea8e', '⇄']);
+  assert.deepEqual([cardOf(cards, other).lane, cardOf(cards, other).head], ['todo', undefined], "naming another bird's head delivers nothing");
+});
+
+// 3. A verdict reaches the card whose head it names, from another thread, and the request it
+//    answered closes as answered. Before: the verdict stayed on the judge's own card; 0 done.
+function judged({ verdict = 'ACCEPT', merged } = {}) {
+  const { events, say } = journal();
+  const task = say('lead', 'sable', '[task: Copy-edit slice C, round 2] Restructure for the reader.', { thread: 'edit-C', intent: 'request' });
+  const delivery = say('sable', 'lead', 'EDIT-C r2 done. Commit 99d7ec4 on bird/sable (on top of 44eea8e).', { thread: 'edit-C', replyTo: task, intent: 'ack' });
+  const ask = say('lead', 'vire', '[task: Judge slice C] Judge bird/sable 99d7ec4 against base 725bde9.', { thread: 'edit-judge', intent: 'request' });
+  const reply = say('vire', 'lead', `VERDICT: ${verdict} — bird/sable 99d7ec4 (slice C: CONTRIBUTING.md, SECURITY.md).\n\nFact-check: one line ${verdict === 'ACCEPT' ? 'verified' : 'must change'}.`, { thread: 'edit-judge', replyTo: ask });
+  return { events, say, task, delivery, ask, reply, cards: board(events, merged === undefined ? {} : { mergedHeads: merged }) };
+}
+rule('a verdict reaches the card whose head it names, on another thread', () => {
+  const { cards, task, ask } = judged();
+  const card = cardOf(cards, task);
+  assert.deepEqual([card.lane, card.badge, card.judgedBy, card.verifiedBy], ['done', '✓', id('vire'), id('vire')]);
+  assert.equal(card.next, 'Done · verified by @vire');
+  assert.deepEqual([cardOf(cards, ask).lane, cardOf(cards, ask).retiredAs], ['cancelled', 'answered'], 'the judging request is answered by its verdict');
+  assert.equal(summarizeBoardProgress(cards).done, 1);
+});
+
+// 4. A REJECT by head sends the card back to its owner, and says who asked for the change.
+rule('a REJECT by head goes back to the owner and names the judge', () => {
+  const { cards, task, ask } = judged({ verdict: 'REJECT' });
+  const card = cardOf(cards, task);
+  assert.deepEqual([card.lane, card.waitingOn, card.awaitingId, card.reviewerId, card.reworkCount], ['doing', 'rework', id('sable'), id('vire'), 1]);
+  assert.equal(card.next, 'Changes requested by @vire · @sable to fix');
+  assert.equal(cardOf(cards, ask).retiredAs, 'answered', 'a REJECT answers "judge this" as well as an ACCEPT does');
+});
+
+// 5. Only a bird that did not work on the card can judge it by naming its head.
+rule('the owner cannot accept its own head', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'sable', '[task: Copy-edit slice C] Edit.', { thread: 'edit-C', intent: 'request' });
+  say('sable', 'lead', 'EDIT-C done. Commit 44eea8e on bird/sable.', { thread: 'edit-C', replyTo: task });
+  say('sable', 'lead', 'VERDICT: ACCEPT — 44eea8e, I checked it myself.', { thread: 'edit-judge' });
+  assert.equal(cardOf(board(events), task).lane, 'review', "the owner's own ACCEPT changes nothing");
+});
+
+// 6. An ACCEPT of an owner's later head covers its earlier open deliveries on the same thread
+//    (round 1, a rejected round 2, fix-ups); work on another thread stays open.
+rule('an accepted later head covers earlier deliveries on the thread', () => {
+  const { events, say } = journal();
+  const r1 = say('lead', 'wick', '[task: Copy-edit slice E] Edit.', { thread: 'edit-E', intent: 'request' });
+  say('wick', 'lead', 'EDIT-E done. Commit 7047f94 on bird/wick.', { thread: 'edit-E', replyTo: r1 });
+  const r2 = say('lead', 'wick', '[task: Copy-edit slice E, round 2] Restructure.', { thread: 'edit-E', intent: 'request' });
+  say('wick', 'lead', 'EDIT-E r2 done: commit b7b4694 on bird/wick (on top of 7047f94).', { thread: 'edit-E', replyTo: r2 });
+  const elsewhere = say('lead', 'wick', '[task: Blog table] Fix the table.', { thread: 'blog', intent: 'request' });
+  say('wick', 'lead', 'Table fixed: 0a1b2c3 on bird/wick.', { thread: 'blog', replyTo: elsewhere });
+  const ask = say('lead', 'vire', '[task: Judge slice E] Judge bird/wick b7b4694.', { thread: 'edit-judge', intent: 'request' });
+  say('vire', 'lead', "VERDICT: REJECT — bird/wick b7b4694 (slice E).\n\nOne must-fix: x-thread.md:8 omits 'official'.", { thread: 'edit-judge', replyTo: ask });
+  const fix = say('lead', 'wick', "[task: x-thread official app] Fix only that line, reply with sha.", { thread: 'edit-E', intent: 'request' });
+  say('wick', 'lead', 'x-thread post 1 now says "official app": 2eedef3 on bird/wick, on top of b7b4694.', { thread: 'edit-E', replyTo: fix });
+  const mid = board(events);
+  assert.deepEqual([cardOf(mid, r2).lane, cardOf(mid, r2).waitingOn], ['doing', 'rework']);
+  const again = say('lead', 'vire', '[task: Wick final head] Final head bird/wick 2eedef3: give the final verdict.', { thread: 'edit-judge', intent: 'request' });
+  say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 2eedef3 (final head for slice E).\n\nConfirmed on top of b7b4694.', { thread: 'edit-judge', replyTo: again });
+  const cards = board(events);
+  for (const origin of [r1, r2, fix]) {
+    const card = cardOf(cards, origin);
+    assert.deepEqual([card.lane, card.judgedBy], ['done', id('vire')], `card post-${origin} is in the accepted head`);
+  }
+  assert.equal(cardOf(cards, r1).coveredBy, cardOf(cards, fix).id);
+  assert.equal(cardOf(cards, elsewhere).lane, 'review', 'another thread is other work: it still waits');
+  assert.deepEqual(summarizeBoardProgress(cards), { total: 4, todo: 0, doing: 0, review: 1, done: 3, blocked: 0, pct: 96 });
+});
+
+// 7. A verdict on the card's own thread by a non-owner counts without a reply link, even when the
+//    thread holds several cards, as long as only one of them waits in Review.
+rule("a verdict on the card's thread counts without a reply link", () => {
+  const { events, say } = journal();
+  const a = say('lead', 'tarn', '[task: Templates] Edit the templates.', { thread: 'edit-D', intent: 'request' });
+  const b = say('lead', 'tarn', '[task: UI readme] Edit the UI readme.', { thread: 'edit-D', intent: 'request' });
+  say('tarn', 'lead', 'Templates done. Commit 2401d95 on bird/tarn.', { thread: 'edit-D', replyTo: a });
+  say('vire', 'lead', 'VERDICT: ACCEPT — the templates read cleanly and parse.', { thread: 'edit-D' });
+  const cards = board(events);
+  assert.deepEqual([cardOf(cards, a).lane, cardOf(cards, a).judgedBy, cardOf(cards, b).lane], ['done', id('vire'), 'todo']);
+});
+
+// 8. Done on a bird branch needs the merge. The bridge says which heads are in main.
+rule('Done on a bird branch needs the merge', () => {
+  const held = cardOf(judged({ merged: new Set() }).cards, 102 - 1);
+  assert.deepEqual([held.lane, held.waitingOn, held.acceptedBy, held.judgedBy, held.badge], ['review', 'merge', id('vire'), null, null]);
+  assert.equal(held.next, 'Accepted by @vire · waiting for the merge into main');
+  assert.equal(summarizeBoardProgress(judged({ merged: new Set() }).cards).blocked, 0);
+  assert.equal(cardOf(judged({ merged: new Set(['99d7ec4aa11']) }).cards, 101).lane, 'done', 'a merged head (any length of the sha) is Done');
+  assert.equal(cardOf(judged({ merged: () => null }).cards, 101).lane, 'done', 'a commit git does not know has no merge to wait for');
+  assert.equal(cardOf(judged({ merged: () => undefined }).cards, 101).waitingOn, 'merge', 'not looked up yet holds: Done is never taken back');
+  assert.equal(cardOf(judged({ merged: new Map([['99d7ec4', false]]) }).cards, 101).waitingOn, 'merge');
+});
+
+// 9. Starling's invitation seats a judge on the card it names; the judge's reply decides it.
+const invitation = (card, head, uuid = '11111111-2222-3333-4444-555555555555') =>
+  `[starling-work:${uuid}] Review request [card: post-${card}]${head ? ` [head: ${head}]` : ''}\nSwarm edit: "Slice C" by @sable waits in Review.\nStart with these two lines:\n  line 1: VERDICT: <ACCEPT or REJECT> — ${head}\n  line 2: COUNTERFACTUAL: <one check that would have failed if the work were wrong>`;
+function invited(reviewer = 'tarn') {
+  const { events, say } = journal();
+  const task = say('lead', 'sable', '[task: Copy-edit slice C] Edit.', { thread: 'edit-C', intent: 'request' });
+  say('sable', 'lead', 'EDIT-C done. Commit 44eea8e on bird/sable.', { thread: 'edit-C', replyTo: task });
+  const ask = say('starling-work', reviewer, invitation(task, '44eea8e'), { thread: 'edit-C', intent: 'request', external: true });
+  return { events, say, task, ask };
+}
+rule("Starling's invitation seats a judge; an ACCEPT reply is Done", () => {
+  const shown = parseAmsSignal(invitation(101, '44eea8e'));
+  assert.deepEqual([shown.verdict, shown.counterfactual], [null, null], 'the invitation shows the reply format without issuing a verdict');
+  const { events, say, task, ask } = invited();
+  const waiting = board(events);
+  const card = cardOf(waiting, task);
+  assert.deepEqual([card.lane, card.reviewerId, card.awaitingId, card.replay.autoReview, card.replay.judgeIds], ['review', id('tarn'), id('tarn'), true, [id('tarn')]]);
+  assert.equal(card.next, "Waiting for @tarn's verdict");
+  assert.equal(waiting.length, 1, 'the invitation is not a card of its own');
+  say('tarn', ['sable', 'lead'], 'VERDICT: ACCEPT — 44eea8e\nCOUNTERFACTUAL: reverting the SECURITY.md tool list fails factcheck.mjs; it passes at 44eea8e.', { thread: 'edit-C', replyTo: ask });
+  const done = cardOf(board(events), task);
+  assert.deepEqual([done.lane, done.judgedBy, done.counterfactuals], ['done', id('tarn'), 1]);
+});
+rule('a REJECT reply, a new head, and an outside ACCEPT by head', () => {
+  const { events, say, task, ask } = invited();
+  say('tarn', ['sable', 'lead'], 'VERDICT: REJECT — 44eea8e\nSECURITY.md lists a tool that does not exist.', { thread: 'edit-C', replyTo: ask });
+  const back = cardOf(board(events), task);
+  assert.deepEqual([back.lane, back.waitingOn, back.awaitingId], ['doing', 'rework', id('sable')]);
+  // The owner delivers a new head: it waits for a verdict again, and the old invitation no longer covers it.
+  say('sable', 'lead', 'Fixed the tool list: 5e6f7a8 on bird/sable, on top of 44eea8e.', { thread: 'edit-C', replyTo: task });
+  say('tarn', ['sable', 'lead'], 'VERDICT: ACCEPT — looks fine now.', { thread: 'edit-C', replyTo: ask });
+  const redelivered = cardOf(board(events), task);
+  assert.deepEqual([redelivered.lane, redelivered.waitingOn, redelivered.head], ['review', 'review', '5e6f7a8'], 'a reply to the old invitation that names no head does not accept the new one');
+  // Another outside bird that names the new head does, although Starling invited someone else.
+  say('vire', 'lead', 'VERDICT: ACCEPT — bird/sable 5e6f7a8.', { thread: 'edit-judge' });
+  assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).judgedBy], ['done', id('vire')]);
+});
+rule('an invitation to an author or for another head seats nobody; a notice moves nothing', () => {
+  // An invitation to a bird that worked on the card, for a head the card no longer has, or for a
+  // card that is not waiting, seats nobody. Starling's notices move nothing.
+  const own = invited('sable');
+  assert.equal(cardOf(board(own.events), own.task).reviewerId, id('lead'));
+  const { events, say, task } = invited();
+  say('starling-work', 'vire', invitation(task, 'abcdef1', '99999999-2222-3333-4444-555555555555'), { thread: 'edit-C', intent: 'request', external: true });
+  assert.equal(cardOf(board(events), task).reviewerId, id('tarn'), 'an invitation for another head is ignored');
+  say('starling-work', 'sable', '[starling-work:11111111-2222-3333-4444-555555555555] Review notice: changes requested on "Slice C" (44eea8e)\n@tarn judged it REJECT.\n> VERDICT: REJECT — 44eea8e broken', { thread: 'edit-C', external: true });
+  const after = cardOf(board(events), task);
+  assert.deepEqual([after.lane, after.waitingOn, after.reviewerId], ['review', 'review', id('tarn')], 'a notice is not a verdict');
+});
+
+// 10. An owner that reports an open issue without delivering a head keeps "!" on a card that still
+//     waits for a verdict: that is a report, not a request for changes, and not a block.
+rule("an owner's open issue is a report, not a block", () => {
+  const { events, say } = journal();
+  const task = say('lead', 'tarn', '[task: Fix parser] Fix the parser in adapter/room-brief.mjs.', { thread: 'parser', intent: 'request' });
+  say('tarn', 'lead', 'Two tests still fail in adapter/room-brief.test.mjs.', { thread: 'parser', replyTo: task });
+  const cards = board(events);
+  const card = cardOf(cards, task);
+  assert.deepEqual([card.lane, card.badge, card.waitingOn], ['review', '!', 'review']);
+  assert.doesNotMatch(card.next, /changes requested/i);
+  assert.equal(summarizeBoardProgress(cards).blocked, 0);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 12 rules`); process.exit(1); }
+console.log('REVIEW_WITHIN_SWARM_OK');
