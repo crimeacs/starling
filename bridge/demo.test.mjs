@@ -55,7 +55,7 @@ if (process.env.DEMO_FIXTURE_SCAN) {
   process.exit(0);
 }
 
-const { buildDemoSnapshot, compileFixture, extractClientHtml, loadFixture, startDemo, stateAt } = await import('./demo-server.mjs');
+const { buildDemoSnapshot, compileFixture, demoPorts, extractClientHtml, loadFixture, runDemoCli, startDemo, stateAt } = await import('./demo-server.mjs');
 const { traveledDiscoveries } = await import('../adapter/findings.mjs');
 
 // 1. The fixture is clean, and the check is not blind: a planted copy fails it (counterfactual).
@@ -85,6 +85,33 @@ const { traveledDiscoveries } = await import('../adapter/findings.mjs');
   }
 }
 
+// 1b. The port follows the environment (P1 #15751), and never takes the bridge's.
+{
+  assert.deepEqual(demoPorts({}), { port: 4397, strict: false, live: 4399, source: 'default' });
+  assert.deepEqual(demoPorts({ STARLING_PORT: '4561' }), { port: 4559, strict: false, live: 4561, source: 'STARLING_PORT - 2' });
+  assert.deepEqual(demoPorts({ STARLING_PORT: '4561', STARLING_DEMO_PORT: '5050' }), { port: 5050, strict: true, live: 4561, source: 'STARLING_DEMO_PORT' });
+  assert.deepEqual(demoPorts({ STARLING_PORT: 'abc', STARLING_DEMO_PORT: '99999' }), { port: 4397, strict: false, live: 4399, source: 'default' });
+  await assert.rejects(startDemo({ port: 4561, livePort: 4561, strictPort: true }), /belongs to the live bridge \(STARLING_PORT\)/);
+  // In process: with only STARLING_PORT set, the demo serves at STARLING_PORT - 2 and prints that URL.
+  const { createServer } = await import('node:net');
+  const free = await new Promise(ok => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  const lines = [];
+  const log = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  let demo;
+  try { demo = await runDemoCli(['--no-open', '--once', '--speed', '50'], { STARLING_PORT: String(free + 2) }); }
+  finally { console.log = log; }
+  try {
+    assert.equal(demo.port, free, lines.join('\n'));
+    assert.ok(lines.some(l => l === `Starling demo: http://127.0.0.1:${free}/`), lines.join('\n'));
+    assert.ok(lines.some(l => /scripted demo replay/.test(l)), lines.join('\n'));
+  } finally {
+    process.removeAllListeners('SIGINT');
+    process.removeAllListeners('SIGTERM');
+    await demo.close();
+  }
+}
+
 // 2. The page is the live bridge's page, filled in, never a fork.
 {
   const source = readFileSync(join(ROOT, 'bridge', 'live-starling-server.mjs'), 'utf8');
@@ -93,7 +120,13 @@ const { traveledDiscoveries } = await import('../adapter/findings.mjs');
   assert.ok(html.includes(`content="${version}"`) && source.includes(`const UI_VERSION = '${version}'`));
   assert.match(html, /<script type="module" src="\/ui\/cockpit-client\.mjs"><\/script>/);
   assert.ok(!html.includes('${'), 'unfilled interpolation in the demo page');
-  assert.match(html, /Recorded demo/);
+  // P1 #15751: the label matches the README and preview ("scripted demo replay"), and the badge sits in
+  // the free top-left of the HUD row: below it at 901-1100 px, where the centred goal pill comes close;
+  // one line under 380 px. (A browser check measured no overlap from 320 to 1440 px.)
+  assert.match(html, /<div id="starling-demo-badge" role="status">Scripted demo replay<span>Nothing is running · \.\/starling up<\/span><\/div>/);
+  assert.ok(!/Recorded demo/.test(html));
+  assert.match(html, /@media \(max-width:1100px\) and \(min-width:901px\)\{#starling-demo-badge\{top:62px\}\}/);
+  assert.match(html, /@media \(max-width:379px\)\{#starling-demo-badge span\{display:none\}\}/);
   assert.match(html, /<meta name="starling-demo" content="recorded">/, 'the client reads this to say Replay, not Live');
   const client = readFileSync(join(ROOT, 'ui', 'cockpit-client.mjs'), 'utf8');
   assert.match(client, /meta\[name="starling-demo"\]/, 'the client no longer looks for the demo marker');
