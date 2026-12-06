@@ -23,8 +23,8 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
 | F3 `starling stop` | @lark #20152 ACCEPT bfa38a7 (after #16095, #19775, #20066) | ✅ debc78b..35348b6 (F3 commits only) |
-| L1 a bird's dispatch must not make it the home lead (@lark #19775) | @wren #20091 | ✅ 93d6eb6 (L1b follow-up: bird --as inbox, @dove) |
-| C1 real Claude weekly/5h limits on cards (founder ask) | @wren #19888 REJECT (two-account fallback, orphan kill, spawn test) | ⏳ rework e6acdd1 with @wren |
+| L1 a bird's dispatch must not make it the home lead (@lark #19775) | @wren #20091 | ✅ 93d6eb6 |
+| C1 real Claude weekly/5h limits on cards (founder ask) | @wren #20312 ACCEPT e6acdd1 (after #19888) | ✅ ac13b23 |
 | P1 hover title = @handle | @dove #19555 (screenshots 1440 light/dark, 390 dark) | ✅ 5a58245 |
 
 ## Release gates
@@ -40,3 +40,5 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 ## Not gating (deferred: Codex weekly capacity exhausted 2026-12-06 ~03:40Z)
 - @tern: verify reports a suite that timed out but passes on one rerun as "slow", not FAIL.
 - @hula: P3c nit 1, serve the last frame at once and refresh the hcom roster in the background, plus tests for the hung case and the warning dedupe.
+- L1b (@wren #20091 Required 1): a bird process running `--as claudelead`/`--as bigboss` must not move the home lead. Lost mid-build in the 2026-12-06 reboot.
+- V1c demo papercuts, bird/dove 8e72fe5 (STARLING_PORT, badge placement): not judged; review lost in the reboot.
