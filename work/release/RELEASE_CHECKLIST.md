@@ -22,9 +22,9 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P2 CLI papercuts + walkthrough fixes | @lark #16928 -> #17519 | ✅ 66005bf |
 | P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
-| F3 `starling stop` | @lark #16095, #19775 REJECT (home lead not refused) | ⏳ re-delegated to @pica |
-| L1 a bird's dispatch must not make it the home lead (@lark #19775) | @wren | ⏳ @dove |
-| C1 real Claude weekly/5h limits on cards (founder ask) | @wren #19888 REJECT (two-account fallback, orphan kill, spawn test) | ⏳ rework @lark |
+| F3 `starling stop` | @lark #16095, #19775, #20066 REJECT (restart after end) | ⏳ @pica one-line fix |
+| L1 a bird's dispatch must not make it the home lead (@lark #19775) | @wren #20091 | ✅ 93d6eb6 (L1b follow-up: bird --as inbox, @dove) |
+| C1 real Claude weekly/5h limits on cards (founder ask) | @wren #19888 REJECT (two-account fallback, orphan kill, spawn test) | ⏳ rework e6acdd1 with @wren |
 | P1 hover title = @handle | @dove #19555 (screenshots 1440 light/dark, 390 dark) | ✅ 5a58245 |
 
 ## Release gates
