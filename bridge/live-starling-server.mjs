@@ -49,6 +49,7 @@ import { readCodexNativeChildren } from './codex-children.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
+import { journalBoard } from './swarm-work.mjs';
 import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
@@ -2534,7 +2535,8 @@ function rememberSwarmMembers(entries, descriptors) {
       goalStartedAt: ep.startedAt || entry.goal?.startedAt || null,
       goalGen: Number.isInteger(ep.gen) ? ep.gen : 0,
       directory: entry.directory || null,
-      board: Array.isArray(entry.stage?.board) ? entry.stage.board : [],
+      // The journal's cards: what a swarm's end record is frozen from (the page's moved cards are for the page).
+      board: Array.isArray(entry.stage?.board) ? journalBoard(entry.stage.board) : [],
     });
   }
   pruneDirectoryAliases(seen);
