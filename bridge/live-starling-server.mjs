@@ -164,7 +164,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-realtime-card-proof-v55';
+const UI_VERSION = 'fable-kokotajlo-help-board-v57';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -200,14 +200,14 @@ function lookupEventMeta(gen, eventId, ramById) {
   return found;
 }
 
-function checkCardArtifactOnDisk(rawArtifact, swarmDir) {
+function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
   const first = String(rawArtifact || '')
     .replace(/^[`'"\s]+|[`'"\]\s]+$/g, '')
     .split(/\s*(?:[,;|]|\s+\+)\s*/)[0]
     .trim();
   if (!first || /^https?:\/\//i.test(first) || /[*?<>|]/.test(first)) return null;
   if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
-  const bases = [...new Set([swarmDir, ROOT].filter(Boolean).map(p => resolve(p)))];
+  const bases = [...new Set([swarmDir, ROOT, ...extraDirs].filter(Boolean).map(p => resolve(p)))];
   const within = (cand, base) => cand === base || cand.startsWith(`${base}/`);
   let hasAllowedCandidate = false;
   for (const base of bases) {
@@ -217,7 +217,7 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir) {
     try {
       const st = statSync(abs);
       if (st.isFile() || st.isDirectory()) {
-        const rel = relative(swarmDir ? resolve(swarmDir) : ROOT, abs) || basename(abs);
+        const rel = relative(base, abs) || basename(abs);
         return {
           path: rel.startsWith('..') ? (relative(ROOT, abs) || basename(abs)) : rel,
           exists: true,
@@ -2208,6 +2208,10 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const eventById = new Map();
     for (const ev of acc.events) if (ev && Number.isSafeInteger(ev.id)) eventById.set(ev.id, ev);
     const roomRows = Array.isArray((withRoom.room || model.room)?.work) ? (withRoom.room || model.room).work : [];
+    const workerDirs = [
+      ...(desc.roster || []).map(r => r?.directory).filter(Boolean),
+      ...stage.agents.map(a => join(desc.directory || ROOT, '.worktrees', String(a.id).split('/').pop())),
+    ];
     const normMatch = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     stage.board = stage.board.map(card => {
       let p = card?.provenance || null;
@@ -2254,7 +2258,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         || matchedRow?.artifact
         || /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(`${card.detail || ''}\n${evMeta?.text || ''}`)?.[1]
         || (card.deliverable && /[\\/]/.test(card.deliverable) ? card.deliverable : '');
-      const artifactCheck = explicitArtifact ? checkCardArtifactOnDisk(explicitArtifact, desc.directory) : null;
+      const artifactCheck = explicitArtifact ? checkCardArtifactOnDisk(explicitArtifact, desc.directory, workerDirs) : null;
       return {
         ...card,
         provenance: { ...p, label, ...(href ? { href } : {}) },
@@ -2759,6 +2763,7 @@ async function runSerializedBroadcast() {
           s.stage?.lifecycle?.endedAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
+          s.stage?.control,
           s.stage?.integrator,
           s.stage?.stalls,
           (s.stage?.board || []).map(c => [
@@ -3433,9 +3438,9 @@ const server = createServer(async (req, res) => {
       if (!kind || !card) return reply(404, { ok: false, error: 'No card on this board comes from that source' });
       if (kind === 'work-item') {
         let items = [];
-        try { items = JSON.parse(readFileSync(join(RUNTIME_DIR, 'work-requests.json'), 'utf-8')) || []; } catch {}
+        try { items = JSON.parse(readFileSync(join(RUNTIME_DIR, 'swarm-work.json'), 'utf-8')) || []; } catch {}
         const item = Array.isArray(items) ? items.find(r => r?.id === workId && r?.swarm === chosen.id) : null;
-        if (!item) return reply(404, { ok: false, error: `Work item ${workId} is not in work-requests.json` });
+        if (!item) return reply(404, { ok: false, error: `Work item ${workId} is not in swarm-work.json` });
         return reply(200, {
           ok: true, kind, card: card.id, id: workId, swarm: item.swarm, type: item.type || 'work',
           state: item.state || 'open', requestedBy: item.requestedBy || null, assignedTo: item.assignedTo || null,

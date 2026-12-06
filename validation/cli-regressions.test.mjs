@@ -339,6 +339,45 @@ test('a bird\'s root request never makes it the home lead; a lead\'s own request
   assert.ok(lead().updatedAt >= chosen);
 });
 
+test('a bird process cannot move the home lead by claiming an inbox; no bird evidence keeps the caller rule (L1b)', t => {
+  const { fixture } = cliFixture(t);
+  const hcom = join(fixture, 'runtime/hcom-env.sh');
+  writeFileSync(hcom, readFileSync(hcom, 'utf-8').replace("[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }]",
+    "[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }, { name: 'release-kite', base_name: 'kite', tool: 'claude', tag: 'release', session_id: 'kite-session', launch_context: { process_id: 'kite-pid' } }]"));
+  const leadFile = join(fixture, 'runtime/swarm-lead.json');
+  const home = JSON.stringify({ provider: 'Codex', handle: 'codexlead', conversationId: null, source: 'explicit', updatedAt: '2026-12-06T00:00:00.000Z' }, null, 2) + '\n';
+  const cli = (env, ...args) => execFileSync(process.execPath, [join(fixture, 'starling'), ...args], {
+    cwd: fixture, encoding: 'utf-8', stdio: 'pipe', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), ...env },
+  });
+  const dispatch = (env, ...as) => cli(env, 'dispatch', '@receiver', ...as, '--', 'new request');
+  const lead = () => JSON.parse(readFileSync(leadFile, 'utf-8'));
+  // kite as hcom launched it: its process id is bound to its roster row.
+  const kite = { HCOM_PROCESS_ID: 'kite-pid', HCOM_INSTANCE_NAME: 'release-kite', CLAUDECODE: '1', CLAUDE_SESSION_ID: 'kite-session' };
+
+  for (const [probe, as] of [['P1', []], ['P2', ['--as', 'claudelead']], ['P3', ['--as', 'bigboss']], ['P3b', ['--as', 'operator']], ['P6', ['--as', 'kite']]]) {
+    writeFileSync(leadFile, home);
+    dispatch(kite, ...as);
+    assert.equal(readFileSync(leadFile, 'utf-8'), home, `${probe}: kite's process ${as.join(' ') || 'with no --as'} leaves the home lead`);
+  }
+  // A bird that IS the lead (./starling lead @kite) keeps it fresh from its own process, as itself only.
+  writeFileSync(leadFile, home);
+  cli({}, 'lead', '@kite');
+  dispatch(kite, '--as', 'claudelead');
+  assert.equal(lead().handle, 'kite', 'the lead bird cannot hand the lead to an inbox by --as either');
+  const chosen = lead().updatedAt;
+  dispatch(kite);
+  assert.deepEqual([lead().handle, lead().updatedAt >= chosen], ['kite', true]);
+
+  // No bird evidence: unchanged. A script with no harness or hcom env is the operator (P4); Claude Code
+  // without hcom vars is the claudelead inbox (P5).
+  writeFileSync(leadFile, home);
+  dispatch({});
+  assert.deepEqual([lead().handle, lead().source], ['bigboss', 'cli-env'], 'P4');
+  writeFileSync(leadFile, home);
+  dispatch({ CLAUDECODE: '1' });
+  assert.deepEqual([lead().handle, lead().source], ['claudelead', 'claude-env'], 'P5');
+});
+
 test('spawn uses the selected swarm tag and project directory', t => {
   const { fixture, run, calls } = cliFixture(t);
   const film = join(fixture, 'film');

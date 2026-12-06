@@ -88,9 +88,9 @@ Deliverables:
 | Audit current essay vs Q1–Q20 & plan natural synthesis | @lozi | done #27739: 4 insertions + 10 cuts planned | work/blog-swarm-riding/gap-audit-20q.md |
 | Synthesize deep research naturally into blog post + coverage.md | @lozi | done #28667: v4 accepted after 1 recount polish (#28632), 4676 prose words | docs/blog/swarm-riding-for-dummies.md |
 | Outside judge + counterfactual on research-enriched essay & teaser | @nano | done #28667: ACCEPT, all 9 arXiv + Kerr + archive recounts + counterfactuals verified | work/blog-swarm-riding/judge.md |
-| Explore hard benchmarks for stark solo-vs-swarm gap | @muse, @gona, @rafa | in progress | work/hardbench/explore-muse.md |
-| Pre-register zero-hint hard benchmark & oracle | lead | todo | work/hardbench/PROTOCOL.md |
-| Run Arm x (Solo), Arm y (Subagents), Arm z (Starling Swarm) | swarm | todo | work/hardbench/results.json |
+| Explore hard benchmarks for stark solo-vs-swarm gap | @muse, @gona, @rafa | done #29121: explored apart (#28987, #29023, #29121); selected Anthropic perf take-home | work/hardbench/explore-rafa.md |
+| Pre-register zero-hint hard benchmark & oracle | lead | done #29121: PROTOCOL.md frozen + score_perf_takehome.py baseline & tamper verified | work/hardbench/PROTOCOL.md |
+| Run Arm x (Solo ×3), Arm y (Subagents), Arm z (Starling Swarm) | swarm | in progress | work/hardbench/STAGE2-REPORT.md |
 | Independent zero-arm audit + counterfactual on hard benchmark | @nano | todo | work/hardbench/audit.md |
 | Update repo benchmark docs + weave Stage 1 & 2 into blog post | @lozi | todo | docs/blog/swarm-riding-for-dummies.md |
 
