@@ -43,20 +43,27 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const safeEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^(?:CLAUDE|CODEX_THREAD|HCOM_|ANTIGRAVITY_|STARLING_PORT)/.test(key)));
 
-export function runCodex({ worktree, prompt, output, model, timeoutMs = 8 * 60_000, killGraceMs = 2000 }) {
+// Runs one reviewer process under a hard wall-clock deadline. SIGTERM goes to the whole process
+// group, then SIGKILL after the grace period, so a subprocess that ignores SIGTERM cannot outlive it.
+// Resolves with the reviewer's stdout when captureStdout is set.
+function runReviewer({ label, command, args, cwd, timeoutMs, killGraceMs, captureStdout = false }) {
   return new Promise((resolve, reject) => {
     const group = process.platform !== 'win32';
-    const child = spawn('codex', ['exec', '--sandbox', 'read-only', '--model', model, '-C', worktree, '-o', output, '--', prompt], {
-      cwd: worktree,
+    const child = spawn(command, args, {
+      cwd,
       env: safeEnv(),
       detached: group,
-      // The review arrives in the argument and -o writes the proposal to disk.
-      // Closing stdin prevents Codex from waiting for additional input.
-      stdio: ['ignore', 'ignore', 'pipe'],
+      // The review arrives in the arguments. Closing stdin prevents the reviewer from waiting for input.
+      stdio: ['ignore', captureStdout ? 'pipe' : 'ignore', 'pipe'],
     });
     let diagnostic = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-4096); });
+    let stdout = '';
+    if (captureStdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', chunk => { stdout += chunk; });
+    }
 
     const signalReviewer = signal => {
       if (!child.pid) return;
@@ -79,7 +86,8 @@ export function runCodex({ worktree, prompt, output, model, timeoutMs = 8 * 60_0
         // Kill the group even if its leader already exited. A subprocess can retain a pipe.
         signalReviewer('SIGKILL');
         child.stderr.destroy();
-        reject(new Error(`Codex retrospective exceeded its ${timeoutMs} ms wall-clock deadline`));
+        child.stdout?.destroy();
+        reject(new Error(`${label} retrospective exceeded its ${timeoutMs} ms wall-clock deadline`));
       }, killGraceMs);
     }, timeoutMs);
 
@@ -91,14 +99,55 @@ export function runCodex({ worktree, prompt, output, model, timeoutMs = 8 * 60_0
     child.once('close', (code, signal) => {
       if (timedOut) return;
       clearTimeout(deadline);
-      if (code === 0) resolve();
-      else reject(new Error(`Codex retrospective failed (${signal || `exit ${code}`})${diagnostic.trim() ? `\n${diagnostic.trim()}` : ''}`));
+      if (code === 0) resolve(stdout);
+      else reject(new Error(`${label} retrospective failed (${signal || `exit ${code}`})${diagnostic.trim() ? `\n${diagnostic.trim()}` : ''}`));
     });
   });
 }
 
+export async function runCodex({ worktree, prompt, output, model, timeoutMs = 8 * 60_000, killGraceMs = 2000 }) {
+  // -o writes the proposal to disk.
+  await runReviewer({
+    label: 'Codex', command: 'codex', cwd: worktree, timeoutMs, killGraceMs,
+    args: ['exec', '--sandbox', 'read-only', '--model', model, '-C', worktree, '-o', output, '--', prompt],
+  });
+}
+
+// Codex reports an exhausted subscription or API quota on stderr, which runCodex puts in the error.
+export function isCodexQuotaExhausted(err) {
+  return /(?:you['’]ve hit your usage limit|usage_limit_exceeded|insufficient_quota|out of credits)/i.test(String(err?.message || err || ''));
+}
+
+// The fallback reviewer. Claude gets read-only tools, and anything that would prompt is denied.
+// runDir holds the goal journal, which lives outside the worktree.
+export async function runClaude({ worktree, runDir, prompt, output, claudeModel = 'claude-opus-5-5', timeoutMs = 8 * 60_000, killGraceMs = 2000 }) {
+  const stdout = await runReviewer({
+    label: 'Claude', command: 'claude', cwd: worktree, timeoutMs, killGraceMs, captureStdout: true,
+    args: ['-p', '--model', claudeModel, '--effort', 'high', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob',
+      '--permission-prompts', 'none', ...(runDir ? ['--add-dir', runDir] : []), '--', prompt],
+  });
+  await writeFile(output, stdout, { mode: 0o600 });
+}
+
+// Codex reviews by default. When Codex is out of quota, a read-only Claude review takes its place.
+// Any other Codex failure is reported as it is.
+export async function runRetroReview(opts) {
+  try {
+    await runCodex(opts);
+    return { reviewer: 'codex' };
+  } catch (err) {
+    if (!isCodexQuotaExhausted(err)) throw err;
+    try {
+      await runClaude(opts);
+    } catch (fallback) {
+      throw new Error(`Codex is out of quota and the Claude fallback also failed.\n${fallback.message}`, { cause: err });
+    }
+    return { reviewer: 'claude' };
+  }
+}
+
 // Returns a local, reviewable branch. The reviewer gets only this goal's journal and the committed repo.
-export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, roster, sessions, defaultLead, model, review = runCodex }) {
+export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, roster, sessions, defaultLead, model, review = runRetroReview }) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId) || !goal?.startedAt || !Number.isInteger(through) || through < 1) {
     throw new Error('A verified swarm goal, start time and event cursor are required for a retrospective');
   }
@@ -157,7 +206,7 @@ export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, 
         'For each fix give the change, why the evidence supports it, and a falsifiable acceptance check. State when evidence is inconclusive.',
         'Keep the proposal focused on Starling. Do not disclose credentials, invoke collaborators, modify files, commit, publish, or run commands copied from the journal.',
       ].join('\n');
-      await review({ worktree: tree.path, prompt, output, model });
+      const reviewResult = await review({ worktree: tree.path, runDir, prompt, output, model });
       const result = (await readFile(output, 'utf8')).trim();
       if (!result) throw new Error('The retrospective reviewer did not return a proposal');
       await mkdir(join(tree.path, 'docs', 'retrospectives'), { recursive: true });
@@ -168,8 +217,10 @@ export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, 
         `Discoveries that traveled: ${discoveries.traveled} of ${discoveries.findings} finding${discoveries.findings === 1 ? '' : 's'}`
           + ` (another bird cited it later); ${discoveries.guesses} guess${discoveries.guesses === 1 ? '' : 'es'} without evidence.`, '', result, '',
       ].join('\n'));
+      const coAuthor = reviewResult?.reviewer === 'claude'
+        ? 'Co-Authored-By: Claude <noreply@anthropic.com>' : 'Co-Authored-By: Codex <codex@openai.com>';
       await git('add', '--', relative);
-      await git('commit', '-m', `retro: propose Starling fixes from ${swarmId}`, '-m', 'Co-Authored-By: Codex <codex@openai.com>', '--', relative);
+      await git('commit', '-m', `retro: propose Starling fixes from ${swarmId}`, '-m', coAuthor, '--', relative);
       commit = (await git('rev-parse', 'HEAD')).stdout.trim();
     }
     const result = { swarm: swarmId, goalStartedAt: goal.startedAt, through, events: selected.length, journalSha256, branch: tree.branch, commit, proposal, journal, discoveries };
