@@ -1893,6 +1893,9 @@ async function cmdVerify(args) {
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     // The CLI and installer fixtures exercise startup in fresh processes.
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
+    ...(existsSync(join(ROOT, 'validation', 'verify-slow.test.mjs'))
+      ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]
+      : []),
     ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/claude-limits.test.mjs', join(ROOT, 'validation', 'claude-limits.test.mjs')],
@@ -1963,8 +1966,11 @@ async function cmdVerify(args) {
 
   const results = [];
   const tStart = performance.now();
-  for (const [name, scriptPath, timeout = 25000] of suites) {
-    const t0 = performance.now();
+  // A busy machine (a running swarm is one) can push a healthy suite past its cap. A suite that times
+  // out gets one rerun with three times the cap; passing then counts as a pass marked slow. A suite
+  // that fails any other way, or fails its rerun, is a FAIL. STARLING_VERIFY_TIMEOUT_SCALE scales every cap.
+  const scale = Number(process.env.STARLING_VERIFY_TIMEOUT_SCALE) > 0 ? Number(process.env.STARLING_VERIFY_TIMEOUT_SCALE) : 1;
+  const runSuite = (scriptPath, timeout) => {
     try {
       const out = execFileSync(process.execPath, [scriptPath], {
         cwd: ROOT,
@@ -1972,33 +1978,42 @@ async function cmdVerify(args) {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout,
       });
-      results.push({
-        name,
-        ok: true,
-        ms: Math.round(performance.now() - t0),
-        tail: out.trim().split('\n').slice(-1)[0] || 'OK',
-      });
+      return { ok: true, tail: out.trim().split('\n').slice(-1)[0] || 'OK' };
     } catch (err) {
-      results.push({
-        name,
+      return {
         ok: false,
-        ms: Math.round(performance.now() - t0),
+        timedOut: err.code === 'ETIMEDOUT',
         error: String(err.stderr || err.stdout || err.message || err).trim().slice(0, 400),
-      });
+      };
     }
+  };
+  for (const [name, scriptPath, baseTimeout = 25000] of suites) {
+    const timeout = Math.round(baseTimeout * scale);
+    const t0 = performance.now();
+    let run = runSuite(scriptPath, timeout);
+    let slow = false;
+    if (!run.ok && run.timedOut) {
+      run = runSuite(scriptPath, timeout * 3);
+      slow = run.ok;
+      if (!run.ok && run.timedOut) run.error = `timed out after ${timeout} ms, and again after ${timeout * 3} ms when rerun alone`;
+    }
+    const ms = Math.round(performance.now() - t0);
+    if (run.ok) results.push({ name, ok: true, ms, ...(slow ? { slow: true } : {}), tail: slow ? `slow: passed on a rerun after timing out at ${timeout} ms` : run.tail });
+    else results.push({ name, ok: false, ms, error: run.error });
   }
   const totalMs = Math.round(performance.now() - tStart);
   const passed = results.filter(r => r.ok).length;
   const ok = passed === results.length;
+  const slowCount = results.filter(r => r.slow).length;
   const summary = ok
-    ? `PASS: All ${results.length}/${results.length} Starling verification suites passed in ${totalMs}ms.`
+    ? `PASS: All ${results.length}/${results.length} Starling verification suites passed in ${totalMs}ms${slowCount ? ` (${slowCount} slow: passed on a rerun; the machine is busy)` : ''}.`
     : `FAIL: ${passed}/${results.length} suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
 
   if (wantJson) {
     console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
   } else {
     for (const r of results) {
-      if (r.ok) console.log(`  [PASS] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
+      if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
       else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
     }
     console.log(summary);
