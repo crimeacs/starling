@@ -33,6 +33,7 @@ import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { agentSteps } from './agent-steps.mjs';
 import { findStalls } from './stalls.mjs';
+import { whoKnows } from '../adapter/findings.mjs';
 import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,8 +111,13 @@ export function compileFixture(fx, startMs, speed = 1) {
       if (m.ref) refs.set(m.ref, id);
       const replyTo = m.replyTo ? refs.get(m.replyTo) : undefined;
       if (m.replyTo && !replyTo) throw new Error(`demo: reply to unknown ref ${m.replyTo}`);
+      // `{#ref}` in a message cites an earlier message by its event id, as a bird would write #123.
+      const text = m.text.replace(/\{#([\w-]+)\}/g, (_, ref) => {
+        if (!refs.has(ref)) throw new Error(`demo: ${m.ref || line.at} cites unknown ref ${ref}`);
+        return `#${refs.get(ref)}`;
+      });
       return { at: line.at, event: { id, type: 'message', instance: m.from, ts, data: {
-        from: m.from, text: m.text, thread: m.thread || '', intent: m.intent || 'inform',
+        from: m.from, text, thread: m.thread || '', intent: m.intent || 'inform',
         delivered_to: m.to, mentions: m.to, sender_kind: 'instance',
         ...(replyTo ? { reply_to: String(replyTo) } : {}),
       } } };
@@ -288,6 +294,7 @@ function workAfter(compiled, k) {
     agents: base.stage.agents, board: base.stage.board, now,
     lastStatusAt: id => lastAtOf(compiled, k, handle(id)),
     lastActiveAt: id => lastAtOf(compiled, k, handle(id), true),
+    workingSince: id => lastAtOf(compiled, k, handle(id), true),
   });
   entry.stage.stalls = stalls;
   reconcileStallHelp(store, entry, items);
@@ -401,6 +408,8 @@ function baseSnapshot(compiled, k) {
     stalls: [],
   };
   if (ams) model.ams = ams;
+  // The Inspector's "Whom to ask", as orchestration.mjs adds it on the bridge (a recording has no git).
+  model.who = whoKnows({ events }).slice(0, 12);
   const goal = { headline: headline(brief.goal), full: brief.goal, finishedMeans: brief.finishedMeans, startedAt };
   const swarm = {
     id: fx.swarm.id, label: fx.swarm.label, directory: '/demo/offline-notes', roomFile: null, goal, lead: cleaned.lead,

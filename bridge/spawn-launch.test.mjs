@@ -180,7 +180,15 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
   assert.equal(by('node').level, 'fail');
   assert.match(by('git identity').fix, /git config --global user.email/);
-  assert.match(by('node').fix, /Node >= 22\.5/);
+  assert.match(by('node').fix, /Node >= 22\.13/);
+  // 22.12 has node:sqlite only behind a flag; 23.3 is new enough by number but still lacks it unflagged.
+  for (const [nodeVersion, hasSqlite] of [['22.12.0', false], ['23.3.0', false], ['22.13.0', true]]) {
+    checks = runDoctor({ root, exec: fake(good), nodeVersion, hasSqlite, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+    assert.equal(by('node').level, hasSqlite ? 'ok' : 'fail', nodeVersion);
+  }
+  checks = runDoctor({ root, exec: fake(good), nodeVersion: '22.13.0', hasSqlite: false, home: '/h', swarms: {}, readConfig: () => trusted, exists });
+  assert.match(by('node').detail, /no built-in node:sqlite/);
+  checks = runDoctor({ root, exec: fake(bad), nodeVersion: '20.11.0', home: '/h', swarms: {}, readConfig: () => trusted, exists });
   assert.equal(by('hcom').level, 'warn');
   assert.match(by('hcom').fix, /--rebuild-hcom/);
   assert.equal(by('Claude Code login').level, 'fail');

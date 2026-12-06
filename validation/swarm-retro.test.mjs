@@ -103,14 +103,27 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   git('commit', '-m', 'Fixture baseline');
   writeFileSync(join(runtime, 'goal-epochs.json'), JSON.stringify({ [swarmId]: { startedAt: goal.startedAt, gen: 1 } }));
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarmId]: {
-    id: swarmId, directory: root, roomFile: room, goal: goal.full, handles: ['worker'],
+    id: swarmId, directory: root, roomFile: room, goal: goal.full, handles: ['worker', 'helper'],
+    lead: { handle: 'lead', provider: 'CLI' },
   } } }));
-  writeFileSync(join(runtime, 'journal-stream.jsonl'), JSON.stringify({
+  // M1 (c): worker shares a FINDING (#2) and cites it itself (#3); helper builds on it (#4); the lead
+  // routing it (#5) is not a bird building on it.
+  const said = (id, instance, from, text) => ({ id, ts: `2026-12-04T00:0${id}:00Z`, type: 'message', instance,
+    data: { from, text, thread: 'latency', intent: 'inform', delivered_to: ['lead'], mentions: ['lead'], sender_kind: 'instance' } });
+  writeFileSync(join(runtime, 'journal-stream.jsonl'), [{
     id: 1, ts: '2026-12-04T00:01:00Z', type: 'status', instance: `${swarmId}-worker`,
     data: { status: 'active', context: 'tool:fixture' },
-  }) + '\n');
+  },
+  said(2, `${swarmId}-worker`, 'worker', 'FINDING: the queue waits 2 s per batch [evidence: bench/latency.log line 40]'),
+  said(3, `${swarmId}-worker`, 'worker', 'Following up on my own #2.'),
+  said(4, `${swarmId}-helper`, 'helper', 'Cut the batch wait, per #2.'),
+  said(5, 'lead', 'lead', 'Routing #2 to everyone who batches.'),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
   writeFileSync(join(binDir, 'hcom'), `#!/usr/bin/env node
-  console.log(${JSON.stringify(JSON.stringify([{ name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'listening' }]))});
+  console.log(${JSON.stringify(JSON.stringify([
+    { name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'listening' },
+    { name: `${swarmId}-helper`, base_name: 'helper', tag: swarmId, directory: root, tool: 'codex', status: 'listening' },
+  ]))});
   `, { mode: 0o755 });
   writeFileSync(join(binDir, 'codex'), `#!/usr/bin/env node
   const { writeFileSync, existsSync } = require('node:fs');
@@ -124,7 +137,7 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   `, { mode: 0o755 });
   const stage = { lifecycle: { state: 'live', complete: true }, board: [{ id: 'verified', lane: 'done' }], work: { requests: [] } };
   const bridge = createServer((_req, res) => res.end(JSON.stringify({
-    cursor: 1, defaultSwarmId: swarmId, goal, stage, model: { agents: [] }, swarms: [{ id: swarmId, goal, stage }],
+    cursor: 5, defaultSwarmId: swarmId, goal, stage, model: { agents: [] }, swarms: [{ id: swarmId, goal, stage }],
   })));
   bridge.listen(0, '127.0.0.1');
   await once(bridge, 'listening');
@@ -147,8 +160,15 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   rmSync(failureFlag);
   const receipt = JSON.parse((await end()).stdout);
   assert.equal(receipt.ended, true);
-  assert.equal(receipt.retrospective.events, 1);
+  assert.equal(receipt.retrospective.events, 5, 'the lead\'s citation is in the goal journal');
   assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Fixture retrospective/);
+  // Discoveries that traveled: one finding, cited by another bird; the author's own citation and the lead's do not count.
+  for (const d of [receipt.discoveries, receipt.retrospective.discoveries]) {
+    assert.deepEqual([d.findings, d.traveled, d.guesses], [1, 1, 0]);
+    assert.deepEqual(d.items[0].traveledTo, ['helper']);
+    assert.deepEqual(d.items[0].references.map(r => r.via), ['message #4']);
+  }
+  assert.match(readFileSync(receipt.retrospective.proposal, 'utf8'), /Discoveries that traveled: 1 of 1 finding/);
   assert.equal(git('branch', '--show-current'), 'main');
   assert.ok(existsSync(join(runtime, 'swarm-ends.json')));
 });

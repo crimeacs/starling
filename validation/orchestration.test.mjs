@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
+import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
 
@@ -138,7 +138,8 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   function detect(state, last) {
     entry.stage.agents[0].state = state;
     entry.stage.stalls = findStalls({ agents: entry.stage.agents, board: [card], now,
-      lastStatusAt: id => id === bird.id ? last : now });
+      lastStatusAt: id => id === bird.id ? last : now,
+      workingSince: id => id === bird.id && state === 'active' ? last : null });
   }
   const sent = [];
   const orchestration = () => createOrchestration({
@@ -175,6 +176,10 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   orch.project([entry], [desc], () => true);
   assert.equal(store.load()[0].state, 'done');
   assert.equal(entry.stage.board.some(item => item.id === `work-${opened.id}`), false);
+  // The helper's own 'work done' after the card closed itself succeeds without changing it.
+  const closedAt = store.load()[0].completedAt;
+  const noop = await changeRequest(store, entry, { action: 'done', id: opened.id, sender: 'tern', lead: 'lead' });
+  assert.deepEqual([noop.alreadyDone, store.load()[0].completedAt, store.load()[0].state], [true, closedAt, 'done']);
 
   detect('blocked', quietSince);
   reconcileStallHelp(store, entry, store.load());
@@ -312,6 +317,14 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     return res.json();
   }
   const start = await snapshot();
+  // M1: the Inspector's "Whom to ask" is built on the bridge from what birds did (here: lead's kickoff).
+  let who = [];
+  for (const until = Date.now() + 8000; Date.now() < until;) {
+    who = (await snapshot()).swarms.find(entry => entry.id === swarm)?.model?.who || [];
+    if (who.length) break;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.ok(who.some(r => r.handle === 'lead' && r.threads.some(t => t.thread === 'original-room')), JSON.stringify(who));
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
   assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });
@@ -341,7 +354,11 @@ test('mounted work board schedules scoped workers and Stop kills the selected ha
     return requests.find(item => item.id === backlog.item.id && item.state === 'claimed');
   });
   assert.equal(assignedBacklog.assignedTo, 'kazu');
-  assert.equal((await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item.state, 'done');
+  const finished = (await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item;
+  assert.equal(finished.state, 'done');
+  // Done twice (or after a stall card closed itself) is a no-op success that keeps the first completion.
+  const again = (await run('work', 'done', ask.item.id, '--swarm', swarm, '--as', 'tern')).item;
+  assert.deepEqual([again.state, again.alreadyDone, again.completedAt], ['done', true, finished.completedAt]);
   const requests = (await run('work', 'list', '--swarm', swarm)).requests;
   assert.equal(requests.length, 4);
   assert.deepEqual(requests.filter(item => item.type === 'human').map(item => [item.state, item.assignedTo]), [['open', null], ['open', null]]);
