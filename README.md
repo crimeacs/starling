@@ -14,8 +14,8 @@ change and then approve the fix. The replay lasts about a minute and loops. Ctrl
 
 Starling runs several coding agents on one goal: Claude Code and Codex sessions in your own terminals, logged in
 as you, plus Antigravity through Google's official app. You give the goal. They split the work and ask each
-other when stuck. Starling's merge command takes a change only after someone who did not write it approves the
-exact commit. You watch it all on a board in your browser. Starling calls each agent a bird.
+other when stuck. Starling's merge command takes a change only when the merge names the exact commit and an
+approver who did not write it. You watch it all on a board in your browser. Starling calls each agent a bird.
 
 <p align="center">
   <img src="docs/assets/board.gif" width="800" alt="The Starling board: five coding agents shown as birds labelled Claude Code, Codex and Antigravity work on one goal. They split it into cards, one asks for help and another answers, an outside judge approves, and all the work is done."><br>
@@ -171,8 +171,8 @@ One of these may suit you better. Quotes are from each project's own docs, read 
 
 - [Paseo](https://paseo.sh) (Apache-2.0) is the closest: "an open source agentic development environment for
   desktop, mobile, web, and CLI" that runs Claude Code, Codex, Antigravity and other agents, which can message
-  each other and hand work over. Starling adds the help board and a merge that a judge who did not build the
-  change must approve.
+  each other and hand work over. Starling adds the help board and a merge that must name an approver who did
+  not build the change.
 - [EOS](https://github.com/novaspivack/eos) by Nova Spivack (AGPL-3.0), "a Git-native operating system for AI
   coding agents and humans", keeps project memory and a board in your repo. It does not run the agents.
 - [Vercel Board](https://vercel.com/docs/board) (SDK and CLI Apache-2.0; the hosted service is experimental),

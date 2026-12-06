@@ -131,7 +131,8 @@ test('install --verify runs the full suite and prints each suite as it finishes'
   const f = fixture(t, { board: true });
   const names = f.stubSuites();
   const last = names.at(-1);
-  // The last suite takes 1.5 s. If output were held to the end, the first suite's line would arrive with it.
+  // The last suite takes 1.5 s. If output were held to the end, the first suite's line would arrive with the last
+  // suite's. (Measured against the installer's exit this proved nothing: doctor runs for seconds after the suite.)
   const slowLast = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); console.log('STUB_OK');";
   f.stubSuites({ [last]: slowLast });
   rmSync(join(f.root, 'suites-ran.log'), { force: true });
@@ -140,7 +141,8 @@ test('install --verify runs the full suite and prints each suite as it finishes'
   assert.deepEqual(f.suitesRan(), names, 'every suite ran once, in order');
   for (const name of names) assert.match(passed.output, new RegExp(`\\[PASS\\] ${name.replace(/[.\/]/g, '\\$&')}\\b`), name);
   const firstLine = passed.msBeforeExit(new RegExp(`\\[PASS\\] ${names[0].replace(/[.\/]/g, '\\$&')}`));
-  assert.ok(firstLine >= 1000, `the first suite's line arrived ${firstLine} ms before the end, not with it`);
+  const lastLine = passed.msBeforeExit(new RegExp(`\\[PASS\\] ${last.replace(/[.\/]/g, '\\$&')}`));
+  assert.ok(firstLine - lastLine >= 1000, `the first suite's line arrived ${firstLine - lastLine} ms before the last suite's, not with it`);
   assert.match(passed.output, /smoke check passed/, 'the smoke check still runs first');
   assert.match(passed.output, /Ready\. Next:/);
   assert.match(readFileSync(join(f.checkout, 'runtime/install-verify.log'), 'utf8'), /PASS: All \d+\/\d+ Starling verification suites passed/);
