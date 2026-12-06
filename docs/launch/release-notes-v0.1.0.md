@@ -1,4 +1,4 @@
-# Starling v0.1.0 (draft)
+# Starling v0.1.0
 
 Starling brings real Claude Code, Codex and Antigravity sessions together on your machine. The board shows who
 is working, who needs help and what made it through review.
