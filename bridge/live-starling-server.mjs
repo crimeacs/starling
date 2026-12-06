@@ -167,7 +167,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v64';
+const UI_VERSION = 'fable-review-queue-v68';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -3282,6 +3282,8 @@ const orchestration = createOrchestration({
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;
+    // R8: a help request to the lead. The lead is no managed worker: it is addressed by its handle, as every notice to it is.
+    if (!worker) return message.kind === 'ask' && message.canDispatch() ? sendOrchestrationMessage(message) : { rejected: true, error: 'No worker to dispatch to' };
     const rows = worker.provider === 'antigravity' ? null : await getRoster(true);
     if (worker.provider === 'antigravity') {
       const binding = loadAgySessions()[worker.target];
@@ -3289,7 +3291,10 @@ const orchestration = createOrchestration({
         return { rejected: true, error: 'Native worker binding changed before dispatch' };
       }
     } else if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
-      ? ['active', 'listening', 'blocked', 'launching'].includes(row.status) : row.status === 'listening' && !row.unread_count))) {
+      ? ['active', 'listening', 'blocked', 'launching'].includes(row.status)
+      // R8: a busy bird is asked for a subagent while it works; the message waits in its inbox.
+      : message.kind === 'ask' ? ['active', 'listening'].includes(row.status)
+        : row.status === 'listening' && !row.unread_count))) {
       return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
     }
     if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };

@@ -1348,6 +1348,15 @@ function verdictTargets(slots, record) {
   return target ? [target] : [];
 }
 const verdictDoubt = (slots, record) => (headTargets(slots, record).length ? [] : floatingVerdict(slots, record).doubt);
+/** The task inside Starling's "Backlog assignment" message, without the control tag, the requester line and the closing instructions. */
+function backlogTask(text) {
+  const head = /^\s*\[starling-work:[^\]]+\]\s*Backlog assignment\b\s*/.exec(String(text || ''));
+  if (!head) return '';
+  const task = String(text).slice(head[0].length)
+    .replace(/^(?:Requested by @\S+ in swarm [^\s.]+\.|Swarm [^\s.]+\.)\s*/, '')
+    .replace(/\s*Keep the work within the request's file ownership[\s\S]*$/, '').trim();
+  return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
+}
 
 function matchOrPost(slots, record, subject, parent) {
   if (record.ownReviewReply) {
@@ -1378,10 +1387,17 @@ function matchOrPost(slots, record, subject, parent) {
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
       && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
-  // Starling's own work messages already have their card (workCards): never a second one from the message.
-  if (/(^|\/)starling-work$/.test(String(beat.fromId || ''))) return null;
-  const description = subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
-  const card = makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null);
+  // Starling's own work messages. A help or takeover request already has its card (workCards): never a second
+  // one from the message. The sender is known by name: in a live swarm starling-work is no bird on the stage,
+  // so beat.fromId is null there and a test of fromId alone never fired (R8; bainintro showed a card whose
+  // face was "[starling-work:9d2d…"). A backlog assignment has no other card: it keeps this one, named by
+  // the task and not by the envelope Starling put around it.
+  const own = message.from === 'starling-work' || /(^|\/)starling-work$/.test(String(beat.fromId || ''));
+  const backlog = own ? backlogTask(message.text) : '';
+  if (own && !backlog) return null;
+  const description = backlog || subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
+  // The envelope names ./starling in its closing line: that is no deliverable of the task.
+  const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : subject.files, message.displayThread, null);
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
   const slot = boardSlot(card);
@@ -1936,7 +1952,8 @@ function cardWhat(slot, records, row) {
   if (beat.beatKind === 'candidate' && !task) return clipWords(`Proposal: ${plainLine(message.ams?.candidate || message.text)}`, 140);
   if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || humanThread(message.displayThread)}`, 140);
   if (beat.beatKind === 'help') return clipWords(`Help needed: ${task || plainLine(message.text)}`, 140);
-  return clipWords(sentenceCase(task || plainLine(message.text) || humanThread(message.displayThread)), 140);
+  // A card made from Starling's backlog delivery is named by the task, not by the envelope around it.
+  return clipWords(sentenceCase(task || plainLine(backlogTask(message.text) || message.text) || humanThread(message.displayThread)), 140);
 }
 
 /**

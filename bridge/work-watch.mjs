@@ -21,10 +21,10 @@ import { handleOf } from './swarm-work.mjs';
 
 // A prompt someone is answering clears within seconds. One that stands for 20 s is waiting for nobody.
 export const APPROVAL_NOTICE_AFTER_MS = 20 * 1000;
-// Five minutes for the lead to read the notice and answer the prompt (a lead's own turn is often a few
-// minutes long) before the bird's cards are offered to others. An unclaimed offer is withdrawn when the
-// bird works again.
-export const APPROVAL_GRACE_MS = 5 * 60 * 1000;
+// Two minutes, then the bird's cards are offered to its peers (R8, lead's decision 2026-12-06: the founder's
+// rule is that a stuck bird is dealt with inside the swarm, and nobody can answer a headless bird's prompt,
+// so there is little to wait for). An unclaimed offer is withdrawn when the bird works again.
+export const APPROVAL_GRACE_MS = 2 * 60 * 1000;
 // Measured on this machine's journal, 2026-12-06: 637 gaps between consecutive dispatches of 5 leads have
 // median 0.7 min, p75 3.4 min, p90 9.7 min, p95 17 min. A lead silent for 10 minutes is outside nine in ten
 // of its own gaps. It is also the goal clock's IDLE_CAP_MS, the point where a bird counts as silent.

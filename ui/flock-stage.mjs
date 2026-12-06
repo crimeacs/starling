@@ -3765,7 +3765,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : taskAddsDetail
         ? rawTask
         : candSummary;
-    const next = plainText(cs.source?.next).trim();
+    // R8: a help card a bird took carries that bird's own line after the status ("@x is on it · "Reading the log"").
+    const next = [plainText(cs.source?.next).trim(), plainText(cs.source?.said).trim()].filter(Boolean).join(' · ');
 
     const ownerLabel = owner ? agentCleanName(owner.agent) : 'Unclaimed';
     const verifiedByRaw = cs.source?.verifiedBy || '';
@@ -3781,7 +3782,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const judgedLabel = !cs.judgedBy ? '' : cs.judgedBy === 'room' ? 'Room record' : resolveName(cs.judgedBy);
 
     const riderAlert = cs.source?.workType === 'human';
-    const metaParts = riderAlert ? [`From @${cs.source.requestedBy}`] : [`Owner: ${ownerLabel}`];
+    // R8: a help card with no owner yet is not "Unclaimed" when a bird was asked for it. Its status line
+    // ("asked @x · 2m") names that bird, so the owner part is left out instead of saying nobody has it.
+    const asked = !owner && Boolean(cs.source?.askedHandle);
+    const metaParts = riderAlert ? [`From @${cs.source.requestedBy}`] : asked ? [] : [`Owner: ${ownerLabel}`];
     if (judgedLabel) metaParts.push(`Judged: ${judgedLabel}`);
     if (cs.lane === 'done' && verifiedLabel) {
       if (verifiedByRaw !== cs.judgedBy) metaParts.push(`Verified by: ${verifiedLabel}`);
