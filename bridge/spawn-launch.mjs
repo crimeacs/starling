@@ -228,6 +228,16 @@ export function claudeStatusLineSettings(root, nodePath = process.execPath) {
   return JSON.stringify({ statusLine: { type: 'command', command: `${q(nodePath)} ${q(join(root, 'bridge', 'claude-statusline.mjs'))}` } });
 }
 
+/** hcom argv for the board's "add a Claude bird" (POST /api/scale): headless, with Starling's status line. */
+export function scaleClaudeArgv({ root, dir, tagArgs = [], extra = [], nodePath = process.execPath }) {
+  return [
+    'hcom', '1', 'claude', '--headless', ...tagArgs, '--dir', dir, '--json',
+    ...extra,
+    '--allowedTools', claudeAllowedTools(nodePath),
+    '--settings', claudeStatusLineSettings(root, nodePath),
+  ];
+}
+
 /** Claude Code tools a headless bird may use without asking; node is whichever node runs Starling. */
 export function claudeAllowedTools(nodePath = process.execPath) {
   const nodes = [...new Set(['node', nodePath].filter(Boolean))].map(n => `Bash(${n} *)`);
