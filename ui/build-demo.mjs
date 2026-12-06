@@ -8,7 +8,7 @@ const read = name => readFile(new URL(name, dir), 'utf8');
  * `import { a, b as c } from './x.mjs'` and `export function|const|let|class name` are
  * supported; anything else fails the build loudly instead of shipping a broken page.
  */
-const MODULES = ['starling.mjs', 'flock-stage.mjs', 'swarm-ui.mjs', 'demo.mjs'];
+const MODULES = ['starling.mjs', 'swarm-ui.mjs', 'flock-stage.mjs', 'demo.mjs']; // in import order: flock-stage.mjs imports from swarm-ui.mjs
 const IMPORT_RE = /^import\s*\{([^}]*)\}\s*from\s*'\.\/([\w.-]+\.mjs)';?[ \t]*$/gm;
 const EXPORT_RE = /^export\s+(?:async\s+)?(function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/gm;
 
@@ -62,6 +62,10 @@ svg.ico{width:16px;height:16px;display:block;fill:none;stroke:currentColor;strok
 .spacer{flex:1}
 .hud-btn{width:38px;height:38px;padding:0;border-radius:12px;display:grid;place-items:center;cursor:pointer;color:var(--ink2);transition:color .14s ease,background-color .14s ease}
 .hud-btn:hover{color:var(--ink);background:var(--surface)}
+.hud-btn .ico-strike{display:none}
+.hud-btn[aria-pressed=false]{color:var(--ink3)}
+.hud-btn[aria-pressed=false]:hover{color:var(--ink)}
+.hud-btn[aria-pressed=false] .ico-strike{display:inline}
 .dock{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:8px 10px;z-index:2;max-width:calc(100vw - 20px);user-select:none;-webkit-user-select:none}
 .transport{display:flex;align-items:center;gap:2px}
 .icon-btn{width:30px;height:30px;padding:0;border:0;border-radius:9px;background:transparent;color:var(--ink2);display:grid;place-items:center;cursor:pointer;transition:color .14s ease,background-color .14s ease}

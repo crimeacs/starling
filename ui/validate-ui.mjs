@@ -650,7 +650,7 @@ test('kanban #1529: an unowned or threadless card releases the previous card\'s 
 // ---------------- Multi-swarm tabs (#1747): the real cockpit-client.mjs in a stub page ----------------
 /** Runs ui/cockpit-client.mjs unmodified except for its imports, with stub DOM/stage/view/timers
  * passed in as parameters (no globals touched, no timers left running). */
-async function loadCockpit({ snapshot, search = '', stored = null, elements = {}, mount = null }) {
+async function loadCockpit({ snapshot, search = '', stored = null, elements = {}, mount = null, stage = null, win = null }) {
   const source = readFileSync(new URL('./cockpit-client.mjs', import.meta.url), 'utf8').replace(/^import .*$/gm, '')
     + `\nreturn { get active() { return activeSwarmId; }, get latest() { return latestSnap; }, get selected() { return selectedAgentId; },
       get focused() { return focusedCardId; }, get replay() { return replayMode; }, get lastSeen() { return lastSeenLiveSeq; },
@@ -662,7 +662,8 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const tabs = { hidden: true, innerHTML: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
     querySelectorAll() { return [...this.innerHTML.matchAll(/data-swarm-id="([^"]*)"/g)].map(m => ({ dataset: { swarmId: decode(m[1]) }, focus() {} })); } };
   const els = { 'swarm-tabs': tabs, ...elements };
-  const document = new Proxy({}, { get: (_, k) => k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null : mk() });
+  const document = new Proxy({}, { get: (_, k) => k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null
+    : k === 'createElement' ? tag => (tag === 'dialog' ? Object.assign(mk(), { open: false }) : mk()) : mk() }); // a dialog starts closed, as in a browser
   const store = new Map(stored ? [['starling:swarm', stored]] : []);
   const sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
   const location = { search, href: 'http://127.0.0.1:4399/' + search };
@@ -674,13 +675,13 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const listeners = {};
   class EventSource { addEventListener(type, fn) { listeners[type] = fn; } }
   const stageUpdates = [], viewCalls = []; let onSelect;
-  const mountFlockStage = (_canvas, callbacks) => { onSelect = callbacks.onSelect; return { update(model, opts = {}) { stageUpdates.push({ model, opts }); }, select() {} }; };
+  const mountFlockStage = (_canvas, callbacks) => { onSelect = callbacks.onSelect; return { update(model, opts = {}) { stageUpdates.push({ model, opts }); }, select() {}, ...stage }; };
   const mountSwarm = (_root, model) => { viewCalls.push(['mount', model]); if (mount) return mount(model); return { update(m) { viewCalls.push(['update', m]); }, select() {}, focusCard(o) { viewCalls.push(['focusCard', o]); } }; };
   const fetch = async () => ({ ok: true, json: async () => snapshot });
   const AsyncFunction = (async () => {}).constructor;
   const names = ['mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
     'fetch', 'EventSource', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame'];
-  const api = await new AsyncFunction(...names, source)(mountSwarm, () => '', mountFlockStage, goalWorkedLabel, document, mk(), { getItem: () => null, setItem() {} },
+  const api = await new AsyncFunction(...names, source)(mountSwarm, () => '', mountFlockStage, goalWorkedLabel, document, win || mk(), { getItem: () => null, setItem() {} },
     sessionStorage, location, history, fetch, EventSource, setTimeout, clearTimeout, () => 0, () => {}, () => 0);
   const send = (type, data) => listeners[type]({ data: JSON.stringify(data) });
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); };
@@ -713,6 +714,46 @@ test('swarm tabs: active swarm comes from ?swarm=, then sessionStorage, then the
   }
   const noDefault = swarmSnapshot(); noDefault.defaultSwarmId = 'missing';
   assert.equal((await loadCockpit({ snapshot: noDefault })).api.active, 'starling', 'missing default falls back to the first swarm');
+});
+
+test('murmuration button (R2): it is the on/off switch, shows its state, says what a click does, and M toggles; no preview', async () => {
+  const button = () => ({ attrs: {}, title: '', listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(type, fn) { this.listeners[type] = fn; } });
+  const keys = {};
+  const win = new Proxy({ addEventListener(type, fn) { (keys[type] ||= []).push(fn); } }, { get: (t, k) => t[k] ?? (() => {}) });
+  const press = key => keys.keydown.forEach(fn => fn({ key, target: { tagName: 'BODY', closest: () => null }, preventDefault() {} }));
+  const calls = [];
+  const stageWith = on => ({ murmuration(next) { if (next !== undefined) { on = Boolean(next); calls.push(on); } return on; }, murmurate() { calls.push('murmurate'); return 'star'; } });
+
+  // A page that opens with the effect on.
+  const btn = button();
+  const page = await loadCockpit({ snapshot: swarmSnapshot(), elements: { 'trigger-murmuration': btn }, stage: stageWith(true), win });
+  assert.equal(btn.attrs['aria-pressed'], 'true');
+  assert.equal(btn.title, 'Murmuration on. Click to turn off (M)');
+  btn.listeners.click();
+  assert.deepEqual(calls, [false], 'a click turns the effect off; it does not fly a figure');
+  assert.equal(btn.attrs['aria-pressed'], 'false');
+  assert.equal(btn.title, 'Murmuration off. Click to turn on (M)');
+  press('m');
+  assert.deepEqual(calls, [false, true], 'M toggles it back on');
+  assert.equal(btn.attrs['aria-pressed'], 'true');
+  assert.equal(btn.title, 'Murmuration on. Click to turn off (M)');
+  press('M');
+  assert.deepEqual(calls, [false, true, false]);
+  assert.equal(page.api.replay, false, 'the switch never touches replay');
+
+  // A page that opens with the effect already off (the stage read it from localStorage) says so at once.
+  const offBtn = button();
+  await loadCockpit({ snapshot: swarmSnapshot(), elements: { 'trigger-murmuration': offBtn }, stage: stageWith(false) });
+  assert.equal(offBtn.attrs['aria-pressed'], 'false');
+  assert.equal(offBtn.title, 'Murmuration off. Click to turn on (M)');
+
+  // The page as served: the button starts as a pressed switch with a strike that shows only when off.
+  const html = readFileSync(new URL('../bridge/live-starling-server.mjs', import.meta.url), 'utf8');
+  assert.match(html, /<button type="button" class="hud-panel hud-btn" id="trigger-murmuration" aria-pressed="true" title="Murmuration on\. Click to turn off \(M\)" aria-label="Murmuration">/);
+  assert.match(html, /id="trigger-murmuration"[^\n]*?<path class="ico-strike"[^>]*\/><\/svg><\/button>/);
+  assert.match(html, /\.hud-btn \.ico-strike \{ display: none; \}/);
+  assert.match(html, /\.hud-btn\[aria-pressed="false"\] \.ico-strike \{ display: inline; \}/);
+  assert.doesNotMatch(html, /Preview murmuration/);
 });
 
 test('swarm tabs: older single-swarm snapshots pass through unchanged and show no tabs', async () => {
