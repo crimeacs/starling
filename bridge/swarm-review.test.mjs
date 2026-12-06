@@ -10,6 +10,7 @@ import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
 import { parseAmsSignal } from '../adapter/ams.mjs';
 import { changeRequest, createRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork, reconcileTakeovers } from './swarm-work.mjs';
 import { createOrchestration } from './orchestration.mjs';
+import { buildDemoSnapshot, compileFixture, loadFixture } from './demo-server.mjs';
 import { callsRider, cardTitle, claimReviewNotices, createMergeReceipts, needsReviewer, projectReviews, reconcileReviews, reviewInvitation, reviewKey, reviewNoticesDue } from './swarm-review.mjs';
 
 const failed = [];
@@ -481,6 +482,22 @@ rule('help and takeovers are handed out before reviews', async s => {
   assert.deepEqual(planAssignments(s.workers.filter(w => ['sable', 'vire'].includes(w.handle)), [review, help]).map(a => [a.item.type, a.worker.handle]),
     [['help', 'sable'], ['review', 'vire']]);
   assert.deepEqual(planAssignments(only, [review]).map(a => a.item.type), ['review'], 'a review still goes out when nothing else waits');
+});
+
+rule("the swarm tab's dot agrees with the header through the whole demo: lit for the rider only", async () => {
+  const compiled = compileFixture(loadFixture(), Date.UTC(2026, 11, 6, 12), 1);
+  let lit = 0;
+  let quietWhileWaiting = 0;
+  for (let t = 0; t <= compiled.end + 1; t += 0.5) {
+    const snap = buildDemoSnapshot(compiled, t);
+    const board = snap.stage.board;
+    const tab = snap.swarms[0].hasAttention;
+    assert.equal(tab, callsRider(board) || (snap.stage.stalls || []).length > 0, `t=${t}s`);
+    if (tab) lit++;
+    else if (board.some(card => !card.workType && ['?', '!'].includes(card.badge))) quietWhileWaiting++;
+  }
+  assert.ok(lit > 0, 'the Rider card of the demo lights the tab');
+  assert.ok(quietWhileWaiting > 0, 'a card that waits on a bird (a question, a rejection) does not');
 });
 
 rule('merge receipts ask git once per head, off the event loop, and never take Done back', async () => {

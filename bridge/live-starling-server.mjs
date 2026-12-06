@@ -2098,13 +2098,13 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     0,
   );
   const activeCount = stage.agents.filter(a => a.state === 'active' || a.state === 'launching').length;
-  // R4: a card that waits on a bird (a reply, a fix, a verdict) is the swarm's queue and does not
-  // light the tab. Rider cards and stuck reviews do: orchestration.mjs adds them (callsRider).
+  // R4: a card that waits on a bird (a reply, a fix, a verdict, an open help request) is the swarm's
+  // queue and does not light the tab. Rider cards and stuck reviews do: orchestration.mjs adds them
+  // (callsRider). The swarm-health risks keep their own signal.
   const hasAttention =
     Boolean(ams?.groupthinkRisk) ||
     Boolean(ams?.ideaBasinCards?.length) ||
-    Boolean(ams?.redelegations?.length) ||
-    (Array.isArray(model?.room?.openRequests) && model.room.openRequests.some(r => r.status === 'open'));
+    Boolean(ams?.redelegations?.length);
   const rawGoal = desc.explicitGoal || withRoom.room?.goal || model.room?.goal || fallbackGoal;
   const goalInfo = {
     headline: distillGoalHeadline(rawGoal),

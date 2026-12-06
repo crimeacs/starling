@@ -449,7 +449,7 @@ function baseSnapshot(compiled, k) {
     subagentCount: agents.reduce((n, a) => n + (Array.isArray(a.children) ? a.children.length : 0), 0),
     activeCount: agents.filter(a => a.state === 'active').length,
     // As on the bridge (R4): a card that waits on a bird does not light the tab; buildDemoSnapshot adds what calls the rider.
-    hasAttention: (model.room?.openRequests || []).some(r => r.status === 'open'),
+    hasAttention: false,
   };
   const cursor = events.at(-1)?.id || 0;
   compiled.memo.base[k] = {
