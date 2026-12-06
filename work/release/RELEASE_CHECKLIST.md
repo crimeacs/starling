@@ -24,7 +24,7 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
 | F3 `starling stop` | @lark #16095, #19775 REJECT (home lead not refused) | ⏳ re-delegated to @pica |
 | L1 a bird's dispatch must not make it the home lead (@lark #19775) | @wren | ⏳ @dove |
-| C1 real Claude weekly/5h limits on cards (founder ask) | @lark | ⏳ @pica building (card b4035fbf) |
+| C1 real Claude weekly/5h limits on cards (founder ask) | @wren #19888 REJECT (two-account fallback, orphan kill, spawn test) | ⏳ rework @lark |
 | P1 hover title = @handle | @dove #19555 (screenshots 1440 light/dark, 390 dark) | ✅ 5a58245 |
 
 ## Release gates
