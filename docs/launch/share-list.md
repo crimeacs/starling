@@ -14,7 +14,7 @@ rest.
 | 4 | Simon Willison (simonwillison.net) | Writes carefully about coding agents, tries tools himself, and is a fair critic. | One short email: what it is, `./starling demo`, what it does not do yet. |
 | 5 | hcom's author (github.com/aannoo/hcom) | Starling is built on hcom and carries a patch for it. They should hear first, and may want the patch upstream. | A thank-you and the patch (`install/hcom-starling.patch`), before the public post. |
 | 6 | METR | The help board responds to their incident report. They may correct how we describe it. | Ask whether our two-paragraph summary of their report is fair. Change it if not. |
-| 7 | Agent Management Science authors (agent-sciences.org) | The README quotes their numbers. | Ask them to check that we quote their results accurately. |
+| 7 | Agent Management Science authors (agent-sciences.org) | Our essay ([agentic-swarms.md](../blog/agentic-swarms.md)) quotes their numbers. | Ask them to check that we quote their results accurately. |
 | 8 | Latent Space (podcast and newsletter) | Covers agent engineering for builders. A deeper write-up fits there. | The essay in `docs/blog/` and the board, not the launch post. |
 | 9 | X / Bluesky, AI engineering circles | The GIF carries the idea in a few seconds. | [x-thread.md](x-thread.md). |
 | 10 | Lex Fridman's team / Daniel Kokotajlo (AI Futures Project) | The README cites episode #506. A courtesy note, not a pitch. | Only after launch, with a link to the README section that cites them, asking for corrections. |

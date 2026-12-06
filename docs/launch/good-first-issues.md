@@ -21,16 +21,6 @@ bare, it exits with a usage message that asks for an alert body. Readers need an
 Use `./starling escalate -- "Need a decision"` and check it against `./starling escalate --help`. The
 [CLI regression suite](../../validation/cli-regressions.test.mjs) shows how to test request parsing in a fixture.
 
-## Document when birds get separate Git worktrees
-
-The opening of the [Git flight guide](../git-flight.md) says each bird works on its own branch. Spawn creates a
-worktree only when the caller passes `--worktree` (the check in `cmdSpawn` at
-[starling:2205](../../starling#L2205)). The guide already shows the flag in its command table.
-
-Change the opening to say worktrees are opt-in and merges go through Starling's review. Keep the requirements for
-that merge: an exact SHA and an approver other than the author. Check the wording against
-[Git flight](../../git/flight.mjs) and the spawn command.
-
 ## Offer a path-redacted doctor report for bug issues
 
 In a fixture with a registered swarm, the trust check in `runDoctor` puts the directory in the JSON check detail
