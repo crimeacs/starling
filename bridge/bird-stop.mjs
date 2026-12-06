@@ -37,7 +37,9 @@ export function liveSwarmIds(swarms = {}, ends = {}, epochs = {}) {
     if (!record) return true;
     const goalKey = normalizeGoalKey(swarms[id]?.goal || '');
     const epoch = epochs?.[id];
-    const startedAt = epoch && (!epoch.goalKey || epoch.goalKey === goalKey) && Number.isFinite(parseUtcMs(epoch.startedAt)) ? epoch.startedAt : null;
+    // A swarm with no goal on record (the home swarm, or a registry entry without one) cannot tell an
+    // epoch's goal apart, so any epoch begun after the end counts (lark #20066: real epochs carry a goalKey).
+    const startedAt = epoch && (!epoch.goalKey || !goalKey || epoch.goalKey === goalKey) && Number.isFinite(parseUtcMs(epoch.startedAt)) ? epoch.startedAt : null;
     return !endRecordApplies(record, { goalKey, startedAt });
   });
 }
