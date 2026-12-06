@@ -10,7 +10,7 @@
 #   ./install.sh --no-verify      skip ./starling verify at the end
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
-# Needs: macOS or Linux, Node >= 22.5, git >= 2.38, and at least one harness (Claude Code `claude` or
+# Needs: macOS or Linux, Node >= 22.13 (built-in node:sqlite), git >= 2.38, and at least one harness (Claude Code `claude` or
 # Codex `codex`). Matching release binaries need curl; the source fallback needs Rust (`cargo`).
 # STARLING_RELEASE_URL may override the base URL of the release's assets (including SHA256SUMS).
 # Antigravity is optional and only ever runs inside Google's official app (never wrapped by hcom).
@@ -57,9 +57,12 @@ PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/runtime/bin/\{0,1\}$' | pa
 
 # 1. Tools ---------------------------------------------------------------------------------------
 NODE="$(command -v node || true)"
-[[ -n "$NODE" ]] || die "Node.js not found. Install Node >= 22.5 (https://nodejs.org or 'brew install node')."
+[[ -n "$NODE" ]] || die "Node.js not found. Install Node >= 22.13 (https://nodejs.org, 'brew install node' or 'nvm install 22')."
 NODE_V="$("$NODE" -p 'process.versions.node')"
-ver_ge "$NODE_V" 22.5 || die "Node $NODE_V is too old; Starling needs >= 22.5 (built-in node:sqlite)."
+# node:sqlite loads without a flag from 22.13 (not in 22.12, nor in 23.0-23.3), so ask Node itself too.
+if ! ver_ge "$NODE_V" 22.13 || ! "$NODE" -e "process.exit(process.getBuiltinModule?.('node:sqlite')?.DatabaseSync ? 0 : 1)" 2>/dev/null; then
+  die "Node $NODE_V has no built-in node:sqlite; Starling needs Node >= 22.13 (22 LTS or 24+). Try 'nvm install 22' or https://nodejs.org."
+fi
 ok "node $NODE_V ($NODE)"
 
 command -v git >/dev/null || die "git not found."
