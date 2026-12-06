@@ -906,11 +906,11 @@ async function cmdUp(args) {
       launchProblems.push(untrusted);
     } else {
       console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
-      const { claudeAllowedTools } = await import('./bridge/spawn-launch.mjs');
+      const { claudeAllowedTools, claudeStatusLineSettings } = await import('./bridge/spawn-launch.mjs');
       try {
         const { names, result } = await launchHcomBirds({
           harness: 'claude', directory: targetDir, command: 'up',
-          argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath)],
+          argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath), '--settings', claudeStatusLineSettings(ROOT)],
         });
         startedBird ||= names.length > 0 || result?.launched > 0;
       } catch (err) {
@@ -1834,6 +1834,7 @@ async function cmdVerify(args) {
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
     ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
+    ['validation/claude-limits.test.mjs', join(ROOT, 'validation', 'claude-limits.test.mjs')],
     ['validation/bridge-resilience.test.mjs', join(ROOT, 'validation', 'bridge-resilience.test.mjs')],
     ['validation/stall-wake.test.mjs', join(ROOT, 'validation', 'stall-wake.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
@@ -2132,6 +2133,7 @@ async function cmdSpawn(args) {
         ...(chosenEffort ? ['--effort', chosenEffort] : []),
         ...(roomDir ? ['--add-dir', roomDir] : []),
         '--allowedTools', launch.claudeAllowedTools(process.execPath),
+        '--settings', launch.claudeStatusLineSettings(ROOT),
       ]
       : [
         ...(yolo ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', 'workspace-write', '-a', 'never']),
