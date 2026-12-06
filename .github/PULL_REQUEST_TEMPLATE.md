@@ -1,19 +1,19 @@
 ## What changes and why
 
-<!-- Describe the change and link the issue if there is one. -->
+<!-- What changed and why. Link the issue if there is one. -->
 
 ## How you checked it
 
-<!-- Paste the ./starling verify summary for code changes. Include the failing suite if verification failed. -->
+<!-- For code changes, paste the ./starling verify summary, including any suite that failed. -->
 
 ```text
 Commands:
 Results:
 ```
 
-- [ ] For a bug fix, include the check that fails before the fix and passes after it.
-- [ ] For a board change, attach rendered screenshots in light and dark themes. Check them for private card text, paths and handles.
-- [ ] For an install or first-run change, run `./install.sh` and `./starling doctor` from a fresh checkout.
+- [ ] Bug fix: a check that fails before the fix and passes after it.
+- [ ] Board change: rendered screenshots in light and dark themes, checked for private card text, paths and handles.
+- [ ] Install or first-run change: `./install.sh` and `./starling doctor` run from a fresh checkout.
 
 ## Judge verdict
 
@@ -25,4 +25,4 @@ Results:
 - [ ] Code, tests, fixtures and screenshots use public-safe data.
 - [ ] Any Antigravity change uses Google's official app.
 
-See `CONTRIBUTING.md`. A change made by a bird says which bird and which harness.
+If a bird made the change, name the bird and its harness. See `CONTRIBUTING.md`.
