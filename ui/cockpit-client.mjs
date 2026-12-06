@@ -2,7 +2,7 @@ import { mountSwarm, goalWorkedLabel } from '/ui/swarm-ui.mjs';
 import { renderStarlingSvg } from '/ui/starling.mjs';
 import { mountFlockStage } from '/ui/flock-stage.mjs';
 
-const TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
+let TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
 // `./starling demo` serves this page over a recording: it says Replay, never Live.
 const LIVE_WORD = document.querySelector('meta[name="starling-demo"]')?.content === 'recorded' ? 'Replay' : 'Live';
 const PAGE_UI_VERSION = document.querySelector('meta[name="starling-ui-version"]')?.content || '';
@@ -149,13 +149,36 @@ function updateLegendTooltips(snap) {
   }
 }
 
-async function apiPost(path, payload) {
-  const res = await fetch(path, {
+// The bridge makes a new token each time it starts, so a page left open across a restart holds an old
+// one. The bridge refuses such a request before acting on it; the page then reads the current token
+// from a fresh copy of itself (same origin only) and sends the request once more.
+async function refreshToken() {
+  try {
+    const res = await fetch(location.pathname || '/', { cache: 'no-store' });
+    const fresh = /<meta name="starling-token" content="([0-9a-f]+)">/.exec(await res.text())?.[1];
+    if (!fresh || fresh === TOKEN) return false;
+    TOKEN = fresh;
+    return true;
+  } catch { return false; }
+}
+
+async function postJson(path, payload) {
+  const send = () => fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
     body: JSON.stringify(payload || {}),
   });
-  const data = await res.json();
+  let res = await send();
+  let data = await res.json().catch(() => ({}));
+  if (!res.ok && /X-Starling-Token/.test(data.error || '') && await refreshToken()) {
+    res = await send();
+    data = await res.json().catch(() => ({}));
+  }
+  return { res, data };
+}
+
+async function apiPost(path, payload) {
+  const { res, data } = await postJson(path, payload);
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
 }
@@ -978,12 +1001,7 @@ stopConfirm.addEventListener('click', async () => {
   stopClose.disabled = true;
   stopResult.textContent = 'Stopping worker sessions…';
   try {
-    const response = await fetch(`/api/swarms/${encodeURIComponent(id)}/stop`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
-      body: JSON.stringify({ confirm: true, goalStartedAt }),
-    });
-    const result = await response.json();
+    const { res: response, data: result } = await postJson(`/api/swarms/${encodeURIComponent(id)}/stop`, { confirm: true, goalStartedAt });
     const stopped = response.ok && result.ok === true && !result.remaining?.length;
     const details = [stopped ? `Goal stopped for ${id}.` : result.error || `Stop failed (HTTP ${response.status}).`];
     if (result.stopped?.length) details.push(`Stopped ${result.stopped.join(', ')}.`);
