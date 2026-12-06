@@ -13,7 +13,7 @@
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
- *   ./starling verify [--json]
+ *   ./starling verify [--smoke] [--json]   (--smoke: two checks in a few seconds, what ./install.sh runs)
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
@@ -2233,8 +2233,69 @@ async function cmdSummary(args) {
   }
 }
 
+// `./starling verify --smoke`: what a first `demo` or `up` needs, each tried once. No test suite, no model and
+// no login, and it writes nothing outside runtime/. ./install.sh runs this; the full suite is `./starling verify`.
+async function verifySmoke(wantJson) {
+  const within = (ms, what, work) => {
+    let timer;
+    return Promise.race([work, new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`${what} did not finish in ${ms / 1000} s`)), ms); })])
+      .finally(() => clearTimeout(timer));
+  };
+  const checks = [
+    ['hcom answers through runtime/hcom-env.sh', async () => {
+      if (!existsSync(HCOM_ENV)) throw new Error('runtime/hcom-env.sh is missing. Run ./install.sh first.');
+      const listed = JSON.parse(execFileSync(HCOM_ENV, ['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
+      if (!Array.isArray(listed)) throw new Error('hcom list --json did not return a list');
+      return '';
+    }],
+    ['the board serves the demo swarm', async () => {
+      const { startDemo } = await import('./bridge/demo-server.mjs');
+      const demo = await startDemo({ port: 0, loop: false });
+      try {
+        const signal = AbortSignal.timeout(15000);
+        const page = await fetch(demo.url, { signal });
+        const snapshot = await (await fetch(`${demo.url}api/snapshot`, { signal })).json();
+        const birds = snapshot?.model?.agents?.length || 0;
+        if (!page.ok || !/<html/i.test(await page.text())) throw new Error('the board page did not load');
+        if (!birds) throw new Error('the demo swarm has no birds');
+        return ` (${birds} birds)`;
+      } finally {
+        await demo.close();
+      }
+    }],
+  ];
+  const results = [];
+  const tStart = performance.now();
+  for (const [name, check] of checks) {
+    const t0 = performance.now();
+    let result;
+    try {
+      result = { name, ok: true, detail: await within(20000, name, check()) };
+    } catch (err) {
+      result = { name, ok: false, error: String(err.stderr || err.message || err).trim().slice(0, 400) };
+    }
+    result.ms = Math.round(performance.now() - t0);
+    results.push(result);
+    if (wantJson) continue;
+    if (result.ok) console.log(`  [PASS] ${name}${result.detail} (${result.ms}ms)`);
+    else console.error(`  [FAIL] ${name} (${result.ms}ms)\n    ${result.error}`);
+  }
+  const totalMs = Math.round(performance.now() - tStart);
+  const failed = results.filter(r => !r.ok);
+  const ok = !failed.length;
+  const summary = ok
+    ? `PASS: smoke check passed (${results.length} checks in ${totalMs}ms).`
+    : `FAIL: smoke check failed (${failed.map(r => r.name).join('; ')}).`;
+  if (wantJson) console.log(JSON.stringify({ ok, smoke: true, passed: results.length - failed.length, total: results.length, totalMs, summary, checks: results }, null, 2));
+  else console.log(summary);
+  process.exitCode = ok ? 0 : 1;
+  // A check that ran out of time may have left a socket open; do not wait on it.
+  setTimeout(() => process.exit(), 2000).unref();
+}
+
 async function cmdVerify(args) {
   const wantJson = args.includes('--json');
+  if (args.includes('--smoke')) return verifySmoke(wantJson);
   const suites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
     ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
@@ -2267,7 +2328,8 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'validation', 'verify-slow.test.mjs'))
       ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]
       : []),
-    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
+    // Fixture installs, each a dozen fresh processes: 24 s and 68 s measured on a busy machine before R13 added three.
+    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs'), 90000],
     ...(existsSync(join(ROOT, 'validation', 'bridge-start.test.mjs'))
       ? [['validation/bridge-start.test.mjs', join(ROOT, 'validation', 'bridge-start.test.mjs'), 60000]]
       : []),
@@ -2385,6 +2447,7 @@ async function cmdVerify(args) {
       };
     }
   };
+  if (!wantJson) console.log(`Running ${suites.length} suites, one at a time. Each is printed as it finishes.`);
   for (const [name, scriptPath, baseTimeout = 25000] of suites) {
     const timeout = Math.round(baseTimeout * scale);
     const t0 = performance.now();
@@ -2398,6 +2461,11 @@ async function cmdVerify(args) {
     const ms = Math.round(performance.now() - t0);
     if (run.ok) results.push({ name, ok: true, ms, ...(slow ? { slow: true } : {}), tail: slow ? `slow: passed on a rerun after timing out at ${timeout} ms` : run.tail });
     else results.push({ name, ok: false, ms, error: run.error });
+    if (wantJson) continue;
+    // Printed now, not at the end: the whole run takes minutes.
+    const r = results.at(-1);
+    if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
+    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
   }
   const totalMs = Math.round(performance.now() - tStart);
   const passed = results.filter(r => r.ok).length;
@@ -2410,10 +2478,6 @@ async function cmdVerify(args) {
   if (wantJson) {
     console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
   } else {
-    for (const r of results) {
-      if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
-      else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
-    }
     console.log(summary);
   }
   if (!ok) process.exitCode = 1;
@@ -3413,7 +3477,7 @@ const CLI_COMMANDS = {
     switches: '--dry-run', values: '--swarm --as', min: 1, max: 1, noun: '@<bird>',
   }],
   bench: ['[--json]', { switches: '--json' }],
-  verify: ['[--json]', { switches: '--json' }],
+  verify: ['[--smoke] [--json] (the full test suite; --smoke runs two quick checks instead)', { switches: '--json --smoke' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   'board-sync': [''],
@@ -3533,8 +3597,10 @@ function validateInvocation([command = 'status', ...args]) {
         cliUsageError(sub, `Missing value for ${flag}.`);
       } else actionIndex += 2;
     }
-    const action = before[actionIndex] || (sub === 'ams' ? 'status' : '');
-    if (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex])) {
+    const action = before[actionIndex] || '';
+    // `./starling ams` alone prints its usage: the telemetry panel is `ams status`, and on a fresh clone it has nothing to show.
+    const bareAms = sub === 'ams' && !args.length;
+    if (bareAms || (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex]))) {
       return { help: `Usage:\n${Object.entries(group).map(([name, [actionHint]]) => `  ${usageLine(`${sub} ${name}`, actionHint)}`).join('\n')}` };
     }
     if (!action) cliUsageError(sub, `Missing ${sub} action.`);
