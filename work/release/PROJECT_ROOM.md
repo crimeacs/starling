@@ -50,6 +50,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | M1 `starling finding` (evidence vs guess), `starling who` (whom to ask, from real activity), discoveries-that-traveled count | @dove | rework: @lark REJECT #15217 (who credits merged-in files to the merger) | starling, bridge/ |
 | M2 Integrator per goal + assignment template (outcome / freedom / when to involve others) | @hula | ACCEPT #15227 at 00286b1 + 2 required fixes (abandon allowed; bridge test) | templates/, starling |
 | F2 `up --lead <harness>` crowned a judge bird; lead must be the caller | @tern | done: 7d28b82 (@lark ACCEPT #14082 at e389988) | starling |
+| H1c False 'silent' card on wake from idle (cascade) | @tern | done: @lark ACCEPT #15316 at b7745e1, cherry-picked; verify 30/30 | bridge/stalls.mjs |
 | H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
 | F3 `starling stop @bird`; Antigravity quota = exhausted not silent; stale LS port; work-done no-op | @dove, @hula | doing | starling, bridge/swarm-capacity.mjs |
 | R Private repo github.com/crimeacs/starling (founder OK) + v0.0.1-rc tag -> binary workflow | lead | done: 4/4 binaries + SHA256SUMS on v0.0.1-rc; fresh clone env -i install from those assets, no cargo: 53 s, prebuilt hcom 0.7.31 | .github/workflows/hcom-binaries.yml |
