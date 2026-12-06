@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..', '..');
-const MAIN = process.env.STARLING_MAIN || '/Users/anovosel/Documents/starling';
+// The checkout whose judge parser (adapter/ams.mjs) the arms are read with; this one unless STARLING_MAIN names another.
+const MAIN = process.env.STARLING_MAIN || repo;
 const SNAP_ROOT = process.env.COUNCIL_SNAP_ROOT || tmpdir();
 const cases = new Map(JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8')).map(c => [c.id, c]));
 const key = JSON.parse(readFileSync(join(here, 'answer-key.json'), 'utf8')).variants;

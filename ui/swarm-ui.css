@@ -438,6 +438,8 @@ button.stop-goal { color: var(--bad); }
 .swarm-ui .sb-council{margin:0 0 14px;padding:8px 12px;border:1px solid var(--sb-line);border-radius:12px;background:var(--sb-panel);}
 .swarm-ui .sb-council-head{margin-bottom:6px;}
 .swarm-ui .sb-council-tabs{display:flex;gap:4px;margin:0 0 8px;}
+/* These are tabs (aria-selected); the pill style above only marks aria-checked. */
+.swarm-ui .sb-council-tabs .sb-pill-btn[aria-selected=true]{background:var(--sb-text);color:var(--sb-bg);border-color:var(--sb-text);}
 .swarm-ui .sb-council-list{list-style:none;margin:0;padding:0;display:grid;gap:10px;}
 .swarm-ui .sb-council-parsed{margin:4px 0;font-variant-numeric:tabular-nums;font-weight:600;}
 .swarm-ui .sb-council-parsed[data-bad=true]{color:var(--st-blocked);}

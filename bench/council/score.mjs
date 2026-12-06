@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..', '..');
-const MAIN = process.env.STARLING_MAIN || '/Users/anovosel/Documents/starling';
+// The checkout whose judge parser (adapter/ams.mjs) the arms are read with; this one unless STARLING_MAIN names another.
+const MAIN = process.env.STARLING_MAIN || repo;
 const key = JSON.parse(readFileSync(join(here, 'answer-key.json'), 'utf8')).variants;
 const { parseAmsSignal: parseBranch } = await import(join(repo, 'adapter', 'ams.mjs'));
 const { parseAmsSignal: parseMain } = await import(join(MAIN, 'adapter', 'ams.mjs'));
