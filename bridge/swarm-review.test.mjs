@@ -617,6 +617,29 @@ rule('merge receipts: a git call that was killed or could not start is no answer
   assert.equal(changes, 2, 'one change per head, when its real answer came');
 });
 
+// Lead #29907: the bridge keeps a bounded window of the journal. Once an assignment has left it, its
+// delivery becomes a bare card of the bird's current task (id "agent-…"), and what was said about
+// that work before can no longer be placed: on 2026-12-06 a research file the lead had accepted
+// read as waiting again. Starling cannot know such a card's history, so it invites nobody to it.
+rule('a card whose assignment is not in the window gets no automated review', async s => {
+  // Wick's assignment (#57) is gone from the window; the delivery and wick's current task are all there is.
+  s.agents.find(agent => agent.name === 'wick').task = 'Research the comms questions';
+  s.say('wick', 'lead', 'DONE: work/research-1-comms.md, 3,233 words, sha 4c1d2e9 on bird/wick.', { thread: 'q-research-1', replyTo: 57, intent: 'ack' });
+  const { reviews, queue } = s.frame();
+  const card = s.entry.stage.board.find(item => item.ownerId === id('wick'));
+  assert.deepEqual([card.id.startsWith('agent-'), card.lane, card.waitingOn], [true, 'review', 'review'], 'the card the truncated window makes');
+  assert.equal(needsReviewer(card, { agents: new Map(s.agents.map(agent => [agent.id, agent])), lead: 'lead' }), false);
+  assert.deepEqual(reviews, [], 'no review item');
+  assert.equal(queue.stuck.length, 0, 'and it is not the rider\'s to decide either');
+  await s.dispatch();
+  assert.deepEqual(s.sent, [], 'nobody is invited');
+  // The same delivery with its assignment in the window is reviewed as before.
+  const { asked } = deliver(s, 'sable', '99d7ec4', 'edit-C', 'Copy-edit slice C');
+  assert.deepEqual(s.frame().reviews.map(item => item.review.card), [`post-${asked}`]);
+  // A card that folded a known assignment in keeps its "post-" id first and is still judged.
+  assert.equal(needsReviewer({ ...card, id: `post-77.${card.id}` }, { agents: new Map(), lead: 'lead' }), true);
+});
+
 rule("the swarm tab's dot agrees with the header through the whole demo: lit for the rider only", async () => {
   const compiled = compileFixture(loadFixture(), Date.UTC(2026, 11, 6, 12), 1);
   let lit = 0;
