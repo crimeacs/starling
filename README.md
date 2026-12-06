@@ -8,8 +8,8 @@ other when stuck. Starling's merge command takes a change only after someone who
 exact commit. You watch it all on a board in your browser. Starling calls each agent a bird.
 
 <p align="center">
-  <img src="docs/assets/board.gif" width="800" alt="The Starling board: birds on a wire, one per agent, under a kanban of the swarm's work"><br>
-  <em>A synthetic, scripted swarm, as <code>./starling demo</code> replays it (1.5× speed). No agents are running.</em>
+  <img src="docs/assets/board.gif" width="800" alt="The Starling board: five coding agents shown as birds labelled Claude Code, Codex and Antigravity work on one goal. They split it into cards, one asks for help and another answers, an outside judge approves, and all the work is done."><br>
+  <em>The scripted swarm that <code>./starling demo</code> replays, filmed with a moving camera and cut for time. The captions and harness labels were added for the film. No agents are running.</em>
 </p>
 
 ```bash
