@@ -287,12 +287,24 @@ export function projectWork({ entry, workers, requests }) {
   };
 }
 
+/** What a card face can say in two short lines: the request's first sentence, without machine tags. */
+export function cardGist(text, max = 72) {
+  let s = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').replace(/\s+/g, ' ').trim();
+  const sentence = /^(.+?[.!?])(\s|$)/.exec(s);
+  if (sentence && sentence[1].length >= 20) s = sentence[1].replace(/[.]$/, '');
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max + 1);
+  const space = cut.lastIndexOf(' ');
+  return `${cut.slice(0, space > max * 0.6 ? space : max).replace(/[,:;(\s]+$/, '')}…`;
+}
+
 export function workCards(entry) {
   const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
   return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.type === 'human'))
     .map(item => ({
       id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
-      label: item.type === 'human' ? `Rider · @${item.requestedBy}` : `Help · @${item.requestedBy}`,
+      // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
+      label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`) : `Help · @${item.requestedBy}`,
       requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
       badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
     }));

@@ -511,7 +511,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.equal(alert.item.swarm, swarm);
   const alias = await run('escalate', '--swarm', swarm, '--as', 'tern', '--', 'Check the evidence\nSecond line');
   const riderStage = (await snapshot()).stage;
-  assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Rider · @kazu');
+  assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Confirm the release decision', 'a rider card says what is asked, not who asked');
   assert.equal(riderStage.board.find(card => card.id === `work-${alias.item.id}`).detail, 'Check the evidence\nSecond line');
   const { stdout: statusText } = await exec(process.execPath, ['starling', 'status', '--swarm', swarm], { cwd: root, env });
   assert.match(statusText, /Rider alerts \(2\):[\s\S]*@kazu · #rider-fixture · Confirm the release decision/);

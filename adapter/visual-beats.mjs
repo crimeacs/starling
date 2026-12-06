@@ -1156,6 +1156,8 @@ function matchOrPost(slots, record, subject, parent) {
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
       && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
+  // Starling's own work messages already have their card (workCards): never a second one from the message.
+  if (/(^|\/)starling-work$/.test(String(beat.fromId || ''))) return null;
   const description = subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
   const card = makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null);
   // A request that only went to birds outside this swarm: the card waits on them, by name.
