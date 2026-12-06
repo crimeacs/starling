@@ -96,6 +96,7 @@ import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-ta
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
+import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
 import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -530,19 +531,37 @@ if (existsSync(JOURNAL_FILE)) {
     if (line.trim()) acc.ingestLine(line);
   }
 }
-// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers
+// R7: delivery to Antigravity peers (retries, the undelivered records the board reads): bridge/agy-relay.mjs.
+const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
+const agyRelay = createAgyRelay({
+  file: join(RUNTIME_DIR, 'agy-undelivered.json'),
+  credentials: force => getLsCredentials(force),
+  binding: recipient => loadAgySessions()[recipient] || null,
+  delivered: { has: key => relayedKeys.has(key), add: key => { relayedKeys.add(key); saveRelayedKeys(); } },
+  // Do not ask a language server the reader is already backing off from any sooner than the reader will.
+  holdOffMs: convId => {
+    const entry = agyConvCache.get(convId);
+    if (!entry?.unavailable || !entry.failures) return 0;
+    return Math.max(0, entry.checkedAt + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) - Date.now());
+  },
+  onFailure: (convId, text) => orchestration.observeQuotaFailure(convId, text),
+  onChange: () => scheduleBroadcast(true),
+  delays: relayDelays.length ? relayDelays : RELAY_RETRY_DELAYS_MS,
+});
+// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers.
+// The exception is a message that was still being retried when the bridge stopped: it never arrived.
+const relayResume = agyRelay.pendingAfterRestart(acc.events);
+const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
 for (const ev of acc.events) {
   if (ev?.type === 'message' && typeof ev.id === 'number') {
-    relayedKeys.add(String(ev.id));
+    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
     for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
-      relayedKeys.add(`${ev.id}:${r}`);
+      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
     }
   }
 }
 saveRelayedKeys();
 
-// Serialize agentapi calls per conversationId to avoid concurrent message races
-const agySendQueues = new Map();
 function canonicalReplyToken(ev) {
   const r = ev?.data?._relay;
   if (r && Number.isInteger(r.id) && typeof r.short === 'string' && /^[A-Z0-9]{4}$/.test(r.short)) {
@@ -560,12 +579,6 @@ async function relayToOfficialAntigravity(ev) {
   const delivered = Array.isArray(d.delivered_to) ? d.delivered_to : [];
   if (!delivered.length) return;
   const sessions = loadAgySessions();
-  const { agentApi, lsAddress, csrfToken } = getLsCredentials();
-  // `send-message` is a subcommand of the agentapi mode: the ~/.gemini wrapper adds it, the raw
-  // language_server binary (what ANTIGRAVITY_AGENTAPI_EXE names inside Antigravity) does not, and
-  // agentapi reads the LS address/token from the environment, not from flags.
-  const agentApiPrefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
-  const agentApiEnv = { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' };
   for (const recipient of delivered) {
     const dedupKey = `${ev.id}:${recipient}`;
     if (relayedKeys.has(dedupKey)) continue;
@@ -576,28 +589,12 @@ async function relayToOfficialAntigravity(ev) {
     const header = `[hcom #${replyToken || ev.id}${d.thread ? ` thread:${d.thread}` : ''}${d.intent ? ` intent:${d.intent}` : ''}] from ${d.from || ev.instance}:`;
     const replyFlag = replyToken ? ` --reply-to ${replyToken}` : '';
     const prompt = `${header}\n${d.text || ''}\n\n(Reply in the shared room via: ${HCOM_ENV} hcom send --name ${recipient} --json${d.thread ? ` --thread ${d.thread}` : ''}${replyFlag} --intent inform @${d.from || 'orion'} -- "<your reply>")`;
-    const convId = binding.conversationId;
-    const expectedInc = binding.incarnation;
-    const prev = agySendQueues.get(convId) || Promise.resolve();
-    const next = prev.then(async () => {
-      try {
-        // Re-verify binding still maps to the same conversationId and incarnation before sending
-        const latest = loadAgySessions()[recipient];
-        if (!latest || latest.conversationId !== convId || latest.relayIncoming === false) return;
-        if (expectedInc !== undefined && latest.incarnation !== undefined && latest.incarnation !== expectedInc) return;
-        await execFileAsync(
-          agentApi,
-          [...agentApiPrefix, 'send-message', `--title=hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, '--', convId, prompt],
-          { timeout: 10000, env: agentApiEnv },
-        );
-        relayedKeys.add(dedupKey);
-        saveRelayedKeys();
-      } catch (err) {
-        orchestration.observeQuotaFailure(convId, [err.stderr, err.stdout, err.message].filter(Boolean).join('\n'));
-        console.error(`[agy-relay] failed for ${recipient} (#${ev.id}):`, err.message);
-      }
+    // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
+    void agyRelay.deliver({
+      key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
+      conversationId: binding.conversationId, incarnation: binding.incarnation,
+      title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt,
     });
-    agySendQueues.set(convId, next.catch(() => {}));
   }
 }
 
@@ -801,6 +798,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
       commStats.recentIngestMs.push(ingestMs);
       if (commStats.recentIngestMs.length > 40) commStats.recentIngestMs.shift();
     }
+    agyRelay.noteMessage(rec);
     void relayToOfficialAntigravity(rec);
     if (rec.type === 'life' || rec.type === 'status') cachedRosterAt = 0;
     if (rec.type === 'message') emitFastBeatSse(rec, ingestMs ?? 0);
@@ -3087,6 +3085,8 @@ const orchestration = createOrchestration({
     return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
+  deliveries: () => agyRelay.list(),
+  claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;
@@ -4292,6 +4292,7 @@ try {
 }
 
 startFollower();
+for (const { event } of relayResume) void relayToOfficialAntigravity(event);
 const { lsAddress } = getLsCredentials();
 console.log(JSON.stringify({
   listening: `http://127.0.0.1:${PORT}`,

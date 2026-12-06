@@ -1,0 +1,348 @@
+// R7 (founder, 2026-12-06, swarm bainintro): the lead's dispatch to an Antigravity peer failed once, was
+// never tried again, and the board said "Not started · assigned to @bainintro-neon" while the bird sat idle.
+// A second bird sat on a permission prompt in a headless session; a third was out of capacity.
+//
+// The first two tests run the real bridge against a fake agentapi executable that fails N times and then
+// succeeds, a fake language server and a fake hcom. Nothing here reaches a real Antigravity or a real room.
+// The rest drive createOrchestration with a recorded frame.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createOrchestration } from '../bridge/orchestration.mjs';
+import { createRequest, createWorkStore } from '../bridge/swarm-work.mjs';
+
+const source = fileURLToPath(new URL('..', import.meta.url));
+const SECRET = 'the-assignment-text-must-not-be-in-the-log';
+const ASSIGNMENT = `[task: Pre-build Reusable PPTX Cleaning] Build the reusable PPTX cleaner and report. ${SECRET}`;
+
+async function eventually(check, label, ms = 15000, detail = () => '') {
+  const expires = Date.now() + ms;
+  let last;
+  while (Date.now() < expires) {
+    last = await check();
+    if (last) return last;
+    await delay(60);
+  }
+  assert.fail(`${label} did not happen within ${ms} ms${detail()}`);
+}
+
+/** A real bridge in a temp root: fake hcom (a journal file), a fake LS, a fake agentapi that fails `fail` times. */
+async function startBridge(t, { fail }) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'starling-r7-')));
+  const runtime = join(root, 'runtime');
+  mkdirSync(join(runtime, 'bin'), { recursive: true });
+  mkdirSync(join(root, 'home'));
+  for (const part of ['adapter', 'bridge', 'git', 'ui']) cpSync(join(source, part), join(root, part), { recursive: true });
+  const eventFile = join(runtime, 'fixture-events.jsonl');
+  writeFileSync(eventFile, '');
+  writeFileSync(join(runtime, 'bin/hcom'), `#!${process.execPath}
+const fs = require('node:fs');
+const file = ${JSON.stringify(eventFile)};
+const [command, ...args] = process.argv.slice(2);
+const owner = process.ppid;
+const events = () => fs.readFileSync(file, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line));
+const value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
+if (command === 'list') console.log('[]');
+else if (command === 'events') {
+  let cursor = Number(value('--after-id')) || 0;
+  const publish = () => { for (const ev of events().filter(ev => ev.id > cursor)) { console.log(JSON.stringify(ev)); cursor = ev.id; } };
+  publish();
+  if (args.includes('--follow')) setInterval(() => { if (owner === 1 || process.ppid !== owner) process.exit(0); publish(); }, 40);
+} else if (command === 'send') {
+  const separator = args.indexOf('--');
+  const from = value('--from') || 'operator';
+  const delivered_to = args.slice(0, separator).filter(arg => arg.startsWith('@')).map(arg => arg.slice(1));
+  const ev = { id: (events().at(-1)?.id || 0) + 1, ts: new Date().toISOString(), type: 'message', instance: from,
+    data: { from, sender_kind: 'external', text: args[separator + 1], thread: value('--thread'), intent: value('--intent'), reply_to: value('--reply-to'), delivered_to } };
+  fs.appendFileSync(file, JSON.stringify(ev) + '\\n');
+  console.log(JSON.stringify({ ok: true, event_id: ev.id, delivered_to }));
+}
+`, { mode: 0o755 });
+  const planFile = join(runtime, 'agentapi-plan.json');
+  const callsFile = join(runtime, 'agentapi-calls.jsonl');
+  writeFileSync(planFile, JSON.stringify({ fail }));
+  const agentApi = join(runtime, 'bin/agentapi');
+  writeFileSync(agentApi, `#!${process.execPath}
+const fs = require('node:fs');
+const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, 'utf8'));
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, address: process.env.ANTIGRAVITY_LS_ADDRESS, ok: plan.fail <= 0 }) + '\\n');
+if (plan.fail <= 0) process.exit(0);
+fs.writeFileSync(${JSON.stringify(planFile)}, JSON.stringify({ fail: plan.fail - 1 }));
+console.error('rpc error: dial tcp ' + process.env.ANTIGRAVITY_LS_ADDRESS + ': connect: connection refused');
+process.exit(1);
+`);
+  chmodSync(agentApi, 0o755);
+  writeFileSync(join(root, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\n\nClean the deck.\n');
+  // The lead is an interactive Claude session: on the stage, with no roster row of its own (as in the incident).
+  writeFileSync(join(runtime, 'swarm-lead.json'), JSON.stringify({ provider: 'Claude Code', handle: 'lead' }));
+  const ls = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(req.url.endsWith('/GetConversation')
+      ? { id: 'conv-neon', state: { runState: 'RUN_STATE_IDLE', updateTime: new Date().toISOString() } } : { conversations: [] }));
+  }).listen(0, '127.0.0.1');
+  let bridge;
+  let stderr = '';
+  t.after(async () => {
+    if (bridge && bridge.exitCode === null && bridge.signalCode === null) { const exited = once(bridge, 'exit'); bridge.kill('SIGTERM'); await exited; }
+    ls.closeAllConnections();
+    await new Promise(resolve => ls.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  });
+  await once(ls, 'listening');
+  writeFileSync(join(runtime, 'agy-ls-env.json'), JSON.stringify({ lsAddress: `127.0.0.1:${ls.address().port}`, csrfToken: 'fixture', agentApi }));
+  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
+    neon: { conversationId: 'conv-neon', directory: root, swarm: 'starling', role: 'peer', relayIncoming: true },
+  }));
+  const reserve = createServer().listen(0, '127.0.0.1');
+  await once(reserve, 'listening');
+  const port = reserve.address().port;
+  await new Promise(resolve => reserve.close(resolve));
+  // HOME is empty: no ~/.gemini daemon files, so the credentials can only be the fixture's.
+  const env = { HOME: join(root, 'home'), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, STARLING_PORT: String(port), STARLING_AGY_RELAY_DELAYS_MS: '500,500,500,500' };
+  bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  bridge.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const lines = createInterface({ input: bridge.stdout });
+  let listening = false;
+  for await (const line of lines) if (line.includes('"listening":')) { listening = true; break; }
+  lines.close();
+  bridge.stdout.resume();
+  assert.ok(listening, stderr);
+  const base = `http://127.0.0.1:${port}`;
+  const journal = () => readFileSync(eventFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return {
+    runtime, journal,
+    log: () => stderr,
+    calls: () => existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
+    stage: async () => (await (await fetch(`${base}/api/snapshot`, { signal: AbortSignal.timeout(5000) })).json()).stage,
+    // The lead's dispatch, as hcom records it: accepted for @neon. Whether it reaches Antigravity is the relay's job.
+    dispatch: () => {
+      const id = (journal().at(-1)?.id || 0) + 1;
+      const ev = { id, ts: new Date().toISOString(), type: 'message', instance: 'lead',
+        data: { from: 'lead', sender_kind: 'instance', intent: 'request', thread: 'slide-toolkit', text: ASSIGNMENT, delivered_to: ['neon'] } };
+      writeFileSync(eventFile, readFileSync(eventFile, 'utf8') + JSON.stringify(ev) + '\n');
+      return id;
+    },
+  };
+}
+
+const cardOf = (stage, id) => stage.board.find(card => card.id.startsWith(`post-${id}`));
+const neonOf = stage => stage.agents.find(agent => agent.sessionId === 'conv-neon');
+
+test('R7 incident: a dispatch whose relay fails is retried and arrives once; meanwhile the board says "Not delivered", never "assigned"', { timeout: 60000 }, async t => {
+  const bridge = await startBridge(t, { fail: 2 });
+  await eventually(async () => neonOf(await bridge.stage())?.state === 'listening', 'the Antigravity peer is on the stage');
+  const id = bridge.dispatch();
+
+  const seen = [];
+  const settled = await eventually(async () => {
+    const stage = await bridge.stage();
+    const card = cardOf(stage, id);
+    if (card && seen.at(-1) !== card.next) seen.push(card.next);
+    if (card?.next === 'Not delivered to @neon · retrying') {
+      assert.equal(neonOf(stage).undelivered.state, 'retrying');
+      assert.equal(neonOf(stage).undelivered.eventId, id);
+      assert.deepEqual([card.delivery.state, card.delivery.to], ['retrying', 'neon']);
+    }
+    return bridge.calls().some(call => call.ok) && card?.next === 'Not started · assigned to @neon' ? stage : null;
+  }, 'the dispatch is delivered and the card says assigned', 15000, () => `: card lines ${JSON.stringify(seen)}, agentapi calls ${JSON.stringify(bridge.calls().map(call => call.ok))}\n${bridge.log().slice(-1500)}`);
+  assert.ok(seen.includes('Not delivered to @neon · retrying'), `while the relay failed the card said so (${JSON.stringify(seen)})`);
+  assert.equal(seen.indexOf('Not started · assigned to @neon'), seen.length - 1, `"assigned" only once it arrived (${JSON.stringify(seen)})`);
+  assert.ok(seen.slice(0, -1).every(line => /^Not delivered to @neon · (sending|retrying)$/.test(line)), JSON.stringify(seen));
+  assert.equal(neonOf(settled).undelivered, undefined);
+
+  await delay(1500);
+  const calls = bridge.calls();
+  assert.deepEqual(calls.map(call => call.ok), [false, false, true], 'two failures, one delivery, nothing after it');
+  assert.equal(calls[2].args.at(-2), 'conv-neon');
+  assert.ok(calls[2].args.at(-1).includes(ASSIGNMENT), 'the bird got the assignment itself');
+  assert.match(bridge.log(), /\[agy-relay\] attempt 1\/5 failed for neon \(#1\): agentapi exit 1: rpc error: dial tcp 127\.0\.0\.1:\d+: connect: connection refused/);
+  assert.match(bridge.log(), /\[agy-relay\] delivered to neon \(#1\) on attempt 3/);
+  assert.ok(!bridge.log().includes(SECRET), 'the bridge log has the command\'s output, not the prompt');
+  assert.deepEqual(JSON.parse(readFileSync(join(bridge.runtime, 'agy-undelivered.json'), 'utf8')), []);
+  assert.deepEqual(bridge.journal().filter(ev => ev.data.from === 'starling-work'), [], 'a delivered dispatch tells nobody anything');
+});
+
+test('R7 incident: a dispatch that never arrives says "Could not deliver", the sender is told once, and the card is offered to the swarm', { timeout: 60000 }, async t => {
+  const bridge = await startBridge(t, { fail: 99 });
+  await eventually(async () => neonOf(await bridge.stage())?.state === 'listening', 'the Antigravity peer is on the stage');
+  const id = bridge.dispatch();
+
+  const stage = await eventually(async () => {
+    const now = await bridge.stage();
+    return cardOf(now, id)?.next === 'Could not deliver to @neon' ? now : null;
+  }, 'the card says it could not be delivered');
+  assert.equal(bridge.calls().length, 5, 'one attempt and four retries');
+  assert.equal(bridge.calls().every(call => !call.ok), true);
+  const neon = neonOf(stage);
+  assert.deepEqual([neon.undelivered.state, neon.undelivered.text, neon.undelivered.from], ['failed', 'Could not deliver to @neon', 'lead']);
+  assert.match(neon.undelivered.reason, /^agentapi exit 1: rpc error: dial tcp .* connection refused \(5 attempts in \d+ s\)$/);
+
+  // The sender hears it once, as a reply on the thread it used.
+  const told = await eventually(() => {
+    const notices = bridge.journal().filter(ev => ev.data.from === 'starling-work' && /did not reach/.test(ev.data.text));
+    return notices.length ? notices : null;
+  }, 'the sender is told');
+  assert.deepEqual([told[0].data.delivered_to, told[0].data.thread, told[0].data.reply_to, told[0].data.intent], [['lead'], 'slide-toolkit', String(id), 'inform']);
+  assert.match(told[0].data.text, new RegExp(`^#${id} did not reach @neon: agentapi exit 1: rpc error: dial tcp .* connection refused \\(5 attempts in \\d+ s\\)\\. Re-send or assign another bird\\.$`));
+
+  // The card is offered to the swarm the way a capacity takeover is, and the lead is told.
+  const takeover = await eventually(() => {
+    try { return JSON.parse(readFileSync(join(bridge.runtime, 'swarm-work.json'), 'utf8')).find(item => item.takeover); } catch { return null; }
+  }, 'a takeover request is opened');
+  assert.deepEqual([takeover.takeover.cause, takeover.takeover.handle, takeover.excluded, takeover.avoidProvider, takeover.state],
+    ['undelivered', 'neon', ['neon'], 'antigravity', 'open']);
+  assert.ok(takeover.body.includes(ASSIGNMENT), 'the takeover carries the assignment that never arrived');
+  await eventually(() => bridge.journal().some(ev => ev.data.from === 'starling-work' && /^Work offered: the assignment for .* never reached @neon/.test(ev.data.text)), 'the lead is told the card is offered');
+  await delay(1500);
+  assert.equal(bridge.journal().filter(ev => /did not reach/.test(ev.data.text)).length, 1, 'told once');
+  assert.equal(bridge.journal().filter(ev => /^Work offered/.test(ev.data.text)).length, 1);
+  assert.equal(bridge.calls().length, 5, 'Starling\'s own notices are not relayed into the conversation that is down');
+  assert.ok(!bridge.log().includes(SECRET));
+});
+
+const swarm = 'r7-fixture';
+const startedAt = new Date(Date.now() - 2 * 3600_000).toISOString();
+const agent = (handle, state = 'listening', extra = {}) => ({ id: `starling/${handle}`, sessionId: `${handle}-session`, state, provider: 'Claude Code', ...extra });
+const row = (handle, extra = {}) => ({ tag: swarm, base_name: handle, name: `r7-${handle}`, tool: 'claude', session_id: `${handle}-session`, status: 'listening', ...extra });
+const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+function harness(t, extra = {}) {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-r7-orch-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const sent = [];
+  const notices = [];
+  const make = () => createOrchestration({
+    runtimeDir, getNativeStatus: () => null, refresh: () => {},
+    getRegistry: () => ({ swarms: { [swarm]: { lead: { handle: 'orion' } } } }),
+    dispatch: async message => { sent.push(message); return { event_id: 500 + sent.length, delivered_to: [message.target] }; },
+    notify: async message => { notices.push(message); return { event_id: 900 + notices.length, delivered_to: [message.target] }; },
+    ...extra,
+  });
+  return { runtimeDir, sent, notices, make, store: createWorkStore(runtimeDir) };
+}
+
+test('R7: a headless bird on a permission prompt: the lead is told the command once, then its card is offered; Starling answers nothing', { timeout: 30000 }, async t => {
+  const h = harness(t);
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('demo', 'blocked'), agent('zane'), agent('orion', 'active')],
+    board: [{ id: 'post-41', lane: 'doing', ownerId: 'starling/demo', title: 'Slide anatomy', thread: 'pptx-anatomy', freshness: { lastEventAt: ago(1) } }],
+  } });
+  const prompt = minutes => ({ id: 27006, type: 'status', instance: 'demo', ts: ago(minutes),
+    data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'cd /private/tmp/final && node build.mjs --all' } });
+  const desc = minutes => ({ id: swarm, events: [
+    { id: 27000, type: 'message', ts: ago(2), data: { from: 'orion', intent: 'request', thread: 'pptx-anatomy', text: 'Map the slide anatomy.', delivered_to: ['r7-demo'] } },
+    prompt(minutes),
+  ], roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: minutes * 60 }), row('zane')] });
+
+  const orch = h.make();
+  orch.project([frame()], [desc(0.1)], () => true);
+  await delay(80);
+  assert.deepEqual(h.notices, [], 'a prompt six seconds old may be being answered');
+
+  for (const instance of [orch, orch, h.make()]) instance.project([frame()], [desc(1)], () => true);
+  await eventually(() => h.notices.length, 'the lead is told', 3000);
+  await delay(120);
+  assert.equal(h.notices.length, 1, 'once per prompt, also from a restarted bridge');
+  const [notice] = h.notices;
+  assert.deepEqual([notice.target, notice.sender, notice.intent, notice.thread], ['orion', 'starling-work', 'inform', 'pptx-anatomy']);
+  assert.match(notice.body, /^@demo is waiting on a permission prompt and cannot go on by itself \(1 min so far; its session is headless, so nobody is at its terminal\)\./);
+  assert.match(notice.body, /\nAsked for: Bash: cd \/private\/tmp\/final && node build\.mjs --all\n/);
+  assert.match(notice.body, /"Slide anatomy" \[doing\]/);
+  assert.match(notice.body, /hcom term r7-demo/);
+  assert.equal(h.store.load().filter(item => item.takeover).length, 0, 'inside the grace the card stays with the bird');
+  assert.deepEqual(h.sent, [], 'nothing is sent to the bird: Starling does not answer the prompt');
+
+  // Five minutes on, still nobody answered.
+  h.make().project([frame()], [desc(6)], () => true);
+  const takeover = await eventually(() => h.store.load().find(item => item.takeover?.cause === 'approval' && item.state === 'claimed'), 'the card is taken over', 3000);
+  assert.deepEqual([takeover.assignedTo, takeover.excluded, takeover.avoidProvider, takeover.takeover.cardId], ['zane', ['demo'], null, 'post-41']);
+  const handed = h.sent.find(message => message.body.includes(takeover.id));
+  assert.equal(handed.target, 'r7-zane');
+  assert.ok(handed.body.includes('Map the slide anatomy.'), 'the peer gets the original assignment');
+  await eventually(() => h.notices.length === 2, 'the lead is told the card is offered', 3000);
+  assert.match(h.notices[1].body, /^Work offered: @demo still waits on a permission prompt nobody answered \(Bash: cd \/private\/tmp\/final/);
+  assert.equal(h.sent.some(message => message.target === 'r7-demo'), false, 'still nothing sent to the waiting bird');
+
+  // A second prompt later is a new notice.
+  const next = { ...desc(1), events: [...desc(1).events, { ...prompt(1), id: 27900, data: { status: 'blocked', context: 'approval', tool_name: 'AskUserQuestion' } }] };
+  h.make().project([frame()], [next], () => true);
+  await eventually(() => h.notices.length === 3, 'a new prompt is a new notice', 3000);
+  assert.match(h.notices[2].body, /^@demo is waiting on a question to the user/);
+});
+
+test('R7: free birds while cards wait and the lead is quiet: one nudge per quiet spell, with the birds and the cards', { timeout: 30000 }, async t => {
+  const h = harness(t);
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('kite'), agent('zane', 'active'), agent('neon'), agent('orion', 'active')],
+    board: [
+      { id: 'post-50', lane: 'todo', ownerId: null, title: 'Chart palette', thread: 'palette', freshness: { lastEventAt: ago(25) } },
+      { id: 'post-51', lane: 'todo', ownerId: 'starling/neon', title: 'Pre-build Reusable PPTX Cleaning', thread: 'slide-toolkit', freshness: { lastEventAt: ago(20) } },
+      { id: 'post-52', lane: 'doing', ownerId: 'starling/zane', title: 'Zane is on this', thread: 'zane', freshness: { lastEventAt: ago(1) } },
+    ],
+  } });
+  const dispatch = (id, minutes) => ({ id, type: 'message', ts: ago(minutes), data: { from: 'orion', intent: 'request', thread: 'slide-toolkit', text: 'Build it.', delivered_to: ['r7-neon'] } });
+  const desc = events => ({ id: swarm, events, roster: [row('kite'), row('zane', { status: 'active' }), row('neon')] });
+
+  const orch = h.make();
+  orch.project([frame()], [desc([dispatch(100, 4)])], () => true);
+  await delay(80);
+  assert.deepEqual(h.notices, [], 'four minutes after a dispatch the lead is left alone');
+
+  for (const instance of [orch, orch, h.make()]) instance.project([frame()], [desc([dispatch(100, 12)])], () => true);
+  await eventually(() => h.notices.length, 'the lead is nudged', 3000);
+  await delay(120);
+  assert.equal(h.notices.length, 1, 'once, also from a restarted bridge');
+  const [nudge] = h.notices;
+  assert.deepEqual([nudge.target, nudge.sender, nudge.intent, nudge.thread], ['orion', 'starling-work', 'inform', `${swarm}-idle`]);
+  assert.match(nudge.body, /^Free now, with capacity and no card: @kite\. You have not dispatched for 12 min\.\nWaiting on the board:\n- "Chart palette" \[To do\] #palette: nobody assigned\n- "Pre-build Reusable PPTX Cleaning" \[To do\] #slide-toolkit: @neon is idle and has not started it\n/);
+  assert.match(nudge.body, /\nIdle with their own card not started:\n- @neon: "Pre-build Reusable PPTX Cleaning" #slide-toolkit, untouched for 20 min\n/);
+  assert.doesNotMatch(nudge.body, /Zane is on this/);
+
+  // The lead dispatches again; ten quiet minutes later the same situation is said once more.
+  h.make().project([frame()], [desc([dispatch(100, 30), dispatch(140, 3)])], () => true);
+  await delay(80);
+  assert.equal(h.notices.length, 1);
+  h.make().project([frame()], [desc([dispatch(100, 40), dispatch(140, 13)])], () => true);
+  await eventually(() => h.notices.length === 2, 'a new quiet spell is a new nudge', 3000);
+  // A swarm with nothing waiting says nothing.
+  const quiet = { ...frame(), stage: { ...frame().stage, board: frame().stage.board.slice(2) } };
+  h.make().project([quiet], [desc([dispatch(200, 15)])], () => true);
+  await delay(80);
+  assert.equal(h.notices.length, 2);
+});
+
+test('R7: a queue item handed to a bird that never got it returns to the queue; a system sender\'s failure goes to the lead', { timeout: 30000 }, async t => {
+  let records = [{ key: '700:neon', eventId: 700, recipient: 'neon', from: 'starling-work', thread: 'help-1', intent: 'request',
+    conversationId: 'neon-session', state: 'failed', attempts: 5, reason: 'agentapi exit 1: connection refused (5 attempts in 67 s)', firstAt: ago(2), lastAt: ago(1) }];
+  const h = harness(t, { deliveries: () => records.map(record => ({ ...record })),
+    claimDeliveryNotices: () => { const untold = records.filter(record => !record.toldAt); for (const record of untold) record.toldAt = ago(0); return untold.map(record => ({ ...record })); } });
+  const item = Object.assign(createRequest({ swarm, startedAt, requestedBy: 'zane', thread: 'help-1', body: 'Check the parser.' }),
+    { state: 'claimed', assignedTo: 'neon', assignedTarget: 'neon', assignedSessionId: 'neon-session', deliveryEventId: 700 });
+  h.store.mutate(all => { all.push(item); return all; });
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('neon', 'listening', { provider: 'Antigravity' }), agent('zane', 'active'), agent('kite'), agent('orion', 'active')], board: [] } });
+  const desc = { id: swarm, events: [], roster: [row('zane', { status: 'active' }), row('kite')],
+    sessions: { neon: { conversationId: 'neon-session', swarm, relayIncoming: true, role: 'peer' } } };
+  const orch = h.make();
+  const first = frame();
+  orch.project([first], [desc], () => true);
+  assert.equal(first.stage.agents[0].undelivered.text, 'Could not deliver to @neon', 'the bird says a message did not reach it');
+  const back = await eventually(() => h.store.load().find(row => row.id === item.id && row.assignedTo === 'kite'), 'the item goes to another bird', 3000);
+  assert.deepEqual([back.excluded, back.state], [['neon'], 'claimed']);
+  await eventually(() => h.notices.length, 'the lead hears of the failed delivery', 3000);
+  assert.deepEqual([h.notices[0].target, h.notices[0].thread, h.notices[0].replyTo], ['orion', 'help-1', 700]);
+  assert.match(h.notices[0].body, /^#700 did not reach @neon: agentapi exit 1: connection refused \(5 attempts in 67 s\)\. Re-send or assign another bird\. \(It was sent by starling-work\.\)$/);
+  orch.project([frame()], [desc], () => true);
+  await delay(120);
+  assert.equal(h.notices.length, 1, 'told once');
+  records = [];
+});
