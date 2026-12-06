@@ -964,7 +964,7 @@ async function callConversationService(method, body) {
       if (res.status === 401 || res.status === 403) cachedLsAt = 0;
       return null;
     }
-    return res.json();
+    return await res.json();
   } catch {
     cachedLsAt = 0;
     return null;
