@@ -43,7 +43,7 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 
 Starling's agents talk over a message bus, hcom. With curl, the installer downloads and verifies a matching hcom
 binary for macOS or Linux on arm64 or x86_64 from Starling's GitHub releases. If a matching binary is unavailable,
-it builds hcom from source with Rust (`cargo`); until the first release is tagged, that is every install. A source
+it builds hcom from source with Rust (`cargo`). A source
 build on a busy laptop took about 11 minutes and about 760 MB of disk (hcom's build tree plus Rust's crate cache);
 later runs take about a minute.
 
