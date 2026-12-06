@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `./install.sh` no longer runs the full test suite. It runs a smoke check that takes a few seconds (hcom answers, the board serves the demo swarm), then `./starling doctor`. `./install.sh --verify` runs the full suite and prints each suite as it finishes; `--no-verify` skips both. `./starling verify --smoke` runs the smoke check on its own.
+- `./starling verify` prints each suite as it finishes instead of all of them at the end.
+- `./starling ams` with no arguments prints its usage. The telemetry panel is `./starling ams status`.
+- The README, the Show HN draft and the X thread describe the benchmark pilot as what it was: one run per setup, no win for the swarm, and a comparison that is not yet fair.
+
+### Fixed
+
+- Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
+
 ## v0.1.1 (2026-12-06)
 
 ### Added
