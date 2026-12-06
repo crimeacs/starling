@@ -389,9 +389,15 @@ const askWindow = mode => (mode === 'free' ? ASK_FREE_WINDOW_MS : ASK_BUSY_WINDO
 // A bird that took a request and then wrote nothing on its thread while the trouble stands: after this long the
 // next bird is asked. It is the stall detector's limit for a bird that holds a card and does nothing (STALL_AFTER_MS).
 export const ASK_QUIET_LIMIT_MS = 30 * 60 * 1000;
-// R14 item 5: a send the journal has not confirmed in this time did not arrive. The request is offered again and
-// the bird is not written down as asked. (Takeover dcfa82e2 held a bird's three minutes for a send that never left.)
-export const ASK_UNCONFIRMED_MS = 30 * 1000;
+// R14 item 5. A send can end three ways besides "delivered":
+//   refused, not about the bird (the roster could not be read): nothing was sent; tried again on the next pass,
+//     without limit, and the bird is not written down. (Takeover dcfa82e2 held a bird's three minutes for this.)
+//   refused, about the bird (it became busy, its session changed): nothing was sent; after ASK_UNSENT_LIMIT in a
+//     row the bird is passed over, written down as "could not be reached".
+//   not confirmed (the send failed half way, or named no recipient): it may have arrived. The bird keeps its
+//     window, as for any ask, so that the journal can still confirm it and it never gets a second copy; then it is
+//     written down as "may not have been reached" and the next bird is asked (ibis #36713, lead #36771).
+export const ASK_UNSENT_LIMIT = 3;
 // A help or takeover request that has reached no bird this long after it was opened: the lead is told once.
 export const OFFER_OVERDUE_MS = 60 * 1000;
 const SUBAGENT_TOOL = Object.freeze({ claude: 'the Agent (Task) tool', codex: 'spawn_agent', antigravity: 'invoke_subagent' });
@@ -507,6 +513,8 @@ export function planHelp(workers, requests, { lead = null, agents = [], events =
       const candidate = byHandle.get(handle);
       const provider = PROVIDER_NAMES[providerOf(agent, candidate)] || 'its harness';
       const why = past?.outcome === 'declined' ? 'said it cannot'
+        : past?.outcome === 'unsent' ? 'could not be reached'
+        : past?.outcome === 'unconfirmed' ? 'may not have been reached'
         : past?.outcome === 'quiet' ? 'took it, then went quiet'
         : past?.outcome === 'returned' ? 'took it, then gave it back'
         : past ? 'asked, no answer'
@@ -542,15 +550,7 @@ export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) 
       changed = true;
       continue;
     }
-    // A send whose delivery was never confirmed ("dispatching") did not arrive: the journal would show it by now.
-    // The request is open again, for the same bird if it is still the one. Its last error stays, for the lead.
-    if (item.state === 'dispatching') {
-      if (now - Date.parse(at) < ASK_UNCONFIRMED_MS) continue;
-      Object.assign(item, { state: 'open', assignedTo: null });
-      delete item.ask;
-      changed = true;
-      continue;
-    }
+    // A send whose delivery was never confirmed ("dispatching") has no reply to look for, but it does run out of time.
     // Its lines about this request: on the request's own thread, or a reply to the ask wherever the bird put it.
     // A bird that took a card over works on that card's thread: once it has taken it, its lines there count too.
     const threads = [askThreadOf(item), ...(item.takeover && item.ask.acceptedAt ? [item.thread] : [])];
@@ -586,7 +586,8 @@ export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) 
     if (!answer && now - Date.parse(at) < askWindow(mode)) continue;
     if (answer) item.ask.says = cardGist(answer.ev.data.text, 120);
     // A busy bird that did not answer may be asked again once it is free; everyone else was asked for good.
-    release(answer ? 'declined' : 'silent', Boolean(answer) || mode !== 'subagent');
+    // A send that was never confirmed is not "asked, no answer": nobody knows whether the bird has it.
+    release(answer ? 'declined' : item.state === 'dispatching' ? 'unconfirmed' : 'silent', Boolean(answer) || mode !== 'subagent');
   }
   return changed;
 }
@@ -630,7 +631,7 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
   const who = `@${item.requestedBy}`;
   const rescue = item.takeover ? `the card is being worked on again` : `the work is moving again: unblock ${who} if you can, otherwise take the task and finish it`;
   const body = mode === 'free' ? item.body : item.body.replace(/^Do this work yourself\.\s*/m, '');
-  const history = (item.asked || []).map(entry => `@${entry.handle} ${entry.outcome === 'declined' ? 'said it cannot' : entry.outcome === 'quiet' ? 'took it and went quiet' : entry.outcome === 'returned' ? 'took it and gave it back' : 'did not answer'}`).join(', ');
+  const history = (item.asked || []).map(entry => `@${entry.handle} ${entry.outcome === 'declined' ? 'said it cannot' : entry.outcome === 'quiet' ? 'took it and went quiet' : entry.outcome === 'returned' ? 'took it and gave it back' : entry.outcome === 'unsent' ? 'could not be reached' : entry.outcome === 'unconfirmed' ? 'may not have been reached' : 'did not answer'}`).join(', ');
   const wanted = mode === 'free' ? ''
     : mode === 'subagent'
       ? `You are busy${busyOn ? ` on "${busyOn}"` : ''}; keep that going. Put a subagent on this now (${SUBAGENT_TOOL[provider] || 'your harness\'s subagent tool'}) and give it this message as its brief. `
@@ -937,6 +938,7 @@ function reconcileClaims(requests, workers, events) {
       item.state = 'claimed';
       item.deliveryEventId = delivery.id;
       delete item.error;
+      delete item.unsent;
       changed = true;
     }
     if (stopped || owner?.agent.capacity?.state === 'exhausted' || (owner && owner.sessionId !== item.assignedSessionId)) {
@@ -1057,14 +1059,29 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
         }).catch(err => ({ error: String(err.message || err) }));
         store.mutate(all => {
           const claim = all.find(record => record.id === item.id);
-          if (!claim || claim.state !== 'dispatching') return;
+          // The reservation this send was for: one made for another bird meanwhile is not this send's to change.
+          if (!claim || claim.state !== 'dispatching' || (mode && claim.assignedTo !== handle)) return;
           const failure = receipt.rejected || !receipt.event_id ? receipt.error || 'Delivery is awaiting journal confirmation' : null;
           // Said once per request and reason: a refused offer leaves no other trace (the journal keeps only the last error).
           if (failure && claim.error !== failure) console.warn(`[starling-work] ${claim.id.slice(0, 8)} for @${handle} ${receipt.rejected ? 'was not sent' : 'may not have been sent'}: ${failure}`);
-          if (receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === handle || handleOf(recipient) === handleOf(target))) {
+          const delivered = receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === handle || handleOf(recipient) === handleOf(target));
+          // An offer down the ladder that was refused for a reason about this bird: after ASK_UNSENT_LIMIT in a row it is passed over.
+          if (mode && !delivered && receipt.rejected && !receipt.transient && receipt.error !== 'Swarm changed before dispatch') {
+            claim.unsent = { handle, count: (claim.unsent?.handle === handle ? claim.unsent.count : 0) + 1 };
+            if (claim.unsent.count >= ASK_UNSENT_LIMIT) {
+              (claim.asked ||= []).push({ handle, mode, at: claim.ask?.at || new Date(now()).toISOString(), outcome: 'unsent' });
+              if (!claim.excluded.includes(handle)) claim.excluded.push(handle);
+              Object.assign(claim, { state: 'open', assignedTo: null, error: failure });
+              delete claim.ask;
+              delete claim.unsent;
+              return claim;
+            }
+          }
+          if (delivered) {
             claim.state = 'claimed';
             claim.deliveryEventId = receipt.event_id;
             delete claim.error;
+            delete claim.unsent;
           } else if (receipt.rejected) {
             claim.state = 'open';
             claim.assignedTo = null;
