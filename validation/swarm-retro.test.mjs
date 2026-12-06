@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { isCodexQuotaExhausted, runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
+import { isCodexQuotaExhausted, runClaude, runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
 
 const swarmId = 'retro-fixture';
 const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
@@ -314,16 +314,32 @@ test('a Codex quota failure falls back to a read-only Claude review; any other C
   assert.equal(existsSync(claudeCall), false, 'Claude must not be started for a non-quota Codex failure');
   assert.equal(git('rev-parse', 'HEAD'), baseline);
 
+  // Counterfactual: the quota wording appears only in journal text that Codex echoed, in plain and JSON
+  // form, and the error Codex stopped on is something else. That must not reach Claude either.
+  writeFileSync(codexError, [
+    'worker said: ERROR: You’ve hit your usage limit.',
+    '{"id":7,"type":"message","data":{"text":"ERROR: You’ve hit your usage limit. usage_limit_exceeded"}}',
+    'You’ve hit your usage limit.',
+    'ERROR: sandbox failure',
+  ].join('\n'));
+  await assert.rejects(runSwarmRetro(params), /sandbox failure/);
+  assert.equal(readFileSync(codexCalls, 'utf8'), 'xx');
+  assert.equal(existsSync(claudeCall), false, 'echoed journal text must not start the Claude fallback');
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+
   // Quota exhausted: the same call now completes through Claude.
   writeFileSync(codexError, 'ERROR: You’ve hit your usage limit. Upgrade to Pro or try again later.');
   const result = await runSwarmRetro(params);
-  assert.equal(readFileSync(codexCalls, 'utf8'), 'xx', 'Codex is tried first');
+  assert.equal(readFileSync(codexCalls, 'utf8'), 'xxx', 'Codex is tried first');
   const call = JSON.parse(readFileSync(claudeCall, 'utf8'));
   const arg = flag => call.argv[call.argv.indexOf(flag) + 1];
   assert.equal(call.argv[0], '-p');
   assert.equal(arg('--tools'), 'Read,Grep,Glob');
   assert.equal(arg('--allowedTools'), 'Read,Grep,Glob');
   assert.equal(arg('--permission-prompts'), 'none');
+  assert.ok(call.argv.includes('--restricted'), 'user settings, hooks and reads outside the given directories are off');
+  assert.ok(call.argv.includes('--strict-mcp-config'), 'no MCP servers are loaded');
+  assert.ok(!call.argv.includes('--mcp-config'));
   assert.ok(call.argv.includes('--add-dir'));
   assert.equal(arg('--add-dir'), join(runtimeDir, 'retro', result.journal.split('/').at(-2)));
   assert.equal(result.journal, join(arg('--add-dir'), 'goal.jsonl'), 'the journal sits in the directory Claude was given');
@@ -341,11 +357,63 @@ test('a Codex quota failure falls back to a read-only Claude review; any other C
   assert.doesNotMatch(message, /Codex/);
   assert.equal(git('rev-parse', 'HEAD'), baseline);
 
-  for (const text of ['ERROR: You’ve hit your usage limit.', "You've hit your usage limit", 'usage_limit_exceeded', 'insufficient_quota', 'Out of credits']) {
+  // Only the error Codex stopped on counts: an ERROR line, a codex_error_info line, or a JSON error record.
+  for (const text of [
+    'ERROR: You’ve hit your usage limit.',
+    "Codex retrospective failed (exit 1)\nERROR: You've hit your usage limit. Upgrade to Pro.",
+    'ERROR: insufficient_quota',
+    'ERROR: out of credits',
+    'codex_error_info: usage_limit_exceeded',
+    '{"type":"error","message":"You’ve hit your usage limit."}',
+    '{"error":{"code":"insufficient_quota","message":"quota"}}',
+    '{"codex_error_info":"usage_limit_exceeded"}',
+    'ERROR: sandbox warning\nERROR: You’ve hit your usage limit.',
+  ]) {
     assert.equal(isCodexQuotaExhausted(new Error(text)), true, text);
     assert.equal(isCodexQuotaExhausted(text), true, text);
   }
-  for (const value of [new Error('ERROR: sandbox failure'), new Error('exit 1'), 'rate limit', null, undefined]) {
-    assert.equal(isCodexQuotaExhausted(value), false);
+  for (const value of [
+    new Error('ERROR: sandbox failure'), new Error('exit 1'), 'rate limit', null, undefined,
+    'You’ve hit your usage limit.',
+    'worker said: ERROR: You’ve hit your usage limit.',
+    'usage_limit_exceeded',
+    '{"id":7,"type":"message","data":{"text":"ERROR: You’ve hit your usage limit."}}',
+    'ERROR: You’ve hit your usage limit.\nERROR: sandbox failure',
+  ]) {
+    assert.equal(isCodexQuotaExhausted(value), false, String(value));
   }
+});
+
+test('the Claude reviewer is stopped when it prints more than 1 MiB', { skip: process.platform === 'win32', timeout: 20000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-cap-'));
+  const previousPath = process.env.PATH;
+  process.env.PATH = root + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const size = join(root, 'size');
+  const survived = join(root, 'survived');
+  // Prints the requested number of bytes, then stays alive unless it is killed.
+  writeFileSync(join(root, 'claude'), `#!/usr/bin/env node
+  const { readFileSync, writeFileSync } = require('node:fs');
+  process.stdout.write('x'.repeat(Number(readFileSync(${JSON.stringify(size)}, 'utf8'))));
+  setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), 1500);
+  setTimeout(() => {}, 600);
+  `, { mode: 0o755 });
+  const output = join(root, 'proposal.md');
+  const review = () => runClaude({ worktree: root, runDir: root, prompt: 'Fixture review', output, timeoutMs: 15000 });
+
+  writeFileSync(size, String(1024 * 1024 + 1));
+  const startedAt = performance.now();
+  await assert.rejects(review(), /Claude retrospective printed more than 1048576 bytes/);
+  assert.ok(performance.now() - startedAt < 10000, 'the reviewer is stopped at the cap, not at its 15 s deadline');
+  assert.equal(existsSync(output), false, 'an oversized answer is not written as the proposal');
+  await delay(1700);
+  assert.equal(existsSync(survived), false, 'the oversized reviewer was killed');
+
+  // Exactly 1 MiB is still accepted, and written whole.
+  writeFileSync(size, String(1024 * 1024));
+  await review();
+  assert.equal(readFileSync(output, 'utf8').length, 1024 * 1024);
 });

@@ -45,8 +45,9 @@ const safeEnv = () => Object.fromEntries(Object.entries(process.env).filter(([ke
 
 // Runs one reviewer process under a hard wall-clock deadline. SIGTERM goes to the whole process
 // group, then SIGKILL after the grace period, so a subprocess that ignores SIGTERM cannot outlive it.
-// Resolves with the reviewer's stdout when captureStdout is set.
-function runReviewer({ label, command, args, cwd, timeoutMs, killGraceMs, captureStdout = false }) {
+// Resolves with the reviewer's stdout when captureStdout is set. A reviewer that prints more than
+// maxStdoutBytes is killed, so its output cannot exhaust memory.
+function runReviewer({ label, command, args, cwd, timeoutMs, killGraceMs, captureStdout = false, maxStdoutBytes = 1024 * 1024 }) {
   return new Promise((resolve, reject) => {
     const group = process.platform !== 'win32';
     const child = spawn(command, args, {
@@ -59,11 +60,9 @@ function runReviewer({ label, command, args, cwd, timeoutMs, killGraceMs, captur
     let diagnostic = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-4096); });
-    let stdout = '';
-    if (captureStdout) {
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', chunk => { stdout += chunk; });
-    }
+    const stdout = [];
+    let stdoutBytes = 0;
+    let oversized = false;
 
     const signalReviewer = signal => {
       if (!child.pid) return;
@@ -91,15 +90,32 @@ function runReviewer({ label, command, args, cwd, timeoutMs, killGraceMs, captur
       }, killGraceMs);
     }, timeoutMs);
 
+    if (captureStdout) {
+      child.stdout.on('data', chunk => {
+        if (oversized || timedOut) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes <= maxStdoutBytes) {
+          stdout.push(chunk);
+          return;
+        }
+        oversized = true;
+        clearTimeout(deadline);
+        signalReviewer('SIGKILL');
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(new Error(`${label} retrospective printed more than ${maxStdoutBytes} bytes and was stopped`));
+      });
+    }
+
     child.once('error', err => {
-      if (timedOut) return;
+      if (timedOut || oversized) return;
       clearTimeout(deadline);
       reject(err);
     });
     child.once('close', (code, signal) => {
-      if (timedOut) return;
+      if (timedOut || oversized) return;
       clearTimeout(deadline);
-      if (code === 0) resolve(stdout);
+      if (code === 0) resolve(Buffer.concat(stdout).toString('utf8'));
       else reject(new Error(`${label} retrospective failed (${signal || `exit ${code}`})${diagnostic.trim() ? `\n${diagnostic.trim()}` : ''}`));
     });
   });
@@ -113,17 +129,41 @@ export async function runCodex({ worktree, prompt, output, model, timeoutMs = 8 
   });
 }
 
-// Codex reports an exhausted subscription or API quota on stderr, which runCodex puts in the error.
-export function isCodexQuotaExhausted(err) {
-  return /(?:you['’]ve hit your usage limit|usage_limit_exceeded|insufficient_quota|out of credits)/i.test(String(err?.message || err || ''));
+const quotaText = /you['’]ve hit your usage limit|usage_limit_exceeded|insufficient_quota|out of credits/i;
+
+// The text of one line if Codex itself reported an error on it: an ERROR line, a codex_error_info
+// line, or a JSON record with error fields. Anything else, such as journal text Codex echoed, is null.
+function codexErrorLine(line) {
+  const text = line.trim();
+  if (/^ERROR\b/.test(text) || /^"?codex_error_info"?\s*[:=]/.test(text)) return text;
+  if (!text.startsWith('{')) return null;
+  let row;
+  try { row = JSON.parse(text); } catch { return null; }
+  if (!row || typeof row !== 'object') return null;
+  const fields = [row.codex_error_info, row.error?.code, row.error?.type, row.error?.message,
+    typeof row.error === 'string' ? row.error : null,
+    ...(row.type === 'error' ? [row.code, row.message] : [])];
+  const reported = fields.filter(value => typeof value === 'string' && value);
+  return reported.length ? reported.join(' ') : null;
 }
 
-// The fallback reviewer. Claude gets read-only tools, and anything that would prompt is denied.
-// runDir holds the goal journal, which lives outside the worktree.
+// Codex reports an exhausted subscription or API quota on stderr, which runCodex puts in the error.
+// Only the last error Codex reported decides, so quota wording inside echoed journal text, or an
+// earlier error followed by a different failure, does not count.
+export function isCodexQuotaExhausted(err) {
+  const last = String(err?.message || err || '').split('\n').map(codexErrorLine).filter(Boolean).at(-1);
+  return Boolean(last) && quotaText.test(last);
+}
+
+// The fallback reviewer. Claude gets Read, Grep and Glob only, and anything that would prompt is denied.
+// --restricted ignores user, project and local settings (and so their hooks) and confines the file
+// tools to the worktree and runDir. --strict-mcp-config with no --mcp-config loads no MCP servers.
+// runDir holds the goal journal, which lives outside the worktree. Output over 1 MiB is rejected.
 export async function runClaude({ worktree, runDir, prompt, output, claudeModel = 'claude-opus-5-5', timeoutMs = 8 * 60_000, killGraceMs = 2000 }) {
   const stdout = await runReviewer({
     label: 'Claude', command: 'claude', cwd: worktree, timeoutMs, killGraceMs, captureStdout: true,
-    args: ['-p', '--model', claudeModel, '--effort', 'high', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob',
+    args: ['-p', '--restricted', '--strict-mcp-config', '--model', claudeModel, '--effort', 'high',
+      '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob',
       '--permission-prompts', 'none', ...(runDir ? ['--add-dir', runDir] : []), '--', prompt],
   });
   await writeFile(output, stdout, { mode: 0o600 });
