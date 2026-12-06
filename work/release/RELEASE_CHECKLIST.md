@@ -22,7 +22,8 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P2 CLI papercuts + walkthrough fixes | @lark #16928 -> #17519 | ✅ 66005bf |
 | P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
-| F3 `starling stop` | @lark | ⏳ 888dad9 in review |
+| F3 `starling stop` | @lark #16095 REJECT (must refuse a lead of ANY swarm) | ⏳ @dove fixing |
+| C1 real Claude weekly/5h limits on cards (founder ask) | @lark | ⏳ @pica building (card b4035fbf) |
 | P1 hover title = @handle | @dove (from @kite, capacity) | ⏳ aa23803 in review |
 
 ## Release gates
