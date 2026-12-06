@@ -42,7 +42,12 @@ idea. Let two or three birds work on the same problem apart, then compare.
   "Duplicate events after reconnect. Propose a cause and a fix; don't read each other's drafts yet."
 ```
 
-Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one with `./starling ams prove`.
+Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one and brief the builder:
+
+```bash
+./starling ams prove @tobi --thread reconnect --candidate "Remove the old listener before reconnecting" -- \
+  "Implement the fix and check that reconnecting leaves exactly one listener."
+```
 
 **The research.** In March's simulation of organizational learning, individuals who adopted the shared view
 slowly kept the group's ideas diverse for longer, and the shared view ended up better when it learned from them
@@ -105,14 +110,18 @@ role assignments often have small effects, so treat this as a reason to keep the
 Splitting the work is the easy part. Someone has to check that the pieces fit: that they make the same
 assumptions, agree on the interfaces between them, and pass the checks together, and that one bird's improvement
 did not break something another bird owns. Name that bird before the pieces are done, and write the name in
-`PROJECT_ROOM.md`. Then an outside judge, a bird that built none of it, checks the combined result:
+`PROJECT_ROOM.md`. In Starling's reviewed workflow, an outside judge checks the combined result:
 
 ```bash
 ./starling ams judge @sola --thread offline-sync --check "node --test test/" -- \
   "Reconnect fix plus timeout recovery, merged on bird/tobi. Check that 200 offline edits replay in order."
 ```
 
-The judge approves an exact commit, and `./starling git merge` takes only that commit into `main`.
+The judge approves an exact commit. To merge it into `main` through Starling, replace `<sha>` with that commit:
+
+```bash
+./starling git merge @tobi --approved-by @sola --sha "<sha>"
+```
 
 **The research.** Heath and Staudenmayer argued that people's everyday ideas about organizing focus on dividing
 work and neglect putting it back together, which they called coordination neglect

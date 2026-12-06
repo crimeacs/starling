@@ -19,6 +19,7 @@ Before anything goes out, check each draft against the README as it is on that d
 - The repo at https://github.com/crimeacs/starling is public, private vulnerability reporting is enabled in its
   settings (Security > Private vulnerability reporting), and every link in these drafts opens. The
   `security/advisories/new` links in SECURITY.md, the code of conduct and the bug template 404 until both are true.
-- Every mention of the demo says it replays a synthetic, scripted swarm.
+- Every mention of the demo says it replays a synthetic, scripted swarm. Label the social preview "Scripted demo
+  replay" before uploading it.
 - The AMS numbers each carry their own setting, and nothing says AMS's phases "measured best".
-- A tagged release with the hcom binaries exists, so the Show HN install line (no Rust on macOS or Linux) is true.
+- A tagged release has matching, verifiable hcom binaries for the advertised macOS and Linux targets.

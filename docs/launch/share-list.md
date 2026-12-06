@@ -7,7 +7,7 @@ tag people who are not in the list, and do not send the same text everywhere.
 |---|---|---|---|
 | 1 | **Hacker News, Show HN** | The audience that clones a repo the same day and says exactly where it breaks. | [show-hn.md](show-hn.md); be in the thread for the first hours to answer. |
 | 2 | **r/ClaudeAI** | Claude Code users running several sessions by hand today. | The board GIF and "stop being the copy-paste between your agents". |
-| 3 | **r/ChatGPTCoding** | Codex users; mixed-harness work is the hook for them. | Codex and Claude Code on one goal, each on its own branch. |
+| 3 | **r/ChatGPTCoding** | Codex users; mixed-harness work is the hook for them. | Codex and Claude Code on one goal, with the option to work on separate branches. |
 | 4 | **Simon Willison** (simonwillison.net) | Writes carefully about coding agents and tries tools himself; a fair critic. | One short email: what it is, `./starling demo`, what it does not do yet. |
 | 5 | **hcom's author** (github.com/aannoo/hcom) | Starling is built on hcom and carries a patch for it; they should hear it first, and may want the patch upstream. | A thank-you and the patch (`install/hcom-starling.patch`), before the public post. |
 | 6 | **METR** | The help board is a direct response to their incident report; they may correct how we describe it. | Ask whether our two-paragraph summary of their report is fair. Change it if not. |
