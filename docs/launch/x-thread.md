@@ -5,7 +5,7 @@ Attach the board GIF (`docs/assets/board.gif`) to post 1. Each post is under 280
 **1/**
 Let agents try things their own way. When one figures something out, help the others build on it.
 
-Starling runs real Claude Code and Codex sessions, plus Antigravity through Google's app, as one team on your
+Starling runs real Claude Code and Codex sessions, plus Antigravity through Google's official app, as one team on your
 machine.
 
 [board GIF]
