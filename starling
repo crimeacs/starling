@@ -3,7 +3,7 @@
  * Unified Starling v2 CLI (`./starling`).
  *
  * Commands:
- *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge]
+ *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
  *   ./starling status [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
@@ -418,6 +418,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
           : [],
         swarmId: swarmFilter || snap.defaultSwarmId || 'starling',
         lifecycle: snap.stage?.lifecycle || null,
+        integrator: snap.stage?.integrator || null,
         summary: snap.stage?.summary || null,
         goal: snap.goal || null,
         lead: snap.lead || loadSwarmLead(),
@@ -538,6 +539,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   // shows its frozen final board offline too.
   let lifecycle = null;
   let summary = null;
+  let integration = null;
   try {
     const vb = await import('./adapter/visual-beats.mjs');
     const { resolveSwarmLifecycle } = await import('./bridge/swarm-end.mjs');
@@ -562,6 +564,21 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
       board = res.board;
       const amsMod = await import('./adapter/ams.mjs');
       ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: scopedRoster, board, ended: true }) || { phase: 'ended', ideaBasinCards: [], redelegations: [] };
+    } else {
+      const { integrationLifecycle, projectIntegration, verifiedCardsReady } = await import('./bridge/integrator.mjs');
+      const { createWorkStore, projectWork } = await import('./bridge/swarm-work.mjs');
+      const registration = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[sid];
+      const entry = {
+        id: sid, goal: { full: goal, startedAt: epoch?.startedAt, finishedMeans: brief?.finishedMeans },
+        model, stage: { board, lifecycle: { ...lifecycle, cardsReady: verifiedCardsReady(vb.boardCompletion({
+          board, agents: model.agents, room: { ...brief, openRequests: model.room?.openRequests },
+        }), board) } },
+      };
+      let requests = [];
+      try { requests = createWorkStore(RUNTIME_DIR).load(); } catch {}
+      entry.stage.work = projectWork({ entry, workers: [], requests });
+      integration = projectIntegration(entry, { configured: registration?.integrator, lead: desc?.explicitLead, requests });
+      lifecycle = integrationLifecycle(entry.stage.lifecycle, integration, sid);
     }
     summary = vb.summarizeBoardProgress(board);
   } catch {}
@@ -570,6 +587,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     serverUp: false,
     swarmId: desc?.id || 'starling',
     lifecycle,
+    integrator: integration,
     summary,
     goal: { full: desc?.explicitGoal || brief?.goal || desc?.inferredGoal?.full || '' },
     url: `${BASE_URL}/`,
@@ -590,6 +608,8 @@ function printHumanStatus(snap) {
     ? `👑 Lead: ${snap.lead.provider}${snap.lead.displayName && snap.lead.displayName !== snap.lead.provider ? ` (${snap.lead.displayName})` : ''}`
     : '👑 Lead: Auto';
   console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
+  if (snap.integrator?.handle) console.log(`Integrator: @${snap.integrator.handle}`);
+  if (snap.lifecycle?.awaitingIntegration) console.log(snap.lifecycle.hint);
   if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
     const tabs = snap.swarms
       .map(s => `[${s.id}] ${s.label} (${s.agentCount} birds${s.summary?.total ? `, ${s.summary.done}/${s.summary.total} ✓` : ''})`)
@@ -655,6 +675,7 @@ async function cmdUp(args) {
   let swarmGoal = '';
   let swarmLabel = '';
   let explicitDir = '';
+  let integrator = '';
   let explicitLead = 'auto';
   let trust = false;
   let useGhostty = false;
@@ -674,6 +695,11 @@ async function cmdUp(args) {
     else if (flag === '--goal') swarmGoal = (args[++i] || '').trim();
     else if (flag === '--label') swarmLabel = (args[++i] || '').trim();
     else if (flag === '--dir') explicitDir = args[++i] || ROOT;
+    else if (flag === '--integrator') {
+      const handle = (args[++i] || '').trim().toLowerCase();
+      if (!/^@[a-z0-9][a-z0-9_-]{0,31}$/.test(handle)) throw new Error('Usage: ./starling up --integrator @<handle>');
+      integrator = handle.slice(1);
+    }
     else if (flag === '--trust') trust = true;
     else if (flag === '--lead') explicitLead = args[++i] || 'auto';
     else if (flag === '--origin-thread') originThread = args[++i] || '';
@@ -870,12 +896,13 @@ async function cmdUp(args) {
     }
   }
 
-  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread) {
+  if (isSecondarySwarm || targetDir !== ROOT || swarmGoal || swarmLabel || originThread || integrator) {
     upsertSwarmSession(RUNTIME_DIR, {
       id: effectiveSwarmId,
       label: swarmLabel || undefined,
       goal: swarmGoal || undefined,
       directory: targetDir,
+      integrator: integrator || undefined,
       ...(!isSecondarySwarm && swarms.starling?.roomFile && resolve(swarms.starling.directory || ROOT) !== targetDir
         ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
       lead: {
@@ -1088,7 +1115,8 @@ async function cmdDispatch(args) {
   if (opts.artifact) tags.push(`[artifact: ${opts.artifact}]`);
   // The digest tag goes after the body so a leading `CANDIDATE:` / `VERDICT:` keeps its position.
   const dispatchDigest = artifactDigestTag(opts.artifact);
-  const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + (dispatchDigest ? ` ${dispatchDigest}` : '');
+  const guide = opts.task ? `\nAssignment template: ${join(ROOT, 'templates', 'ASSIGNMENT.md')}` : '';
+  const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide + (dispatchDigest ? ` ${dispatchDigest}` : '');
   const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
   const out = await runFastSend({
     targets: opts.targets,
@@ -1169,7 +1197,7 @@ async function cmdSwarm(args) {
 }
 
 async function cmdWork(args) {
-  const usage = 'Usage: ./starling work <list|add|done|reopen> [<id>] --swarm <id> [--as <handle>] [--thread <t>] [-- "<assignment>"]';
+  const usage = 'Usage: ./starling work <list|add|done|reopen|integrate> [<id>] --swarm <id> [--as <handle>] [--thread <t>] [-- "<assignment or check result>"]';
   const [action, ...rest] = args;
   if (!action || action === '--help' || action === '-h') return console.log(usage);
   let swarm = 'starling';
@@ -1188,13 +1216,13 @@ async function cmdWork(args) {
     } else if (!id && !flag.startsWith('--')) id = flag;
     else throw new Error(usage);
   }
-  if (!['list', 'add', 'done', 'reopen'].includes(action)) throw new Error(usage);
+  if (!['list', 'add', 'done', 'reopen', 'integrate'].includes(action)) throw new Error(usage);
   if (action === 'list') {
     const snap = await loadStatusSnapshot(true, swarm);
     if (!snap.work) throw new Error('This swarm work board requires a running Starling bridge');
     return console.log(JSON.stringify(snap.work, null, 2));
   }
-  if ((action === 'add' && !body) || (['done', 'reopen'].includes(action) && !id)) throw new Error(usage);
+  if ((['add', 'integrate'].includes(action) && !body) || (['done', 'reopen'].includes(action) && !id)) throw new Error(usage);
   await workRequest(swarm, {
     action, id, type: 'backlog', thread, body,
     sender: resolveSenderIdentity(asHandle.replace(/^@/, '')) || 'operator',
@@ -1539,6 +1567,8 @@ async function cmdEnd(args) {
     return;
   }
 
+  if (snap.lifecycle?.awaitingIntegration) throw new Error(snap.lifecycle.hint);
+
   let retrospective = null;
   if (withRetro || snap.lifecycle?.complete === true) {
     if (snap.work?.requests?.some(item => item.state !== 'done')) throw new Error('Close or complete open help and backlog requests before completing the goal.');
@@ -1546,6 +1576,7 @@ async function cmdEnd(args) {
     const latest = await loadStatusSnapshot(true, swarmId);
     if (latest.goal?.startedAt !== snap.goal?.startedAt || latest.goal?.full !== snap.goal?.full
       || (!withRetro && latest.lifecycle?.complete !== true)
+      || latest.lifecycle?.awaitingIntegration
       || latest.work?.requests?.some(item => item.state !== 'done')) {
       throw new Error('The goal or open work changed during its retrospective. Review the board before ending.');
     }
@@ -2598,7 +2629,7 @@ try {
       '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
       '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
       '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
-      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
+      '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
       '  ./starling lead [claude|codex|antigravity|cli|@handle]',
       '  ./starling status [--refresh] [--json]',
       '  ./starling ams <explore|prove|judge|redelegate|status> [@agents...] --thread <t> [--candidate "..."] [--check "..."] -- "<msg>"',
@@ -2614,7 +2645,7 @@ try {
       '  ./starling board-sync',
       '  ./starling swarm list | ./starling swarm <hide|show> <id>',
       '  ./starling swarm move <id> --to <dir> [--dry-run] [--force-stopped]',
-      '  ./starling work <list|add|done|reopen> [<id>] --swarm <id>',
+      '  ./starling work <list|add|done|reopen|integrate> [<id>] --swarm <id>',
       '  ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro]',
       '  ./starling retro --swarm <id>',
       '  ./starling reset',

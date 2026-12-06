@@ -142,6 +142,10 @@ test('CLI completion waits for the fresh reviewer and leaves the goal open if re
   };
   const exec = promisify(execFile);
   const end = () => exec(process.execPath, ['starling', 'end', '--swarm', swarmId], { cwd: root, env, timeout: 10000 });
+  stage.lifecycle = { state: 'live', complete: false, awaitingIntegration: true, hint: 'Ask @worker to run the combined acceptance check.' };
+  await assert.rejects(end(), /Ask @worker to run the combined acceptance check/);
+  assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false, 'Done cards alone cannot close the goal');
+  stage.lifecycle = { state: 'live', complete: true };
   await assert.rejects(end());
   assert.equal(existsSync(join(runtime, 'swarm-ends.json')), false);
   rmSync(failureFlag);

@@ -212,6 +212,7 @@ export function upsertSwarmSession(runtimeDir, spec = {}) {
     ...(spec.label ? { label: String(spec.label).trim() } : {}),
     ...(spec.directory ? { directory: resolve(spec.directory) } : {}),
     ...(spec.roomFile ? { roomFile: resolve(spec.roomFile) } : {}),
+    ...(spec.integrator ? { integrator: spec.integrator } : {}),
     ...(spec.lead ? { lead: { ...(prev.lead || {}), ...spec.lead } } : {}),
     handles: mergedHandles,
     updatedAt: new Date().toISOString(),

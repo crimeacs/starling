@@ -112,11 +112,14 @@ function roomRows(lines, columns) {
 export function parseProjectRoom(markdown) {
   const sections = roomSections(typeof markdown === 'string' ? markdown : '');
   const lines = name => sections.get(name) ?? [];
+  const integrator = lines('participants').map(line => /^\s*Integrator:\s*@([a-z0-9][a-z0-9_-]{0,31})\s*$/i.exec(line))
+    .find(Boolean)?.[1].toLowerCase();
   return {
     goal: lines('goal').join('\n').trim(),
     finishedMeans: roomClauses(lines('finished means')),
     constraints: roomClauses(lines('constraints')),
     participants: roomRows(lines('participants'), roomColumns.participants),
+    ...(integrator ? { integrator } : {}),
     work: roomRows(lines('work'), roomColumns.work),
     questions: roomRows(lines('questions awaiting answers'), roomColumns.questions),
     decisions: roomClauses(lines('accepted decisions')),
@@ -319,6 +322,7 @@ export function enrichProjectedWithRoom(projected, { roomBrief = null, collabora
     }),
     room: {
       goal: roomBrief?.goal || '', finishedMeans: records(roomBrief?.finishedMeans),
+      ...(roomBrief?.integrator ? { integrator: roomBrief.integrator } : {}),
       decisions: records(roomBrief?.decisions), work: records(roomBrief?.work),
       openRequests: records(collaboration?.openRequests), threads: records(collaboration?.threads),
       handoffs: records(collaboration?.handoffs),

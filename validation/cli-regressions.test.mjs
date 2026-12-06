@@ -51,6 +51,14 @@ test('ask help flags print usage without sending a message', t => {
   assert.equal(sent.at(-1), 'OPEN HELP REQUEST: --help');
 });
 
+test('dispatch with a task points the assignee at the assignment template', t => {
+  const { fixture, run, calls } = cliFixture(t);
+  run('dispatch', '@receiver', '--task', 'Reconnect events', '--', 'Find duplicate events.');
+  const sent = calls().find(args => args[1] === 'send');
+  assert.match(sent.at(-1), /\[task: Reconnect events\] Find duplicate events\./);
+  assert.ok(sent.at(-1).includes(join(fixture, 'templates', 'ASSIGNMENT.md')));
+});
+
 test('spawn uses the selected swarm tag and project directory', t => {
   const { fixture, run, calls } = cliFixture(t);
   const film = join(fixture, 'film');

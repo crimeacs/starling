@@ -120,8 +120,9 @@ test('up from another project infers its room while explicit flags keep preceden
   assert.equal(existsSync(join(other, 'PROJECT_ROOM.md')), false);
   await up(other, '--swarm', 'orbit-tools');
   assert.equal(swarms()['orbit-tools'].directory, f.project);
-  await up(other, '--dir', f.project, '--swarm', 'explicit');
+  await up(other, '--dir', f.project, '--swarm', 'explicit', '--integrator', '@tern');
   assert.equal(swarms().explicit.directory, f.project);
+  assert.equal(swarms().explicit.integrator, 'tern');
 
   const reserved = join(f.root, 'starling');
   mkdirSync(reserved);

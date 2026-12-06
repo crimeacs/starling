@@ -4,6 +4,7 @@ import { antigravityCapacityError, createCodexCapacityReader, modelTier, provide
 import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
+import { integrationLifecycle, projectIntegration } from './integrator.mjs';
 
 const slug = '[a-z0-9][a-z0-9-]{0,31}';
 const threadPattern = /^[\w.:-]{1,64}$/;
@@ -125,6 +126,10 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
       }
       entry.stage.work = projectWork({ entry, workers, requests });
+      entry.stage.integrator = projectIntegration(entry, {
+        configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
+      });
+      entry.stage.lifecycle = integrationLifecycle(entry.stage.lifecycle, entry.stage.integrator, entry.id);
       if (!entry.ended && entry.stage.lifecycle?.state !== 'ended') {
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
@@ -146,10 +151,26 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const sender = handleOf(alias?.base_name || body.sender);
     const leadHandle = handleOf(lead?.handle || entry.lead?.agentId);
     const enrolled = (entry.stage.agents || []).some(agent => handleOf(agent.id) === sender);
-    if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator')) {
+    const integrator = entry.stage.integrator;
+    const recordsIntegration = body.action === 'integrate' && (sender === integrator?.handle
+      || (sender === 'operator' && integrator?.handle === 'bigboss'));
+    if (!handlePattern.test(sender) || (!enrolled && sender !== leadHandle && sender !== 'operator' && !recordsIntegration)) {
       return [403, fail('Work requests require a participant in this swarm')];
     }
     if (!canRun(entry)) return [409, fail('This goal is ending or ended')];
+    if (body.action === 'integrate') {
+      if (!recordsIntegration) return [403, fail(`Only @${integrator?.handle || leadHandle} can record the combined check`)];
+      if (!integrator?.ready) return [409, fail('Verify the cards and close open requests before recording the combined check')];
+      const evidence = typeof body.body === 'string' ? body.body.trim() : '';
+      if (!evidence || evidence.length > 12000) return [400, fail('Supply the combined acceptance check and its result')];
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: integrator.handle, body: evidence, type: 'integration',
+      });
+      Object.assign(item, { state: 'done', completedAt: new Date().toISOString(), integrationKey: integrator.key });
+      store.mutate(items => { items.push(item); return item; });
+      refresh();
+      return [200, { ok: true, item }];
+    }
     if (['done', 'reopen'].includes(body.action)) {
       const item = changeRequest(store, entry, { action: body.action, id: body.id, sender, lead: leadHandle });
       refresh();

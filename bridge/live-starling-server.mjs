@@ -88,6 +88,7 @@ import {
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { verifiedCardsReady } from './integrator.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
@@ -1914,13 +1915,13 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.
   if (!swarmEnded && typeof visualBeatsMod.boardCompletion === 'function') {
+    const cards = nextLookup?.boardCards || stage.board || [];
     const completion = visualBeatsMod.boardCompletion({
       room: { work: (withRoom.room || model.room)?.work, openRequests: model.room?.openRequests ?? withRoom.room?.openRequests },
-      board: nextLookup?.boardCards || stage.board || [],
+      board: cards,
       agents: Array.isArray(stage.agents) ? stage.agents : null,
     });
-    stage.lifecycle = { ...stage.lifecycle, complete: completion.complete };
-    if (completion.complete) stage.lifecycle.hint = `All work done · ./starling end --swarm ${desc.id}`;
+    stage.lifecycle = { ...stage.lifecycle, cardsReady: verifiedCardsReady(completion, cards) };
   }
   const ams = amsLib?.summarizeAmsHealth
     ? amsLib.summarizeAmsHealth({
@@ -2460,6 +2461,7 @@ async function runSerializedBroadcast() {
           s.stage?.lifecycle?.endedAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
+          s.stage?.integrator,
           (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId, x.capacity, x.modelTier]),
         ]),
       });
@@ -2659,6 +2661,9 @@ const CLIENT_HTML = `<!doctype html>
   .goal-text { font-weight: 600; font-size: 13px; letter-spacing: -.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .goal-horizon { font: 700 12px/1 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink2); padding-left: 9px; border-left: 1px solid var(--edge); white-space: nowrap; flex: none; }
   .goal-horizon:empty { display: none; }
+  .goal-roles { color: var(--ink2); font-size: 11px; max-width: min(45%, 260px); flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .goal-roles:empty { display: none; }
+  @media (max-width: 650px) { .goal-roles { display: none; } }
   .hud-actions { justify-self: end; display: flex; gap: 8px; }
   .swarm-tabs { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 12px; max-width: min(100%, 1120px); min-width: 0; }
   .swarm-tab-list { display: flex; gap: 4px; min-width: 0; }
@@ -2789,6 +2794,7 @@ const CLIENT_HTML = `<!doctype html>
     <button type="button" class="hud-panel goal-pill" id="goal-pill" aria-expanded="false" aria-controls="goal-popover" title="Swarm goal & long-horizon checklist">
       <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>
       <span class="goal-text" id="goal-headline">Loading goal…</span>
+      <span class="goal-roles" id="goal-roles"></span>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">

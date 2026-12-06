@@ -101,6 +101,52 @@ async function stopChild(child) {
   await exited;
 }
 
+test('verified cards wait for the assigned integrator and a check is scoped to the goal and verdicts', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-integrator-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const entry = {
+    id: swarm,
+    goal: { full: 'Reconnect and verify delivery', startedAt: '2026-12-05T02:00:00Z', finishedMeans: ['No duplicate events'] },
+    model: { room: { integrator: 'reviewer' } },
+    stage: { lifecycle: { state: 'live', cardsReady: false }, board: [
+      { id: 'reconnect', title: 'Reconnect', lane: 'done', verifiedBy: 'judge', updatedSeq: 9 },
+    ] },
+  };
+  const descriptors = [{ id: swarm, explicitLead: { handle: 'lead' } }];
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    getSnapshot: async () => ({ swarms: [entry], descriptors }),
+  });
+  const project = () => orch.project([entry], descriptors, () => true);
+  const recordCheck = async sender => {
+    let reply;
+    const res = { writeHead(status) { reply = { status }; }, end(body) { reply.body = JSON.parse(body); } };
+    await orch.route({ method: 'POST' }, res, new URL(`http://localhost/api/swarms/${swarm}/work`),
+      async () => ({ action: 'integrate', sender, body: 'Ran reconnect + retry end to end. No duplicate events.' }));
+    return reply;
+  };
+  project();
+  assert.equal(entry.stage.integrator.handle, 'reviewer');
+  assert.equal((await recordCheck('reviewer')).status, 409, 'checks cannot be recorded early');
+  entry.stage.lifecycle.cardsReady = true;
+  project();
+  assert.equal(entry.stage.lifecycle.awaitingIntegration, true);
+  assert.equal(entry.stage.lifecycle.complete, false, 'all Done without a check cannot finish the swarm');
+  assert.match(entry.stage.lifecycle.hint, /Ask @reviewer.*combined acceptance check/);
+  assert.equal((await recordCheck('lead')).status, 403, 'the lead cannot sign for an explicitly named integrator');
+  assert.equal((await recordCheck('reviewer')).status, 200);
+  project();
+  assert.equal(entry.stage.lifecycle.complete, true);
+  assert.deepEqual(entry.stage.work.requests, []);
+  assert.equal(entry.stage.integrator.check.by, 'reviewer');
+  entry.stage.board[0].updatedSeq = 10;
+  project();
+  assert.equal(entry.stage.lifecycle.complete, false, 'a new verdict requires a new combined check');
+  delete entry.model.room.integrator;
+  project();
+  assert.equal(entry.stage.integrator.handle, 'lead');
+});
+
 test('weekly capacity requires a current seven-day window; errors preserve unknown weekly data', () => {
   const now = Date.parse('2026-12-04T00:00:00Z');
   const weekly = { used_percent: 34, window_minutes: 10080, resets_at: now / 1000 + 600 };
