@@ -1727,6 +1727,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'findings.test.mjs'))
       ? [['adapter/findings.test.mjs', join(ROOT, 'adapter', 'findings.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'bridge', 'agy-ls.test.mjs'))
+      ? [['bridge/agy-ls.test.mjs', join(ROOT, 'bridge', 'agy-ls.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'bridge', 'goal-clock.test.mjs'))
       ? [['bridge/goal-clock.test.mjs', join(ROOT, 'bridge', 'goal-clock.test.mjs')]]
       : []),

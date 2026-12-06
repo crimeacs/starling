@@ -13,6 +13,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refreshLsCredentials } from './agy-ls.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
@@ -39,10 +40,12 @@ function resolveLsCredentials() {
     try { chmodSync(LS_ENV_FILE, 0o600); } catch {}
     return creds;
   }
+  // The LS moves when Antigravity restarts: a cached address whose LS is gone is replaced by a live one.
+  let cached = {};
   if (existsSync(LS_ENV_FILE)) {
-    try { return JSON.parse(readFileSync(LS_ENV_FILE, 'utf-8')) || {}; } catch {}
+    try { cached = JSON.parse(readFileSync(LS_ENV_FILE, 'utf-8')) || {}; } catch {}
   }
-  return {};
+  return refreshLsCredentials(cached, { envFile: LS_ENV_FILE });
 }
 
 const { lsAddress, csrfToken, projectId } = resolveLsCredentials();
