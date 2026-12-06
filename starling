@@ -303,11 +303,29 @@ function detectCallerLead(explicitLead = '', roster = null) {
  * Antigravity conversation bound as a lead. Never a bird: './starling dispatch --as <bird>' from the
  * repo root made that bird the home lead (L1, lark #19775). './starling lead' and 'up' choose a bird.
  */
+const LEAD_INBOXES = ['claudelead', 'codexlead', 'bigboss'];
+
+/** The bird this process is, when hcom launched it (HCOM_PROCESS_ID bound to a roster row), else ''. */
+function processBirdHandle(env = process.env) {
+  if (!env.HCOM_PROCESS_ID) return '';
+  const rows = readRosterSafe();
+  const hcomName = String(env.HCOM_INSTANCE_NAME || '').toLowerCase();
+  const row = rows.find(r => r.launch_context?.process_id === env.HCOM_PROCESS_ID)
+    || (hcomName && rows.find(r => [r.base_name, r.name].some(v => v?.toLowerCase() === hcomName)));
+  const handle = String(row?.base_name || row?.name || '').toLowerCase();
+  return LEAD_INBOXES.includes(handle) ? '' : handle;
+}
+
 function mayTakeHomeLead(caller) {
   const handle = String(caller?.handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!handle) return false;
-  if (['claudelead', 'codexlead', 'bigboss'].includes(handle)) return true;
-  if (String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase() === handle) return true;
+  const current = String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase();
+  // L1b (wren #20091): a bird process claims the lead only as itself, and only if it already holds it.
+  // '--as claudelead' or '--as bigboss' from a bird must not move the home lead onto an inbox.
+  const bird = processBirdHandle();
+  if (bird) return bird === handle && current === handle;
+  if (LEAD_INBOXES.includes(handle)) return true;
+  if (current === handle) return true;
   if (caller.provider === 'Antigravity') {
     try {
       const sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {};
