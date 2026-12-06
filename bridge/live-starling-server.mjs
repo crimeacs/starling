@@ -990,6 +990,10 @@ const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
 const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
+// A conversation the LS cannot return (an old session it must load from disk, or one that is gone) is
+// asked about less and less often, up to once a minute. Each abandoned request keeps the LS working
+// after we stop waiting: at a 3.5 s cadence six stale sessions cost it ~350 connections a minute.
+const AGY_CONV_BACKOFF_MAX_MS = 60000;
 
 function freshAgyStatus(entry) {
   return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
@@ -1016,6 +1020,7 @@ async function refreshAgyConv(convId, entry) {
   entry.checkedAt = Date.now();
   entry.refreshing = false;
   entry.unavailable = conv?.id !== convId;
+  entry.failures = entry.unavailable ? (entry.failures || 0) + 1 : 0;
   if (!entry.unavailable) Object.assign(entry, { conv, kidsResp, at: entry.checkedAt });
   if (!entry.unavailable && conv.state?.runState === 'RUN_STATE_RUNNING') {
     entry.trajectoryCapacity = null;
@@ -1037,7 +1042,9 @@ function getAgyConvCached(convId, force = false) {
     entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
     agyConvCache.set(convId, entry);
   }
-  const interval = force && !entry.unavailable ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
+  // An explicit refresh asks at the normal cadence; background refreshes back off while it keeps failing.
+  const backoff = entry.failures ? Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) : 0;
+  const interval = force ? (entry.unavailable ? AGY_CONV_FRESH_MS : AGY_CONV_BURST_MS) : Math.max(AGY_CONV_FRESH_MS, backoff);
   if (!entry.refreshing && Date.now() - entry.checkedAt >= interval) {
     entry.refreshing = true;
     setImmediate(() => { void refreshAgyConv(convId, entry); });
