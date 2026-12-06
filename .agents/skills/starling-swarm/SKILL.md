@@ -94,14 +94,17 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
       - Read each reply and give that bird its next slice in the same turn. Do not hold decisions until everyone is done when one bird is already free.
       - Dispatch slices that do not depend on each other at the same time (e.g. a source check in parallel with drafting, fixes prepared while the judge reads), and queue follow-ups with `./starling work add` so a free bird can pull them without you.
       - Spawn the outside judge while work is still in flight, so judging starts the moment a candidate lands.
+      - **Maximize utilization (`0` idle workers while open work exists):** Pre-populate the work queue (`./starling work add --swarm <slug> -- "<next bounded slice + check>"`) so free workers pull work immediately without waiting on your turn. The Starling bridge (`reconcileBoardUtilization`) also automatically assigns idle `listening` workers to unclaimed `To do` cards (`>= 45s`), unanswered `OPEN HELP REQUEST`s (`>= 45s`), unreviewed `Review` cards as non-contributor outside Judges (`>= 45s`, preferring cross-provider diversity), and paused `Doing` owners (`>= 2m`). Once all work is verified, run `./starling end --swarm <slug>` promptly so workers never sit idle after completion.
    - Broadcast an **Open Help Request** when any available collaborator can claim it:
      ```bash
      ./starling ask --thread <slice> -- "<what help is needed>"
      ```
      A bird that is stuck or goes silent gets one help card opened for it automatically; a listening peer claims it. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
-   - **Tell the human (rider) directly** about suspected cheating, a safety concern, or a decision above the swarm's authority. This is never offered to a bird; it shows as a Rider card and in `./starling status`:
+   - **Tell the human (rider) directly — Humans Are First-Class Peers (Kokotajlo #506 Whistleblower & Impossible-Task Rule):** When a task is genuinely impossible within intended scope, requires out-of-scope access, involves suspected check/evaluator tampering, or needs a decision above the swarm's authority, NEVER work around the acceptance check — escalate to the human rider (treated as a valid completion, never penalized, and resolvable in 1 click from the Inspector Help Board):
      ```bash
      ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
+     ./starling escalate --impossible --swarm <slug> -- "<why impossible within intended scope>"
+     ./starling escalate --whistleblow --swarm <slug> -- "<suspected evaluator tampering or shortcut>"
      ```
      If `--swarm` refuses you as "not a participant", the swarm's recorded lead is not you: run `./starling up --swarm <slug> --lead @<your-handle>` first.
    - When a bird's capacity runs out it is asked for a `HANDOFF` with facts, artifact and next, and its claimed work is re-queued to a live peer.

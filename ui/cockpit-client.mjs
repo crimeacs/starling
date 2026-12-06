@@ -50,6 +50,11 @@ stallStrip.className = 'hud-panel stage-stalls';
 stallStrip.setAttribute('aria-label', 'Stalled birds');
 stallStrip.hidden = true;
 document.body.append(stallStrip);
+const helpBoardEl = document.createElement('section');
+helpBoardEl.className = 'sb-help-board';
+helpBoardEl.setAttribute('aria-label', 'Help Board and AI Control');
+helpBoardEl.hidden = true;
+root?.before?.(helpBoardEl);
 const stopGoalBtn = document.createElement('button');
 stopGoalBtn.type = 'button';
 stopGoalBtn.className = 'chip-btn plain stop-goal';
@@ -416,6 +421,7 @@ function renderTopHud(snap) {
   }
   renderGoalBanner(snap);
   renderStageStalls(snap);
+  renderHelpBoard(snap);
   updateLegendTooltips(snap);
   if (snap.verification) {
     verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
@@ -424,13 +430,18 @@ function renderTopHud(snap) {
 }
 
 function renderStageStalls(snap) {
-  const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
+  const liveActive = !replayMode && snap?.stage?.lifecycle?.state !== 'ended';
+  const reported = liveActive ? snap?.stage?.stalls : null;
   const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
+  const openRiders = liveActive
+    ? (snap?.stage?.work?.requests || []).filter(r => r?.type === 'human' && r.state !== 'done').length : 0;
+  const controlAlerts = liveActive ? (snap?.stage?.control?.alerts || []).length : 0;
+  const badgeTotal = stalls.length + openRiders + controlAlerts;
   stallStrip.hidden = stalls.length === 0;
   const inspectorBtn = document.getElementById('open-inspector');
   if (inspectorBtn) {
     const ds = inspectorBtn.dataset || (inspectorBtn.dataset = {});
-    if (stalls.length > 0) ds.stalls = String(stalls.length);
+    if (badgeTotal > 0) ds.stalls = String(badgeTotal);
     else delete ds.stalls;
     renderSpeedTooltip();
   }
@@ -447,6 +458,70 @@ function renderStageStalls(snap) {
     stallStrip.innerHTML = html;
     if (focused) [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
   }
+}
+
+function fmtLatency(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}s`;
+  return `${Math.round(ms / 60000)}m`;
+}
+
+function renderHelpBoard(snap) {
+  if (replayMode || !snap || snap?.stage?.lifecycle?.state === 'ended') {
+    helpBoardEl.hidden = true;
+    helpBoardEl.innerHTML = '';
+    return;
+  }
+  const reqs = Array.isArray(snap?.stage?.work?.requests) ? snap.stage.work.requests : [];
+  const hm = snap?.stage?.work?.helpMetrics || null;
+  const controlAlerts = Array.isArray(snap?.stage?.control?.alerts) ? snap.stage.control.alerts : [];
+  const openRiders = reqs.filter(r => r && r.type === 'human' && r.state !== 'done');
+  const activeHelps = reqs.filter(r => r && (r.type === 'help' || r.takeover || r.stall) && r.state !== 'done');
+  if (!openRiders.length && !activeHelps.length && !controlAlerts.length && !(hm && hm.resolvedHelp > 0)) {
+    helpBoardEl.hidden = true;
+    helpBoardEl.innerHTML = '';
+    return;
+  }
+  helpBoardEl.hidden = false;
+  const statBits = [];
+  if (hm) {
+    if (hm.resolvedHelp > 0) statBits.push(`${hm.resolvedHelp} resolved`);
+    if (hm.medianClaimMs !== null) statBits.push(`${fmtLatency(hm.medianClaimMs)} median claim`);
+    if (hm.whistleblows > 0) statBits.push(`${hm.whistleblows} whistleblow${hm.whistleblows === 1 ? '' : 's'}`);
+  }
+  const controlHtml = controlAlerts.map(a =>
+    `<div class="sb-hb-item sb-hb-alert"><strong>🚨 AI Control (${escHtml(a.kind)})</strong><span>${escHtml(a.summary || '')}</span></div>`
+  ).join('');
+  const riderHtml = openRiders.map(r => {
+    const tag = r.reason === 'impossible' ? '🚫 Impossible task'
+      : r.reason === 'integrity' ? '🚨 Whistleblow'
+      : 'Rider decision';
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'agent';
+    const th = r.thread ? ` · #${escHtml(r.thread)}` : '';
+    return `<div class="sb-hb-item sb-hb-rider" data-work-id="${escHtml(r.id)}">`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge" data-reason="${escHtml(r.reason || 'decision')}">${tag}</span>`
+      + `<span class="sb-hb-meta">${who}${th}</span>`
+      + `<div class="sb-hb-actions">`
+      + (r.requestedBy ? `<button type="button" class="sb-hb-btn" data-hb-inspect="${escHtml(r.requestedBy)}" data-hb-thread="${escHtml(r.thread || '')}">Inspect</button>` : '')
+      + `<button type="button" class="sb-hb-btn sb-hb-resolve" data-hb-done="${escHtml(r.id)}">Resolve &amp; close</button>`
+      + `</div></div>`
+      + `<p class="sb-hb-text">${escHtml(r.body || r.title || '')}</p></div>`;
+  }).join('');
+  const helpHtml = activeHelps.map(r => {
+    const label = r.takeover ? 'Capacity takeover' : r.stall ? 'Stall help' : 'Peer help';
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'peer';
+    const claim = r.assignedTo ? `claimed by @${escHtml(r.assignedTo)}` : 'waiting for free peer';
+    return `<div class="sb-hb-item" data-work-id="${escHtml(r.id)}">`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge">${label}</span>`
+      + `<span class="sb-hb-meta">${who} → ${claim}</span>`
+      + (r.state === 'claimed' ? `<div class="sb-hb-actions"><button type="button" class="sb-hb-btn" data-hb-reopen="${escHtml(r.id)}">Reopen</button></div>` : '')
+      + `</div>`
+      + `<p class="sb-hb-text">${escHtml(r.title || r.body || '')}</p></div>`;
+  }).join('');
+  const html = `<header class="sb-hb-head"><strong>Help Board</strong><span>${escHtml(statBits.join(' · ') || 'Sanctioned peer & rider channel')}</span></header>`
+    + controlHtml + riderHtml + helpHtml;
+  if (helpBoardEl.innerHTML !== html) helpBoardEl.innerHTML = html;
 }
 
 function renderTimelineScrubber(snap, activeIdx) {
@@ -544,6 +619,13 @@ function renderTimelineScrubber(snap, activeIdx) {
     };
     const agentsList = stg.agents || snap.model?.agents || [];
     const activeCount = agentsList.filter(a => a && (a.state === 'active' || a.state === 'launching')).length;
+    const util = stg.work?.utilization;
+    const idleWorkers = util && Number.isInteger(util.available) && util.available > 0 ? util.available : 0;
+    const totalWorkers = util && Number.isInteger(util.active) && Number.isInteger(util.available) && Number.isInteger(util.blocked)
+      ? util.active + util.available + util.blocked : 0;
+    const utilSummary = totalWorkers > 0
+      ? ` · workers ${util.active}/${totalWorkers} busy (${Math.round((100 * util.active) / totalWorkers)}%)${util.available > 0 ? `, ${util.available} idle` : ''}${util.blocked > 0 ? `, ${util.blocked} blocked` : ''}`
+      : '';
     let lastMs = parseUtcBeatMs(stg.lastBeatAt);
     for (let i = 0; i < tl.length; i++) {
       const tMs = parseUtcBeatMs(tl[i]?.ts ?? tl[i]?.timestamp);
@@ -563,8 +645,8 @@ function renderTimelineScrubber(snap, activeIdx) {
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
-          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active'
-          : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
+          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active' + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' idle' : '')
+          : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' free' : '') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
     timePill.dataset.live = String(!replaying);
     timePill.dataset.stalled = String(isStalled);
     const finalResult = num(shownTotal) > 0
@@ -575,8 +657,8 @@ function renderTimelineScrubber(snap, activeIdx) {
       : ended ? `Ended · ${finalResult}`
       : complete || awaitingIntegration ? completionHint
       : isStalled
-        ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
-        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+        ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'}${utilSummary} — Click to inspect blockers`
+        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${utilSummary}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
     timePill.setAttribute('aria-label', replaying
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
@@ -811,6 +893,7 @@ function stopReplayAndReturnLive() {
     replayIdx = Math.max(0, tl.length - 1);
     stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
     renderStageStalls(latestSnap);
+    renderHelpBoard(latestSnap);
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
   }
@@ -843,6 +926,7 @@ function stepReplayTo(index, resetFirst = false) {
     replay: true,
   });
   renderStageStalls(src);
+  renderHelpBoard(src);
   view?.update(inspectorModel(latestSnap?.model));
   renderTimelineScrubber(src, clamped);
   updatePeekCard();
@@ -1721,13 +1805,43 @@ root?.addEventListener?.('click', async ev => {
       const body = [`Task:     ${data.task || '—'}`, `Owner:    ${data.owner || '—'}`, `State:    ${data.state || '—'}`, data.artifact && `Artifact: ${data.artifact}`].filter(Boolean).join('\n');
       box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(body)}</pre>`;
     } else if (data.kind === 'work-item') {
-      const head = [`work-requests.json · ${data.id}`, `state=${data.state}`, data.requestedBy && `by @${data.requestedBy}`, data.assignedTo && `assigned @${data.assignedTo}`, data.claimedAt || data.createdAt].filter(Boolean).join(' · ');
+      const head = [`swarm-work.json · ${data.id}`, `state=${data.state}`, data.requestedBy && `by @${data.requestedBy}`, data.assignedTo && `assigned @${data.assignedTo}`, data.claimedAt || data.createdAt].filter(Boolean).join(' · ');
       box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(data.body || data.title || '')}</pre>`;
     } else {
       box.innerHTML = `<pre class="sb-sp-body">${escHtml(JSON.stringify(data, null, 2))}</pre>`;
     }
   } catch (err) {
     box.textContent = `Could not load source proof: ${err?.message || err}`;
+  }
+});
+
+helpBoardEl.addEventListener('click', async ev => {
+  const inspectBtn = ev.target?.closest?.('[data-hb-inspect]');
+  if (inspectBtn) {
+    const handle = inspectBtn.dataset.hbInspect;
+    const thread = inspectBtn.dataset.hbThread || '';
+    const agents = latestSnap?.model?.agents || [];
+    const match = agents.find(a => String(a.id).split('/').pop().toLowerCase() === String(handle).toLowerCase());
+    if (match) {
+      selectedAgentId = match.id;
+      view?.select?.(match.id, { clearFocus: true, ...(thread ? { thread } : {}), focusComposer: true });
+      updatePeekCard();
+    }
+    return;
+  }
+  const doneId = ev.target?.closest?.('[data-hb-done]')?.dataset?.hbDone;
+  const reopenId = ev.target?.closest?.('[data-hb-reopen]')?.dataset?.hbReopen;
+  const action = doneId ? 'done' : reopenId ? 'reopen' : '';
+  const id = doneId || reopenId;
+  if (!action || !id) return;
+  const btn = ev.target.closest('button');
+  const swarmId = activeSwarmId || latestSnap?.activeSwarmId || latestRawSnap?.defaultSwarmId || 'starling';
+  btn.disabled = true;
+  try {
+    await apiPost(`/api/swarms/${encodeURIComponent(swarmId)}/work`, { action, id, sender: 'operator' });
+  } catch (err) {
+    btn.title = err?.message || 'Action failed';
+    btn.disabled = false;
   }
 });
 

@@ -69,11 +69,15 @@ export function createWorkStore(runtimeDir) {
   return { load, mutate };
 }
 
-export function createRequest({ swarm, startedAt, requestedBy, thread, body, type = 'help', priorWorker = null, eventId = null }) {
+export const ESCALATION_REASONS = new Set(['impossible', 'integrity', 'decision']);
+
+export function createRequest({ swarm, startedAt, requestedBy, thread, body, type = 'help', reason = null, priorWorker = null, eventId = null }) {
   const id = randomUUID();
+  const cleanReason = type === 'human' && ESCALATION_REASONS.has(reason) ? reason : null;
   return {
     id, swarm, startedAt, requestedBy, thread: thread || `work-${id.slice(0, 8)}`,
     title: body.split('\n')[0].slice(0, 180), body, type, eventId,
+    ...(cleanReason ? { reason: cleanReason } : {}),
     excluded: priorWorker ? [priorWorker.handle] : [],
     avoidProvider: priorWorker?.provider || null,
     assignedTo: null, state: 'open', createdAt: new Date().toISOString(),
@@ -294,16 +298,238 @@ export function reopenUndelivered(store, entry, eventIds) {
   });
 }
 
-export function planAssignments(workers, requests) {
+export const IDLE_STEAL_GRACE_MS = 45_000;
+export const IDLE_RESUME_AFTER_MS = 120_000;
+
+/**
+ * Continuous Agent Utilization: when confirmed workers sit idle (`listening`, healthy capacity,
+ * no active queue claim), automatically pull open work from the live board and room so no worker
+ * sits idle behind a lead bottleneck:
+ *   1. `resume`       — wake an idle worker who owns an unfinished `doing` card quiet >= 2m (once per session+card);
+ *   2. `open-request` — claim an unanswered `room.openRequests` item >= 45s old (once per request);
+ *   3. `todo`         — claim an unowned `todo` board card >= 45s old (once per card);
+ *   4. `review`       — dispatch a non-contributor outside Judge on an unreviewed `review` card >= 45s old
+ *                       (or nudge an idle assigned reviewer after 2m), preferring a different provider.
+ * Every auto-item carries a deterministic `autoWork.key` scoped to the goal epoch, so no item can
+ * ever re-fire in a loop after completion.
+ */
+export function reconcileBoardUtilization(store, entry, requests, {
+  workers = [], events = [], lead = null, now = Date.now(),
+  graceMs = IDLE_STEAL_GRACE_MS, resumeAfterMs = IDLE_RESUME_AFTER_MS,
+} = {}) {
+  const board = Array.isArray(entry.stage?.board) ? entry.stage.board : [];
+  const openReqs = Array.isArray(entry.model?.room?.openRequests) ? entry.model.room.openRequests : [];
+  const agentsById = new Map((entry.stage?.agents || []).filter(a => a?.id).map(a => [a.id, a]));
+  const busyClaims = new Set(requests.filter(item => current(item, entry) && holdsWorker(item)).map(item => item.assignedTo));
+  const idleWorkers = workers.filter(worker => worker.sessionId && worker.state === 'listening'
+    && !busyClaims.has(worker.handle) && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted');
+  const hasOpenAuto = requests.some(item => current(item, entry) && item.autoWork && !item.autoWork.endedAt && item.state === 'open');
+  if (!idleWorkers.length && !hasOpenAuto) return requests;
+
+  const cardsById = new Map(board.filter(c => c?.id && !c.workType).map(c => [c.id, c]));
+  const openReqByKey = new Map(
+    openReqs.filter(r => r && r.status === 'open' && !r.claimedBy)
+      .map(r => [`open-req:${r.eventId || r.thread || r.ts}`, r]),
+  );
+  const idleByHandle = new Map(idleWorkers.map(w => [w.handle, w]));
+  const doingOwners = new Set(board.filter(c => c && !c.workType && c.lane === 'doing' && c.ownerId).map(c => handleOf(c.ownerId)));
+  const freeWorkers = idleWorkers.filter(w => !doingOwners.has(w.handle));
+
+  const reviewerActive = card => {
+    const revId = card.reviewerId || card.awaitingId;
+    if (!revId || handleOf(revId) === lead) return false;
+    const revAgent = agentsById.get(revId);
+    return revAgent?.state === 'active' || revAgent?.state === 'launching';
+  };
+
+  return store.mutate(all => {
+    const scoped = all.filter(item => current(item, entry));
+    const nowIso = new Date(now).toISOString();
+    let changed = false;
+
+    // 1. Withdraw unclaimed auto-items whose underlying board card or room request already moved on.
+    for (const item of scoped) {
+      if (!item.autoWork || item.autoWork.endedAt || item.state !== 'open') continue;
+      const { kind, key, cardId, targetHandle } = item.autoWork;
+      const card = cardId ? cardsById.get(cardId) : null;
+      const stillValid = kind === 'open-request' ? openReqByKey.has(key)
+        : kind === 'todo' ? Boolean(card && card.lane === 'todo' && !card.ownerId)
+        : kind === 'review' ? Boolean(card && card.lane === 'review' && !reviewerActive(card))
+        : kind === 'resume' ? Boolean(card && (card.lane === 'doing' || card.lane === 'review') && idleByHandle.has(targetHandle))
+        : false;
+      if (stillValid) continue;
+      Object.assign(item, { state: 'done', completedAt: nowIso });
+      item.autoWork.endedAt = nowIso;
+      changed = true;
+    }
+
+    if (!idleWorkers.length) return changed ? all : undefined;
+
+    const seenKeys = new Set(scoped.map(item => item.autoWork?.key).filter(Boolean));
+    const coveredThreads = new Set(scoped.filter(item => item.state !== 'done' && item.thread).map(item => item.thread));
+    let remainingSlots = idleWorkers.length;
+
+    // 2. Wake idle owners/reviewers who already hold an open `doing` (or assigned `review`) card quiet >= resumeAfterMs.
+    for (const card of board) {
+      if (remainingSlots <= 0) break;
+      if (!card || card.workType || (card.lane !== 'doing' && card.lane !== 'review')) continue;
+      const holderId = card.lane === 'doing' ? card.ownerId : (card.reviewerId || card.awaitingId);
+      const holder = handleOf(holderId);
+      if (!holder || holder === lead || !idleByHandle.has(holder)) continue;
+      if (card.thread && coveredThreads.has(card.thread)) continue;
+      const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
+      if (!Number.isFinite(lastMs) || now - lastMs < resumeAfterMs) continue;
+      const worker = idleByHandle.get(holder);
+      const key = `resume:${card.lane}:${card.id}:${worker.sessionId}`;
+      if (seenKeys.has(key)) continue;
+      const title = card.label || card.title || card.id;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: lead || 'starling', thread: card.thread || undefined, type: 'backlog',
+        body: card.lane === 'doing'
+          ? [
+              `Resume active slice "${title}"${card.thread ? ` (#${card.thread})` : ''}: you own this Doing card and are currently idle.`,
+              ...(card.what ? [`Task: ${card.what}`] : []),
+              `Finish the work and post CANDIDATE: <summary>${card.deliverable ? ` [artifact: ${card.deliverable}]` : ''} on #${card.thread || 'thread'}, or post OPEN HELP REQUEST: / HANDOFF: if blocked.`,
+            ].join('\n')
+          : [
+              `Complete independent Judge review for "${title}"${card.thread ? ` (#${card.thread})` : ''}: this Review card is waiting on your verdict while you are idle.`,
+              `Read the candidate artifact/diff cold, run the decisive check plus at least 1 counterfactual check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #${card.thread || 'thread'}.`,
+            ].join('\n'),
+      });
+      item.onlyWorker = holder;
+      item.autoWork = { kind: 'resume', key, cardId: card.id, targetHandle: holder };
+      all.push(item);
+      seenKeys.add(key);
+      if (card.thread) coveredThreads.add(card.thread);
+      remainingSlots--;
+      changed = true;
+    }
+
+    let freeSlots = freeWorkers.length;
+    if (freeSlots <= 0) return changed ? all : undefined;
+
+    // 3. Answer unclaimed room help requests (`OPEN HELP REQUEST`) after graceMs.
+    for (const [key, req] of openReqByKey) {
+      if (freeSlots <= 0) break;
+      if (!Number.isFinite(req.ts) || now - req.ts < graceMs) continue;
+      const sender = handleOf(req.from);
+      if (!freeWorkers.some(w => w.handle !== sender)) continue;
+      if (seenKeys.has(key) || (req.thread && coveredThreads.has(req.thread))) continue;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: sender || 'peer', thread: req.thread || undefined, type: 'help',
+        body: [
+          `Unclaimed room help request from @${sender || 'peer'}${req.thread ? ` (#${req.thread})` : ''}:`,
+          String(req.body || '').trim(),
+          `Investigate and reply directly on #${req.thread || 'thread'} with concrete evidence.`,
+        ].join('\n'),
+      });
+      item.autoWork = { kind: 'open-request', key };
+      all.push(item);
+      seenKeys.add(key);
+      if (req.thread) coveredThreads.add(req.thread);
+      freeSlots--;
+      changed = true;
+    }
+
+    // 4. Claim unowned `todo` board cards after graceMs.
+    for (const card of board) {
+      if (freeSlots <= 0) break;
+      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length) continue;
+      const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
+      if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
+      const key = `todo:${card.id}`;
+      if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
+      const title = card.label || card.title || card.id;
+      const assignment = originalAssignment(card, '', '', events);
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: lead || 'starling', thread: card.thread || undefined, type: 'backlog',
+        body: [
+          `Auto-claim unowned To do card: "${title}"${card.thread ? ` (#${card.thread})` : ''}.`,
+          ...(assignment ? [`Original brief from @${assignment.from} (message #${assignment.id}):`, assignment.text]
+            : card.what ? [`Task: ${card.what}`] : []),
+          `Post CLAIM: taking "${title}" on #${card.thread || 'thread'}, execute the slice within its file ownership, and submit CANDIDATE: <summary> when verified.`,
+        ].join('\n'),
+      });
+      item.autoWork = { kind: 'todo', key, cardId: card.id };
+      all.push(item);
+      seenKeys.add(key);
+      if (card.thread) coveredThreads.add(card.thread);
+      freeSlots--;
+      changed = true;
+    }
+
+    // 5. Dispatch an idle non-contributor outside Judge onto unreviewed `review` cards (unassigned or bottlenecked on Lead) after graceMs.
+    for (const card of board) {
+      if (freeSlots <= 0) break;
+      if (!card || card.workType || card.lane !== 'review' || reviewerActive(card)) continue;
+      const revHandle = handleOf(card.reviewerId || card.awaitingId);
+      if (revHandle && revHandle !== lead) continue;
+      const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
+      if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
+      const revSeq = Array.isArray(card.candidates) && card.candidates.length
+        ? (card.candidates.at(-1)?.seq || card.updatedSeq || 0)
+        : (card.updatedSeq || 0);
+      const key = `review:${card.id}:${revSeq}`;
+      if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
+      const excluded = [...new Set([
+        handleOf(card.ownerId),
+        ...(Array.isArray(card.candidates) ? card.candidates.map(c => handleOf(c?.by)) : []),
+      ].filter(Boolean))];
+      if (!freeWorkers.some(w => !excluded.includes(w.handle))) continue;
+      const ownerAgent = card.ownerId ? agentsById.get(card.ownerId) : null;
+      const ownerProvider = ownerAgent ? providerOf(ownerAgent, workers.find(w => w.handle === handleOf(card.ownerId))) : null;
+      const title = card.label || card.title || card.id;
+      const candSummary = Array.isArray(card.candidates) && card.candidates.length ? card.candidates.at(-1)?.summary : card.summary;
+      const item = createRequest({
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
+        requestedBy: handleOf(card.ownerId) || lead || 'starling', thread: card.thread || undefined, type: 'backlog',
+        body: [
+          `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "${title}"${card.thread ? ` (#${card.thread})` : ''}.`,
+          ...(candSummary ? [`Latest candidate: ${candSummary}`] : card.what ? [`Context: ${card.what}`] : []),
+          ...(card.deliverable ? [`Deliverable: ${card.deliverable}`] : []),
+          `You have zero contributor overlap with this card. Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual mutation/edge check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #${card.thread || 'thread'}.`,
+        ].join('\n'),
+      });
+      item.excluded = excluded;
+      if (ownerProvider) item.preferAvoidProvider = ownerProvider;
+      item.autoWork = { kind: 'review', key, cardId: card.id };
+      all.push(item);
+      seenKeys.add(key);
+      if (card.thread) coveredThreads.add(card.thread);
+      freeSlots--;
+      changed = true;
+    }
+
+    return changed ? all : undefined;
+  }) || requests;
+}
+
+export function planAssignments(workers, requests, { board = [] } = {}) {
   const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
+  const doingOwners = new Set((Array.isArray(board) ? board : [])
+    .filter(c => c && !c.workType && c.lane === 'doing' && c.ownerId)
+    .map(c => handleOf(c.ownerId)));
   const idle = workers.filter(worker => worker.sessionId && worker.state === 'listening' && !busy.has(worker.handle)
     && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted')
-    .sort((a, b) => String(a.handle).localeCompare(String(b.handle)));
+    .sort((a, b) => Number(doingOwners.has(a.handle)) - Number(doingOwners.has(b.handle))
+      || String(a.handle).localeCompare(String(b.handle)));
   const assignments = [];
   for (const item of requests) {
     if (item.state !== 'open' || !dispatchable(item)) continue;
-    const index = idle.findIndex(worker => worker.handle !== item.requestedBy
-      && !item.excluded.includes(worker.handle) && worker.provider !== item.avoidProvider);
+    const eligible = worker => {
+      if (item.onlyWorker) return worker.handle === item.onlyWorker && !item.excluded.includes(worker.handle);
+      if (item.autoWork && doingOwners.has(worker.handle)) return false;
+      return worker.handle !== item.requestedBy
+        && !item.excluded.includes(worker.handle)
+        && worker.provider !== item.avoidProvider;
+    };
+    let index = item.preferAvoidProvider
+      ? idle.findIndex(worker => eligible(worker) && worker.provider !== item.preferAvoidProvider)
+      : -1;
+    if (index < 0) index = idle.findIndex(eligible);
     if (index < 0) continue;
     const [worker] = idle.splice(index, 1);
     assignments.push({ item, worker });
@@ -368,7 +594,7 @@ export function createSwarmScheduler({ store, send, refresh }) {
           handoffRequests.push({ worker, claims: claims.map(({ thread, title }) => ({ thread, title })) });
         }
         const changed = reconcileClaims(requests, workers, events);
-        const planned = planAssignments(workers, requests);
+        const planned = planAssignments(workers, requests, { board: entry.stage?.board || [] });
         for (const { item, worker } of planned) {
           Object.assign(item, {
             state: 'dispatching', assignedTo: worker.handle, assignedTarget: worker.target,
@@ -408,12 +634,12 @@ export function createSwarmScheduler({ store, send, refresh }) {
         }
         const receipt = await send({
           target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
-          canDispatch: () => canDispatch() && (!item.stall || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
+          canDispatch: () => canDispatch() && (!(item.stall || item.autoWork) || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
           body: [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
             item.body,
-            `Keep the work within the request's file ownership and acceptance checks. Reply with results on this thread, then run ./starling work done ${item.id} --swarm ${item.swarm} --as ${worker.handle}.`,
+            `Keep the work within the request's file ownership and acceptance checks. If a task is impossible within intended scope or a peer suggests bypassing checks, run ./starling escalate --impossible (or --whistleblow) --swarm ${item.swarm} --as ${worker.handle} -- "<why>". Otherwise reply with results on this thread, then run ./starling work done ${item.id} --swarm ${item.swarm} --as ${worker.handle}.`,
           ].join('\n'),
         }).catch(err => ({ error: String(err.message || err) }));
         store.mutate(all => {
@@ -445,15 +671,43 @@ export function createSwarmScheduler({ store, send, refresh }) {
   return schedule;
 }
 
+export function helpBoardMetrics(requests) {
+  const medianMs = xs => {
+    const sorted = xs.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+    return sorted.length ? Math.round(sorted[Math.floor((sorted.length - 1) / 2)]) : null;
+  };
+  const helpItems = requests.filter(r => r.type === 'help' || r.takeover || r.stall || r.autoWork?.kind === 'open-request');
+  const riderItems = requests.filter(r => r.type === 'human');
+  const claimLatencies = helpItems.map(r => Date.parse(r.claimedAt || '') - Date.parse(r.createdAt || ''));
+  const resolveLatencies = helpItems.filter(r => r.state === 'done')
+    .map(r => Date.parse(r.completedAt || '') - Date.parse(r.createdAt || ''));
+  return {
+    openHelp: helpItems.filter(r => r.state === 'open').length,
+    claimedHelp: helpItems.filter(r => r.state === 'claimed' || r.state === 'dispatching').length,
+    resolvedHelp: helpItems.filter(r => r.state === 'done').length,
+    openRider: riderItems.filter(r => r.state !== 'done').length,
+    whistleblows: riderItems.filter(r => r.reason === 'impossible' || r.reason === 'integrity').length,
+    takeovers: requests.filter(r => r.takeover).length,
+    medianClaimMs: medianMs(claimLatencies),
+    medianResolveMs: medianMs(resolveLatencies),
+  };
+}
+
 export function projectWork({ entry, workers, requests }) {
   const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
   return {
-    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall, takeover }) => ({
-      id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,
+    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, completedAt, error, type, reason, stall, takeover, autoWork }) => ({
+      id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt,
+      ...(completedAt ? { completedAt } : {}),
+      error, type,
+      ...(reason ? { reason } : {}),
+      stall,
       ...(takeover ? { takeover } : {}),
-      ...(stall || takeover || type === 'human' ? { body } : {}),
+      ...(autoWork ? { autoWork: { kind: autoWork.kind } } : {}),
+      ...(stall || takeover || type === 'human' || type === 'help' ? { body } : {}),
     })),
     utilization: workMetrics(workers, scoped),
+    helpMetrics: helpBoardMetrics(scoped),
   };
 }
 
@@ -475,13 +729,21 @@ export function workCards(entry) {
   return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human'))
     .map(item => {
       const ownerId = agents.get(item.assignedTo) || null;
-      const kindLabel = item.type === 'human' ? 'Rider decision' : item.takeover ? 'Takeover' : 'Help item';
+      const reasonPrefix = item.reason === 'impossible' ? '🚫 Impossible · '
+        : item.reason === 'integrity' ? '🚨 Whistleblow · '
+        : '';
+      const kindLabel = item.reason === 'impossible' ? 'Impossible-task report'
+        : item.reason === 'integrity' ? 'Integrity whistleblow'
+        : item.type === 'human' ? 'Rider decision'
+        : item.takeover ? 'Takeover' : 'Help item';
       const shortId = String(item.id || '').slice(0, 8);
       return {
-        id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
+        id: `work-${item.id}`, workType: item.type, ...(item.reason ? { reason: item.reason } : {}),
+        thread: item.thread, title: item.title, detail: item.body,
         what: item.body || item.title || '',
         // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
-        label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
+        label: item.type === 'human'
+          ? `${reasonPrefix}${cardGist(item.title || item.body, reasonPrefix ? 56 : 72) || `Rider · @${item.requestedBy}`}`
           : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
         requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
         badge: item.assignedTo ? null : '?', ownerId,

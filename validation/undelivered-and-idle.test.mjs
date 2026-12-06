@@ -360,9 +360,13 @@ test('R7: free birds while cards wait and the lead is quiet: one nudge per quiet
   assert.equal(h.notices.length, 1, 'once, also from a restarted bridge');
   const [nudge] = h.notices;
   assert.deepEqual([nudge.target, nudge.sender, nudge.intent, nudge.thread], ['orion', 'starling-work', 'inform', `${swarm}-idle`]);
-  assert.match(nudge.body, /^Free now, with capacity and no card: @kite\. You have not dispatched for 12 min\.\nWaiting on the board:\n- "Chart palette" \[To do\] #palette: nobody assigned\n- "Pre-build Reusable PPTX Cleaning" \[To do\] #slide-toolkit: @neon is idle and has not started it\n/);
-  assert.match(nudge.body, /\nIdle with their own card not started:\n- @neon: "Pre-build Reusable PPTX Cleaning" #slide-toolkit, untouched for 20 min\n/);
-  assert.doesNotMatch(nudge.body, /Zane is on this/);
+  // Main's board utilization (reconcileBoardUtilization) gives the unowned To do card to the free bird by itself,
+  // so @kite is no longer free and that card is not the lead's to hand out. What is left for the lead is the card
+  // a bird has and has not started. (The free-bird wording is covered in bridge/work-watch.test.mjs.)
+  const auto = await eventually(() => h.sent.find(message => message.target === 'r7-kite' && /Chart palette/.test(message.body)), 'the unowned card goes to the free bird', 3000);
+  assert.equal(auto.thread, 'palette');
+  assert.match(nudge.body, /^Idle with their own card not started: You have not dispatched for 12 min\.\n- @neon: "Pre-build Reusable PPTX Cleaning" #slide-toolkit, untouched for 20 min\n/);
+  assert.doesNotMatch(nudge.body, /Zane is on this|Chart palette|@kite/);
 
   // The lead dispatches again; ten quiet minutes later the same situation is said once more.
   h.make().project([frame()], [desc([dispatch(100, 30), dispatch(140, 3)])], () => true);
