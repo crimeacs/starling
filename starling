@@ -682,9 +682,8 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     lifecycle = res.lifecycle;
     if (res.ended) {
       board = res.board;
-      const { boardFacts, mechanicalSummary } = await import('./bridge/end-summary.mjs');
-      endSummary = res.record?.endSummary
-        || mechanicalSummary(boardFacts({ board, goal }), { swarm: sid, endedAt: res.record?.endedAt || null });
+      const { summaryOfRecord } = await import('./bridge/end-summary.mjs');
+      endSummary = summaryOfRecord({ ...res.record, swarm: sid, board }, { goal });
       const amsMod = await import('./adapter/ams.mjs');
       ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: scopedRoster, board, ended: true }) || { phase: 'ended', ideaBasinCards: [], redelegations: [] };
     } else {
@@ -1951,8 +1950,9 @@ async function cmdEnd(args) {
   }
   // R6: the end summary. The swarm is already ended and recorded; nothing below can undo or block that.
   let endSummary;
+  let askHere = '';
   try {
-    endSummary = await writeEndSummary({ swarmId, record, snap, deliverTo, asHandle, waitSummarySec });
+    ({ summary: endSummary, askHere } = await writeEndSummary({ swarmId, record, snap, deliverTo, asHandle, waitSummarySec }));
   } catch (err) {
     endSummary = { status: 'unavailable', statusLabel: 'No summary', error: String(err?.message || err).slice(0, 300) };
   }
@@ -1961,6 +1961,8 @@ async function cmdEnd(args) {
     const { summaryLines } = await import('./bridge/end-summary.mjs');
     for (const line of summaryLines(endSummary)) console.error(line);
   } else if (endSummary?.error) console.error(`End summary could not be written: ${endSummary.error}`);
+  // The lead or integrator that ended the swarm is reading this output: it is asked here.
+  if (askHere) console.error(`\n${askHere}`);
   console.log(JSON.stringify({
     ok: true,
     swarm: swarmId,
@@ -1968,6 +1970,7 @@ async function cmdEnd(args) {
     alreadyEnded: false,
     record: { ...record, board: undefined, boardCards: board.length },
     endSummary,
+    ...(askHere ? { endSummaryRequest: askHere } : {}),
     journal: j,
     discoveries,
     ...(retrospective ? { retrospective } : {}),
@@ -1992,8 +1995,8 @@ const SUMMARY_GIT_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING
 
 // The frozen facts of an end: computed once (git is read here, never in the bridge) and kept on the record.
 async function endFactsFor(record, { snap = null } = {}) {
-  if (record.endFacts?.cards) return record.endFacts;
   const es = await import('./bridge/end-summary.mjs');
+  if (record.endFacts?.cards) return es.factsOfRecord(record);
   const board = Array.isArray(record.board) ? record.board : [];
   const who = summaryHandles(record.swarm, es);
   const members = new Set();
@@ -2063,11 +2066,18 @@ function nudgeBridge(swarmId) {
   return fetch(`${BASE_URL}/api/snapshot?refresh=1&swarm=${encodeURIComponent(swarmId)}`, { signal: AbortSignal.timeout(3000) }).then(() => {}, () => {});
 }
 
-// Written the moment a swarm ends: Starling's own summary from the board, then one request to the
-// integrator (else the lead) to write it properly and, when a bird that did not work on the goal
-// is running, one to that bird to check it, both inside one wall-clock bound. A bird
-// that is gone, a send that fails or a bird that never answers leaves Starling's summary in place,
-// and the summary says which.
+// Written the moment a swarm ends: Starling's own summary from the board, then one request for a
+// bird to write the real one (R11: that is the normal case; Starling's own stands in until it
+// arrives) and, when a bird that did not work on the goal is running, one to that bird to check
+// it, both inside one wall-clock bound. Who is asked to write it, first that applies:
+//   1. the integrator or lead that is running this command. It is reading the output, so the
+//      request is printed there and nothing is sent. This is how an Antigravity lead is asked:
+//      `end` never wakes an Antigravity conversation, but one that ends its own swarm is awake.
+//   2. the integrator, else the lead, when it is listening on hcom.
+//   3. the bird listening on hcom that has the most verified cards to its name. This is who is
+//      asked when somebody else ends a swarm whose lead is an Antigravity conversation.
+// Nobody of these, a send that fails or a bird that never answers leaves Starling's summary in
+// place, and its note says which and how a bird can still write it.
 async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle = '', waitSummarySec = 0 }) {
   const es = await import('./bridge/end-summary.mjs');
   const facts = await endFactsFor(record, { snap });
@@ -2076,7 +2086,11 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   const reachable = new Set(deliverTo.map(who).filter(Boolean));
   const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
   const integrator = who(snap.integrator?.handle);
-  const to = [integrator, lead].find(handle => handle && reachable.has(handle)) || '';
+  const caller = who(asHandle || resolveSenderIdentity('') || '');
+  const here = [integrator, lead].find(handle => handle && handle === caller) || '';
+  const to = here || [integrator, lead].find(handle => handle && reachable.has(handle))
+    || es.pickWorkingAuthor({ reachable: [...reachable], board: record.board, swarm: swarmId, aliases });
+  const still = `A bird of the swarm still can: ./starling summary --swarm ${swarmId} --template`;
   // No author to ask means no bird summary, so nothing for an outside bird to check. A bird with a
   // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
   // nobody is asked, because Starling would be guessing who is outside the goal.
@@ -2099,28 +2113,40 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
     const eventId = Number(receipt?.event_id ?? receipt?.eventId);
     return { to: target, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
   };
-  const why = err => `${String(err?.message || err)}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').slice(0, 120);
+  // The reason, for a person: what the transport said (the last line of a failed command, not the
+  // command with its whole message), cut at a word and never in the middle of one.
+  const why = err => {
+    const lines = String(err?.message || err).split('\n').map(line => line.trim()).filter(Boolean);
+    const said = /^Command failed:/.test(lines[0] || '') ? (lines.length > 1 && !/^\[swarm: /.test(lines.at(-1)) ? lines.at(-1) : 'the send command failed') : lines[0] || 'no reason given';
+    const text = `${said.replace(/^Error:\s*/, '')}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').replace(/[.;:]+$/, '');
+    return text.length <= 120 ? text : text.slice(0, 120).replace(/\s+\S*$/, '');
+  };
   const ref = asked => (asked.eventId ? ` (#${asked.eventId})` : '');
   let request = null;
   let checkRequest = null;
+  let askHere = '';
   let note = reachable.size
-    ? 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.'
-    : 'No bird was running when the swarm ended; Starling wrote this from the board.';
+    ? `No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. ${still}`
+    : `No bird was listening when this swarm ended, so nobody was asked to write it. ${still}`;
   if (to) {
     try {
-      request = await ask(to, es.summaryRequest({ swarm: swarmId, to, facts }), 'Asking for the summary');
+      const body = es.summaryRequest({ swarm: swarmId, to, facts });
+      if (here) {
+        askHere = body;
+        request = { to, via: 'output', eventId: null, at: new Date().toISOString() };
+      } else request = { ...(await ask(to, body, 'Asking for the summary')), via: 'hcom' };
       let unchecked = ownerless ? `; nobody was asked to check it, because ${ownerless} ${ownerless === 1 ? 'card has' : 'cards have'} no owner and Starling cannot tell who worked on the goal` : '';
       if (judge) {
         try { checkRequest = await ask(judge, es.summaryCheckRequest({ swarm: swarmId, to: judge, author: to, facts }), 'Asking for the check'); }
         catch (err) { unchecked = `; @${judge} could not be asked to check it (${why(err)})`; }
       }
-      note = `@${to} was asked to write it${ref(request)}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
+      note = `@${to} ${here ? 'ended the swarm and was asked in that command\'s output to write it' : `was asked to write it${ref(request)}`}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
     } catch (err) {
       // Nobody is writing one, so nobody is asked to check one.
-      note = `@${to} could not be asked (${why(err)}); Starling wrote this from the board.`;
+      note = `@${to} could not be asked (${why(err)}). ${still}`;
     }
   }
-  let summary = { ...es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note }), request, checkRequest };
+  let summary = es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note, request, checkRequest });
   await saveEndSummary(record, summary, facts);
   if (request && waitSummarySec > 0) {
     const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
@@ -2131,7 +2157,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
       if (now?.source === 'bird') { summary = now; break; }
     }
   }
-  return summary;
+  return { summary, askHere };
 }
 
 // `./starling summary --swarm <id>`: read an ended swarm's summary; with the four parts, write it
@@ -2155,7 +2181,8 @@ async function cmdSummary(args) {
   const record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
   if (!record) throw new Error(`Swarm "${opts.swarm}" has not ended. Its summary is written when it ends: ./starling end --swarm ${opts.swarm}`);
   const facts = await endFactsFor(record);
-  const current = record.endSummary || es.mechanicalSummary(facts, { swarm: opts.swarm, endedAt: record.endedAt, note: 'Starling wrote this from the board.' });
+  // A bird's summary as stored; Starling's own rebuilt from the frozen board, so an old record reads like a new one.
+  const current = es.summaryOfRecord(record, { note: `No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template` });
   const show = (summary, extra = {}) => {
     for (const line of es.summaryLines(summary)) (opts.json ? console.error : console.log)(line);
     if (opts.json) console.log(JSON.stringify({ ok: true, swarm: opts.swarm, ...extra, endSummary: summary }, null, 2));

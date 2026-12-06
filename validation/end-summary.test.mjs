@@ -213,13 +213,27 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   const own = receipt.endSummary;
   assert.equal(own.source, 'board');
   assert.equal(own.status, 'board');
-  assert.match(own.statusLabel, /From the board · no bird wrote this/);
-  // The 20%-verified case reads as such: nothing is rounded up or left out.
-  assert.match(own.parts.conclusion, /^2 of 10 cards were verified .*; 6 closed unverified, 2 never started\.$/);
-  assert.match(own.parts.means, /does not show it met: 8 of 10 cards have no accepted verdict/);
+  // R11: the badge says who is writing the real one.
+  assert.equal(own.statusLabel, 'From the board · @tern was asked to write it');
+  // The 20%-verified case reads as such: nothing is rounded up or left out. The goal is short
+  // enough to restate whole; a longer one is never quoted cut off (bridge/end-summary.test.mjs).
+  assert.equal(own.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Validate the research board".');
+  assert.equal(own.parts.means, '8 cards are still open: 6 delivered but not verified, 2 never started.');
+  assert.equal(own.parts.why, '2 closed on a room receipt; 8 have no verdict.');
+  assert.deepEqual(own.parts.next.map(line => line.replace(/ on .*| or drop .*/, '')), ['Get a verdict', 'Restart']);
   assert.match(own.notVerified, /^Not verified, 8 of 10 cards: .*\(closed unverified\); .*\(never started\)\.$/);
+  // R11: whole sentences a person can read in one look: no line over 140 characters, none cut
+  // off, nothing counted as left out, and no card id or hash in the conclusion.
+  for (const line of [own.parts.conclusion, own.parts.means, own.parts.why, ...own.parts.next, own.notVerified]) {
+    assert.ok(line.length <= 140 || line === own.notVerified, `${line.length} characters: ${line}`);
+    assert.doesNotMatch(line, /…|\.\.\.|\band \d+ more\b/, line);
+    assert.match(line, /[.!?]$/, line);
+  }
+  assert.doesNotMatch(own.parts.conclusion, /work-[a-z0-9]{6,}|\b[0-9a-f]{7,40}\b|#\d+/);
   assert.deepEqual(own.facts.cards, { total: 10, verified: 2, unverified: 6, notStarted: 2, cancelled: 0, pct: 20 });
   assert.equal(own.request.to, 'tern');
+  assert.equal(own.request.via, 'hcom');
+  assert.equal(receipt.endSummaryRequest, undefined, 'the rider ended it, so the request went to the lead by message, not into this output');
   assert.ok(own.request.eventId > 5);
   assert.match(own.note, /^@tern was asked to write it \(#\d+\); until then this is Starling's own, from the board\.$/);
   // No bird outside the goal is running here, so nobody is asked to check (the test below has one).
@@ -230,16 +244,23 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(asked.data.intent, 'request');
   assert.match(asked.data.text, /^End summary wanted: swarm "fixture-sum" has ended\./);
   assert.match(asked.data.text, /2 of 10 cards verified \(20%\), 6 closed unverified, 2 never started/);
+  // R11: the request asks the four questions a person has, and shows a good answer and a bad one.
+  for (const question of [/--conclusion {2}What was made, and where is it\?/, /--means {7}What does the rider have now/, /--why {9}Why can it be trusted\?/, /--next {8}What does the rider do now\?/, /\nGood:\n/, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, nothing to do\):\n/]) assert.match(asked.data.text, question);
+  // The goal is given whole, for the bird to work from; the verified card's file is named.
+  assert.match(asked.data.text, /Board facts for the goal "Validate the research board":/);
+  assert.match(asked.data.text, /Parser slice \[card:[^\]]+\] #1 · parser\.mjs/);
 
   // It is on the ended board, in `status`, and on the end record.
   const ended = await fx.snapshot();
   assert.equal(ended.stage.lifecycle.state, 'ended');
   assert.deepEqual(ended.stage.endSummary.parts, own.parts);
   const human = (await fx.cli('status', '--swarm', fx.swarm)).stdout;
-  assert.match(human, /End summary \(From the board · no bird wrote this\)\n {2}Conclusion: {4}2 of 10 cards were verified/);
-  assert.match(human, /\n {2}What it means: Goal: "Validate the research board"\./);
-  assert.match(human, /\n {2}Why it holds: {2}.*Not verified, 8 of 10 cards/);
-  assert.match(human, /\n {2}Do next: {7}1\. Get an independent verdict on /);
+  assert.match(human, /End summary \(From the board · @tern was asked to write it\)\n {2}Conclusion: {4}The goal is partly verified, with 2 of 10 cards verified/);
+  assert.match(human, /\n {2}What it means: 8 cards are still open: 6 delivered but not verified, 2 never started\./);
+  assert.match(human, /\n {2}Why it holds: {2}2 closed on a room receipt; 8 have no verdict\.\n/);
+  assert.match(human, /\n {2}Do next: {7}1\. Get a verdict on /);
+  // Starling's own list of what is open is a line of its own, after the evidence.
+  assert.match(human, /\n {2}Not verified, 8 of 10 cards: /);
   assert.deepEqual(fx.ends().swarms[fx.swarm].endSummary.parts, own.parts);
   // The asking message did not reopen the swarm or change its frozen board.
   assert.deepEqual(ended.stage.summary, (await fx.snapshot()).stage.summary);
@@ -272,6 +293,18 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(good.endSummary.request.to, 'tern', 'the request it answers is kept');
   assert.equal((await fx.snapshot()).stage.endSummary.statusLabel, 'Citations check out');
 
+  // R11: a bird's text is held to the same reading: the refusal says which rule, and changes nothing.
+  const unreadable = [
+    [['--conclusion', 'Card work-1r5afzj1wucww is done and its commit 5257b35a9ff is on main.'], /"Conclusion" names a card id, a hash or an event number \("work-1r5afzj1wucww"\)/],
+    [['--means', 'The parser, the receipts and 7 more are usable.'], /"What it means" counts what it leaves out \("and 7 more"\)/],
+    [['--why', 'An independent bird accepted the parser after its tests passed, and the commit is on main, and then...'], /"Why it holds" is cut off with an ellipsis/],
+  ];
+  for (const [part, refusal] of unreadable) {
+    const args = goodParts.map((value, i) => (goodParts[i - 1] === part[0] ? part[1] : value));
+    assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...args, '--evidence', 'verdict:#1'), refusal);
+  }
+  // A refusal for length lists the sentences it counted, so the author sees what to cut.
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...goodParts.slice(0, 4), '--why', 'One. Two. Three.', '--next', 'x'), /it has 3 sentences and \d+ characters: "One\.", "Two\.", "Three\."/);
   // A bird that is not of this swarm does not write its summary; a part too long is refused.
   assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'hobo', ...goodParts), /@hobo is not a bird of swarm "fixture-sum"/);
   assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...goodParts.slice(0, 4), '--why', 'One. Two. Three.', '--next', 'x'), /"Why it holds" must be one or two sentences/);
@@ -315,15 +348,79 @@ test('a swarm whose birds have all stopped gets the board summary, labelled, and
   assert.equal(snap.stage.lifecycle.source, 'auto');
   const s = snap.stage.endSummary;
   assert.equal(s.source, 'board');
-  assert.match(s.statusLabel, /no bird wrote this/);
-  assert.match(s.note, /^No bird was running when the swarm ended; Starling wrote this from the board\.$/);
-  assert.match(s.parts.conclusion, /^2 of 10 cards were verified/);
+  assert.equal(s.statusLabel, 'From the board · no bird wrote this');
+  // R11: a swarm ended by the bridge has nobody to ask. The note says so, and how a bird still writes it.
+  assert.equal(s.note, 'Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-gone --template');
+  assert.equal(s.request ?? null, null);
+  assert.equal(s.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Validate the research board".');
   assert.match(s.notVerified, /^Not verified, 8 of 10 cards/);
   assert.deepEqual(fx.sent(), [], 'no request was journaled');
   // Reading it from the CLI gives the same four parts and stores them on the record.
   const shown = await fx.run('summary', '--swarm', fx.swarm, '--json');
   assert.deepEqual(shown.endSummary.parts, s.parts);
   assert.deepEqual(fx.ends().swarms[fx.swarm].endSummary.parts, s.parts);
+  // The command the note names prints the request with the four questions, for a bird that comes back.
+  const template = (await fx.cli('summary', '--swarm', fx.swarm, '--template', '--as', 'moth')).stdout;
+  assert.match(template, /^End summary wanted: swarm "fixture-gone" has ended\./);
+  assert.match(template, /--conclusion {2}What was made, and where is it\?/);
+  assert.match(template, /\.\/starling summary --swarm fixture-gone --as moth \\\n/);
+  // ...and that bird's summary replaces Starling's on the board the bridge serves.
+  const written = await fx.run('summary', '--swarm', fx.swarm, '--as', 'moth', '--json', ...goodParts, '--evidence', 'verdict:#1');
+  assert.equal(written.endSummary.source, 'bird');
+  assert.equal(written.endSummary.author, 'moth');
+  assert.equal((await fx.snapshot()).stage.endSummary.author, 'moth');
+});
+
+test('R11: who is asked to write it: the lead that ends its own swarm, in that command\'s output; else a listening bird with verified work', { timeout: 600000 }, async t => {
+  // --- The lead ends its own swarm. This is how an Antigravity lead is asked: `end` never wakes an
+  // Antigravity conversation, but the lead that typed the command reads its output.
+  const fx = await fixture(t, 'fixture-own');
+  await fx.start();
+  const wanted = () => fx.sent().filter(ev => /^End summary wanted/.test(ev.data.text));
+  const own = await fx.cli('end', '--swarm', fx.swarm, '--as', 'tern', '--reason', 'done');
+  const receipt = JSON.parse(own.stdout);
+  assert.equal(receipt.ended, true);
+  assert.deepEqual({ ...receipt.endSummary.request, at: null }, { to: 'tern', via: 'output', eventId: null, at: null });
+  assert.equal(receipt.endSummary.statusLabel, 'From the board · @tern was asked to write it');
+  assert.equal(receipt.endSummary.note, "@tern ended the swarm and was asked in that command's output to write it; until then this is Starling's own, from the board.");
+  assert.match(receipt.endSummaryRequest, /^End summary wanted: swarm "fixture-own" has ended\./);
+  assert.match(receipt.endSummaryRequest, /\.\/starling summary --swarm fixture-own --as tern \\\n/);
+  // A person at a terminal sees the same request under the summary.
+  assert.match(own.stderr, /\nEnd summary wanted: swarm "fixture-own" has ended\./);
+  assert.equal(wanted().length, 0, 'no message was sent to a bird that is already reading the output');
+  assert.equal((await fx.snapshot()).stage.endSummary.statusLabel, 'From the board · @tern was asked to write it');
+  // The lead answers; the board shows its summary, and which request it answers.
+  const good = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts, '--evidence', 'verdict:#1');
+  assert.equal(good.endSummary.statusLabel, 'Citations check out');
+  assert.equal(good.endSummary.request.via, 'output');
+
+  // COUNTERFACTUAL: the same swarm ended by somebody else asks the lead by message.
+  await fx.run('end', '--swarm', fx.swarm, '--undo');
+  const other = await fx.run('end', '--swarm', fx.swarm, '--reason', 'the rider ends it');
+  assert.equal(other.endSummary.request.via, 'hcom');
+  assert.equal(other.endSummaryRequest, undefined);
+  assert.equal(wanted().length, 1);
+  assert.deepEqual(wanted()[0].data.delivered_to, ['tern']);
+
+  // --- The lead is not listening (parked, or an Antigravity conversation somebody else ended):
+  // the listening bird with the most verified cards is asked. moth and rook each have one; rook has stopped.
+  const parked = await fixture(t, 'fixture-parked', { alive: ['moth'] });
+  await parked.start();
+  const byWorker = (await parked.run('end', '--swarm', parked.swarm, '--reason', 'lead is away')).endSummary;
+  assert.equal(byWorker.request?.to, 'moth', byWorker.note);
+  assert.equal(byWorker.request.via, 'hcom');
+  assert.equal(byWorker.statusLabel, 'From the board · @moth was asked to write it');
+  assert.deepEqual(parked.sent().filter(ev => /^End summary wanted/.test(ev.data.text)).map(ev => ev.data.delivered_to), [['moth']]);
+  await parked.stop();
+
+  // COUNTERFACTUAL: the only bird listening has no verified card, so it is not asked to speak for the goal.
+  const idle = await fixture(t, 'fixture-idle', { alive: [], outside: ['wren'] });
+  await idle.start();
+  const nobody = (await idle.run('end', '--swarm', idle.swarm, '--reason', 'lead is away')).endSummary;
+  assert.equal(nobody.request, null);
+  assert.equal(nobody.statusLabel, 'From the board · no bird wrote this');
+  assert.equal(nobody.note, 'No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-idle --template');
+  assert.equal(idle.sent().filter(ev => /^End summary/.test(ev.data.text)).length, 0);
 });
 
 test('a failed or hanging request never blocks the end: the swarm ends with the board summary, which says so', { timeout: 300000 }, async t => {
@@ -334,8 +431,10 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   assert.equal(receipt.ended, true);
   assert.equal(receipt.endSummary.source, 'board');
   assert.equal(receipt.endSummary.request, null);
-  assert.match(receipt.endSummary.note, /^@tern could not be asked \(.+\); Starling wrote this from the board\.$/);
-  assert.match(receipt.endSummary.parts.conclusion, /^2 of 10 cards were verified/);
+  // The reason is what the transport said, not the failed command line with its path and whole message.
+  assert.equal(receipt.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ./starling summary --swarm fixture-fail --template');
+  assert.equal(receipt.endSummary.statusLabel, 'From the board · no bird wrote this');
+  assert.match(receipt.endSummary.parts.conclusion, /^The goal is partly verified, with 2 of 10 cards verified/);
   assert.equal((await fx.snapshot()).stage.lifecycle.state, 'ended');
   assert.ok(!fx.sent().some(ev => /End summary wanted/.test(ev.data.text)));
 
@@ -434,7 +533,7 @@ test('at the end a running bird that did not work on the goal is asked to check,
   const asksBefore = checkAsks().length;
   const noAuthor = await fx.run('end', '--swarm', fx.swarm, '--reason', 'author unreachable');
   assert.equal(noAuthor.endSummary.request, null);
-  assert.match(noAuthor.endSummary.note, /^@tern could not be asked \(.+\); Starling wrote this from the board\.$/);
+  assert.equal(noAuthor.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ./starling summary --swarm fixture-out --template');
   assert.equal(noAuthor.endSummary.checkRequest, null);
   assert.equal(checkAsks().length, asksBefore, 'the author is asked first; without one, the judge hears nothing');
 });

@@ -5,6 +5,9 @@
 // The summary itself is built and checked by bridge/end-summary.mjs; this file only draws what it
 // is given. The chips are Starling's reading of each citation: ink when it resolved, amber when it
 // did not. What was not verified is always on the top line, never behind "More".
+// R11: a line is never cut. The four parts are whole sentences and are shown whole; when the well
+// is too small for them the chips go first (they are under "More"), then the labels run in, and
+// last the well scrolls. No ellipsis is ever put into a sentence here.
 // The styles live here (END_SUMMARY_CSS) so the live page and the demo share one source.
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -46,7 +49,7 @@ export const END_SUMMARY_CSS = `
 .es-parts{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:14px;row-gap:4px;margin:0;min-height:0}
 .es-parts dt{color:var(--ink2);font-weight:650;font-size:12px;white-space:nowrap}
 .es-parts dd{margin:0;min-width:0}
-.es-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.es-text{overflow-wrap:anywhere}
 .es-lead .es-text{font-weight:650;font-size:13.5px;letter-spacing:-.005em}
 .es[data-status=unverified] .es-text,.es[data-status=rejected] .es-text{color:var(--ink2);font-weight:500}
 .es-next{display:inline;margin:0;padding:0;list-style:none;counter-reset:es}
@@ -65,7 +68,6 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es-foot{display:none;color:var(--ink2);font-size:12px;border-top:1px solid var(--edge);padding-top:7px;margin-top:2px}
 .es-foot p{margin:0}
 .es-foot p+p{margin-top:3px}
-.es[data-expanded=true] .es-text{display:block;-webkit-line-clamp:none;line-clamp:none}
 .es[data-expanded=true] .es-chips{flex-wrap:wrap}
 .es[data-expanded=true] .es-chip{white-space:normal;height:auto;min-height:21px;padding-top:1px;padding-bottom:1px}
 .es[data-expanded=true] .es-next{display:block}
@@ -75,8 +77,12 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es[data-expanded=true] .es-foot{display:block}
 .es[data-expanded=true] .es-parts{row-gap:9px;flex:none}
 .es-foot{flex:none}
-.es[data-fit="2"] .es-rest .es-text,.es[data-fit="1"] .es-text,.es[data-fit="0"] .es-text{-webkit-line-clamp:1;line-clamp:1}
-.es[data-fit="0"]{overflow-y:auto}
+.es[data-fit="2"] .es-chips,.es[data-fit="1"] .es-chips,.es[data-fit="0"] .es-chips{display:none}
+.es[data-fit="1"] .es-parts,.es[data-fit="0"] .es-parts{display:block}
+.es[data-fit="1"] .es-parts dt,.es[data-fit="0"] .es-parts dt{display:none}
+.es[data-fit="1"] .es-parts dd+dt+dd,.es[data-fit="0"] .es-parts dd+dt+dd{margin-top:3px}
+.es[data-fit="1"] .es-text::before,.es[data-fit="0"] .es-text::before{content:attr(data-label);margin-right:7px;color:var(--ink2);font:650 11px/18px var(--font-ui);letter-spacing:0}
+.es[data-fit="0"]{overflow-y:auto;overscroll-behavior:contain}
 @container (max-width:460px){
 .es-top{flex-wrap:wrap}
 .es-gap{display:none}
@@ -180,9 +186,10 @@ export function mountEndSummary({ stage, canvas, doc = globalThis.document, win 
     el.style.setProperty('--es-top', `${top}px`);
     fit(el);
   };
-  // The well is as tall as the board makes it. Start with two lines a part and give lines up
-  // until the four rows fit: 3 = two lines each, 2 = two for the conclusion, 1 = one each,
-  // 0 = one each with the labels run in (and it scrolls if even that is too tall).
+  // The well is as tall as the board makes it, and the four parts are shown whole. Give up what
+  // is not a sentence until they fit: 3 = everything, 2 = without the chips (they are under
+  // "More"), 1 = the labels run into the text, which gives each line the full width, 0 = the same,
+  // and the well scrolls. A sentence is never cut.
   const fit = el => {
     if (state.view === 'cards' || state.expanded) { delete el.dataset.fit; return; }
     for (const level of ['3', '2', '1', '0']) {

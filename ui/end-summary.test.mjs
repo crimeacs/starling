@@ -127,9 +127,12 @@ test('the switch and More carry their state', () => {
   assert.match(open, /data-view="cards" data-expanded="true"/);
   assert.match(open, /aria-expanded="true" aria-label="Show less of the summary"><span>Less<\/span>/);
   assert.match(open, /data-es-view="cards" aria-pressed="true">Cards</);
-  // Two lines a part until More is pressed: the clamp is in the stylesheet, lifted only when expanded.
-  assert.match(END_SUMMARY_CSS, /\.es-text\{[^}]*-webkit-line-clamp:2/);
-  assert.match(END_SUMMARY_CSS, /\.es\[data-expanded=true\] \.es-text\{[^}]*line-clamp:none/);
+  // R11: a sentence is never cut. Nothing in the stylesheet clamps a line or puts an ellipsis into
+  // a part; a well that is too small drops the chips, then runs the labels in, then scrolls.
+  assert.doesNotMatch(END_SUMMARY_CSS, /line-clamp/);
+  assert.doesNotMatch(END_SUMMARY_CSS, /\.es-text\{[^}]*(?:overflow:hidden|text-overflow)/);
+  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="2"\] \.es-chips,[^{]*\{display:none\}/);
+  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="0"\]\{overflow-y:auto/);
 });
 
 test('one next action is a sentence, several are numbered; the footer says what it cost', () => {
@@ -147,11 +150,13 @@ test('a board where most cards closed unverified reads as such', () => {
   const html = renderEndSummary(mechanicalSummary(boardFacts({ board, goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }), { expanded: true });
   assert.match(html, /data-tone="plain"[^>]*>From the board · no bird wrote this</);
   assert.match(html, />8 of 10 not verified</);
-  assert.match(html, /2 of 10 cards were verified \(Card 1, Card 2\); 7 closed unverified, 1 never started\./);
-  assert.match(html, /does not show it met: 8 of 10 cards have no accepted verdict/);
+  assert.match(html, />Partly verified: the release, with 2 of 10 cards verified\.</);
+  assert.match(html, />8 cards are still open: 7 delivered but not verified, 1 never started\.</);
+  // Eight names do not fit one line: Starling's own list of them is in the foot.
+  assert.match(html, /<footer class="es-foot"><p>Not verified, 8 of 10 cards: Card 3, Card 4, Card 5, Card 6, Card 7, Card 8, Card 9 \(closed unverified\); Card 10 \(never started\)\.<\/p>/);
   // COUNTERFACTUAL: the same board fully judged says so and raises no amber.
   const all = renderEndSummary(mechanicalSummary(boardFacts({ board: board.map(c => ({ ...c, lane: 'done', judgedBy: 'r/jori', closedAs: undefined })), goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }));
-  assert.match(all, /All 10 cards were verified/);
+  assert.match(all, />Shipped, pending the combined check: the release\.</);
   assert.ok(!all.includes('es-open') && !all.includes('never started'));
 });
 

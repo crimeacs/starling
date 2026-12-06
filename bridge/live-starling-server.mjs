@@ -48,7 +48,7 @@ import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
-import { boardFacts, mechanicalSummary } from './end-summary.mjs';
+import { summaryOfRecord } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -166,7 +166,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-end-summary-v62';
+const UI_VERSION = 'fable-summary-for-humans-v64';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -2114,14 +2114,14 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
-    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
-    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store a bird's on the
+    // end record. Starling's own is built here from the frozen board (R11): for a swarm that ended by
+    // itself (every bird stopped) nobody was there to ask, and the note says how a bird still can.
     try {
-      stage.endSummary = lifeRes.record?.endSummary
-        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
-          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
-          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
-        });
+      stage.endSummary = summaryOfRecord({ ...lifeRes.record, swarm: desc.id, board: lifeRes.board }, {
+        goal: rawGoalForEnd,
+        note: `Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm ${desc.id} --template`,
+      });
     } catch (err) {
       console.error('[end-summary] warning:', err?.message || err);
     }

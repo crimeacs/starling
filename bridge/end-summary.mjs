@@ -12,6 +12,12 @@
 // resolving evidence at all is `unverified` and shown as such. What was not verified is written by
 // Starling from the board (`notVerified`), so an author cannot leave it out.
 // Nothing here blocks ending a swarm: every caller runs it after the end record is saved.
+//
+// R11: both are written for a person who was not there. Starling's own four lines name what was
+// made and where it is (the goal's object, the files of the done cards), each one whole sentence of
+// at most MAX_LINE_CHARS, with no card ids, no cut-off quote and no "and 7 more". It is a stand-in:
+// the bird asked at the end writes the real one, and the request it gets carries the four
+// questions with a good and a bad example.
 import { execFileSync } from 'node:child_process';
 import { parseAmsSignal } from '../adapter/ams.mjs';
 import { parseUtcMs } from './goal-epoch.mjs';
@@ -24,6 +30,7 @@ export const SUMMARY_PARTS = Object.freeze([
 ]);
 export const SUMMARY_STATUS = Object.freeze({
   board: 'From the board · no bird wrote this',
+  asked: 'From the board · a bird was asked to write it',
   unverified: 'Unverified',
   cited: 'Citations check out',
   checked: 'Checked by an outside bird',
@@ -31,6 +38,10 @@ export const SUMMARY_STATUS = Object.freeze({
 });
 export const MAX_PART_CHARS = 320;
 export const MAX_NEXT = 3;
+/** A line of Starling's own summary: one whole sentence, at most this long. */
+export const MAX_LINE_CHARS = 140;
+/** A sentence a bird writes: asked to stay under MAX_LINE_CHARS, refused past this. */
+export const MAX_SENTENCE_CHARS = 170;
 
 const rows = v => (Array.isArray(v) ? v : []);
 export const handleOf = v => String(v || '').split('/').at(-1).trim().replace(/^@/, '').toLowerCase();
@@ -38,6 +49,22 @@ const clean = v => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').repla
 const clip = (v, max) => { const s = clean(v); return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s; };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const cardLabel = card => clean(card?.label || card?.what || card?.title || card?.id || 'card');
+/**
+ * What a person would call the card: its full title when that is short, else the title up to its
+ * first natural break ("Candidate v4: Zero-Waste Column 1 + ..." is "Candidate v4"). The board's
+ * own short label is the last resort; it is a cut of the title at four words.
+ */
+function cardName(card) {
+  const full = clean(card?.what || card?.label || card?.title || card?.id || 'card');
+  if (full.length <= 64) return full;
+  const cut = /^(.{8,64}?)(?::\s| \(| \+ |, | - | — )/.exec(full);
+  return cut ? cut[1].trim() : cardLabel(card);
+}
+const joinAnd = items => (items.length <= 2 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+const fits = line => line.length <= MAX_LINE_CHARS;
+/** The first candidate that is a whole line of at most MAX_LINE_CHARS; the last one is the plain fallback. */
+const firstFit = (...candidates) => { const all = candidates.flat().filter(Boolean); return all.find(fits) || all.at(-1); };
+const baseName = path => String(path || '').split('/').at(-1);
 
 /**
  * One spelling per bird. hcom shows a bird as "<tag>-<handle>" (release-lark), cards store
@@ -57,18 +84,34 @@ export function birdHandle(value, { swarm = '', aliases = null } = {}) {
  */
 export const sameBird = (a, b) => Boolean(a && b) && (a === b || a.endsWith(`-${b}`) || b.endsWith(`-${a}`));
 
-function listLabels(items, max = 3) {
-  const names = items.slice(0, max).map(item => item.label);
-  const more = items.length - names.length;
-  return names.join(', ') + (more > 0 ? ` and ${more} more` : '');
+// Every name or none: a list that ends in "and 4 more" tells a person nothing about the four.
+const MAX_LISTED = 8;
+function listLabels(items) {
+  return items.length <= MAX_LISTED ? items.map(item => item.label).join(', ') : `${items.length} cards, listed under Cards`;
 }
 
-/** Sentences in a part: ends of sentences followed by a new one. "v1.2" and "e.g. x" do not count. */
-export function sentenceCount(text) {
+// A point after one of these is not the end of a sentence: "approx. 2,400", "e.g. README", "vs. 2,400".
+const ABBREVIATION = /\b(?:e\.g|i\.e|vs|approx|ca|cf|fig|sec|incl|excl|est|max|min|avg)\.$/i;
+/**
+ * The sentences of a part: a sentence ends at . ! or ? followed by a space and a capital, a digit,
+ * @ or #. A point inside a number or a version ("1,400", "v0.1.1") ends nothing, nor does one after
+ * an abbreviation or in "No. 5".
+ */
+export function sentencesOf(text) {
   const s = clean(text);
-  if (!s) return 0;
-  return s.split(/(?<=[.!?]["')\]]?)\s+(?=["'(\[]?[A-Z0-9@#])/).filter(Boolean).length;
+  const out = [];
+  let from = 0;
+  for (const m of s.matchAll(/[.!?]["')\]]?\s+(?=["'(\[]?[A-Z0-9@#])/g)) {
+    const end = m.index + m[0].trimEnd().length;
+    const head = s.slice(from, end);
+    if (ABBREVIATION.test(head) || (/\bno\.$/i.test(head) && /\d/.test(s[m.index + m[0].length]))) continue;
+    out.push(head);
+    from = m.index + m[0].length;
+  }
+  if (from < s.length) out.push(s.slice(from));
+  return out;
 }
+export const sentenceCount = text => sentencesOf(text).length;
 
 /**
  * What the frozen board, git and the work store say, with no interpretation.
@@ -80,11 +123,14 @@ export function boardFacts({ board = [], merges = [], unmerged = [], check = nul
   let cancelled = 0;
   for (const card of rows(board)) {
     if (!card || card.workType) continue;
-    const base = { id: String(card.id || ''), label: cardLabel(card) };
+    const base = { id: String(card.id || ''), label: cardLabel(card), name: cardName(card) };
     if (card.lane === 'done') {
       const by = card.judgedBy || (card.verifiedBy && card.verifiedBy !== 'room' ? card.verifiedBy : '');
       const eventId = Number(card.freshness?.lastEventId ?? card.updatedSeq) || null;
-      verified.push({ ...base, judge: by && by !== 'room' ? handleOf(by) : null, eventId });
+      // Where the card's work is: the file the board found on disk, and the file name it shows.
+      const artifact = card.artifactCheck?.exists !== false ? clean(card.artifactCheck?.path) : '';
+      const deliverable = clean(card.deliverable).replace(/\s*\+\d+$/, '');
+      verified.push({ ...base, judge: by && by !== 'room' ? handleOf(by) : null, eventId, artifact, deliverable });
     } else if (card.lane === 'closed') {
       if (card.closedAs === 'not-started') notStarted.push(base);
       else unverified.push({ ...base, from: card.closedFrom || 'review', waiting: clean(card.next || '') });
@@ -115,44 +161,187 @@ export function notVerifiedLine(facts) {
   return `Not verified, ${open} of ${plural(facts.cards.total, 'card')}: ${parts.join('; ')}.`;
 }
 
-function mechanicalNext(facts) {
+// ---------- R11: Starling's own four lines ----------
+
+// The goal's verb, as the word for the finished thing. Only verbs whose object can stand alone
+// after it ("Written: the post"); "make X faster" cannot, and is quoted whole instead.
+const PARTICIPLE = Object.freeze({
+  write: 'Written', rewrite: 'Rewritten', build: 'Built', rebuild: 'Rebuilt', create: 'Created', add: 'Added', fix: 'Fixed',
+  implement: 'Implemented', design: 'Designed', redesign: 'Redesigned', draft: 'Drafted', ship: 'Shipped', update: 'Updated',
+  research: 'Researched', craft: 'Crafted', produce: 'Produced', prepare: 'Prepared', publish: 'Published', release: 'Released',
+  document: 'Documented', refactor: 'Refactored', port: 'Ported', migrate: 'Migrated', remove: 'Removed', replace: 'Replaced',
+  render: 'Rendered', record: 'Recorded', translate: 'Translated', generate: 'Generated', audit: 'Audited', review: 'Reviewed',
+  test: 'Tested', measure: 'Measured', benchmark: 'Benchmarked', investigate: 'Investigated', analyze: 'Analyzed', analyse: 'Analysed',
+  compare: 'Compared', evaluate: 'Evaluated', find: 'Found', polish: 'Polished', improve: 'Improved', finish: 'Finished',
+  complete: 'Completed', deliver: 'Delivered', develop: 'Developed', integrate: 'Integrated', install: 'Installed', deploy: 'Deployed',
+  launch: 'Launched', plan: 'Planned', map: 'Mapped', collect: 'Collected', compile: 'Compiled', summarize: 'Summarized',
+  summarise: 'Summarised', explain: 'Explained', edit: 'Edited', align: 'Aligned', cut: 'Cut', run: 'Run',
+});
+const VERBS = Object.keys(PARTICIPLE).join('|');
+// "Research X, align Y, and craft Z" is three asks: a new one starts where a known verb follows a comma or "and".
+const ASK_SPLIT = new RegExp('\\s*[,;]\\s*(?:and\\s+|then\\s+)?(?=(?:' + VERBS + ')\\s)|\\s+(?:and|then)\\s+(?=(?:' + VERBS + ')\\s)', 'i');
+// The object must open like a noun phrase ("the post", "a slide", "3 reports"): "Test coverage report" is a title, not an ask.
+const ASK = new RegExp('^(?:please\\s+)?(' + VERBS + ')\\s+((?:the|an?|this|that|these|those|our|my|its|their|all|every|each|one|two|three|\\d+)\\s.+)$', 'i');
+const VERB_LED = new RegExp('^(?:please\\s+)?(?:' + VERBS + ')\\s', 'i');
+const FILE_EXT = 'md|mdx|txt|pdf|pptx?|docx?|xlsx?|csv|tsv|jsonl?|ya?ml|toml|html?|css|m?js|c?ts|tsx|jsx|py|rb|go|rs|sh|sql|png|jpe?g|svg|gif|webp|mp4|mov|ipynb';
+const PATH = new RegExp('(?:[\\w.@~-]+/)+[\\w.@-]*[\\w@-]\\.[A-Za-z0-9]{1,5}\\b|[\\w@-]+(?:\\.[\\w@-]+)*\\.(?:' + FILE_EXT + ')\\b', 'g');
+const pathsIn = text => String(text || '').match(PATH) || [];
+
+/**
+ * What the goal asks to be made, in the goal's own words: { done, object, path }. "Write the blog
+ * post 'X' (docs/x.md) answering the questions, plus a teaser" gives done "Written", object "the
+ * blog post 'X' (docs/x.md) answering the questions, plus a teaser" and path "docs/x.md". Null when
+ * the goal is not a plain ask Starling can restate: no known verb, or several asks and no way to
+ * tell which one is the thing that was made (the one that names a file is).
+ */
+export function goalObject(goal) {
+  // A link is not part of the thing's name: "(see https://...)", "from https://..." and a bare link go.
+  const text = clean(goal).replace(/\s*\([^()]*https?:\/\/[^()]*\)/gi, '').replace(/\s+(?:from|at|on|in|see|via)\s+https?:\/\/[^\s,;)]+/gi, '')
+    .replace(/\s*https?:\/\/[^\s,;)]+/gi, '').replace(/[.!?\s]+$/, '');
+  if (!text || text.includes('"')) return null;
+  const pieces = text.split(ASK_SPLIT).map(piece => piece.trim()).filter(Boolean);
+  // Every piece must be an ask Starling knows; one it cannot read ("make the cockpit faster and ...")
+  // would be dropped from the conclusion without a word.
+  if (!pieces.every(piece => VERB_LED.test(piece))) return null;
+  const named = pieces.filter(piece => pathsIn(piece).length);
+  const pick = ASK.exec(pieces.length === 1 ? pieces[0] : named.length === 1 ? named[0] : '');
+  if (!pick) return null;
+  const object = pick[2].trim();
+  if ((object.match(/\(/g) || []).length !== (object.match(/\)/g) || []).length) return null;
+  return { done: PARTICIPLE[pick[1].toLowerCase()], object, path: pathsIn(object)[0] || '' };
+}
+
+/**
+ * The ways to name the object, shortest telling one first, whole phrases only: up to its file in
+ * brackets when the goal gives one ("the blog post 'X' (docs/x.md)"), else all of it, else up to
+ * its first comma.
+ */
+function objectForms(object) {
+  const paren = /^(.*?\([^)]*\))/.exec(object)?.[1];
+  if (paren && pathsIn(paren).length) return [paren, paren.replace(/\s*\([^)]*\)$/, '')];
+  const comma = /^([^,]*),\s/.exec(object)?.[1]?.trim();
+  return comma && comma.length >= 24 && comma.split(' ').length >= 3 ? [object, comma] : [object];
+}
+
+function conclusionLine(facts, thing) {
+  const c = facts.cards;
+  const open = c.total - c.verified;
+  const whole = facts.goal && !facts.goal.includes('"') ? '"' + facts.goal.replace(/[.!?\s]+$/, '') + '"' : '';
+  const share = c.verified + ' of ' + plural(c.total, 'card') + ' verified';
+  if (c.total === 0) return 'The swarm ended with no cards on its board.';
+  const forms = thing ? objectForms(thing.object) : [];
+  if (open === 0) {
+    const pending = facts.check ? '' : ', pending the combined check';
+    return firstFit(
+      forms.map(object => thing.done + pending + ': ' + object + '.'),
+      whole && (facts.check ? 'The goal is met on the board: ' + whole + '.' : 'Every card is verified, pending the combined check: ' + whole + '.'),
+      facts.check ? 'The goal is met on the board: ' + (c.total === 1 ? 'its one card is verified' : 'all ' + c.total + ' cards are verified') + ' and the combined check is recorded.'
+        : 'Every card is verified; the combined check of the goal is still to run.');
+  }
+  const head = c.verified === 0 ? 'Not verified' : 'Partly verified';
+  const count = c.verified === 0 ? 'none of ' + plural(c.total, 'card') + ' verified' : share;
+  return firstFit(
+    forms.map(object => head + ': ' + object + ', with ' + count + '.'),
+    whole && 'The goal is ' + head.toLowerCase() + ', with ' + count + ': ' + whole + '.',
+    'The goal is ' + head.toLowerCase() + ': ' + count + '.');
+}
+
+// The card that holds the thing the goal names, and the files of the other done cards.
+function deliverableOf(facts, thing) {
+  const path = thing?.path || '';
+  const card = path ? facts.verified.find(v => v.artifact === path || (v.deliverable && v.deliverable === baseName(path)) || (v.artifact && baseName(v.artifact) === baseName(path))) : null;
+  const others = [...new Set(facts.verified.map(v => v.artifact).filter(file => file && file !== path && baseName(file) !== baseName(path)))];
+  return { path, card: card || null, others };
+}
+
+function meansLine(facts, made) {
+  const c = facts.cards;
+  const open = c.total - c.verified;
+  if (c.total === 0) return { text: 'The board shows nothing either way.', named: true };
+  if (open > 0) {
+    const names = [...facts.unverified.map(v => v.name + ' (not verified)'), ...facts.notStarted.map(v => v.name + ' (never started)')];
+    const all = 'Still open: ' + joinAnd(names) + '.';
+    if (fits(all)) return { text: all, named: true };
+    const counts = [c.unverified ? c.unverified + ' delivered but not verified' : '', c.notStarted ? c.notStarted + ' never started' : ''].filter(Boolean).join(', ');
+    return { text: plural(open, 'card') + ' ' + (open === 1 ? 'is' : 'are') + ' still open: ' + counts + '.', named: false };
+  }
+  if (!facts.check) return { text: 'Every card is verified, but nobody recorded a combined check of the whole goal.', named: true };
+  const files = made.others;
+  if (!files.length) return { text: 'The board shows the whole goal met; no card is open.', named: true };
+  const some = n => plural(files.length, 'more file') + ' ' + (files.length === 1 ? 'was' : 'were') + ' made, among them ' + joinAnd(files.slice(0, n)) + '.';
+  return { text: firstFit('Also made: ' + joinAnd(files) + '.', [3, 2, 1].filter(n => n < files.length).map(some),
+    plural(files.length, 'more file') + ' ' + (files.length === 1 ? 'was' : 'were') + ' made; the Cards view shows where.'), named: true };
+}
+
+function whyLine(facts, made) {
+  const c = facts.cards;
+  const open = c.total - c.verified;
+  const judged = facts.verified.filter(v => v.judge && v.eventId);
+  const receipts = facts.verified.filter(v => !v.judge && v.eventId);
+  const ids = cards => { const all = [...new Set(cards.map(v => v.eventId))]; return all.length <= 3 ? ' (' + all.map(id => '#' + id).join(', ') + ')' : ''; };
+  const bits = [];
+  const judges = [...new Set(judged.map(v => v.judge))];
+  for (const judge of judges.slice(0, 2)) {
+    const mine = judged.filter(v => v.judge === judge);
+    const it = made.card && mine.find(v => v.id === made.card.id);
+    const rest = mine.filter(v => v !== it);
+    // "and 3 more" is what a person skips; the count of what this judge accepted is a fact.
+    bits.push(it ? '@' + judge + ' accepted it (#' + it.eventId + ')' + (rest.length ? ', one of ' + mine.length + ' cards it accepted' : '')
+      : '@' + judge + ' accepted ' + plural(mine.length, 'card') + ids(mine));
+  }
+  if (judges.length > 2) bits.push(plural(judges.length - 2, 'more judge') + ' accepted ' + plural(judged.filter(v => !judges.slice(0, 2).includes(v.judge)).length, 'card'));
+  if (facts.check) bits.push('@' + (facts.check.by || 'the integrator') + ' recorded the combined check');
+  if (receipts.length) bits.push(receipts.length + ' closed on a room receipt');
+  if (facts.merges.length) bits.push(plural(facts.merges.length, 'merge') + ' into main');
+  // Nothing stands behind it: say that, not a count of what is missing.
+  if (!bits.length) return 'The journal and git hold no verdict or merge for this goal.';
+  if (open > 0) bits.splice(1, 0, open + ' ' + (open === 1 ? 'has' : 'have') + ' no verdict');
+  // Three parts at most, most telling first, and only those that fit; the chips below hold the rest.
+  let line = bits[0] + '.';
+  for (const bit of bits.slice(1, 3)) {
+    const longer = line.slice(0, -1) + '; ' + bit + '.';
+    if (fits(longer)) line = longer;
+  }
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
+
+function mechanicalNext(facts, made) {
   const next = [];
-  if (facts.unverified.length) next.push(`Get an independent verdict on ${listLabels(facts.unverified)}.`);
-  if (facts.notStarted.length) next.push(`Decide whether to restart or drop ${listLabels(facts.notStarted)}.`);
+  const names = items => items.map(item => item.name);
+  if (facts.unverified.length) {
+    next.push(firstFit('Get a verdict on ' + joinAnd(names(facts.unverified)) + '.',
+      'Get a verdict on the ' + facts.unverified.length + ' delivered cards, starting with ' + facts.unverified[0].name + '.',
+      'Get a verdict on the ' + facts.unverified.length + ' delivered cards.'));
+  }
+  if (facts.notStarted.length) {
+    next.push(firstFit('Restart or drop ' + joinAnd(names(facts.notStarted)) + '.',
+      'Restart or drop the ' + facts.notStarted.length + ' cards that were never started.'));
+  }
   if (facts.unmerged.length) {
-    next.push(`Review and merge ${facts.unmerged.slice(0, 3).map(b => `bird/${b.bird} (${plural(b.ahead, 'commit')})`).join(', ')}${facts.unmerged.length > 3 ? ` and ${facts.unmerged.length - 3} more` : ''}.`);
+    const branches = facts.unmerged.map(b => 'bird/' + b.bird + ' (' + plural(b.ahead, 'commit') + ')');
+    next.push(firstFit('Review and merge ' + joinAnd(branches) + '.', 'Review and merge the ' + branches.length + ' bird branches that are ahead of main.'));
   }
   if (!next.length) {
+    // A file is named only when a done card holds it: a name lifted from the goal may not be a path.
+    const file = made.card ? made.path : '';
     next.push(facts.cards.total === 0 ? 'Nothing was put on the board; read the journal before relying on this swarm.'
-      : facts.check ? 'Nothing is open on the board. Use the result.'
-      : 'Run the combined acceptance check against the goal before relying on the result.');
+      : !facts.check ? 'Run the combined check against the goal before relying on the result.'
+      : firstFit(file && 'Open ' + file + '; nothing on the board is waiting.', 'Nothing on the board is waiting; use the result.'));
   }
   return next.slice(0, MAX_NEXT);
 }
 
-/** The summary Starling writes by itself, from the facts only. It never claims more than the board shows. */
-export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = '', now = () => new Date().toISOString() } = {}) {
-  const c = facts.cards;
-  const open = c.total - c.verified;
-  // Only what there is: "6 closed unverified, 2 never started", never "0 never started".
-  const left = [c.unverified ? `${c.unverified} closed unverified` : '', c.notStarted ? `${c.notStarted} never started` : ''].filter(Boolean).join(', ');
-  const conclusion = c.total === 0 ? 'The swarm ended with no cards on its board.'
-    : open === 0 ? (c.total === 1 ? `The one card was verified: ${listLabels(facts.verified)}.` : `All ${c.total} cards were verified: ${listLabels(facts.verified)}.`)
-    : c.verified === 0 ? `None of the ${plural(c.total, 'card')} was verified: ${left}.`
-    : `${c.verified} of ${plural(c.total, 'card')} ${c.verified === 1 ? 'was' : 'were'} verified (${listLabels(facts.verified)}); ${left}.`;
-  const goal = facts.goal ? `Goal: "${clip(facts.goal.replace(/[.!?\s]+$/, ''), 110)}". ` : '';
-  const means = goal + (c.total === 0 ? 'The board shows nothing either way.'
-    : open > 0 ? `The board does not show it met: ${open} of ${plural(c.total, 'card')} ${open === 1 ? 'has' : 'have'} no accepted verdict.`
-    : facts.check ? `@${facts.check.by || 'the integrator'} recorded the combined acceptance check.`
-    : 'Every card has a verdict, but no combined acceptance check was recorded for the goal.');
+/**
+ * The summary Starling writes by itself, from the facts only: what was made and where it is, what
+ * is still open, what stands behind it, what to do now. It never claims more than the board shows,
+ * and every line is one whole sentence of at most MAX_LINE_CHARS.
+ */
+export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = '', request = null, checkRequest = null, writtenAt = null, now = () => new Date().toISOString() } = {}) {
+  const thing = goalObject(facts.goal);
+  const made = deliverableOf(facts, thing);
+  const means = meansLine(facts, made);
   const judged = facts.verified.filter(v => v.judge && v.eventId);
   const receipts = facts.verified.filter(v => !v.judge && v.eventId);
-  const whyBits = [];
-  if (judged.length) whyBits.push(`${plural(judged.length, 'card')} accepted by a judge`);
-  if (receipts.length) whyBits.push(`${plural(receipts.length, 'card')} closed in the room with a receipt`);
-  if (facts.merges.length) whyBits.push(`${plural(facts.merges.length, 'merge')} into main`);
-  if (facts.check) whyBits.push('a recorded combined check');
-  const why = whyBits.length ? `Read from the journal and git: ${whyBits.join(', ')}.` : 'The journal and git hold no verdict or merge for this goal.';
   const evidence = [
     ...judged.map(v => ({ kind: 'verdict', ref: v.eventId, ok: true, text: `@${v.judge} accepted ${v.label}`, card: v.id })),
     ...receipts.map(v => ({ kind: 'receipt', ref: v.eventId, ok: true, text: `${v.label} · room receipt`, card: v.id })),
@@ -160,10 +349,51 @@ export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = ''
       text: `bird/${m.bird} merged${m.approvedBy ? ` · approved by @${m.approvedBy}` : ''}` })),
   ];
   return finalize({
-    v: 1, swarm, endedAt, source: 'board', author: null, writtenAt: now(),
-    parts: { conclusion, means, why, next: mechanicalNext(facts) },
-    evidence, flags: [], check: null, request: null, checkRequest: null, note: clean(note),
-  }, facts);
+    v: 2, swarm, endedAt, source: 'board', author: null, writtenAt: writtenAt || now(),
+    parts: { conclusion: conclusionLine(facts, thing), means: means.text, why: whyLine(facts, made), next: mechanicalNext(facts, made) },
+    evidence, flags: [], check: null, request, checkRequest, note: clean(note),
+  }, facts, { openNamed: means.named });
+}
+
+/**
+ * The facts of an end record: what git and the work store said when it ended (kept on the record),
+ * with the cards read again from its frozen board, so facts stored by an older Starling still carry
+ * each card's name and file.
+ */
+export function factsOfRecord(record, { goal = '' } = {}) {
+  const kept = record?.endFacts?.cards ? record.endFacts : {};
+  return { ...boardFacts({ board: record?.board, goal: record?.goal || kept.goal || goal, merges: kept.merges, unmerged: kept.unmerged,
+    check: kept.check, activeMs: kept.activeMs ?? null, tokens: kept.tokens ?? null }), ...(kept.members ? { members: kept.members } : {}) };
+}
+
+/**
+ * The bird to ask for the summary when neither the integrator nor the lead can be: the one
+ * listening now that has the most verified cards to its name. '' when no such bird is listening.
+ */
+export function pickWorkingAuthor({ reachable = [], board = [], swarm = '', aliases = null } = {}) {
+  const who = v => birdHandle(v, { swarm, aliases });
+  const listening = new Set(rows(reachable).map(who).filter(Boolean));
+  const verified = new Map();
+  for (const card of rows(board)) {
+    if (!card || card.workType || card.lane !== 'done') continue;
+    for (const handle of new Set([card.ownerId, ...rows(card.contributors)].map(who).filter(Boolean))) {
+      if (listening.has(handle)) verified.set(handle, (verified.get(handle) || 0) + 1);
+    }
+  }
+  return [...verified].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
+}
+
+/**
+ * The summary to show for an end record. A bird's is shown as it was stored. Starling's own is
+ * rebuilt from the frozen board every time, so a swarm that ended before a wording changed reads
+ * like one that ended today; who was asked, and the note about it, are kept from the record.
+ */
+export function summaryOfRecord(record, { goal = '', note = '' } = {}) {
+  const stored = record?.endSummary?.parts ? record.endSummary : null;
+  if (stored?.source === 'bird') return stored;
+  const facts = factsOfRecord(record, { goal });
+  return mechanicalSummary(facts, { swarm: record?.swarm || '', endedAt: record?.endedAt || null, note: stored?.note || note,
+    request: stored?.request || null, checkRequest: stored?.checkRequest || null, writtenAt: stored?.writtenAt || record?.endedAt || null });
 }
 
 /** Parse one `--evidence` value: verdict:#<event>, test:#<event>, commit:<sha>, card:<id or label>. */
@@ -449,17 +679,37 @@ function statusOf(summary) {
   return 'cited';
 }
 
-function finalize(summary, facts) {
+const boardLabel = summary => (summary.request?.to ? `From the board · @${handleOf(summary.request.to)} was asked to write it` : SUMMARY_STATUS.board);
+
+function finalize(summary, facts, { openNamed = false } = {}) {
   const out = {
     ...summary,
-    notVerified: notVerifiedLine(facts),
+    // Starling's own lines may already name every open card; a bird's text is never trusted to.
+    notVerified: openNamed ? null : notVerifiedLine(facts),
     facts: { cards: facts.cards, merges: facts.merges.length, unmerged: facts.unmerged.length, check: Boolean(facts.check), activeMs: facts.activeMs, tokens: facts.tokens },
   };
   out.status = statusOf(out);
   out.statusLabel = out.status === 'checked' ? `Checked by @${out.check.by}`
     : out.status === 'rejected' ? `Rejected by @${out.check.by}`
+    : out.status === 'board' ? boardLabel(out)
     : SUMMARY_STATUS[out.status];
   return out;
+}
+
+// What a person cannot read: a sentence that is cut off, a tally of what was left out, a sentence
+// that runs on, and a conclusion that names a card id, a hash or an event number instead of the thing.
+const CUT_OFF = /…|\.{3}/;
+const LEFT_OUT = /\band \d+ (?:more|others?)\b/i;
+const ID_OR_HASH = /\b(?:work|post|card|task)-[a-z0-9][a-z0-9.!-]{5,}|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|#\d{2,}/i;
+function plainProblem(key, label, value) {
+  if (CUT_OFF.test(value)) return `"${label}" is cut off with an ellipsis. Write whole sentences; say less instead of trailing off.`;
+  if (LEFT_OUT.test(value)) return `"${label}" counts what it leaves out ("${LEFT_OUT.exec(value)[0]}"). Name what matters and stop; the board lists the rest.`;
+  const long = sentencesOf(value).find(sentence => sentence.length > MAX_SENTENCE_CHARS);
+  if (long) return `"${label}" has a sentence of ${long.length} characters; keep each under ${MAX_LINE_CHARS}: "${long.slice(0, 40).replace(/\s+\S*$/, '')} ...".`;
+  if (key === 'conclusion' && ID_OR_HASH.test(value)) {
+    return `"${label}" names a card id, a hash or an event number ("${ID_OR_HASH.exec(value)[0]}"). Say what was made and where it is; citations go in --evidence.`;
+  }
+  return '';
 }
 
 /**
@@ -476,14 +726,19 @@ export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}
     const value = clean(parts[key]);
     if (!value) throw new Error(`"${label}" is missing: pass --${key} "<one or two sentences>".`);
     if (value.length > MAX_PART_CHARS || sentenceCount(value) > 2) {
-      throw new Error(`"${label}" must be one or two sentences (at most ${MAX_PART_CHARS} characters); it has ${sentenceCount(value)} sentences and ${value.length} characters.`);
+      // The sentences as they were counted, so the author sees where each one ends.
+      const counted = sentencesOf(value).map(s => `"${s.length > 44 ? `${s.slice(0, 40).replace(/\s+\S*$/, '')} ...` : s}"`).join(', ');
+      throw new Error(`"${label}" must be one or two sentences (at most ${MAX_PART_CHARS} characters); it has ${sentenceCount(value)} sentences and ${value.length} characters: ${counted}.`);
     }
+    const said = plainProblem(key, label, value);
+    if (said) throw new Error(said);
     text[key] = value;
   }
   const next = rows(parts.next).map(clean).filter(Boolean);
   if (!next.length || next.length > MAX_NEXT) throw new Error(`"Do next" needs one to ${MAX_NEXT} actions: pass --next "<action>" up to ${MAX_NEXT} times.`);
   const long = next.find(action => action.length > 200);
   if (long) throw new Error(`Each "Do next" action must be at most 200 characters: "${clip(long, 50)}".`);
+  for (const action of next) { const said = plainProblem('next', 'Do next', action); if (said) throw new Error(said); }
   const checked = checkEvidence(evidence, { ...ctx, swarm });
   // A count of something other than cards is visible to Starling only in a cited report that resolved.
   const cited = new Set(checked.filter(row => row.ok && (row.kind === 'test' || row.kind === 'verdict')).map(row => Number(row.ref)));
@@ -599,7 +854,7 @@ export function summaryLines(summary) {
     `End summary (${summary.statusLabel}${summary.author ? ` · written by @${summary.author}` : ''})`,
     `  ${pad('Conclusion')}${p.conclusion}`,
     `  ${pad('What it means')}${p.means}`,
-    `  ${pad('Why it holds')}${p.why}${summary.notVerified ? ` ${summary.notVerified}` : ''}`,
+    `  ${pad('Why it holds')}${p.why}${summary.notVerified && summary.source !== 'board' ? ` ${summary.notVerified}` : ''}`,
     ...rows(p.next).map((action, i) => `  ${i ? ' '.repeat(15) : pad('Do next')}${rows(p.next).length > 1 ? `${i + 1}. ` : ''}${action}`),
   ];
   for (const e of rows(summary.evidence)) {
@@ -609,6 +864,8 @@ export function summaryLines(summary) {
   }
   for (const f of rows(summary.flags)) lines.push(`  ✗ count  the text says "${f.claim}"; ${f.note || `the board says ${f.board}`}`);
   if (summary.check?.reason) lines.push(`  ${summary.check.verdict === 'accept' ? '✓' : '✗'} check  @${summary.check.by}: ${summary.check.reason}`);
+  // Starling's own lines stay one sentence each; what they could not name goes below them.
+  if (summary.notVerified && summary.source === 'board') lines.push(`  ${summary.notVerified}`);
   if (summary.note) lines.push(`  ${summary.note}`);
   const f = summary.facts || {};
   const spent = [Number.isFinite(f.activeMs) && f.activeMs > 0 ? `${duration(f.activeMs)} worked` : '', Number.isFinite(f.tokens) && f.tokens > 0 ? `${compact(f.tokens)} tokens` : ''].filter(Boolean);
@@ -616,31 +873,48 @@ export function summaryLines(summary) {
   return lines;
 }
 
-/** The request Starling sends the integrator (or lead) when the swarm ends: the template and the facts. */
+/**
+ * The request Starling makes of the bird that writes the summary when the swarm ends: the four
+ * questions a person has, a good and a bad example, the command, and the board facts to answer from.
+ */
 export function summaryRequest({ swarm, to, facts }) {
   const c = facts.cards;
-  const list = (title, items, fmt) => (items.length ? [title, ...items.slice(0, 12).map(fmt), ...(items.length > 12 ? [`  … and ${items.length - 12} more`] : [])] : []);
+  const list = (title, items, fmt) => (items.length ? [title, ...items.slice(0, 12).map(fmt), ...(items.length > 12 ? ['  (' + (items.length - 12) + ' further cards are on the board)'] : [])] : []);
   return [
-    `End summary wanted: swarm "${swarm}" has ended. Write the summary the rider reads first: four parts, one or two sentences each.`,
+    'End summary wanted: swarm "' + swarm + '" has ended. The rider reads your four lines first, on the ended board, in place of the ones Starling wrote from the board. Write them for a person who was not here.',
     '',
-    `./starling summary --swarm ${swarm} --as ${to} \\`,
-    '  --conclusion "<what the swarm found or built, stated as a result>" \\',
-    '  --means "<what that changes for the rider\'s goal>" \\',
-    '  --why "<how the swarm got there>" \\',
-    '  --next "<an action for the rider>" [--next "..." up to 3] \\',
+    'Answer four questions, one sentence each (two at most), each sentence under ' + MAX_LINE_CHARS + ' characters:',
+    '  --conclusion  What was made, and where is it? Name the thing and its path.',
+    '  --means       What does the rider have now that they did not have before?',
+    '  --why         Why can it be trusted? Say who checked what; cite it with --evidence.',
+    '  --next        What does the rider do now? One to ' + MAX_NEXT + ' actions, the first one first.',
+    '',
+    'Good:',
+    '  --conclusion "The blog post \\"Swarm Riding for Dummies\\" is written and merged: docs/blog/swarm-riding-for-dummies.md."',
+    '  --means "It answers the 16 audience questions and cites the Stage 1 benchmark pilot."',
+    '  --why "An outside judge accepted the final text and the benchmark numbers; 10 of 10 cards are verified."',
+    '  --next "Read it, then publish it."',
+    'Bad (a tally of cards, a cut-off quote of the goal, an inventory of evidence, nothing to do):',
+    '  --conclusion "All 10 cards were verified: Work 367e5e38, Blog v5 bench and 7 more."',
+    '  --means "Goal: \\"Write the blog post \'Swarm Riding for Dummies\' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audie...\\"."',
+    '  --why "4 cards accepted by a judge, 6 closed in the room with a receipt, 2 merges into main."',
+    '  --next "Use the result."',
+    '',
+    './starling summary --swarm ' + swarm + ' --as ' + to + ' \\',
+    '  --conclusion "..." --means "..." --why "..." --next "..." [--next "..." up to ' + MAX_NEXT + '] \\',
     '  --evidence verdict:#<event> --evidence test:#<event> --evidence commit:<sha> --evidence card:<id>',
     '',
-    'Starling checks every --evidence against the journal and git and shows the rider what it finds there, not your wording. A citation that does not resolve, or a count that differs from the board, marks the summary Unverified. Starling adds what was not verified itself; do not restate it. Run the command again to replace your summary.',
+    'Starling checks every --evidence against the journal and git and shows the rider what it finds there, not your wording. A citation that does not resolve, or a count that differs from the board, marks the summary Unverified. It refuses a conclusion that names a card id or a hash, a sentence that trails off, and "and 7 more". It adds what was not verified itself; do not restate it. Run the command again to replace your summary.',
     '',
-    `Board facts${facts.goal ? ` for the goal "${clip(facts.goal, 160)}"` : ''}:`,
-    `  ${c.verified} of ${plural(c.total, 'card')} verified (${c.pct}%), ${c.unverified} closed unverified, ${c.notStarted} never started, ${c.cancelled} cancelled.`,
-    ...list('Verified:', facts.verified, v => `  ${v.label} [card:${v.id}]${v.judge ? ` · accepted by @${v.judge}` : ''}${v.eventId ? ` #${v.eventId}` : ''}`),
-    ...list('Closed unverified:', facts.unverified, v => `  ${v.label} [card:${v.id}]${v.waiting ? ` · ${v.waiting}` : ''}`),
-    ...list('Never started:', facts.notStarted, v => `  ${v.label} [card:${v.id}]`),
-    ...list('Merged into main:', facts.merges, m => `  ${m.sha.slice(0, 9)} bird/${m.bird}${m.approvedBy ? ` · approved by @${m.approvedBy}` : ''}`),
-    ...list('Not merged:', facts.unmerged, b => `  bird/${b.bird} · ${plural(b.ahead, 'commit')} ahead of main`),
-    facts.check ? `Combined check by @${facts.check.by}: ${clip(facts.check.evidence, 200)}` : 'No combined acceptance check was recorded.',
-    ...(facts.activeMs || facts.tokens ? [`Spent: ${[facts.activeMs ? `${duration(facts.activeMs)} worked` : '', facts.tokens ? `${compact(facts.tokens)} tokens` : ''].filter(Boolean).join(', ')}.`] : []),
+    'Board facts' + (facts.goal ? ' for the goal "' + facts.goal + '"' : '') + ':',
+    '  ' + c.verified + ' of ' + plural(c.total, 'card') + ' verified (' + c.pct + '%), ' + c.unverified + ' closed unverified, ' + c.notStarted + ' never started, ' + c.cancelled + ' cancelled.',
+    ...list('Verified:', facts.verified, v => '  ' + v.label + ' [card:' + v.id + ']' + (v.judge ? ' · accepted by @' + v.judge : '') + (v.eventId ? ' #' + v.eventId : '') + (v.artifact ? ' · ' + v.artifact : '')),
+    ...list('Closed unverified:', facts.unverified, v => '  ' + v.label + ' [card:' + v.id + ']' + (v.waiting ? ' · ' + v.waiting : '')),
+    ...list('Never started:', facts.notStarted, v => '  ' + v.label + ' [card:' + v.id + ']'),
+    ...list('Merged into main:', facts.merges, m => '  ' + m.sha.slice(0, 9) + ' bird/' + m.bird + (m.approvedBy ? ' · approved by @' + m.approvedBy : '')),
+    ...list('Not merged:', facts.unmerged, b => '  bird/' + b.bird + ' · ' + plural(b.ahead, 'commit') + ' ahead of main'),
+    facts.check ? 'Combined check by @' + facts.check.by + ': ' + clip(facts.check.evidence, 200) : 'No combined acceptance check was recorded.',
+    ...(facts.activeMs || facts.tokens ? ['Spent: ' + [facts.activeMs ? duration(facts.activeMs) + ' worked' : '', facts.tokens ? compact(facts.tokens) + ' tokens' : ''].filter(Boolean).join(', ') + '.'] : []),
   ].join('\n');
 }
 

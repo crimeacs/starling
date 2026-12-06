@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, gitReader, mechanicalSummary,
-  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, testOutcome, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
+  birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, factsOfRecord, gitReader, goalObject, mechanicalSummary, MAX_LINE_CHARS,
+  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, pickWorkingAuthor, testOutcome, recordOutsideCheck, sentenceCount, sentencesOf,
+  summaryCheckRequest, summaryLines, summaryOfRecord, summaryRequest,
 } from './end-summary.mjs';
 import { settleBoard } from '../adapter/visual-beats.mjs';
 
@@ -56,12 +57,16 @@ test('the board summary states the verified share and names what was not verifie
   assert.equal(s.source, 'board');
   assert.equal(s.status, 'board');
   assert.match(s.statusLabel, /no bird wrote this/);
-  assert.match(s.parts.conclusion, /^2 of 10 cards were verified/);
-  assert.match(s.parts.conclusion, /7 closed unverified, 1 never started/);
-  assert.match(s.parts.means, /does not show it met: 8 of 10 cards have no accepted verdict/);
-  assert.match(s.notVerified, /^Not verified, 8 of 10 cards: Help board, README pass, Demo film and 4 more \(closed unverified\); Windows installer \(never started\)\.$/);
-  assert.match(s.parts.next[0], /^Get an independent verdict on Help board/);
-  assert.match(s.parts.next[1], /restart or drop Windows installer/);
+  assert.equal(s.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Public release: easy install".');
+  assert.equal(s.parts.means, '8 cards are still open: 7 delivered but not verified, 1 never started.');
+  assert.equal(s.parts.why, '@kite accepted 1 card (#120); 8 have no verdict; 1 closed on a room receipt.');
+  // Eight names do not fit one line, so Starling's own list of them stays, below the four lines: every name, never "and 4 more".
+  assert.equal(s.notVerified, 'Not verified, 8 of 10 cards: Help board, README pass, Demo film, Changelog, License audit, Security note, Launch post (closed unverified); Windows installer (never started).');
+  // COUNTERFACTUAL: past eight names in one group the list is a count that says where the names are.
+  const many = Array.from({ length: 12 }, (_, i) => card(`m${i}`, 'done', { label: `Slice ${i}`, closedBy: { handle: 'lead' } }));
+  assert.equal(mechanicalSummary(boardFacts({ board: many, goal: 'Public release: easy install' }), { swarm: 'release' }).notVerified, 'Not verified, 12 of 12 cards: 12 cards, listed under Cards (closed unverified).');
+  assert.equal(s.parts.next[0], 'Get a verdict on Help board, README pass, Demo film, Changelog, License audit, Security note and Launch post.');
+  assert.equal(s.parts.next[1], 'Restart or drop Windows installer.');
   assert.ok(s.parts.next.length <= 3);
   // Its evidence is what the board holds: the judge's verdict and the room receipt.
   assert.deepEqual(s.evidence.map(e => [e.kind, e.ref]), [['verdict', 120], ['receipt', 131]]);
@@ -69,10 +74,11 @@ test('the board summary states the verified share and names what was not verifie
   // COUNTERFACTUAL: the same swarm with every card verified says so and has no "Not verified" line.
   const all = boardFacts({ board: settleBoard(board.map(c => ({ ...c, lane: 'done', closedAs: undefined, verifiedBy: 'room', updatedSeq: 131 }))) });
   const done = mechanicalSummary(all, { swarm: 'release' });
-  assert.match(done.parts.conclusion, /^All 10 cards were verified/);
+  assert.equal(done.parts.conclusion, 'Every card is verified; the combined check of the goal is still to run.');
+  assert.equal(done.parts.means, 'Every card is verified, but nobody recorded a combined check of the whole goal.');
   assert.equal(done.notVerified, null);
   assert.equal(notVerifiedLine(all), null);
-  assert.match(done.parts.next[0], /combined acceptance check/);
+  assert.equal(done.parts.next[0], 'Run the combined check against the goal before relying on the result.');
 });
 
 test('a board with nothing on it claims nothing', () => {
@@ -85,11 +91,203 @@ test('a board with nothing on it claims nothing', () => {
 test('unmerged bird branches and a recorded combined check change what to do next', () => {
   const board = settleBoard([card('c1', 'Parser', 'done', { verifiedBy: 'room', updatedSeq: 5 })]);
   const open = mechanicalSummary(boardFacts({ board, unmerged: [{ bird: 'lark', ahead: 3 }] }));
-  assert.match(open.parts.next[0], /Review and merge bird\/lark \(3 commits\)/);
+  assert.equal(open.parts.next[0], 'Review and merge bird/lark (3 commits).');
   const closed = mechanicalSummary(boardFacts({ board, check: { by: 'kite', evidence: 'ran the suite: 40/40' }, merges: [{ sha: 'a'.repeat(40), bird: 'lark', approvedBy: 'kite', commits: 2 }] }));
-  assert.match(closed.parts.means, /@kite recorded the combined acceptance check/);
-  assert.match(closed.parts.next[0], /Nothing is open on the board/);
+  assert.equal(closed.parts.why, '@kite recorded the combined check; 1 closed on a room receipt; 1 merge into main.');
+  assert.equal(closed.parts.next[0], 'Nothing on the board is waiting; use the result.');
   assert.match(closed.evidence.at(-1).text, /bird\/lark merged · approved by @kite/);
+});
+
+// ---------- R11: Starling's own four lines are written for a person ----------
+
+// The shape of swarm `swarmblog` when the founder read its ended board: ten verified cards, a goal
+// that names the thing and its file, cards that hold files, a lead that judged, a combined check.
+const BLOG_GOAL = "Write the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audience questions from https://t.me/nn_for_science/2756, grounded in how Starling actually works, plus a Russian Telegram teaser.";
+function blogBoard() {
+  const judged = (id, label, seq, extra = {}) => card(id, label, 'done', { judgedBy: 'starling-blog/lead', verifiedBy: 'starling-blog/lead', ownerId: 'starling-blog/lozi', updatedSeq: seq, ...extra });
+  const receipt = (id, label, seq, path) => card(id, label, 'done', { verifiedBy: 'room', ownerId: 'starling-blog/muse', updatedSeq: seq, ...(path ? { artifactCheck: { path, exists: true } } : {}) });
+  return settleBoard([
+    judged('post-32747.p5hr2sq2e4yp', 'Work 367e5e38', 32861, { what: 'Independent review of Work 367e5e38', deliverable: 'check.mjs' }),
+    judged('b2', 'Blog v5 bench', 32828, { deliverable: 'swarm-riding-for-dummies.md' }),
+    judged('b3', 'Update repo benchmark docs', 32828, { deliverable: 'benchmark-results.md', artifactCheck: { path: 'docs/benchmark-results.md', exists: true } }),
+    receipt('b4', 'Independent zero-arm audit', 32828, 'work/hardbench/audit.md'),
+    receipt('b5', 'Run Arm x Arm y', 31514, 'work/hardbench/STAGE2-REPORT.md'),
+    judged('b6', 'Hardbench explore', 29442, { deliverable: 'benchmark-plan.md +4' }),
+    receipt('b7', 'Explore hard benchmarks stark', 29121, 'work/hardbench/explore-rafa.md'),
+    receipt('b8', 'Pre-register zero-hint hard', 29121, 'work/hardbench/PROTOCOL.md'),
+    receipt('b9', 'Swarm Riding', 28667),
+    receipt('b10', 'Judge Work', 28667),
+  ]);
+}
+const blogFacts = (extra = {}) => boardFacts({ board: blogBoard(), goal: BLOG_GOAL, check: { by: 'lead', evidence: 'check.mjs exit 0' },
+  merges: [{ sha: '5390fe5'.padEnd(40, '0'), bird: 'muse', approvedBy: 'nano', commits: 1 }, { sha: '1852706'.padEnd(40, '0'), bird: 'muse', approvedBy: 'nano', commits: 2 }], ...extra });
+const fourLines = s => [s.parts.conclusion, s.parts.means, s.parts.why, ...s.parts.next];
+
+test('R11: Starling\'s own summary names what was made and where it is, not a tally of cards', () => {
+  const s = mechanicalSummary(blogFacts(), { swarm: 'blog' });
+  assert.equal(s.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(s.parts.means, '5 more files were made, among them docs/benchmark-results.md, work/hardbench/audit.md and work/hardbench/STAGE2-REPORT.md.');
+  // "it" is the card that holds the file the goal names; the event is the one that verified it.
+  assert.equal(s.parts.why, '@lead accepted it (#32828), one of 4 cards it accepted; @lead recorded the combined check; 6 closed on a room receipt.');
+  assert.deepEqual(s.parts.next, ['Open docs/blog/swarm-riding-for-dummies.md; nothing on the board is waiting.']);
+  // What the founder was shown: a count of cards, a card id and a hash as the conclusion, "and 7 more".
+  assert.doesNotMatch(s.parts.conclusion, /\bcards?\b|367e5e38|\d+ more/);
+  assert.equal(s.notVerified, null);
+  // The citations behind it are unchanged: one row per verified card and per merge.
+  assert.equal(s.evidence.length, 12);
+
+  // COUNTERFACTUAL: the same board with a goal Starling cannot restate says only what the board shows,
+  // and names no file, because no card holds the thing the goal names.
+  const bare = mechanicalSummary(blogFacts({ goal: 'Swarm riding, explained' }), { swarm: 'blog' });
+  assert.equal(bare.parts.conclusion, 'The goal is met on the board: "Swarm riding, explained".');
+  assert.equal(bare.parts.next[0], 'Nothing on the board is waiting; use the result.');
+  // COUNTERFACTUAL: with no combined check on record, nothing is called finished.
+  const unchecked = mechanicalSummary(blogFacts({ check: null }), { swarm: 'blog' });
+  assert.equal(unchecked.parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(unchecked.parts.next[0], 'Run the combined check against the goal before relying on the result.');
+});
+
+test('R11: a board that is not all verified says what is open by name, and never says the thing is made', () => {
+  // The shape of swarm `bainintro`: eight verified, the last rebuild delivered but not judged, one candidate never started.
+  const goal = 'Research vault profile, align creative concept via /grill-me, and craft a standout Bain New Hire_IntroSlide.pptx';
+  const board = settleBoard([
+    ...[6, 7, 8].map(v => card(`v${v}`, `Candidate v${v}`, 'done', { judgedBy: 'starling-bain/judge', verifiedBy: 'starling-bain/judge', ownerId: 'starling-bain/carto', updatedSeq: 30000 + v })),
+    ...['Slide v9', 'Design alignment', 'PPTX geometry', 'Journey map', 'Vault bio'].map((label, i) => card(`r${i}`, label, 'done', { verifiedBy: 'room', updatedSeq: 28638 })),
+    card('v9b', 'Rebuild v9b Unclipped Flat-FF5A00', 'review', { what: 'Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark', ownerId: 'starling-bain/carto' }),
+    card('v4', 'Candidate v4 Zero-Waste Column 1', 'todo', { what: 'Candidate v4: Zero-Waste Column 1 + Stanford & Stripe Official Vector Logos + Drop T-Shirt Labels' }),
+  ]);
+  const s = mechanicalSummary(boardFacts({ board, goal }), { swarm: 'bain' });
+  // Three asks in the goal; the one that names a file is the thing that was to be made.
+  assert.equal(s.parts.conclusion, 'Partly verified: a standout Bain New Hire_IntroSlide.pptx, with 8 of 10 cards verified.');
+  // A card is called by its title up to its first break, never by a title cut at four words.
+  assert.equal(s.parts.means, 'Still open: Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark (not verified) and Candidate v4 (never started).');
+  assert.equal(s.parts.why, '@judge accepted 3 cards (#30006, #30007, #30008); 2 have no verdict; 5 closed on a room receipt.');
+  assert.deepEqual(s.parts.next, ['Get a verdict on Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark.', 'Restart or drop Candidate v4.']);
+  // The four lines name both open cards, so Starling's separate "Not verified" line is not repeated.
+  assert.equal(s.notVerified, null);
+  // COUNTERFACTUAL: with nothing verified, the head word changes and no judge is named.
+  const none = mechanicalSummary(boardFacts({ board: settleBoard(board.map(c => (c.lane === 'done' ? { ...c, lane: 'review', judgedBy: null, verifiedBy: null } : c))), goal }), { swarm: 'bain' });
+  assert.equal(none.parts.conclusion, 'Not verified: a standout Bain New Hire_IntroSlide.pptx, with none of 10 cards verified.');
+  assert.equal(none.parts.why, 'The journal and git hold no verdict or merge for this goal.');
+});
+
+test('R11: every line of Starling\'s own summary is one whole sentence of at most 140 characters', () => {
+  const long = 'a very long card title that goes on and on about the layout of the third column and the map'.repeat(2);
+  const goals = [BLOG_GOAL, '', 'Ship the release', `Write the guide ${'that covers every flag of every command '.repeat(6)}`, 'Public release: easy install',
+    `Build the "fast" parser in ${'deep/'.repeat(30)}parser.mjs`, `Fix the bug (${'docs/very/long/path/'.repeat(8)}notes.md) in the reader`];
+  const boards = [
+    [], blogBoard(), releaseBoard(),
+    settleBoard(Array.from({ length: 30 }, (_, i) => card(`c${i}`, `${long} ${i}`, i % 3 === 0 ? 'done' : i % 3 === 1 ? 'review' : 'todo',
+      { what: `${long} ${i}`, verifiedBy: 'room', updatedSeq: 100 + i, judgedBy: i % 6 === 0 ? `s/judge${i}` : null, artifactCheck: { path: `${'dir/'.repeat(i)}file-${i}.md`, exists: true } }))),
+  ];
+  for (const board of boards) for (const goal of goals) for (const check of [null, { by: 'kite', evidence: 'ok' }]) {
+    const s = mechanicalSummary(boardFacts({ board, goal, check, unmerged: [{ bird: 'lark', ahead: 3 }, { bird: 'tern', ahead: 1 }], merges: [{ sha: 'a'.repeat(40), bird: 'lark' }] }));
+    for (const line of fourLines(s)) {
+      assert.ok(line.length <= MAX_LINE_CHARS, `${line.length} characters: ${line}`);
+      assert.match(line, /^[A-Z0-9@"].*\.$/s, line);
+      assert.doesNotMatch(line, /…|\.\.\.|\band \d+ more\b/, line);
+    }
+    assert.ok(s.parts.next.length >= 1 && s.parts.next.length <= 3);
+  }
+});
+
+test('R11: the goal is restated only when every ask in it can be read', () => {
+  const thing = goal => { const g = goalObject(goal); return g && [g.done, g.object, g.path]; };
+  assert.deepEqual(thing(BLOG_GOAL), ['Written', "the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audience questions, grounded in how Starling actually works, plus a Russian Telegram teaser", 'docs/blog/swarm-riding-for-dummies.md']);
+  assert.deepEqual(thing('Ship the release.'), ['Shipped', 'the release', '']);
+  assert.deepEqual(thing('Build a fast, small parser'), ['Built', 'a fast, small parser', '']);
+  assert.deepEqual(thing('Write the guide (see https://example.com/x) for new riders'), ['Written', 'the guide for new riders', '']);
+  assert.deepEqual(thing('Fix the bug that breaks login when the session expires'), ['Fixed', 'the bug that breaks login when the session expires', '']);
+  // Several asks: the one that names a file is the thing; with no file to tell them apart, none is picked.
+  assert.deepEqual(thing('Research vault profile, align the concept, and craft a standout IntroSlide.pptx'), ['Crafted', 'a standout IntroSlide.pptx', 'IntroSlide.pptx']);
+  assert.equal(thing('Fix the flaky test and add a regression test'), null);
+  // COUNTERFACTUAL: an ask Starling cannot read is never dropped from the conclusion without a word.
+  assert.equal(thing('Make the cockpit faster and fix the three flaky tests'), null);
+  assert.equal(thing('Add a way to export the board, then document it in docs/export.md'), null);
+  // A title is not an ask, whatever its first word.
+  for (const goal of ['Test coverage report', 'Public release: easy install', 'Write tests for the parser', '']) assert.equal(thing(goal), null, goal);
+});
+
+test('R11: an old end record reads like a new one; a bird\'s summary is shown as stored', () => {
+  const board = blogBoard();
+  // What Starling stored before R11: the old wording, and facts with no card names or files.
+  const old = { v: 1, source: 'board', parts: { conclusion: 'All 10 cards were verified: Work 367e5e38, Blog v5 bench, Update repo benchmark docs and 7 more.', means: 'Goal: "Write the blog post…".', why: 'Read from the journal and git.', next: ['Nothing is open on the board. Use the result.'] },
+    note: 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.', request: null, checkRequest: null, writtenAt: '2026-12-06T20:30:01.448Z' };
+  const facts = blogFacts();
+  const stale = { ...facts, verified: facts.verified.map(({ name, artifact, deliverable, ...rest }) => rest), members: ['lozi', 'muse'] };
+  const record = { swarm: 'blog', endedAt: '2026-12-06T20:30:00.644Z', goal: BLOG_GOAL, board, endSummary: old, endFacts: stale };
+  const shown = summaryOfRecord(record);
+  assert.equal(shown.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.deepEqual([shown.v, shown.note, shown.writtenAt, shown.endedAt], [2, old.note, old.writtenAt, record.endedAt]);
+  assert.deepEqual(factsOfRecord(record).members, ['lozi', 'muse']);
+  assert.equal(factsOfRecord(record).merges.length, 2, 'what git said at the end is kept');
+  // A swarm the bridge ended has no stored summary and no stored facts: the board alone is enough.
+  assert.equal(summaryOfRecord({ swarm: 'blog', goal: BLOG_GOAL, board }, { note: 'n' }).parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  // COUNTERFACTUAL: a bird's summary is never rewritten.
+  const bird = { ...old, source: 'bird', author: 'lozi' };
+  assert.equal(summaryOfRecord({ ...record, endSummary: bird }), bird);
+});
+
+test('R11: the badge names the bird that was asked, and says so only when one was', () => {
+  const facts = blogFacts();
+  assert.equal(mechanicalSummary(facts).statusLabel, 'From the board · no bird wrote this');
+  const asked = mechanicalSummary(facts, { request: { to: 'starling-blog/lozi', via: 'hcom', eventId: 9 } });
+  assert.deepEqual([asked.status, asked.statusLabel, asked.request.to], ['board', 'From the board · @lozi was asked to write it', 'starling-blog/lozi']);
+});
+
+test('R11: when neither the lead nor the integrator can be asked, the bird with the most verified work is', () => {
+  const board = settleBoard([
+    card('a', 'A', 'done', { ownerId: 's/carto', contributors: ['s/carto'], verifiedBy: 'room', updatedSeq: 1 }),
+    card('b', 'B', 'done', { ownerId: 's/carto', verifiedBy: 'room', updatedSeq: 2 }),
+    card('c', 'C', 'done', { ownerId: 's/neon', contributors: ['s/zumi'], verifiedBy: 'room', updatedSeq: 3 }),
+    card('d', 'D', 'review', { ownerId: 's/zumi' }),
+    card('e', 'E', 'review', { ownerId: 's/zumi' }),
+  ]);
+  assert.equal(pickWorkingAuthor({ reachable: ['bain-carto', 'bain-judge', 'bain-zumi'], board, swarm: 'bain' }), 'carto');
+  // A card counts once for a bird that is both its owner and a contributor; unverified work does not count.
+  assert.equal(pickWorkingAuthor({ reachable: ['zumi', 'neon'], board }), 'neon');
+  // COUNTERFACTUAL: a bird that is not listening is not asked, and a judge with no verified work never is.
+  assert.equal(pickWorkingAuthor({ reachable: ['judge'], board }), '');
+  assert.equal(pickWorkingAuthor({ reachable: [], board }), '');
+});
+
+test('R11: a bird\'s text is refused when a person could not read it', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const write = parts => () => birdSummary({ author: 'lark', parts: { ...goodParts, ...parts }, evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
+  assert.throws(write({ conclusion: 'All 10 cards were verified: Work 367e5e38, Blog v5 bench and 7 more.' }), /"Conclusion" counts what it leaves out \("and 7 more"\)/);
+  assert.throws(write({ conclusion: 'Work 367e5e38 is done and on main.' }), /"Conclusion" names a card id, a hash or an event number \("367e5e38"\)/);
+  assert.throws(write({ conclusion: 'The judge accepted it in #32861.' }), /names a card id, a hash or an event number \("#32861"\)/);
+  assert.throws(write({ conclusion: 'Card post-32747.p5hr2sq2e4yp is verified.' }), /names a card id/);
+  assert.throws(write({ means: 'Goal: "Write the blog post \'Swarm Riding for Dummies\' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audie…".' }), /"What it means" is cut off with an ellipsis/);
+  assert.throws(write({ why: 'The judge accepted it and then...' }), /"Why it holds" is cut off/);
+  assert.throws(write({ next: ['Use it, read the cards and 3 others.'] }), /"Do next" counts what it leaves out/);
+  assert.throws(write({ why: `An outside judge accepted the script ${'after reading every line of it '.repeat(6)}and said so.` }), /"Why it holds" has a sentence of \d+ characters; keep each under 140/);
+  // COUNTERFACTUAL: the same facts said plainly are accepted; an event number is fine where the trust is argued.
+  const good = write({ conclusion: 'The install script is written and merged: install.sh.', why: 'An outside judge accepted the script (#120) and the install suite passed.' })();
+  assert.equal(good.status, 'cited');
+  // A word that only looks like a hash, a version and a plain number are not ids.
+  for (const conclusion of ['The facade and the decade view are added.', 'Starling v0.1.1 is released with 1234567 downloads.', 'The install script works on a fresh machine.']) assert.equal(write({ conclusion })().status, 'cited', conclusion);
+});
+
+test('R11: a sentence ends at its full stop, not at a point inside a number or after an abbreviation', () => {
+  // The text the lead of swarm `edit` was refused (#33715): three sentences, and the refusal now lists them.
+  const refused = 'The README is about 1,400 words, down from 2,400. Commands, flags, links and limits are unchanged. It shipped in v0.1.1.';
+  assert.deepEqual(sentencesOf(refused), ['The README is about 1,400 words, down from 2,400.', 'Commands, flags, links and limits are unchanged.', 'It shipped in v0.1.1.']);
+  const board = releaseBoard();
+  assert.throws(() => birdSummary({ author: 'lark', parts: { ...goodParts, means: refused }, evidence: [], facts: boardFacts({ board }), ctx: ctx(board), swarm: 'release' }),
+    /it has 3 sentences and 120 characters: "The README is about 1,400 words, down \.\.\.", "Commands, flags, links and limits are \.\.\.", "It shipped in v0\.1\.1\."\.$/);
+  // The same facts in two sentences pass, numbers and version included.
+  assert.equal(sentenceCount('The README is about 1,400 words, down from 2,400, with every command unchanged. It shipped in v0.1.1.'), 2);
+  // An abbreviation before a number or a capital ends nothing.
+  assert.equal(sentenceCount('The README is about 1,400 words (approx. 2,400 before). It shipped in v0.1.1.'), 2);
+  assert.equal(sentenceCount('It covers e.g. README and docs. It shipped.'), 2);
+  assert.equal(sentenceCount('Now 1,400 words vs. 2,400 before.'), 1);
+  assert.equal(sentenceCount('See No. 5 in the list. Done.'), 2);
+  // COUNTERFACTUAL: the same words at a real end of a sentence still end it.
+  assert.equal(sentenceCount('The answer is no. It failed.'), 2);
+  assert.equal(sentenceCount('One. Two! Three? Four.'), 4);
+  assert.equal(sentenceCount(''), 0);
 });
 
 test('evidence must be typed', () => {
@@ -618,7 +816,12 @@ test('the request a bird receives carries the template and the board facts', () 
   const facts = boardFacts({ board: releaseBoard(), goal: 'Public release', unmerged: [{ bird: 'tern', ahead: 4 }],
     merges: [{ sha: '5257b35a9ff692ffc2be5cc2cc4a0b5a274bbacc', bird: 'lark', approvedBy: 'kite', commits: 2 }] });
   const body = summaryRequest({ swarm: 'release', to: 'lark', facts });
-  assert.match(body, /^End summary wanted: swarm "release" has ended\./);
+  assert.match(body, /^End summary wanted: swarm "release" has ended\. The rider reads your four lines first/);
+  // R11: the four questions a person has, a good example and a bad one.
+  for (const question of ['What was made, and where is it?', 'What does the rider have now', 'Why can it be trusted?', 'What does the rider do now?']) assert.ok(body.includes(question), question);
+  assert.match(body, /\nGood:\n {2}--conclusion "The blog post \\"Swarm Riding for Dummies\\" is written and merged: docs\/blog\/swarm-riding-for-dummies\.md\."/);
+  assert.match(body, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, nothing to do\):\n {2}--conclusion "All 10 cards were verified: Work 367e5e38, Blog v5 bench and 7 more\."/);
+  assert.match(body, /Board facts for the goal "Public release":/);
   assert.match(body, /\.\/starling summary --swarm release --as lark/);
   for (const flag of ['--conclusion', '--means', '--why', '--next', '--evidence verdict:#<event>']) assert.ok(body.includes(flag), flag);
   assert.match(body, /2 of 10 cards verified \(20%\), 7 closed unverified, 1 never started, 0 cancelled\./);
