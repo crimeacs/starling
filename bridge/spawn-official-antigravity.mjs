@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshLsCredentials } from './agy-ls.mjs';
+import { antigravityBootstrapPrompt } from './spawn-launch.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
@@ -58,13 +59,8 @@ if (!lsAddress || !csrfToken) {
 execFileSync(HCOM_ENV, ['hcom', 'start', '--as', name], { stdio: 'inherit' });
 
 // 2. Create official first-party Antigravity conversation via ConversationService
-const bootstrapPrompt = [
-  `You are '${name}', an official Google Antigravity collaborator in workspace ${ROOT}.`,
-  `Read ${ROOT}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`,
-  `When you receive a room message, reply or send requests to peers using:`,
-  `${HCOM_ENV} hcom send --name ${name} --json --thread <thread> --reply-to <event_id> --intent <request|inform|ack> @<peer> -- "<message>"`,
-  `Never wrap Antigravity in third-party harnesses and never run 'hcom listen' on another peer's inbox; use your native Antigravity tools and invoke_subagent freely.`,
-].join('\n');
+// The prompt ends with "How a bird works" from templates/COLLABORATOR_BRIEF.md (R15), as an hcom bird's notes do.
+const bootstrapPrompt = antigravityBootstrapPrompt({ name, root: ROOT, hcomEnv: HCOM_ENV });
 
 const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/CreateConversation`, {
   method: 'POST',

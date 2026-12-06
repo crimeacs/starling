@@ -2745,8 +2745,9 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
   const label = harness === 'claude' ? 'Claude Code' : 'Codex';
   let result = null;
   try {
+    // R15: the bird starts with "How a bird works" (templates/COLLABORATOR_BRIEF.md), as hcom bootstrap notes.
     result = launch.parseLaunchJson(execFileSync(HCOM_ENV, ['hcom', ...argv], {
-      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'], env: launch.launchEnv(ROOT),
     }));
   } catch (err) {
     const described = launch.describeHcomError(err);
