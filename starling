@@ -191,76 +191,66 @@ function detectCallerLead(explicitLead = '', roster = null) {
     ? (() => { try { return JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch { return {}; } })()
     : {};
 
-  const norm = String(explicitLead || '').trim().replace(/^@/, '').toLowerCase();
-  if (norm && norm !== 'auto') {
-    if (norm === 'cli' || norm === 'operator' || norm === 'terminal') {
-      return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  const requested = String(explicitLead || '').trim().toLowerCase();
+  const handle = requested.replace(/^@/, '');
+  const byHandle = (row, name) => [row.base_name, row.name].some(value => value?.toLowerCase() === name);
+  const inboxProvider = name => name === 'claudelead' ? 'Claude Code' : name === 'codexlead' ? 'Codex' : null;
+  const rowLead = (row, source) => {
+    const name = row.base_name || row.name;
+    const provider = row.tool === 'claude' ? 'Claude Code' : row.tool === 'codex' ? 'Codex' : inboxProvider(name?.toLowerCase()) || 'CLI';
+    return { provider, handle: name, source };
+  };
+  const harness = requested.startsWith('@') ? null : new Map([
+    ['claude', 'Claude Code'], ['claude-code', 'Claude Code'], ['claudecode', 'Claude Code'],
+    ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['agy', 'Antigravity'],
+  ]).get(requested);
+  if (['cli', 'operator', 'terminal'].includes(requested)) {
+    return { provider: 'CLI', handle: 'bigboss', source: 'explicit' };
+  }
+  if (handle && requested !== 'auto' && !harness) {
+    if (Object.hasOwn(sessions, handle)) {
+      return { provider: 'Antigravity', handle, conversationId: sessions[handle].conversationId, source: 'explicit-handle' };
     }
-    if (norm === 'claude' || norm === 'claude-code' || norm === 'claudecode') {
-      const r = getRows().find(x => x.tool === 'claude' && !x.parent_name);
-      return { provider: 'Claude Code', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'codex') {
-      const r = getRows().find(x => x.tool === 'codex' && !x.parent_name);
-      return { provider: 'Codex', handle: r ? (r.base_name || r.name) : null, source: 'explicit' };
-    }
-    if (norm === 'antigravity' || norm === 'agy') {
-      const [h, b] = Object.entries(sessions)[0] || [];
-      return { provider: 'Antigravity', handle: h || null, conversationId: b?.conversationId || null, source: 'explicit' };
-    }
-    // Match specific @handle
-    if (sessions[norm]) {
-      return { provider: 'Antigravity', handle: norm, conversationId: sessions[norm].conversationId, source: 'explicit-handle' };
-    }
-    const byHandle = getRows().find(x => (x.base_name || x.name).toLowerCase() === norm);
-    if (byHandle) {
-      const provider = byHandle.tool === 'claude' ? 'Claude Code' : byHandle.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: byHandle.base_name || byHandle.name, source: 'explicit-handle' };
-    }
+    const row = getRows().find(candidate => byHandle(candidate, handle));
+    if (row) return rowLead(row, 'explicit-handle');
+    const provider = inboxProvider(handle);
+    if (provider) return { provider, handle, source: 'explicit-handle' };
   }
 
-  // 1. Official Antigravity harness environment (zero subprocess!)
-  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
-    for (const [handle, b] of Object.entries(sessions)) {
-      if (b?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID) {
-        return { provider: 'Antigravity', handle, conversationId: b.conversationId, source: 'antigravity-env' };
-      }
+  const detectCaller = () => {
+    const env = process.env;
+    if (env.ANTIGRAVITY_CONVERSATION_ID) {
+      const [name] = Object.entries(sessions).find(([, binding]) => binding?.conversationId === env.ANTIGRAVITY_CONVERSATION_ID) || [];
+      return { provider: 'Antigravity', handle: name || 'orion', conversationId: env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
     }
-    return { provider: 'Antigravity', handle: 'orion', conversationId: process.env.ANTIGRAVITY_CONVERSATION_ID, source: 'antigravity-env' };
-  }
 
-  // 2. Bound hcom process ID (Claude Code or Codex running inside hcom hooks/PTY)
-  if (process.env.HCOM_PROCESS_ID) {
-    if (process.env.HCOM_INSTANCE_NAME) {
-      return { provider: 'Claude Code', handle: process.env.HCOM_INSTANCE_NAME, source: 'hcom-process-env' };
+    const claude = Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_SESSION_ID);
+    const codex = Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI);
+    const hcomName = env.HCOM_PROCESS_ID ? env.HCOM_INSTANCE_NAME?.toLowerCase() : '';
+    if (env.HCOM_PROCESS_ID) {
+      const bound = getRows().find(row => row.launch_context?.process_id === env.HCOM_PROCESS_ID)
+        || (hcomName && getRows().find(row => byHandle(row, hcomName)));
+      if (bound) return rowLead(bound, 'hcom-process-env');
     }
-    const bound = getRows().find(x => x.launch_context?.process_id === process.env.HCOM_PROCESS_ID);
-    if (bound) {
-      const provider = bound.tool === 'claude' ? 'Claude Code' : bound.tool === 'codex' ? 'Codex' : 'CLI';
-      return { provider, handle: bound.base_name || bound.name, source: 'hcom-process-env' };
-    }
-  }
 
-  // 3. Native Claude Code environment
-  if (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT || process.env.CLAUDE_SESSION_ID) {
-    const sid = process.env.CLAUDE_SESSION_ID || '';
-    const rows = getRows();
-    // Only this session's own row identifies it. Falling back to "any Claude row" made an interactive
-    // lead impersonate its first headless worker (messages to that worker bounced as "that's you").
-    const match = sid && rows.find(x => x.session_id === sid);
-    return { provider: 'Claude Code', handle: match ? (match.base_name || match.name) : 'claudelead', source: 'claude-env' };
-  }
+    const claudeRow = env.CLAUDE_SESSION_ID && getRows().find(row => row.tool === 'claude' && row.session_id === env.CLAUDE_SESSION_ID);
+    const codexRow = env.CODEX_THREAD_ID && getRows().find(row => row.tool === 'codex' && row.session_id === env.CODEX_THREAD_ID);
+    if (claudeRow && !codexRow) return rowLead(claudeRow, 'claude-env');
+    if (codexRow && !claudeRow) return rowLead(codexRow, 'codex-env');
 
-  // 4. Native Codex environment (Codex CLI or ChatGPT app)
-  if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX || process.env.CODEX_CI) {
-    const tid = process.env.CODEX_THREAD_ID || '';
-    const rows = getRows();
-    const match = tid && rows.find(x => x.session_id === tid);  // never borrow another Codex worker's handle
-    return { provider: 'Codex', handle: match ? (match.base_name || match.name) : 'codexlead', source: 'codex-env' };
-  }
+    // A native interactive session may have no HCOM row. Use the same reserved inbox that
+    // its dispatch and work requests use. Ambiguous or absent harness evidence cannot pick a bird.
+    if (claude && (!codex || !harness)) return { provider: 'Claude Code', handle: hcomName || 'claudelead', source: 'claude-env' };
+    if (codex && !claude) return { provider: 'Codex', handle: hcomName || 'codexlead', source: 'codex-env' };
+    if (hcomName) return { provider: inboxProvider(hcomName) || 'CLI', handle: hcomName, source: 'hcom-process-env' };
+    return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  };
 
-  // 5. Direct CLI invocation (Ghostty / zsh)
-  return { provider: 'CLI', handle: 'bigboss', source: 'cli-env' };
+  const current = detectCaller();
+  if (harness && current.provider !== harness) {
+    throw new Error(`Cannot identify the calling ${harness} session for ${requested}. Run this command inside that harness or select a specific @handle.`);
+  }
+  return current;
 }
 
 function resolveSenderIdentity(explicitAs = '') {
@@ -706,6 +696,8 @@ async function cmdUp(args) {
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
   }
+  const roster = readRosterSafe();
+  const callerLead = detectCallerLead(explicitLead, roster);
   if (newHome) {
     mkdirSync(targetDir, { recursive: true });
     try {
@@ -759,7 +751,6 @@ async function cmdUp(args) {
     writeFileSync(AGY_SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
   }
 
-  let roster = readRosterSafe();
   const matchesSwarmRow = r => {
     if (r.parent_name) return false;
     if (isSecondarySwarm) {
@@ -821,9 +812,9 @@ async function cmdUp(args) {
     }
   }
 
-  // Re-read roster after launching workers so Lead resolution sees freshly spawned handles
-  roster = readRosterSafe();
-  const detectedLead = detectCallerLead(explicitLead, roster);
+  const detectedLead = boundMyHandle && callerLead.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID
+    ? { ...callerLead, handle: boundMyHandle }
+    : callerLead;
 
   // If Claude Code or Codex is leading from an interactive session not yet registered in hcom, bind its adhoc handle
   if ((detectedLead.handle === 'claudelead' || detectedLead.handle === 'codexlead') && !roster.some(r => (r.base_name || r.name) === detectedLead.handle)) {
@@ -872,6 +863,7 @@ async function cmdUp(args) {
         ? { roomFile: join(targetDir, 'PROJECT_ROOM.md') } : {}),
       lead: {
         ...detectedLead,
+        conversationId: detectedLead.conversationId || null,
         ...(originThread || swarmGoal ? { originThread: originThread || null, originReplyTo: originReplyTo || null } : {}),
       },
       handles: boundMyHandle ? [boundMyHandle] : [],
@@ -976,7 +968,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    saveSwarmLead(detectCallerLead(explicitAs || ''));
+    saveSwarmLead(detectCallerLead(explicitAs ? `@${explicitAs}` : ''));
   }
 
   const ipcToken = readLocalIpcToken();
@@ -1718,6 +1710,7 @@ async function cmdVerify(args) {
       : []),
     ['adapter/live-room-check.mjs', join(ROOT, 'adapter', 'live-room-check.mjs')],
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
+    ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs')],
     ['validation/orchestration.test.mjs', join(ROOT, 'validation', 'orchestration.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
