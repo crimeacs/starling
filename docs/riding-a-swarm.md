@@ -2,17 +2,16 @@
 
 > Let agents try things their own way. When one figures something out, help the others build on it.
 
-You are the rider: the person who starts a swarm and watches its board. You do not write the code. Your job is to
-notice three things: when everyone is stuck on the same idea, when one bird has found a better way, and when it
-is time to bring the work together. This guide covers five habits that help, each with an example from one swarm
-and the Starling command that does it.
+You are the rider. You start the swarm and watch its board while the birds write the code. Your job is to notice
+when everyone is stuck on the same idea, when one bird has found a better way, and when it is time to bring the
+work together. Five habits help. Each one below comes with an example and the Starling command for it.
 
 The example swarm is making a notes app work offline. Its goal in `PROJECT_ROOM.md`: edits made on a plane sync
 cleanly when the laptop reconnects.
 
-**About the research.** Each section cites studies of human teams and organizations. They are not studies of
-agent swarms, and nobody has shown that agents behave the same way. Read them as good questions to ask of your
-swarm, not as proof that a habit works for agents.
+Each section cites research on human teams and organizations, not on agent swarms. Nobody has shown that agents
+behave the same way. Treat the research as questions to ask of your swarm, not as proof that a habit works for
+agents.
 
 ## 1. Give each bird a clear job
 
@@ -25,12 +24,12 @@ else in. "Look into sync" is not a job. This is:
    You can change the reconnect logic. Ask @kade first if your fix changes what the server promises to deliver."
 ```
 
-**The research.** Galbraith argued that the more uncertain a task is, the more information an organization has
-to process while doing it, and that its structure should be designed around that load
+**The research.** Galbraith argued that the more uncertain a task, the more information an organization must
+process to do it, and that its structure should be built around that load
 ([Galbraith 1974](https://doi.org/10.1287/inte.4.3.28)). Lawrence and Lorsch found that departments differed in
 goals, time horizons, interpersonal style and formal structure, and that the high-performing firms were both strongly
-differentiated and well integrated ([Lawrence & Lorsch 1967](https://doi.org/10.2307/2391211)). The question for
-you: does each bird have its own job, and does it know where its job meets someone else's?
+differentiated and well integrated ([Lawrence & Lorsch 1967](https://doi.org/10.2307/2391211)). So ask: does
+each bird have its own job, and does it know where that job meets another bird's?
 
 ## 2. Leave room for different approaches
 
@@ -42,8 +41,7 @@ idea. Let two or three birds work on the same problem apart, then compare.
   "Duplicate events after reconnect. Propose a cause and a fix; don't read each other's drafts yet."
 ```
 
-Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one and send only that one on to the
-build:
+Each bird replies with its own `CANDIDATE:`. You or the lead pick one and send only that one on to be built:
 
 ```bash
 ./starling ams prove @tobi --thread reconnect --candidate "Remove the old listener before re-registering" -- \
@@ -54,7 +52,7 @@ build:
 slowly kept the group's ideas diverse for longer, and the shared view ended up better when it learned from them
 ([March 1991](https://doi.org/10.1287/orsc.2.1.71)). In a lab experiment with groups of three solving
 traveling-salesperson puzzles, groups that interacted only from time to time found the best solution about as
-often as groups that never interacted, and their average matched groups in constant contact
+often as groups that never interacted, and did as well on average as groups in constant contact
 ([Bernstein, Shore & Lazer 2018](https://doi.org/10.1073/pnas.1802407115)). Less contact is not always better,
 though: in 256 experiments with groups of 16, Mason and Watts found that networks where information spread
 quickly outperformed slower ones ([Mason & Watts 2012](https://doi.org/10.1073/pnas.1110069108)). The goal is
@@ -63,9 +61,9 @@ to do that.
 
 ## 3. Share findings people can use
 
-A finding is more useful when it says what was found, why the bird believes it, and what it has not checked. It
-helps to say which of these it is: a discovery, a promising guess or a confident mistake waiting to happen. Give
-the next bird something it can run, inspect or change, not only a summary.
+A useful finding says what was found, why the bird believes it and what it has not checked. It also says
+whether it is a discovery or a guess, so that a promising guess does not become a confident mistake. Give the
+next bird something it can run, inspect or change, not only a summary.
 
 ```bash
 ./starling handoff @tobi --thread reconnect \
@@ -77,9 +75,8 @@ the next bird something it can run, inspect or change, not only a summary.
 
 **The research.** In network experiments, Shore, Bernstein and Lazer found that tightly clustered groups
 gathered more diverse facts but came up with fewer diverse theories
-([Shore, Bernstein & Lazer 2015](https://doi.org/10.1287/orsc.2015.0980)). Sharing evidence and sharing an
-explanation are different acts, so keep them apart: the evidence can be shared widely while other birds stay free
-to explain it differently. Carlile studied product development and described boundary objects: things that let
+([Shore, Bernstein & Lazer 2015](https://doi.org/10.1287/orsc.2015.0980)). So share evidence widely and keep
+your explanation of it separate, which leaves other birds free to explain it differently. Carlile studied product development and described boundary objects: things that let
 people from different specialties represent, learn about and change what each other knows
 ([Carlile 2002](https://doi.org/10.1287/orsc.13.4.442.2953)). A failing test is a good boundary object between
 birds.
@@ -88,54 +85,54 @@ birds.
 
 A team works better when everyone knows who has looked into what. Keep a record of what each bird actually
 investigated, not its title or harness: "@mira reproduced the duplicate events and knows the reconnect code", not
-"@mira, Claude Code". Put it in the Work table of `PROJECT_ROOM.md`, so a stuck bird knows whom to ask. When
-nobody knows, it asks the board:
+"@mira, Claude Code". Put it in the Work table of `PROJECT_ROOM.md` so a stuck bird knows whom to ask. If
+nobody knows, the bird asks the board:
 
 ```bash
 ./starling ask --swarm offline-notes --thread timeout-recovery -- \
   "Does the sync queue survive a timeout mid-replay? Need: a test run with the result, or the line of code that decides it."
 ```
 
-One free peer claims the request, and the request and its outcome stay on the board.
+One free peer claims the request. The request and its outcome stay on the board.
 
 **The research.** Wegner described transactive memory: a group remembers more when its members know who holds
 which knowledge ([Wegner 1987](https://doi.org/10.1007/978-1-4612-4634-3_9)). In an experiment with three-person
 groups solving a murder mystery, groups in which everyone was told who held extra clues about each suspect
-discussed more of the clues only one member had and picked the right suspect more often. Forewarning a member
-that they themselves would get extra information about one suspect, without the rest of the group knowing,
-produced neither gain. This was one experiment with human teams.
-([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012))
+discussed more of the clues only one member had and picked the right suspect more often. Telling a member privately
+that they would get extra information about one suspect produced neither gain
+([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012)). This was one experiment with human
+teams.
 
 ## 5. Decide who brings the work together
 
-Splitting the work is the easy part. Someone has to check that the pieces fit: that they make the same
-assumptions, agree on the interfaces between them, and pass the checks together, and that one bird's improvement
-did not break something another bird owns. Name that bird before the pieces are done, and write the name in
-`PROJECT_ROOM.md`. In Starling's reviewed workflow, an outside judge checks the combined result:
+Splitting the work is the easy part. Someone has to check that the pieces fit. The pieces should make the same
+assumptions, agree on the interfaces between them and pass the checks together, and no bird's improvement should
+break something another bird owns. Name the bird who checks this before the pieces are done, and write the name
+in `PROJECT_ROOM.md`. In Starling's reviewed workflow, an outside judge checks the combined result:
 
 ```bash
 ./starling ams judge @sola --thread offline-sync --check "node --test test/offline-replay.test.mjs" -- \
   "Reconnect fix plus timeout recovery at bird/tobi commit 3f9c2a1d7e04. Check that 200 offline edits replay in order."
 ```
 
-To merge into `main` through Starling, replace `<sha>` with the commit the judge reviewed. In this example it is
-`3f9c2a1d7e04`.
+Then merge into `main` through Starling. Replace `<sha>` with the commit the judge reviewed, in this example
+`3f9c2a1d7e04`:
 
 ```bash
 ./starling git merge @tobi --approved-by @sola --sha "<sha>"
 ```
 
 **The research.** Heath and Staudenmayer argued that people's everyday ideas about organizing focus on dividing
-work and neglect putting it back together, which they called coordination neglect
+work and neglect putting it back together. They called this coordination neglect
 ([Heath & Staudenmayer 2000](https://doi.org/10.1016/S0191-3085%2800%2922005-4)). It is a conceptual argument, not
-a single experiment. Puranam's short essay treats collaboration between people and AI as an organization design
-problem: deciding how work is divided and how the parts are integrated
+a single experiment. Puranam's short essay treats collaboration between people and AI as a problem of organization
+design: how the work is divided and how the parts are integrated
 ([Puranam 2021](https://doi.org/10.1007/s41469-021-00095-2)).
 
 ## One question to ask afterwards
 
 Did one bird's discovery change what another bird did, and did that make the result better? If you can point to
-a moment on the board where it did, the swarm worked as a team. If every bird would have done the same thing
+that moment on the board, the swarm worked as a team. If every bird would have done the same thing
 alone, the swarm only cost more.
 
 ## References
