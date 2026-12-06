@@ -79,7 +79,9 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (nativeIds.has(agent.sessionId)) {
         const native = getNativeStatus(agent.sessionId);
         const observedFailure = quotaFailures.get(agent.sessionId);
-        capacity = antigravityCapacityError(native?.conv);
+        const trajectory = native?.trajectoryCapacity;
+        capacity = trajectory?.state === 'exhausted' && (!trajectory.resetsAt || Date.parse(trajectory.resetsAt) > Date.now())
+          ? trajectory : antigravityCapacityError(native?.conv);
         if (capacity.state !== 'exhausted' && observedFailure) {
           if (native?.conv?.state?.runState === 'RUN_STATE_RUNNING' && native.at > observedFailure.at) {
             quotaFailures.delete(agent.sessionId);
@@ -95,11 +97,18 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         capacity = codex(row.transcript_path);
       }
       const tier = modelTier(agent.model);
-      const fields = { capacity, ...(tier ? { modelTier: tier } : {}) };
+      const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
+      const fields = {
+        capacity, ...(tier ? { modelTier: tier } : {}),
+        ...(grounded ? { state: 'blocked', stateDetail: 'Antigravity quota reached' } : {}),
+      };
       byId.set(agent.id, fields);
       return { ...agent, ...fields };
     });
     entry.model.agents = (entry.model.agents || []).map(agent => ({ ...agent, ...(byId.get(agent.id) || { capacity: UNKNOWN_CAPACITY }) }));
+    if (Array.isArray(entry.stage.stalls)) {
+      entry.stage.stalls = entry.stage.stalls.filter(stall => stall.kind !== 'bird' || byId.get(stall.agentId)?.capacity?.state !== 'exhausted');
+    }
   }
 
   function project(swarms, descriptors, isCurrent) {

@@ -88,6 +88,7 @@ import {
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
@@ -970,16 +971,27 @@ function mapRunState(runState) {
 const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
+const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
 
 async function fetchAndCacheAgyConv(convId) {
-  const [conv, kidsResp] = await Promise.all([
+  const prev = agyConvCache.get(convId);
+  const now = Date.now();
+  const probeQuota = prev?.conv?.state?.runState !== 'RUN_STATE_RUNNING'
+    && now - (prev?.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+  const [conv, kidsResp, quota] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
     callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
+    probeQuota ? readAntigravityTrajectoryCapacity(convId, getLsCredentials()) : null,
   ]);
-  const entry = { conv, kidsResp, at: Date.now(), refreshing: null };
-  const prev = agyConvCache.get(convId);
+  const running = conv?.state?.runState === 'RUN_STATE_RUNNING';
+  const entry = {
+    conv, kidsResp, at: Date.now(), refreshing: null,
+    trajectoryCapacity: running ? null : quota ?? prev?.trajectoryCapacity ?? null,
+    trajectoryAt: running ? 0 : probeQuota ? now : prev?.trajectoryAt ?? 0,
+  };
   agyConvCache.set(convId, entry);
-  if (prev && JSON.stringify([prev.conv?.state?.runState, prev.kidsResp?.conversations?.length]) !== JSON.stringify([conv?.state?.runState, kidsResp?.conversations?.length])) {
+  if (prev && JSON.stringify([prev.conv?.state?.runState, prev.kidsResp?.conversations?.length, prev.trajectoryCapacity])
+    !== JSON.stringify([conv?.state?.runState, kidsResp?.conversations?.length, entry.trajectoryCapacity])) {
     scheduleBroadcast(false);
   }
   return entry;
@@ -1034,7 +1046,6 @@ function parkedAgyHandles(sessions = loadAgySessions()) {
 async function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
   const sessions = sessionsOverride || loadAgySessions();
   if (!Object.keys(sessions).length) return projected;
-  const { lsAddress } = getLsCredentials();
   const presentIds = new Set((projected.agents || []).map(a => String(a.id).split('/').pop().toLowerCase()));
   const baseAgents = [...(projected.agents || [])];
   // Ensure Antigravity sessions assigned to this swarm appear even before their first adhoc hcom row
@@ -1057,15 +1068,6 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    if (!lsAddress) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
     const { conv, kidsResp } = (await getAgyConvCached(binding.conversationId, force)) || {};
     if (!conv?.id) {
       return {
