@@ -409,6 +409,8 @@ test('OSPREY-2: a bird with a branch worked on the goal, and with ownerless card
   // COUNTERFACTUAL: a card nobody ever started has no owner either, and that hides no worker.
   assert.equal(board.find(c => c.id === 'n1').ownerId, null);
   assert.deepEqual(ownerlessCards(board), []);
+  assert.deepEqual(ownerlessCards([card('t1', 'Queued', 'todo'), card('x1', 'Dropped', 'cancelled')]), [], 'the same on a board that is still live');
+  assert.deepEqual(ownerlessCards([card('d1', 'In hand', 'doing'), card('r1', 'Delivered', 'review'), card('v1', 'Verified', 'done', { judgedBy: 'merl' })]).map(c => c.id), ['d1', 'r1', 'v1']);
   assert.equal(pickOutsideJudge({ reachable: ['kite', 'wren'], board, author: 'tern' }), 'kite');
 });
 

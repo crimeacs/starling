@@ -457,7 +457,7 @@ export function birdSummary({ author, parts = {}, evidence = [], facts, ctx = {}
  * and a cancelled card hide no worker.
  */
 export function ownerlessCards(board = []) {
-  return rows(board).filter(card => card && !card.workType && card.lane !== 'cancelled'
+  return rows(board).filter(card => card && !card.workType && card.lane !== 'cancelled' && card.lane !== 'todo'
     && !(card.lane === 'closed' && card.closedAs === 'not-started')
     && ![card.ownerId, ...rows(card.contributors)].some(person => handleOf(person)));
 }
