@@ -1934,6 +1934,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'ams.test.mjs'))
       ? [['adapter/ams.test.mjs', join(ROOT, 'adapter', 'ams.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'council.test.mjs'))
+      ? [['adapter/council.test.mjs', join(ROOT, 'adapter', 'council.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'room-brief.test.mjs'))
       ? [['adapter/room-brief.test.mjs', join(ROOT, 'adapter', 'room-brief.test.mjs')]]
       : []),
@@ -2657,9 +2660,16 @@ async function inspectThreadLoopState(thread, swarmId = '') {
  *   ./starling ams judge      @judge    --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
  *   ./starling ams redelegate [@peer]   --thread <t> [--artifact "<p>"] [--task "<task>"] [--force] [-- "<brief>"]
  *   ./starling ams status     [--swarm <id>] [--json]
+ *   ./starling ams review     @r1 @r2 --thread <t> [--check "..."] [--quorum N] | status | decide   (adapter/council-cli.mjs)
+ *   ./starling ams prove      @team --thread <t> --from-review <explore-thread> -- "<brief>"
  */
 async function cmdAms(args) {
   const [mode = 'status', ...subArgs] = args;
+  if (mode === 'review') {
+    // Blind cross-review of the explore candidates, after karpathy/llm-council Stage 2 (work/council/candidate-luto.md).
+    const { cmdReview } = await import('./adapter/council-cli.mjs');
+    return cmdReview(subArgs, { ROOT, RUNTIME_DIR, runFastSend, loadScopedSwarmAmsContext, resolveSenderIdentity });
+  }
   if (mode === 'status') {
     let swArg = '';
     const wantJson = subArgs.includes('--json');
@@ -2708,6 +2718,7 @@ async function cmdAms(args) {
   let checkCmd = '';
   let forceJudge = false;
   let swArg = '';
+  let fromReview = '';
   const cleanedArgs = [];
   let seenDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -2718,6 +2729,7 @@ async function cmdAms(args) {
     else if (t === '--check') checkCmd = subArgs[++i] || '';
     else if (t === '--swarm') swArg = subArgs[++i] || '';
     else if (t === '--force') forceJudge = true;
+    else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
     else cleanedArgs.push(t);
   }
   const parsed = parseSendFlags(cleanedArgs);
@@ -2845,6 +2857,24 @@ async function cmdAms(args) {
 
   if (mode === 'prove' || mode === 'build') {
     // AMS Phase 2 (Mihm et al. 2010 — Commit & Prune Context): send ONLY winning candidate + pruned brief!
+    if (fromReview) {
+      // The committed candidate is the one the lead recorded after the blind review; nothing else is passed on.
+      const council = await import('./adapter/council-cli.mjs');
+      const { effectiveSwarmId } = await loadScopedSwarmAmsContext(swArg);
+      const record = council.readRecord(RUNTIME_DIR, effectiveSwarmId || 'starling', fromReview);
+      if (!record) throw new Error(`AMS Prove Error: no blind review for #${fromReview}. Run ./starling ams review first.`);
+      if (!record.decision) throw new Error(`AMS Prove Error: the blind review of #${fromReview} has no decision. Run ./starling ams review decide --thread ${fromReview} -- "CHOSEN: <id>".`);
+      const d = record.decision;
+      const won = record.candidates.find(c => c.id === d.chosen);
+      const score = d.aggregate?.find(x => x.id === d.chosen);
+      candidate = [
+        `${d.chosen} by @${won.author} from blind review #${fromReview}`
+          + (score ? ` (mean rank ${score.meanRank ?? '—'}, ${score.votes} votes, ${score.falseClaims} FALSE claims)` : '')
+          + (d.override ? ` OVERRIDE: ${d.override}` : ' (with the panel)'),
+        candidate,
+      ].filter(Boolean).join(' — ');
+      if (won.artifact && !parsed.artifact) parsed.artifact = won.artifact;
+    }
     const prompt = [
       `[phase: prove] COUPLED EXECUTION (AMS Commit & Prune Context)`,
       candidate ? `Committed Candidate: ${candidate}` : '',

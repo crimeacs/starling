@@ -1,0 +1,146 @@
+diff --git a/ui/cockpit-client.mjs b/ui/cockpit-client.mjs
+index ea641f2cfecf910c7a1059e43a7230f00ac41db8..c96bb84fb16f82ef61d96021f4f2454e0bf550a8 100644
+--- a/ui/cockpit-client.mjs
++++ b/ui/cockpit-client.mjs
+@@ -42,6 +42,12 @@ const goalEditor = document.getElementById('goal-editor');
+ const goalCriteria = document.getElementById('goal-criteria');
+ const goalStatus = document.getElementById('goal-status');
+ const goalSaveBtn = document.getElementById('goal-save');
++const stopGoalBtn = document.createElement('button');
++stopGoalBtn.type = 'button';
++stopGoalBtn.className = 'chip-btn plain stop-goal';
++stopGoalBtn.textContent = 'Stop goal';
++stopGoalBtn.hidden = true;
++goalSaveBtn?.before(stopGoalBtn);
+ 
+ const stepPrevBtn = document.getElementById('step-prev');
+ const stepPlayBtn = document.getElementById('step-play');
+@@ -292,6 +298,7 @@ function renderGoalBanner(snap) {
+ 
+   if (goalHeadlineEl) goalHeadlineEl.textContent = headline;
+   if (goalPill) goalPill.title = rawGoal ? `${rawGoal}${horizonStr ? ` (${horizonStr} elapsed)` : ''}` : 'Click to set swarm goal';
++  stopGoalBtn.hidden = !snap.activeSwarmId || !rawGoal || snap.stage?.lifecycle?.state === 'ended';
+   if (goalHorizonEl) goalHorizonEl.textContent = horizonStr;
+   if (goalPopMeta) goalPopMeta.textContent = horizonStr ? `Swarm Goal · ${horizonStr} elapsed` : 'Swarm Goal';
+   if (goalEditor && document.activeElement !== goalEditor) {
+@@ -807,6 +814,82 @@ goalPill?.addEventListener('click', () => {
+ });
+ document.getElementById('goal-close')?.addEventListener('click', closeGoalPopover);
+ 
++const stopDialog = document.createElement('dialog');
++stopDialog.className = 'hud-panel stop-dialog';
++stopDialog.setAttribute('aria-labelledby', 'stop-goal-title');
++stopDialog.setAttribute('aria-describedby', 'stop-goal-caption');
++stopDialog.innerHTML = `
++  <h2 id="stop-goal-title">Stop goal?</h2>
++  <p id="stop-goal-caption"></p>
++  <p class="stop-goal-result" role="status" hidden></p>
++  <div class="stop-goal-actions">
++    <button type="button" class="chip-btn plain" data-stop-close autofocus>Cancel</button>
++    <button type="button" class="chip-btn plain stop-goal" data-stop-confirm>Stop goal</button>
++  </div>`;
++document.body.append(stopDialog);
++
++const stopCaption = stopDialog.querySelector('#stop-goal-caption');
++const stopResult = stopDialog.querySelector('.stop-goal-result');
++const stopClose = stopDialog.querySelector('[data-stop-close]');
++const stopConfirm = stopDialog.querySelector('[data-stop-confirm]');
++let stopTarget = null;
++let stopPending = false;
++
++stopGoalBtn.addEventListener('click', () => {
++  const id = latestSnap?.activeSwarmId;
++  if (!id || stopGoalBtn.hidden || stopPending) return;
++  stopTarget = { id, goalStartedAt: latestSnap.goal?.startedAt ?? null };
++  stopCaption.textContent = `This ends the goal for ${id}, stops its worker sessions, and sends a report to the thread that started it. The lead stays available to receive the report.`;
++  stopResult.hidden = true;
++  stopConfirm.hidden = false;
++  stopClose.textContent = 'Cancel';
++  stopDialog.showModal();
++});
++
++stopClose.addEventListener('click', () => stopDialog.close());
++stopDialog.addEventListener('cancel', event => {
++  if (stopPending) event.preventDefault();
++});
++
++stopConfirm.addEventListener('click', async () => {
++  if (!stopTarget || stopPending) return;
++  const { id, goalStartedAt } = stopTarget;
++  stopResult.hidden = false;
++  stopConfirm.hidden = true;
++  stopClose.textContent = 'Close';
++  if (latestSnap?.activeSwarmId !== id || stopGoalBtn.hidden) {
++    stopResult.textContent = 'The goal changed. Close this dialog and review the current goal.';
++    stopClose.focus();
++    return;
++  }
++
++  stopPending = true;
++  stopClose.disabled = true;
++  stopResult.textContent = 'Stopping worker sessions…';
++  try {
++    const response = await fetch(`/api/swarms/${encodeURIComponent(id)}/stop`, {
++      method: 'POST',
++      headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
++      body: JSON.stringify({ confirm: true, goalStartedAt }),
++    });
++    const result = await response.json();
++    const details = [];
++    if (!response.ok || result.ok !== true) details.push(result.error || `Stop failed (HTTP ${response.status}).`);
++    else details.push(`Goal stopped for ${id}.`);
++    if (result.stopped?.length) details.push(`Stopped ${result.stopped.join(', ')}.`);
++    for (const remaining of result.remaining ?? []) details.push(`${remaining.handle} remains active (${remaining.reason}).`);
++    if (result.report?.delivered === true) details.push('Report sent to the origin thread.');
++    if (result.report?.delivered === false) details.push(`Report delivery failed${result.report.error ? ` (${result.report.error})` : ''}.`);
++    stopResult.textContent = details.join(' ');
++  } catch (error) {
++    stopResult.textContent = `Could not confirm the stop (${error.message}). Check the live swarm before trying again.`;
++  } finally {
++    stopPending = false;
++    stopClose.disabled = false;
++    stopClose.focus();
++  }
++});
++
+ goalSaveBtn?.addEventListener('click', async () => {
+   const val = goalEditor?.value?.trim() || '';
+   if (!val) return;
+@@ -836,12 +919,14 @@ goalSaveBtn?.addEventListener('click', async () => {
+ });
+ 
+ document.addEventListener('pointerdown', e => {
++  if (stopDialog.open) return;
+   if (goalPopover && !goalPopover.hidden && !goalPopover.contains(e.target) && !goalPill?.contains(e.target)) {
+     closeGoalPopover();
+   }
+ });
+ 
+ window.addEventListener('keydown', e => {
++  if (stopDialog.open) return;
+   if (e.key === 'Escape' && goalPopover && !goalPopover.hidden) {
+     closeGoalPopover();
+     return;
+diff --git a/ui/swarm-ui.css b/ui/swarm-ui.css
+index aa23621069aa2553e879d108692967416c6df355..e8a85645b2a15235b41b1054f05892c803e345fb 100644
+--- a/ui/swarm-ui.css
++++ b/ui/swarm-ui.css
+@@ -26,6 +26,18 @@
+   #flock-badges .hb { min-height: 32px; }
+ }
+ 
++.goal-pop-foot > .stop-goal { margin-inline-start: auto; }
++button.stop-goal { color: var(--bad); }
++.stop-dialog {
++  width: min(420px, calc(100vw - 28px));
++  padding: 18px;
++  color: var(--ink);
++}
++.stop-dialog::backdrop { background: rgb(18 16 25 / 0.44); }
++.stop-dialog h2 { margin: 0; font-size: 16px; }
++.stop-dialog p { margin: 10px 0; color: var(--ink2); }
++.stop-goal-actions { display: flex; justify-content: end; gap: 8px; margin-top: 16px; }
++
+ /* Inspector. Same language as the stage: ink carries progress, amber asks for attention,
+    hue belongs to the birds (copper = Claude, jade = Codex, cobalt = Antigravity).
+    Three views (Agents, Activity, Room) share one panel; what is urgent stays pinned above them. */

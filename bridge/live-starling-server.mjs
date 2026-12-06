@@ -1306,6 +1306,17 @@ async function getRoomBriefMod() {
 }
 
 let amsMod = null;
+let councilMod;
+async function getCouncilMod() {
+  if (councilMod !== undefined) return councilMod;
+  try {
+    councilMod = await import('../adapter/council-cli.mjs');
+  } catch {
+    councilMod = null;
+  }
+  return councilMod;
+}
+
 async function getAmsMod() {
   if (amsMod) return amsMod;
   try {
@@ -2122,6 +2133,19 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
+  }
+  // Blind reviews of this swarm (`./starling ams review`): Candidates / Reviews / Decision in the Inspector.
+  const councilLib = await getCouncilMod();
+  if (councilLib?.councilViews) {
+    try {
+      const council = councilLib.councilViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (council.length) {
+        stage.council = council;
+        model.council = council;
+      }
+    } catch (err) {
+      console.error('[council] warning:', err?.message || err);
+    }
   }
   const stageById = new Map(stage.agents.map(a => [a.id, a]));
   model.agents = model.agents.map(a => {
