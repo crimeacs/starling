@@ -311,7 +311,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         for (const [agentId, reason] of approvalUnable(prompts)) if (!unable.has(agentId)) unable.set(agentId, reason);
       } catch (err) { console.error('[starling-work] could not read delivery and approval state:', err.message); }
       if (runnable && isCurrent()) {
-        try { requests = reconcileStallHelp(store, entry, requests); }
+        try { requests = reconcileStallHelp(store, entry, requests, { events: desc?.events || [], unable }); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
         try {
           // Only what certainly did not arrive is requeued: a message that may have arrived may be being worked on.
@@ -393,7 +393,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (hasWork || hasCapacity || workers.length || entry.stage.agents.some(agent => agent.state !== 'inactive')) pendingWork = true;
       if (hasWork || hasCapacity || schedule.hasHandoffs(entry.id)) {
         // Lifecycle projection must publish before work is sent. Changes schedule a new frame.
-        queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent() })
+        queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent(),
+          lead: handlePattern.test(leadHandle) ? leadHandle : null })
           .catch(err => console.error('[starling-work]', err.message)));
       }
     }

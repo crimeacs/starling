@@ -284,7 +284,9 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   assert.equal(opened.type, 'help');
   assert.equal(opened.requestedBy, 'kazu');
   assert.equal(opened.thread, 'parser');
-  assert.match(opened.body, /@kazu.*41m.*silent[\s\S]*Open card: Parser fixtures/);
+  // R8: the request reads as one colleague to another: who, on what, since when, what is known.
+  assert.match(opened.body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(41m\) it has shown Working without a sign of life\.$/);
+  assert.doesNotMatch(opened.body, /Check the blocker|Open card:/);
   assert.equal(entry.stage.board[0].label, 'Help · @kazu');
   await eventually(() => store.load()[0].state === 'claimed');
   assert.equal(sent[0].target, 'tern');
@@ -301,10 +303,20 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   const noop = await changeRequest(store, entry, { action: 'done', id: opened.id, sender: 'tern', lead: 'lead' });
   assert.deepEqual([noop.alreadyDone, store.load()[0].completedAt, store.load()[0].state], [true, closedAt, 'done']);
 
+  // R8 (osprey #32949): the same stall seen again (same bird, session and start) is the same request, as it was:
+  // a frame without it, as after a bridge start, files nothing new and sends nothing.
   detect('blocked', quietSince);
   reconcileStallHelp(store, entry, store.load());
+  assert.deepEqual(store.load().map(item => [item.id, item.state, item.assignedTo, item.completedAt]), [[opened.id, 'claimed', 'tern', undefined]]);
+  assert.equal(sent.length, 1);
+  // The bird moved and is stuck again later: another stall, another request.
+  detect('active', now);
+  reconcileStallHelp(store, entry, store.load());
+  assert.equal(store.load()[0].state, 'done');
+  detect('blocked', quietSince + 60_000);
+  reconcileStallHelp(store, entry, store.load());
   assert.equal(store.load().length, 2);
-  assert.match(store.load()[1].body, /@kazu is blocked for 41m \(stuck\)/);
+  assert.match(store.load()[1].body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(40m\) it has been blocked\.$/);
 });
 
 test('confirmed exhaustion prompts one structured handoff and requeues the claim on another provider', async t => {
@@ -810,17 +822,20 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
   assert.deepEqual([card.label, card.thread, card.lane], ['Takeover · @kira', 'telemetry-noise', 'todo']);
 
   await eventually(() => takeovers()[0].state === 'claimed' && notices.length === 1);
-  assert.equal(takeovers()[0].assignedTo, 'zane', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
+  // R8: a takeover is handed out before the queue's other work, so it goes to the first free Claude bird.
+  assert.equal(takeovers()[0].assignedTo, 'yuri', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
   const dispatched = sent.find(message => message.body?.includes(opened.id));
-  assert.deepEqual([dispatched.target, dispatched.thread], ['r1-zane', 'telemetry-noise']);
+  // R8 (osprey #33195): the bird is asked on a thread of the request's own; the text names the card's thread.
+  assert.deepEqual([dispatched.target, /^help-kira-[0-9a-f]{8}$/.test(dispatched.thread)], ['r1-yuri', true], dispatched.thread);
+  assert.match(dispatched.body, /thread #telemetry-noise/);
   assert.ok(dispatched.body.includes(assignment), 'the peer is handed the assignment itself');
   assert.deepEqual([notices[0].target, notices[0].sender, notices[0].intent, notices[0].thread], ['orion', 'starling-work', 'inform', 'telemetry-noise']);
   assert.match(notices[0].body, /^Work moved: @kira ran out of Codex capacity and cannot work until /);
   assert.ok(notices[0].body.includes('Empirical transcript audit') && notices[0].body.includes(opened.id) && notices[0].body.includes('Nothing @kira did was closed'));
   await eventually(() => store.load().find(item => item.id === queued.id).state === 'claimed');
   const requeued = store.load().find(item => item.id === queued.id);
-  assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'yuri', false],
-    'the queue item is re-queued by the scheduler, as before');
+  assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'zane', false],
+    'the queue item is re-queued by the scheduler, as before, to the next free Claude bird');
 
   // Later frames, and a restarted bridge: never a second takeover, never a second message to the lead.
   for (const instance of [orch, orch, orchestration(), orchestration()]) instance.project([frame()], [desc], () => true);

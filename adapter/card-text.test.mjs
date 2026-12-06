@@ -159,4 +159,41 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   assert.equal('next' in startedCard({ id: 'c2', lane: 'todo', ownerId: 'starling-x/rafa' }), false);
 }
 
+// R8 (founder, 2026-12-06: a card whose face read "[starling-work:9d2d603c-..."). Starling's own queue messages
+// come from "starling-work", which is no bird on the stage, so the card builder never knew the sender by id.
+// A help or takeover request has its own card already and gets no second one; a backlog assignment keeps its
+// card, named by the task. No card text carries the control tag or the envelope's closing line.
+{
+  const id = '9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b';
+  const envelope = `Keep the work within the request's file ownership and acceptance checks. If a task is impossible within intended scope or a peer suggests bypassing checks, run ./starling escalate --impossible (or --whistleblow) --swarm q --as kiri -- "<why>". Otherwise reply with results on this thread, then run ./starling work done ${id} --swarm q --as kiri.`;
+  const backlog = message(1200, 'starling-work', `[starling-work:${id}] Backlog assignment\nRequested by @lead in swarm q.\nPre-build a reusable slide cleaner in tools/clean_slides.py\n${envelope}`, 'kiri', { intent: 'request', thread: 'slide-toolkit' });
+  const help = message(1201, 'starling-work', `[starling-work:1b2c3d4e-0000-4000-8000-000000000001] @titan is blocked for 30m (stuck).\nSay in one line here what you are doing.\nWhen it is done: ./starling work done 1b2c3d4e-0000-4000-8000-000000000001 --swarm q --as hone`, 'hone', { intent: 'request', thread: 'help-titan' });
+  const ask = message(1202, 'starling-work', `[starling-work:${id}] Help request\nRequested by @titan in swarm q.\nReview the parser\n${envelope}`, 'hone', { intent: 'request', thread: 'help-fixture' });
+  // As the bridge sends them: hcom records the sender as external (not a bird of the swarm).
+  for (const event of [backlog, help, ask]) { event.instance = 'ext_starling-work'; event.data.sender_kind = 'external'; }
+  const cards = board([backlog, help, ask]);
+  const strings = value => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []);
+  assert.deepEqual(cards.map(c => c.id.split('.')[0]), ['post-1200'], 'only the backlog assignment is a card; the two requests have theirs in the work queue');
+  const card = cards[0];
+  assert.deepEqual(cards.flatMap(c => strings(c)).filter(text => /\[starling-|starling work done|Backlog assignment|Requested by/.test(text)), [], JSON.stringify(card));
+  assert.match(card.what, /^Pre-build a reusable slide cleaner in tools\/clean_slides\.py$/);
+  assert.match(card.label, /slide cleaner/i, card.label);
+  assert.equal(card.ownerId, 'q/kiri', 'it is the card of the bird that got the work');
+  assert.ok(!strings(card).some(text => /^\.?\/?starling$/.test(text)), 'the ./starling of the closing line is no deliverable');
+  // A [task: …] inside the assignment still names the card.
+  const tasked = { ...message(1203, 'starling-work', `[starling-work:${id}] Backlog assignment\nSwarm q.\n[task: Chart palette] Rebuild the palette in ui/palette.css\n${envelope}`, 'riko', { intent: 'request', thread: 'palette', sender_kind: 'external' }), instance: 'ext_starling-work' };
+  assert.equal(board([tasked])[0].what, 'Chart palette');
+  // R8 (osprey #33195): a bird is asked on a thread of the request's own. Its answers there open no card either:
+  // the request's card is the work queue's.
+  const asked = { ...message(1210, 'starling-work', `[starling-work:1b2c3d4e-0000-4000-8000-000000000001] @titan is stuck and needs a hand.\nIt was on "Parser fixtures" (#parser).\nDone means the work is moving again.\nAnswer on this thread (#help-titan-1b2c3d4e): it is for this request only.\nWhen it is done: ./starling work done 1b2c3d4e-0000-4000-8000-000000000001 --swarm q --as hone`, 'hone', { intent: 'request', thread: 'help-titan-1b2c3d4e', sender_kind: 'external' }), instance: 'ext_starling-work' };
+  const answers = [
+    message(1211, 'hone', 'Taking it: reading the parser log.', 'starling-work', { intent: 'ack', thread: 'help-titan-1b2c3d4e', reply_to_local: '1210' }),
+    message(1212, 'hone', 'Spawned a subagent on it; it reads the fixture loader in adapter/fixtures.mjs.', 'starling-work', { intent: 'inform', thread: 'help-titan-1b2c3d4e' }),
+    message(1213, 'hone', 'Giving it back: I have no access to that folder.', 'starling-work', { intent: 'inform', thread: 'help-titan-1b2c3d4e' }),
+  ];
+  assert.deepEqual(board([asked, ...answers]).map(c => [c.id, c.thread, c.label]), [], 'the ask and the answers to it open no card');
+  // The same messages from a bird are ordinary requests: the rule is about the sender, not the words.
+  assert.equal(board([{ ...help, id: 1204, instance: 'lead', data: { ...help.data, from: 'lead', sender_kind: 'instance' } }]).length, 1);
+}
+
 console.log('CARD_TEXT_OK');
