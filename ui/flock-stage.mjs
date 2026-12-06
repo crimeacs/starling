@@ -3256,14 +3256,24 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillRect(x0, y0, 3, ch);
       ctx.restore();
     }
-    ctx.strokeStyle = isHi ? hue : t.cardEdge;
+    const isCardLive = !done && cs.lane !== 'closed' && !replayHold && cs.source?.freshness?.live === true;
+    const lastCardAtMs = Date.parse(String(cs.source?.freshness?.lastEventAt || ''));
+    const isCardStale = !done && cs.lane !== 'closed' && !replayHold && !isCardLive
+      && Number.isFinite(lastCardAtMs) && (Date.now() - lastCardAtMs >= 30 * 60 * 1000);
+    const missingOnDisk = !replayHold && cs.source?.artifactCheck?.exists === false
+      && (cs.lane === 'review' || cs.lane === 'done');
+    ctx.strokeStyle = isHi ? hue : (isCardStale || missingOnDisk) ? `rgba(${t.amberRgb},0.46)` : t.cardEdge;
     ctx.lineWidth = isHi ? 1.4 : 1;
     cardPath(x0 + 0.5, y0 + 0.5, cw - 1, ch - 1, 9.5, fold);
     ctx.stroke();
     if (fold) {
-      // A deliverable is attached: the corner is turned down.
+      // A deliverable is attached: the corner is turned down (amber when an explicit path is missing on disk).
       const fx = x0 + cw - fold - 0.5, fy = y0 + fold + 0.5;
-      ctx.fillStyle = `rgba(${t.inkRgb},${dark ? 0.26 : 0.16})`;
+      ctx.fillStyle = missingOnDisk
+        ? `rgba(${t.amberRgb},0.85)`
+        : cs.source?.artifactCheck?.exists === true
+          ? `rgba(${t.inkRgb},${dark ? 0.36 : 0.24})`
+          : `rgba(${t.inkRgb},${dark ? 0.26 : 0.16})`;
       ctx.beginPath();
       ctx.moveTo(fx, y0 + 0.5);
       ctx.lineTo(x0 + cw - 0.5, fy);
@@ -3331,6 +3341,30 @@ export function mountFlockStage(canvas, callbacks = {}) {
       else drawSeat(slotX, pt.y, slotR - 2, t.ink3); // in review, no reviewer yet
     }
     if (wait === 'rework' && slot !== 'sender' && !labelFirst) pip(chipX, pt.y, chipR, 1);
+    if (isCardLive) {
+      // Real-time proof beacon: a crisp emerald pip on whichever bird is actively running right now.
+      const liveCol = dark ? '#34d399' : '#10b981';
+      const reviewerLive = slot === 'reviewer' && (reviewerNode?.agent?.state === 'active' || reviewerNode?.agent?.state === 'launching');
+      const lx = labelFirst ? x0 + 6.5 : reviewerLive ? slotX - slotR * 0.72 : chipX + chipR * 0.72;
+      const ly = labelFirst ? y0 + 6.5 : reviewerLive ? pt.y - slotR * 0.72 : pt.y + chipR * 0.68;
+      if (!reducedMotion?.matches) {
+        ctx.save();
+        ctx.globalAlpha = A * (0.24 + 0.16 * Math.sin(now / 320));
+        ctx.fillStyle = liveCol;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 5.2, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = face;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 3.9, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = liveCol;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 2.7, 0, TAU);
+      ctx.fill();
+    }
     // Times it bounced back from review: a tally of up to three ink ticks in the corner under the slot.
     const bounces = done || cs.lane === 'closed' ? 0 : Math.min(3, cs.reworkCount || 0);
     if (bounces) {
@@ -3395,9 +3429,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
       roundRect(ctx, textX, barY, textW, 2, 1);
       ctx.fill();
       if (prog > 0) {
+        ctx.save();
+        if (cs.source?.freshness && !isCardLive) ctx.globalAlpha = A * 0.38;
         ctx.fillStyle = hue;
         roundRect(ctx, textX, barY, Math.max(3, textW * (prog / 100)), 2, 1);
         ctx.fill();
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -3553,6 +3590,39 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return parts.join(' · ');
   }
 
+  function cleanCardHoverProse(raw) {
+    const str = plainText(raw);
+    if (!str) return '';
+    const taskTagMatch = /\[task\s*:\s*((?:\[[^\]\n]*\]|[^\]\n])+)\]/i.exec(str)?.[1];
+    if (taskTagMatch) {
+      const cleanedTag = taskTagMatch.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*\(#[\w-]+\)\s*$/, '').replace(/\s+/g, ' ').trim();
+      if (cleanedTag) return cleanedTag;
+    }
+    const artifactTagMatch = /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(str)?.[1];
+    if (/\bINDEPENDENT JUDGE REVIEW\b/i.test(str) && artifactTagMatch) {
+      const base = artifactTagMatch.trim().split('/').pop();
+      if (base) return `Independent review of ${base}`;
+    }
+    return str
+      .replace(/\[(?:phase|artifact|deliverable|task|thread|files?)\s*:[^\]]*\]/gi, ' ')
+      .replace(/<your\b[^>]*>/gi, ' ')
+      .replace(/\((?:AMS|#|plus\s+\d+\s+distinct\s+fallback)[^)]*\)/gi, ' ')
+      .replace(/\b(?:INDEPENDENT JUDGE REVIEW|DECOUPLED EXPLORATION|COUPLED EXECUTION|COMMIT\s*(?:&|AND)\s*PRUNE CONTEXT)\b[:\s-]*/gi, ' ')
+      .replace(/^\s*(?:[-*>]\s*)?(?:open help request|handoff|candidate|committed candidate|task|request|fyi|note)\s*:\s*/i, '')
+      .replace(/\b(?:round[- ]\d+\s+)?(?:[\w.-]+\s+){0,2}(?:v\d+\s+)?candidate\s+ready\s+for\s+(?:outside\s+)?(?:judge\s+)?(?:re-?)?(?:audit|review)\b[:.,\s-]*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.,;:\s-]+|[.\s]+$/g, '')
+      .trim();
+  }
+
+  function normHoverKey(text) {
+    return String(text || '')
+      .replace(/^(?:explore|proposal|independent review of|help needed)\s*:?\s*/i, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
   function buildCardHoverTooltip(cs, anchorX, aboveY, belowY, hues) {
     if (!cs) return null;
     const owner = cs.ownerId ? nodes.get(cs.ownerId) : null;
@@ -3564,9 +3634,32 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : cs.lane === 'closed' ? closedLabel(cs) : laneDef.label;
     const pillTone = cardNeedsAttention(cs) ? 'amber' : 'neutral';
 
-    const rawFullTitle = plainText(cs.source?.what || cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task').replace(/\s+/g, ' ').trim();
-    const headTitle = cs.label || cs.tag || shortCardTitle(rawFullTitle, 'Task');
-    const body = rawFullTitle.toLowerCase() !== headTitle.toLowerCase() ? rawFullTitle : '';
+    const rawTask = cleanCardHoverProse(cs.source?.what || cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task') || 'Task';
+    const threadLabel = cs.thread
+      ? String(cs.thread).replace(/^#/, '').replace(/[-_]+/g, ' ').trim().replace(/^./, c => c.toUpperCase())
+      : '';
+    const crypticTag = cs.tag && /\d/.test(cs.tag) && cs.tag.split(/\s+/).length === 1;
+    const headTitle = cs.label
+      || (crypticTag && threadLabel ? threadLabel : '')
+      || cs.tag
+      || shortCardTitle(rawTask, 'Task');
+
+    const latestCandRaw = plainText(cs.source?.summary)
+      || (Array.isArray(cs.candidates) && cs.candidates.length ? plainText(cs.candidates.at(-1)?.summary) : '');
+    const cleanedCand = cleanCardHoverProse(latestCandRaw);
+    const candSummary = cleanedCand.split(/\s+/).filter(Boolean).length >= 3 && cleanedCand.length >= 18
+      && normHoverKey(cleanedCand) !== normHoverKey(headTitle)
+      && normHoverKey(cleanedCand) !== normHoverKey(rawTask)
+      ? cleanedCand
+      : '';
+
+    const headKey = normHoverKey(headTitle);
+    const taskAddsDetail = Boolean(rawTask) && normHoverKey(rawTask) !== headKey;
+    const body = taskAddsDetail && candSummary
+      ? `${rawTask} — ${candSummary}`
+      : taskAddsDetail
+        ? rawTask
+        : candSummary;
     const next = plainText(cs.source?.next).trim();
 
     const ownerLabel = owner ? agentCleanName(owner.agent) : 'Unclaimed';
@@ -3592,10 +3685,50 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     if (cs.counterfactuals > 0) metaParts.push(`${cs.counterfactuals} counterfactual${cs.counterfactuals === 1 ? '' : 's'}`);
     if (cs.thread) metaParts.push(`#${cs.thread.replace(/^#/, '')}`);
-    if (cs.hasDeliverable) metaParts.push('Deliverable');
+    const rawDeliverable = plainText(
+      cs.source?.deliverable
+      || cs.source?.artifact
+      || /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(String(cs.source?.detail || ''))?.[1]
+      || '',
+    ).replace(/\]$/, '').trim();
+    const deliverableFile = rawDeliverable ? rawDeliverable.split('/').pop().trim() : '';
+    if (deliverableFile) metaParts.push(`Deliverable: ${deliverableFile}`);
+    const artCheck = isRecord(cs.source?.artifactCheck) ? cs.source.artifactCheck : null;
+    if (artCheck) {
+      if (artCheck.exists === true) {
+        const modMs = Date.parse(String(artCheck.modifiedAt || ''));
+        const modAge = Number.isFinite(modMs) ? ageText(Math.max(0, Date.now() - modMs)) : '';
+        metaParts.push(`Disk ✓${modAge ? ` (${modAge === '<1m' ? 'just now' : `${modAge} ago`})` : ''}`);
+      } else if (artCheck.exists === false) {
+        metaParts.push('Missing on disk!');
+      }
+    }
     const evidence = cardEvidence(cs.source);
     metaParts.push(evidence.label, evidence.update);
     if (evidence.live && !replayHold) metaParts.push('Live');
+
+    const hasExplicitEvidence = isRecord(cs.source?.provenance) || isRecord(cs.source?.freshness);
+    let subtitle = '';
+    if (hasExplicitEvidence && cs.lane !== 'closed') {
+      if (evidence.live && !replayHold) {
+        const activeNode = [owner, cs.lane === 'review' ? (reviewer || awaited) : null]
+          .find(n => n?.agent?.state === 'active' || n?.agent?.state === 'launching');
+        const handle = activeNode ? birdHandle(activeNode.agent?.id, activeNode.agent) : '';
+        const stepCue = activeNode ? toolCue(activeNode.agent).title.toLowerCase() : '';
+        subtitle = `🟢 Live now${handle ? ` (${handle}${stepCue ? ` · ${stepCue}` : ''})` : ''} · ${evidence.update} · ${evidence.label}`;
+      } else if (!replayHold && ['todo', 'doing', 'review'].includes(cs.lane)) {
+        const lastMs = Date.parse(String(cs.source?.freshness?.lastEventAt || ''));
+        const idleMs = Number.isFinite(lastMs) ? Math.max(0, Date.now() - lastMs) : NaN;
+        subtitle = Number.isFinite(idleMs) && idleMs >= 30 * 60 * 1000
+          ? `⚠️ Stale (${ageText(idleMs)} idle · no agent active) · ${evidence.label}`
+          : `⏸ Idle now (no agent active) · ${evidence.update} · ${evidence.label}`;
+      } else if (cs.lane === 'done') {
+        subtitle = `✓ Recorded · ${evidence.update} · ${evidence.label}`;
+      }
+    }
+    const effectivePillTone = artCheck?.exists === false && (cs.lane === 'review' || cs.lane === 'done')
+      ? 'amber'
+      : pillTone;
 
     const waitKind = cardWait(cs);
     const awaitedLabel = awaited
@@ -3644,8 +3777,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
       belowY,
       hue,
       title: headTitle,
+      subtitle,
       pill,
-      pillTone,
+      pillTone: effectivePillTone,
       body,
       bodyLines: cs.label ? 4 : 2,
       meta: metaParts.join(' · '),
@@ -4608,7 +4742,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
         // R7: a message that did not reach this bird outranks "Assigned": it has not seen the work.
         const undelivered = !replayHold && a.undelivered ? a.undelivered : null;
         const statePill = undelivered
-          ? (undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
+          ? (undelivered.uncertain ? `${CUE.attention} May not have arrived` : undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
           : isBlocked
           ? `${CUE.asking} Needs input`
           : isReviewerOnCard

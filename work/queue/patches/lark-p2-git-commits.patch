@@ -1,0 +1,25 @@
+diff --git a/starling b/starling
+index cdf1a36..383ce4d 100755
+--- a/starling
++++ b/starling
+@@ -2822,6 +2822,7 @@ const CLI_GROUPS = {
+       ...GIT_FLAGS, values: `${GIT_FLAGS.values} --paths -m --message --harness`, required: ['--paths', '-m|--message'],
+     }],
+     apply: ['[--root <dir>] [--json]', GIT_FLAGS],
++    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, values: `${GIT_FLAGS.values} --since` }],
+   },
+   swarm: {
+     list: [''],
+diff --git a/validation/cli-regressions.test.mjs b/validation/cli-regressions.test.mjs
+index b0344dc..8884675 100644
+--- a/validation/cli-regressions.test.mjs
++++ b/validation/cli-regressions.test.mjs
+@@ -58,7 +58,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
+     ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'],
+     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
+     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'],
+-    ['git', 'merge', '--sha'], ['git', '--root'], ['board', '--swarm'],
++    ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
+     ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
+   ];
+   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));

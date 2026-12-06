@@ -1,0 +1,9 @@
+{
+  "library": "tinydb",
+  "scored": "attempt",
+  "reference_passing_cases": 201,
+  "passed": 201,
+  "score": 1.0,
+  "pytest_tail": "201 passed in 13.80s",
+  "error": null
+}

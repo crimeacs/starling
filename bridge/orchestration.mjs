@@ -6,8 +6,9 @@ import { whoKnows } from '../adapter/findings.mjs';
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, PROVIDER_NAMES, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
-import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, idleCapacity, idleNotice } from './work-watch.mjs';
+import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
+import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
+import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
@@ -48,6 +49,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   };
   const store = createWorkStore(runtimeDir);
   const told = createNoticeLedger(runtimeDir);
+  const memory = createWatchMemory(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
   const stopping = new Set();
   const paused = new Map();
@@ -146,6 +148,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         // usage-limit record then says what the status line has not said yet.
         const refused = capacity.state === 'exhausted' ? UNKNOWN_CAPACITY : claudeTranscript(row.transcript_path);
         if (refused.state === 'exhausted' && !(Date.parse(capacity.observedAt) >= Date.parse(refused.observedAt))) capacity = refused;
+        // No record of its own and no stated reason (a bird started before limits were recorded): the
+        // account's freshest reading, when this machine has shown only one account.
+        if (capacity.state === 'unknown' && !capacity.reason) {
+          const account = claude.soleAccount();
+          if (account) capacity = claude.forAccount(account);
+        }
       }
       if (capacity.state === 'unknown' && !nativeIds.has(agent.sessionId) && /claude/i.test(agent.provider || agent.harness || '')) {
         const account = leadAccount(handleOf(agent.id));
@@ -225,7 +233,11 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const sender = rows.find(row => [row.name, row.base_name].includes(record.from))?.name
         || (handlePattern.test(lead) && handleOf(record.from) === lead ? lead : null);
       const target = sender || (handlePattern.test(lead) ? lead : null);
-      const body = `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`
+      // `uncertain`: the send got no answer and the conversation did not settle it. The bird may have the
+      // message, so the sender is not told to send it again or to give the work away.
+      const body = (record.uncertain
+        ? `#${record.eventId} may not have reached @${record.recipient}: ${record.reason}. Ask @${record.recipient} whether it has it before you send it again or assign another bird.`
+        : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
         + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
       if (!target || !notify) { console.error(`[starling-work] nobody to tell: ${body}`); continue; }
       await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
@@ -283,18 +295,33 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       let prompts = [];
       try {
         unable = applyUndelivered(entry, undelivered);
-        if (runnable) prompts = approvalBlocks(entry, { roster: desc?.roster || [], events: desc?.events || [], lead: leadHandle });
+        if (runnable) {
+          prompts = approvalBlocks(entry, { roster: desc?.roster || [], events: desc?.events || [], lead: leadHandle,
+            remembered: sessionId => memory.get(`prompt:${sessionId}`) });
+          // What each standing prompt asked is kept for when its status event leaves the window, and dropped
+          // when the roster says that bird no longer waits on a prompt.
+          for (const block of prompts) {
+            if (block.eventId !== null) memory.set(`prompt:${block.sessionId}`, { eventId: block.eventId, since: block.since, tool: block.tool, detail: block.detail });
+          }
+          const waiting = new Set(prompts.map(block => block.sessionId));
+          for (const row of desc?.roster || []) {
+            if (row?.session_id && !waiting.has(row.session_id) && !(row.status === 'blocked' && row.status_context === 'approval')) memory.delete(`prompt:${row.session_id}`);
+          }
+        }
         for (const [agentId, reason] of approvalUnable(prompts)) if (!unable.has(agentId)) unable.set(agentId, reason);
       } catch (err) { console.error('[starling-work] could not read delivery and approval state:', err.message); }
       if (runnable && isCurrent()) {
         try { requests = reconcileStallHelp(store, entry, requests, { events: desc?.events || [], unable }); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
         try {
-          const lost = new Set(undelivered.filter(record => record.state === 'failed' && record.from === 'starling-work').map(record => record.eventId));
+          // Only what certainly did not arrive is requeued: a message that may have arrived may be being worked on.
+          const lost = new Set(undelivered.filter(record => record.state === 'failed' && !record.uncertain && record.from === 'starling-work').map(record => record.eventId));
           if (reopenUndelivered(store, entry, lost)) requests = store.load();
         } catch (err) { console.error('[starling-work] could not requeue undelivered work:', err.message); }
         try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
         catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
+        try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
         const untold = prompts.filter(block => block.noticeDue && !told.has(`approval:${block.key}`));
         if (notify && handlePattern.test(leadHandle) && untold.length) {
           queueMicrotask(() => {
@@ -312,9 +339,22 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
+      const recentCommits = flightNow();
       if (entry.model) {
-        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
+        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: recentCommits }).slice(0, 12); }
         catch (err) { console.error('[starling-who]', err.message); }
+      }
+      try {
+        entry.stage.control = auditEvalIntegrity({
+          commits: recentCommits,
+          board: entry.stage.board || [],
+          events: desc?.events || [],
+        });
+        if (!entry.ended && entry.stage.lifecycle?.state !== 'ended' && !entry.stage.control.ok) {
+          entry.hasAttention = true;
+        }
+      } catch (err) {
+        console.error('[starling-control]', err.message);
       }
       entry.stage.integrator = projectIntegration(entry, {
         configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
@@ -326,7 +366,13 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (!runnable) continue;
       if (notify && handlePattern.test(leadHandle) && isCurrent()) {
         let idle = null;
-        try { idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable }); }
+        try {
+          // The lead's last dispatch is kept once seen: it leaves the window long before a long quiet spell ends.
+          const dispatchKey = `dispatch:${entry.id}:${entry.goal?.startedAt ?? ''}`;
+          const seen = lastLeadDispatch(desc?.events || [], workers, leadHandle);
+          if (seen) memory.set(dispatchKey, seen);
+          idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch: seen || memory.get(dispatchKey) });
+        }
         catch (err) { console.error('[starling-work] could not read idle capacity:', err.message); }
         if (idle && !told.has(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) {
           queueMicrotask(() => {
@@ -390,8 +436,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const text = typeof body.body === 'string' ? body.body.trim() : '';
     const thread = body.thread || '';
     if (!text || text.length > 12000 || (thread && !threadPattern.test(thread))) return [400, fail('Supply a work description and a valid thread name')];
+    if (body.reason && !ESCALATION_REASONS.has(body.reason)) {
+      return [400, fail('Escalation reason must be impossible, integrity, or decision')];
+    }
     const item = createRequest({
       swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: sender, thread, body: text, type: body.type,
+      reason: body.reason || null,
     });
     store.mutate(items => { items.push(item); return item; });
     refresh();

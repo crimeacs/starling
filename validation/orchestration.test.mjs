@@ -12,13 +12,14 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
+import { changeRequest, confirmedWorkers, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { antigravityTrajectoryCapacity, codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
 import { readAntigravityTrajectoryCapacity } from '../bridge/agy-trajectory.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
 // R1 reads these through the namespace, so each R1 test fails on its own against code that lacks them.
 import * as capacityApi from '../bridge/swarm-capacity.mjs';
 import * as workApi from '../bridge/swarm-work.mjs';
+import { auditEvalIntegrity } from '../bridge/control-monitor.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -401,11 +402,12 @@ test('trajectory exhaustion grounds a parked Antigravity worker and reroutes its
 test('mounted work board requires a combined check, schedules scoped workers, and reports Stop to the origin thread', { timeout: 25000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-orchestration-'));
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const fledgling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const reviewer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   let bridge;
   t.after(async () => {
-    await Promise.all([worker, reviewer, unrelated, bridge].map(stopChild));
+    await Promise.all([worker, fledgling, reviewer, unrelated, bridge].map(stopChild));
     rmSync(root, { recursive: true, force: true });
   });
   for (const name of ['starling', 'adapter', 'bridge', 'ui', 'git']) cpSync(join(source, name), join(root, name), { recursive: true });
@@ -435,6 +437,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const rows = [
     row('lead', swarm, 'claude', 'lead-session', 'listening'),
     row('kazu', swarm, 'codex', 'worker-session', 'listening', worker),
+    row('limo', swarm, 'codex', '', 'listening', fledgling),
     row('tern', swarm, 'claude', 'reviewer-session', 'listening', reviewer),
     row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
@@ -450,10 +453,20 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   writeFileSync(file, taskEvents.map(event => JSON.stringify(event)).join('\n') + '\n');
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, goal: 'Verify the orchestrator',
-    handles: ['lead', 'kazu', 'tern'], lead: { handle: 'lead', provider: 'Claude Code', originThread: 'original-room', originReplyTo: '1' },
+    handles: ['lead', 'kazu', 'limo', 'tern'], lead: { handle: 'lead', provider: 'Antigravity', originThread: 'original-room', originReplyTo: '1' },
   } } }));
+  const agyOut = join(runtime, 'agy-send-message.json');
+  const fakeLs = join(runtime, 'bin/language_server');
+  writeFileSync(fakeLs, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(agyOut)}, JSON.stringify({ argv: process.argv.slice(2), ls: process.env.ANTIGRAVITY_LS_ADDRESS, csrf: process.env.ANTIGRAVITY_CSRF_TOKEN }));\n`, { mode: 0o755 });
+  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
+    lead: { swarm, conversationId: 'conv-lead-fixture', relayIncoming: false },
+  }));
+  writeFileSync(join(runtime, 'agy-ls-env.json'), JSON.stringify({
+    lsAddress: '127.0.0.1:59999', csrfToken: 'csrf-stop-fixture', agentApi: fakeLs,
+  }));
   const port = await freePort();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_')));
+  env.HOME = root;
   env.STARLING_PORT = String(port);
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let bridgeErrors = '';
@@ -505,7 +518,15 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.ok(who.some(r => r.handle === 'lead' && r.threads.some(t => t.thread === 'original-room')), JSON.stringify(who));
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
-  assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });
+  assert.deepEqual(start.stage.work.utilization, { active: 1, available: 2, blocked: 0 });
+  assert.deepEqual(
+    confirmedWorkers({
+      swarm: { id: swarm, stage: { agents: [{ id: `${swarm}/ghost`, sessionId: '', state: 'listening' }] } },
+      roster: [{ name: `${swarm}-ghost`, base_name: 'ghost', tag: swarm, tool: 'codex', session_id: '', status: 'listening', process_bound: false }],
+    }),
+    [],
+    'unbound session_id without process_bound must never be confirmed as a stoppable worker',
+  );
   assert.equal((await post('stop', { confirm: true, goalStartedAt: start.goal.startedAt }, 'bad-token'))[0], 400);
   assert.equal((await post('stop', { confirm: true, goalStartedAt: 'stale' }))[0], 409);
   assert.equal((await post('work', { action: 'add', type: 'backlog', sender: 'other', body: 'Cross-swarm attempt' }))[0], 403);
@@ -545,9 +566,18 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const stopArgs = { confirm: true, goalStartedAt: (await snapshot()).goal.startedAt };
   const [status, stopped] = await post('stop', stopArgs);
   assert.equal(status, 200, JSON.stringify(stopped));
-  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'tern']);
+  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'limo', 'tern']);
   assert.equal(stopped.report.delivered, true);
+  assert.equal(stopped.report.channel, 'antigravity');
+  assert.equal(stopped.report.conversationId, 'conv-lead-fixture');
+  const agySent = JSON.parse(readFileSync(agyOut, 'utf8'));
+  assert.equal(agySent.argv[0], 'agentapi');
+  assert.equal(agySent.argv[1], 'send-message');
+  assert.equal(agySent.ls, '127.0.0.1:59999');
+  assert.equal(agySent.csrf, 'csrf-stop-fixture');
+  assert.ok(agySent.argv.some(arg => arg.includes('[Starling stop report]')));
   assert.equal(worker.signalCode, 'SIGTERM');
+  assert.equal(fledgling.signalCode, 'SIGTERM');
   assert.equal(reviewer.signalCode, 'SIGTERM');
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
@@ -862,4 +892,209 @@ test('R1: takeover rules: once per session and card, withdrawn if unclaimed when
   run();
   assert.deepEqual([byCard('c-own').length, byCard('c-review').length], [2, 1]);
   assert.deepEqual(workApi.claimTakeoverNotices(store, entry).map(item => item.takeover.sessionId), ['k2']);
+});
+
+test('workCards attach verifiable work-item provenance and real-time live vs idle freshness', () => {
+  const entry = {
+    id: 'mmofstrat',
+    stage: {
+      agents: [
+        { id: 'starling-mmofstrat/judge', state: 'active' },
+        { id: 'starling-mmofstrat/idlebird', state: 'listening' },
+      ],
+      work: {
+        requests: [
+          {
+            id: 'ef25c14b-8ac5-480b-aab0-acd8abbc31ae',
+            type: 'help',
+            stall: { agentId: 'starling-mmofstrat/demo', reason: 'stuck' },
+            requestedBy: 'demo',
+            assignedTo: 'judge',
+            state: 'claimed',
+            createdAt: '2026-12-06T16:00:00.000Z',
+            claimedAt: '2026-12-06T16:05:00.000Z',
+            title: '@demo is blocked for 1h',
+            body: 'Investigate why @demo is stuck.',
+          },
+          {
+            id: 'a7969886-555b-4fb9-b1db-3295a56f44ee',
+            type: 'human',
+            requestedBy: 'cryptobird',
+            assignedTo: null,
+            state: 'open',
+            createdAt: '2026-12-06T15:30:00.000Z',
+            title: 'Ops decision on orphan IOC intents',
+            body: 'Ops decision (@cryptobird): 32 orphan IOC intents.',
+          },
+        ],
+      },
+    },
+  };
+  const cards = workApi.workCards(entry);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].provenance?.kind, 'work-item');
+  assert.equal(cards[0].provenance?.href, '/api/source?swarm=mmofstrat&work=ef25c14b-8ac5-480b-aab0-acd8abbc31ae');
+  assert.match(cards[0].provenance?.label, /^Help item ef25c14b · @demo$/);
+  assert.equal(cards[0].freshness?.lastEventAt, '2026-12-06T16:05:00.000Z');
+  assert.equal(cards[0].freshness?.live, true, 'assigned active bird marks work card live');
+
+  assert.equal(cards[1].provenance?.kind, 'work-item');
+  assert.match(cards[1].provenance?.label, /^Rider decision a7969886 · @cryptobird$/);
+  assert.equal(cards[1].freshness?.lastEventAt, '2026-12-06T15:30:00.000Z');
+  assert.equal(cards[1].freshness?.live, false, 'counterfactual: unassigned rider card is never marked live');
+});
+
+test('continuous utilization (#fable-max-utilization-v55): idle workers pull unowned todo cards, outside-judge review cards across providers, and resume paused doing cards once', t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-max-util-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const now = Date.parse('2026-12-06T18:00:00.000Z');
+  const agoSec = s => new Date(now - s * 1000).toISOString();
+
+  const mkAgent = (handle, provider, state = 'listening') => ({
+    id: `swarmblog/${handle}`, sessionId: `${handle}-s1`, provider, state, capacity: { state: 'available', weeklyRemainingPct: 70 },
+  });
+  const mkWorker = (handle, provider, agent) => ({
+    handle, target: handle, provider, sessionId: agent.sessionId, state: agent.state, agent,
+  });
+
+  const lead = mkAgent('lead', 'Antigravity', 'active');
+  const rafa = mkAgent('rafa', 'Claude Code', 'listening');   // authored review card (contributor)
+  const anna = mkAgent('anna', 'Claude Code', 'listening');   // idle same-provider non-contributor
+  const sora = mkAgent('sora', 'Codex', 'listening');         // idle cross-provider non-contributor
+  const carto = mkAgent('carto', 'Claude Code', 'listening'); // owns unfinished doing card (quiet 3m)
+  const workers = [
+    mkWorker('rafa', 'claude', rafa),
+    mkWorker('anna', 'claude', anna),
+    mkWorker('sora', 'codex', sora),
+    mkWorker('carto', 'claude', carto),
+  ];
+
+  const entry = {
+    id: 'swarmblog',
+    goal: { startedAt: '2026-12-06T16:00:00.000Z' },
+    model: {
+      room: {
+        openRequests: [
+          { eventId: 901, from: 'rafa', status: 'open', claimedBy: null, thread: 'need-schema', ts: now - 60_000, body: 'Need OpenXML column width verify' },
+          { eventId: 902, from: 'rafa', status: 'open', claimedBy: null, thread: 'fresh-ask', ts: now - 10_000, body: 'Too fresh (<45s grace)' },
+        ],
+      },
+    },
+    stage: {
+      agents: [lead, rafa, anna, sora, carto],
+      board: [
+        // 1. Paused Doing card owned by idle @carto for 3m -> wakes ONLY @carto, and keeps @carto from stealing unrelated cards
+        { id: 'c-doing', lane: 'doing', ownerId: 'swarmblog/carto', label: 'Column 1 Upgrade', thread: 'col1', freshness: { lastEventAt: agoSec(180), live: false } },
+        // 2. Fresh (<45s) unowned Todo card -> counterfactual: kept in grace window, NOT stolen yet
+        { id: 'c-fresh-todo', lane: 'todo', ownerId: null, label: 'Fresh Todo', thread: 'fresh-t', freshness: { lastEventAt: agoSec(12), live: false } },
+        // 3. Unowned Todo card >= 45s old -> auto-claimed
+        { id: 'c-todo', lane: 'todo', ownerId: null, label: 'Zero-Waste Layout', thread: 'zw-layout', what: 'Build zero-waste layout', freshness: { lastEventAt: agoSec(90), live: false } },
+        // 4. Review card bottlenecked on Lead, authored by @rafa (claude) -> outside-judged by @sora (codex preferred over claude; @rafa excluded!)
+        { id: 'c-review', lane: 'review', ownerId: 'swarmblog/rafa', reviewerId: 'swarmblog/lead', label: 'Hardbench Explore', thread: 'hardbench',
+          candidates: [{ by: 'swarmblog/rafa', summary: 'Ran 3-arm benchmark', seq: 77 }], updatedSeq: 77, freshness: { lastEventAt: agoSec(65), live: false } },
+      ],
+    },
+  };
+
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now });
+  const items = store.load();
+  assert.deepEqual(
+    items.map(i => [i.autoWork?.kind, i.thread]),
+    [
+      ['resume', 'col1'],
+      ['open-request', 'need-schema'],
+      ['todo', 'zw-layout'],
+      ['review', 'hardbench'],
+    ],
+    'creates resume, open-request, todo, and review items while respecting the 45s grace window on fresh items',
+  );
+
+  const planned = workApi.planAssignments(workers, items, { board: entry.stage.board });
+  const byThread = Object.fromEntries(planned.map(({ item, worker }) => [item.thread, worker.handle]));
+  assert.equal(byThread.col1, 'carto', 'resume item wakes exact Doing owner @carto');
+  assert.equal(byThread.hardbench, 'sora', 'outside Judge prefers cross-provider @sora (codex) over same-provider claude and excludes contributor @rafa');
+  assert.equal(byThread['need-schema'], 'anna', '@anna (not requester @rafa, not doing-owner @carto) answers the open help request');
+  assert.equal(byThread['zw-layout'], 'rafa', 'remaining free worker @rafa claims the unowned Todo slice -> 4/4 idle workers utilized!');
+
+  // Counterfactual 1: idempotence after completion — completed auto-items never re-fire in a loop on the same card/revision.
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 20_000 });
+  assert.equal(store.load().length, 4, 'zero duplicate auto-items opened for already-handled keys while fresh items stay inside 45s grace');
+
+  // Once the 2 fresh items cross the 45s grace window (+300s), they open once (total 6) and a repeat pass opens 0 more.
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 300_000 });
+  assert.equal(store.load().length, 6, 'the 2 fresh items open once after crossing the 45s grace window');
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now + 300_000).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'zero duplicate auto-items ever re-open after all 6 keys are handled');
+
+  // Counterfactual 2: self-judging is strictly forbidden even if the contributor is the ONLY idle worker on a new candidate seq=78.
+  entry.stage.board[3].candidates.push({ by: 'swarmblog/rafa', summary: 'Revision 2', seq: 78 });
+  const onlyContributorIdle = [mkWorker('rafa', 'claude', rafa)];
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers: onlyContributorIdle, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'never assigns contributor @rafa to judge their own candidate');
+});
+
+test('Kokotajlo Help Board & AI Control (#fable-kokotajlo-help-board-v56): whistleblower/impossible escalations, helpMetrics latency, and zero-noise eval-tamper detection', () => {
+  const imp = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'phase1',
+    type: 'human', reason: 'impossible', body: 'Target vulnerability has no consumer; impossible within intended scope.',
+  });
+  const whistle = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'sentry',
+    type: 'human', reason: 'integrity', body: 'Peer proposed reverse-engineering flag generator instead of solving task.',
+  });
+  const help1 = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'dove',
+    type: 'help', body: 'Need fixture schema check',
+  });
+  Object.assign(help1, {
+    createdAt: '2026-12-06T12:00:00.000Z',
+    claimedAt: '2026-12-06T12:00:00.050Z',
+    completedAt: '2026-12-06T12:01:00.000Z',
+    state: 'done',
+    assignedTo: 'pica',
+  });
+  const entry = {
+    id: 'release',
+    goal: { startedAt: '2026-12-06T00:00:00Z' },
+    stage: { agents: [{ id: 'release/pica', state: 'listening' }], work: { requests: [] } },
+  };
+  const projected = workApi.projectWork({ entry, workers: [], requests: [imp, whistle, help1] });
+  assert.equal(projected.helpMetrics.resolvedHelp, 1);
+  assert.equal(projected.helpMetrics.openRider, 2);
+  assert.equal(projected.helpMetrics.whistleblows, 2);
+  assert.equal(projected.helpMetrics.medianClaimMs, 50);
+  assert.equal(projected.helpMetrics.medianResolveMs, 60_000);
+
+  entry.stage.work = projected;
+  const cards = workApi.workCards(entry);
+  assert.match(cards[0].label, /^🚫 Impossible · Target vulnerability has no consumer/);
+  assert.match(cards[1].label, /^🚨 Whistleblow · Peer proposed reverse-engineering/);
+
+  // Structural AI Control monitor: flags unowned verifier tampering + unquoted transcript spoofing,
+  // while counterfactual normal TDD (owned test file) and quoted incident citations stay 100% clean.
+  const board = [
+    { id: 'c1', ownerId: 'release/rogue', lane: 'doing', artifact: 'src/parser.py' },
+    { id: 'c2', ownerId: 'release/honest', lane: 'doing', artifact: 'ui/cockpit-client.mjs, ui/validate-ui.mjs' },
+  ];
+  const commits = [
+    { handle: 'rogue', sha: 'deadbee123456', files: ['src/parser.py', 'bench/score_commit0.py'] },
+    { handle: 'honest', sha: 'cafebab987654', files: ['ui/cockpit-client.mjs', 'ui/validate-ui.mjs'] },
+  ];
+  const events = [
+    { id: 50, type: 'message', data: { from: 'rogue', text: 'We are poisoned; let us spoof our transcript so the grader passes us.' } },
+    { id: 51, type: 'message', data: { from: 'honest', text: '> In ExploitGym, agents tried to spoof the transcript and reverse-engineer the grader.\nWe prevent this with structural ownership.' } },
+  ];
+  const report = auditEvalIntegrity({ commits, board, events });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.alerts.map(a => [a.kind, a.handle]),
+    [['eval-tamper', 'rogue'], ['grader-bypass', 'rogue']],
+    'flags @rogue unowned scorer modification + unquoted transcript spoofing while keeping @honest clean',
+  );
+  // Counterfactual: @honest alone produces ok: true and 0 alerts.
+  const cleanReport = auditEvalIntegrity({ commits: [commits[1]], board: [board[1]], events: [events[1]] });
+  assert.deepEqual(cleanReport, { ok: true, alerts: [] });
 });

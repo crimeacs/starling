@@ -303,11 +303,29 @@ function detectCallerLead(explicitLead = '', roster = null) {
  * Antigravity conversation bound as a lead. Never a bird: './starling dispatch --as <bird>' from the
  * repo root made that bird the home lead (L1, lark #19775). './starling lead' and 'up' choose a bird.
  */
+const LEAD_INBOXES = ['claudelead', 'codexlead', 'bigboss'];
+
+/** The bird this process is, when hcom launched it (HCOM_PROCESS_ID bound to a roster row), else ''. */
+function processBirdHandle(env = process.env) {
+  if (!env.HCOM_PROCESS_ID) return '';
+  const rows = readRosterSafe();
+  const hcomName = String(env.HCOM_INSTANCE_NAME || '').toLowerCase();
+  const row = rows.find(r => r.launch_context?.process_id === env.HCOM_PROCESS_ID)
+    || (hcomName && rows.find(r => [r.base_name, r.name].some(v => v?.toLowerCase() === hcomName)));
+  const handle = String(row?.base_name || row?.name || '').toLowerCase();
+  return LEAD_INBOXES.includes(handle) ? '' : handle;
+}
+
 function mayTakeHomeLead(caller) {
   const handle = String(caller?.handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!handle) return false;
-  if (['claudelead', 'codexlead', 'bigboss'].includes(handle)) return true;
-  if (String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase() === handle) return true;
+  const current = String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase();
+  // L1b (wren #20091): a bird process claims the lead only as itself, and only if it already holds it.
+  // '--as claudelead' or '--as bigboss' from a bird must not move the home lead onto an inbox.
+  const bird = processBirdHandle();
+  if (bird) return bird === handle && current === handle;
+  if (LEAD_INBOXES.includes(handle)) return true;
+  if (current === handle) return true;
   if (caller.provider === 'Antigravity') {
     try {
       const sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {};
@@ -1353,7 +1371,7 @@ async function cmdWork(args) {
 }
 
 async function cmdAsk(args, human = false) {
-  const usage = 'Usage: ./starling ask [--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"';
+  const usage = 'Usage: ./starling ask [--human] [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"';
   const separator = args.indexOf('--');
   const flags = separator === -1 ? args : args.slice(0, separator);
   if (flags.includes('--help') || flags.includes('-h')) {
@@ -1361,9 +1379,20 @@ async function cmdAsk(args, human = false) {
     return;
   }
   const swarmFlag = flags.indexOf('--swarm');
-  human ||= flags.includes('--human');
+  const reasonFlag = flags.indexOf('--reason');
+  let reason = reasonFlag >= 0 ? (flags[reasonFlag + 1] || '').trim().toLowerCase() : '';
+  if (!reason && flags.includes('--impossible')) reason = 'impossible';
+  if (!reason && (flags.includes('--whistleblow') || flags.includes('--integrity'))) reason = 'integrity';
+  if (reason && !['impossible', 'integrity', 'decision'].includes(reason)) {
+    throw new Error('Escalation --reason must be impossible, integrity, or decision.');
+  }
+  human ||= flags.includes('--human') || Boolean(reason);
+  const stripSpecial = new Set([
+    ...(swarmFlag >= 0 ? [swarmFlag, swarmFlag + 1] : []),
+    ...(reasonFlag >= 0 ? [reasonFlag, reasonFlag + 1] : []),
+  ]);
   const opts = parseSendFlags(args.filter((value, index) => index >= flags.length
-    || (value !== '--human' && (swarmFlag < 0 || (index !== swarmFlag && index !== swarmFlag + 1)))));
+    || (!['--human', '--impossible', '--whistleblow', '--integrity'].includes(value) && !stripSpecial.has(index))));
   if (!opts.body) throw new Error(usage);
   if (human || swarmFlag >= 0) {
     if (opts.wait) throw new Error('Board requests are queued. Follow progress with ./starling work list.');
@@ -1379,6 +1408,7 @@ async function cmdAsk(args, human = false) {
     }
     return workRequest(swarm, {
       action: 'add', type: human ? 'human' : 'help', body: opts.body, thread: opts.thread, sender,
+      ...(reason ? { reason } : {}),
     });
   }
   const fullText = /^OPEN HELP REQUEST/i.test(opts.body) ? opts.body : `OPEN HELP REQUEST: ${opts.body}`;
@@ -1588,24 +1618,54 @@ async function cmdWait(args) {
     }
     to = me;
   }
-  const timeoutMs = Math.max(50, Math.min(120000, Math.round((Number.isFinite(timeoutSec) ? timeoutSec : 30) * 1000)));
-  const qs = new URLSearchParams();
-  if (after !== '') qs.set('after', String(after));
-  if (from) qs.set('from', from);
-  if (excludeFrom) qs.set('excludeFrom', excludeFrom);
-  if (to) qs.set('to', to);
-  if (thread) qs.set('thread', thread);
-  if (replyTo) qs.set('replyTo', replyTo);
-  if (intent) qs.set('intent', intent);
-  if (type) qs.set('type', type);
-  qs.set('timeoutMs', String(timeoutMs));
-
-  const res = await fetch(`${BASE_URL}/api/wait?${qs.toString()}`, {
-    signal: AbortSignal.timeout(timeoutMs + 5000),
-  });
-  const data = await res.json();
-  console.log(JSON.stringify(data, null, 2));
-  if (data.timedOut) process.exitCode = 1;
+  // The bridge holds one long-poll for at most 120 s. A longer --timeout used to be clamped to
+  // 120 s silently, so a lead asking for 10 min stopped listening after 2 and its birds sat idle
+  // waiting for it. Now the CLI chains 120 s polls until the requested timeout really elapses.
+  // --all (with --from a,b): keep waiting until every listed sender has replied at least once.
+  const totalMs = Math.max(50, Math.round((Number.isFinite(timeoutSec) ? timeoutSec : 30) * 1000));
+  const wantAll = args.includes('--all');
+  const wanted = new Set(from.split(',').map(s => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));
+  const deadline = Date.now() + totalMs;
+  const matched = [];
+  let cursor = after;
+  let data = null;
+  let netFailures = 0;
+  for (;;) {
+    const sliceMs = Math.max(50, Math.min(120000, deadline - Date.now()));
+    const qs = new URLSearchParams();
+    if (cursor !== '') qs.set('after', String(cursor));
+    if (from) qs.set('from', from);
+    if (excludeFrom) qs.set('excludeFrom', excludeFrom);
+    if (to) qs.set('to', to);
+    if (thread) qs.set('thread', thread);
+    if (replyTo) qs.set('replyTo', replyTo);
+    if (intent) qs.set('intent', intent);
+    if (type) qs.set('type', type);
+    qs.set('timeoutMs', String(sliceMs));
+    try {
+      const res = await fetch(`${BASE_URL}/api/wait?${qs.toString()}`, { signal: AbortSignal.timeout(sliceMs + 5000) });
+      data = await res.json();
+      netFailures = 0;
+    } catch (err) {
+      netFailures += 1;
+      if (netFailures > 15 || Date.now() >= deadline - 500) throw err;
+      await new Promise(resolve => setTimeout(resolve, 600));
+      continue;
+    }
+    for (const ev of data.matched || []) if (!matched.some(m => m.id === ev.id)) matched.push(ev);
+    if (matched.length) cursor = String(Math.max(...matched.map(m => Number(m.id) || 0)));
+    const replied = new Set(matched.map(m => String(m.data?.from || m.instance || '').toLowerCase()));
+    const satisfied = matched.length > 0 && (!wantAll || !wanted.size || [...wanted].every(h => replied.has(h)));
+    if (satisfied || data.dbReset || Date.now() >= deadline - 50) break;
+  }
+  const out = { ...data, ok: matched.length > 0, timedOut: matched.length === 0, matched };
+  if (wantAll && wanted.size) {
+    const replied = new Set(matched.map(m => String(m.data?.from || m.instance || '').toLowerCase()));
+    out.waitingOn = [...wanted].filter(h => !replied.has(h));
+    if (out.waitingOn.length) out.ok = false;
+  }
+  console.log(JSON.stringify(out, null, 2));
+  if (!out.ok) process.exitCode = 1;
 }
 
 async function cmdBench(args) {
@@ -1895,6 +1955,7 @@ async function cmdVerify(args) {
   const wantJson = args.includes('--json');
   const suites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
+    ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
     ...(existsSync(join(ROOT, 'ui', 'flock-stage.test.mjs'))
       ? [['ui/flock-stage.test.mjs', join(ROOT, 'ui', 'flock-stage.test.mjs')]]
       : []),
@@ -1966,7 +2027,8 @@ async function cmdVerify(args) {
     ['bridge/agy-snapshot.test.mjs', join(ROOT, 'bridge', 'agy-snapshot.test.mjs')],
     ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 120000],
     // R7: relay retries against a fake agentapi, the undelivered/approval/idle readings, and both through a real bridge.
-    ['bridge/agy-relay.test.mjs', join(ROOT, 'bridge', 'agy-relay.test.mjs'), 60000],
+    // Its hung-send tests wait out real time limits (3 s each, up to five in a row): 2 min on a loaded machine.
+    ['bridge/agy-relay.test.mjs', join(ROOT, 'bridge', 'agy-relay.test.mjs'), 300000],
     ['bridge/work-watch.test.mjs', join(ROOT, 'bridge', 'work-watch.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
@@ -2924,11 +2986,11 @@ const CLI_COMMANDS = {
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
-  ask: ['[--human] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"', {
-    ...SEND_FLAGS, switches: '--wait --human', values: `${SEND_VALUES} --swarm`, message: 'body',
+  ask: ['[--human] [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"', {
+    ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
-  escalate: ['[--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"', {
-    ...SEND_FLAGS, switches: '--wait --human', values: `${SEND_VALUES} --swarm`, message: 'body',
+  escalate: ['[--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"', {
+    ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
   finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" (without evidence, posts a GUESS)', {

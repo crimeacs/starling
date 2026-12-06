@@ -366,3 +366,31 @@ test('an Antigravity bird shows the account\'s live quota over an old quota erro
   assert.equal(empty.capacity.state, 'exhausted');
   assert.equal(empty.state, 'blocked');
 });
+
+test('a Claude bird with no record of its own shows the account\'s limits only when one account is on record', t => {
+  const runtimeDir = tmp(t);
+  const dir = join(runtimeDir, 'claude-limits');
+  mkdirSync(dir);
+  const mine = 'a'.repeat(64);
+  const week = used => ({ used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 86400 });
+  const rec = (account, used, at = new Date().toISOString()) => JSON.stringify({ seven_day: week(used), five_hour: null, spend_limit: null, at, account });
+  writeFileSync(join(dir, 'peer-1.json'), rec(mine, 48));
+  let reader = createClaudeCapacityReader(dir);
+  assert.equal(reader('old-bird').state, 'unknown', 'the bird has no record of its own');
+  assert.equal(reader.soleAccount(), mine);
+  assert.equal(reader.forAccount(reader.soleAccount()).weeklyRemainingPct, 52);
+  // A second account on record: nobody can say which one the bird is on.
+  writeFileSync(join(dir, 'peer-2.json'), rec('b'.repeat(64), 10));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
+  // A record with no key could be anyone's.
+  rmSync(join(dir, 'peer-2.json'));
+  writeFileSync(join(dir, 'peer-3.json'), JSON.stringify({ seven_day: week(10), five_hour: null, spend_limit: null, at: new Date().toISOString() }));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
+  // Records older than a day do not vouch for today.
+  rmSync(join(dir, 'peer-3.json'));
+  writeFileSync(join(dir, 'peer-1.json'), rec(mine, 48, new Date(Date.now() - 25 * 3600 * 1000).toISOString()));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
+});

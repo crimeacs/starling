@@ -1,0 +1,9 @@
+{
+  "library": "tinydb",
+  "scored": "base",
+  "reference_passing_cases": 201,
+  "passed": 0,
+  "score": 0.0,
+  "pytest_tail": "E   NameError: name '_immutable' is not defined",
+  "error": "editable install warning: ///Users/anovosel/.cache/starling-bench/work/tinydb-base`\n  \u251c\u2500\u25b6 Failed to parse metadata from built wheel\n  \u2570\u2500\u25b6 Trailing `|| >=4.0.0` is not allowed\n      typing-extensions (>=3.10.0,<4.0.0 || >=4.0.0,<5.0.0) ;\n      python_full_version <= \"3.7.0\"\n                                  ^^^^^^^^^^^^^^^^^\n"
+}

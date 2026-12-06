@@ -62,32 +62,44 @@ def checkout(inst, commit, dest):
 def run_tests(inst, repo_dir, label):
     setup, test = inst["setup"], inst["test"]
     venv = repo_dir / ".bench-venv"
+    if venv.exists():
+        shutil.rmtree(venv, ignore_errors=True)
     py = setup.get("python") or "3.10"
-    steps = [["uv", "venv", "--quiet", "--python", py, str(venv)]]
-    pip = ["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python")]
-    for req in setup.get("packages") or []:
-        if (repo_dir / req).exists():
-            steps.append(pip + ["-r", req])
-    if setup.get("pip_packages"):
-        steps.append(pip + list(setup["pip_packages"]))
-    install = setup.get("install", "pip install -e .").split()
-    steps.append(pip + install[2:] + ["pytest"])
-    for s in steps:
-        r = sh(s, cwd=repo_dir)
-        if r.returncode:
-            return {"label": label, "error": f"setup failed: {' '.join(s)}\n{r.stderr[-800:]}"}
-    xml = repo_dir / ".bench-junit.xml"
-    r = sh([str(venv / "bin" / "python"), "-m", "pytest", test.get("test_dir", "tests/"), "-q", "-p", "no:cacheprovider",
-            f"--junitxml={xml}", "-o", "addopts="], cwd=repo_dir)
-    cases = {}
-    if xml.exists():
-        for tc in ET.parse(xml).getroot().iter("testcase"):
-            key = f"{tc.get('classname')}::{tc.get('name')}"
-            bad = any(child.tag in ("failure", "error") for child in tc)
-            skipped = any(child.tag == "skipped" for child in tc)
-            cases[key] = "skipped" if skipped else ("failed" if bad else "passed")
-    tail = (r.stdout.strip().splitlines() or [""])[-1]
-    return {"label": label, "cases": cases, "pytest_tail": tail, "exit": r.returncode}
+    try:
+        r_venv = sh(["uv", "venv", "--quiet", "--python", py, str(venv)], cwd=repo_dir)
+        if r_venv.returncode:
+            return {"label": label, "cases": {}, "error": f"venv failed: {r_venv.stderr[-600:]}"}
+        pip = ["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python")]
+        for req in setup.get("packages") or []:
+            if (repo_dir / req).exists():
+                sh(pip + ["-r", req], cwd=repo_dir)
+        if setup.get("pip_packages"):
+            sh(pip + list(setup["pip_packages"]), cwd=repo_dir)
+        install = setup.get("install", "pip install -e .").split()
+        install_res = sh(pip + install[2:], cwd=repo_dir)
+        sh(pip + ["--upgrade", "pytest>=8,<9"], cwd=repo_dir)
+        xml = repo_dir / ".bench-junit.xml"
+        if xml.exists():
+            xml.unlink()
+        test_env = {
+            **os.environ,
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "PYTHONPATH": str(repo_dir) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+        }
+        r = sh([str(venv / "bin" / "python"), "-m", "pytest", test.get("test_dir", "tests/"), "-q", "-p", "no:cacheprovider",
+                f"--junitxml={xml}", "-o", "addopts="], cwd=repo_dir, env=test_env)
+        cases = {}
+        if xml.exists():
+            for tc in ET.parse(xml).getroot().iter("testcase"):
+                key = f"{tc.get('classname')}::{tc.get('name')}"
+                bad = any(child.tag in ("failure", "error") for child in tc)
+                skipped = any(child.tag == "skipped" for child in tc)
+                cases[key] = "skipped" if skipped else ("failed" if bad else "passed")
+        tail = (r.stdout.strip().splitlines() or r.stderr.strip().splitlines() or [""])[-1]
+        err = f"editable install warning: {install_res.stderr[-300:]}" if (install_res.returncode and not cases) else None
+        return {"label": label, "cases": cases, "pytest_tail": tail, "exit": r.returncode, "error": err}
+    finally:
+        shutil.rmtree(venv, ignore_errors=True)
 
 
 def main():
@@ -100,7 +112,7 @@ def main():
     inst = instance(args.library)
     work = Path(args.work)
     ref = run_tests(inst, checkout(inst, inst["reference_commit"], work / f"{args.library}-reference"), "reference")
-    if "error" in ref:
+    if not ref.get("cases"):
         print(json.dumps(ref, indent=2)); sys.exit(1)
     denom = [k for k, v in ref["cases"].items() if v == "passed"]
     if args.dir:

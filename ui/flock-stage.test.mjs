@@ -1016,4 +1016,82 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// Card hover tooltip names the real deliverable, strips protocol chatter, and shows substantive candidate summaries.
+{
+  const legacyGoal = card({
+    id: 'post-500.abc',
+    title: 'Goal5',
+    tag: 'Goal5',
+    lane: 'review',
+    thread: 'goal-epoch-scoping',
+    hasDeliverable: true,
+    detail: 'Round-2 goal-epoch-scoping v31 candidate ready for outside Judge re-audit [artifact: bridge/goal-epoch.mjs]',
+    candidates: [{ by: 'room/owner', summary: 'Scopes stage cards to current goalStartedAt and retires idle subagents', seq: 2 }],
+  });
+  const s = mount(board(legacyGoal));
+  const tip = s.hover('Goal5').join(' | ');
+  assert.ok(tip.includes('Goal epoch scoping'), `numbered tag falls back to readable thread title: ${tip}`);
+  assert.ok(tip.includes('Deliverable: goal-epoch.mjs'), `names exact deliverable basename: ${tip}`);
+  assert.ok(!/(?:^|\|\s*|\u00b7\s*)Deliverable(?:\s*\||$|\s*\u00b7)/.test(tip), `never renders bare valueless Deliverable: ${tip}`);
+  assert.ok(!/Round-2|\[artifact:/i.test(tip), `strips protocol and status-only re-audit chatter: ${tip}`);
+  assert.ok(tip.includes('Scopes stage cards to current goalStartedAt'), `surfaces substantive candidate summary when task repeats title: ${tip}`);
+  s.leave();
+
+  // Counterfactual: a card with hasDeliverable=true and no filename omits bare "Deliverable" rather than printing an empty label.
+  s.update(board(card({ id: 'post-501.def', title: 'Parser', tag: 'Parser', lane: 'review', hasDeliverable: true })));
+  const bareTip = s.hover('Parser').join(' | ');
+  assert.ok(!bareTip.includes('Deliverable'), `bare valueless Deliverable is omitted: ${bareTip}`);
+  s.stage.destroy();
+}
+
+// Real-time card proof (#fable-realtime-card-proof-v54): hover subtitle distinguishes genuinely Live
+// running work from Idle and Stale cards, and flags missing vs verified disk deliverables.
+{
+  const nowIso = new Date(Date.now() - 15_000).toISOString();
+  const staleIso = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const agents = [
+    { id: 'room/owner', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'active', liveActivity: 'editing bridge/stalls.mjs' },
+    { id: 'room/reviewer', name: 'Codex', provider: 'Codex', variant: 'jade', state: 'listening' },
+  ];
+  const liveCard = card({
+    id: 'live-c', title: 'Live Slice', tag: 'LiveSlice', lane: 'doing', ownerId: 'room/owner',
+    deliverable: 'stalls.mjs',
+    provenance: { kind: 'message', id: 28708, label: 'Message #28708 from @owner', href: '/api/source?swarm=starling&event=28708' },
+    freshness: { lastEventId: 28708, lastEventAt: nowIso, live: true },
+    artifactCheck: { path: 'bridge/stalls.mjs', exists: true, modifiedAt: nowIso },
+  });
+  const idleCard = card({
+    id: 'idle-c', title: 'Idle Slice', tag: 'IdleSlice', lane: 'doing', ownerId: 'room/reviewer',
+    provenance: { kind: 'work-row', id: 4, label: 'Work row 4 · PROJECT_ROOM.md', href: '/api/source?swarm=starling&row=4' },
+    freshness: { lastEventId: 28700, lastEventAt: nowIso, live: false },
+  });
+  const staleMissingCard = card({
+    id: 'stale-c', title: 'Stale Slice', tag: 'StaleSlice', lane: 'review', ownerId: 'room/owner', reviewerId: 'room/reviewer',
+    deliverable: 'ghost.md', hasDeliverable: true,
+    provenance: { kind: 'message', id: 28100, label: 'Message #28100 from @owner', href: '/api/source?swarm=starling&event=28100' },
+    freshness: { lastEventId: 28100, lastEventAt: staleIso, live: false },
+    artifactCheck: { path: 'work/ghost.md', exists: false, modifiedAt: null },
+  });
+
+  const s = mount({ agents, board: [liveCard, idleCard, staleMissingCard] });
+
+  const liveTip = s.hover('LiveSlice').join(' | ');
+  assert.match(liveTip, /🟢 Live now \(@owner · editing code\)/, `live running card shows real-time actor + tool: ${liveTip}`);
+  assert.match(liveTip, /Message #28708 from @owner/, `live card names exact source: ${liveTip}`);
+  assert.match(liveTip, /Disk ✓/, `verified file on disk shows Disk ✓: ${liveTip}`);
+  s.leave();
+
+  const idleTip = s.hover('IdleSlice').join(' | ');
+  assert.match(idleTip, /⏸ Idle now \(no agent active\)/, `doing card with non-active bird explicitly says Idle now: ${idleTip}`);
+  assert.doesNotMatch(idleTip, /🟢 Live now/, `counterfactual: listening bird never claims Live now: ${idleTip}`);
+  s.leave();
+
+  const staleTip = s.hover('StaleSlice').join(' | ');
+  assert.match(staleTip, /⚠️ Stale \(2h idle · no agent active\)/, `2h untouched open card flags Stale: ${staleTip}`);
+  assert.match(staleTip, /Missing on disk!/, `missing explicit deliverable path is flagged on hover: ${staleTip}`);
+  s.leave();
+
+  s.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');

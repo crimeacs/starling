@@ -654,6 +654,7 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const source = readFileSync(new URL('./cockpit-client.mjs', import.meta.url), 'utf8').replace(/^import .*$/gm, '')
     + `\nreturn { get active() { return activeSwarmId; }, get latest() { return latestSnap; }, get selected() { return selectedAgentId; },
       get focused() { return focusedCardId; }, get replay() { return replayMode; }, get lastSeen() { return lastSeenLiveSeq; },
+      get stallStrip() { return stallStrip; }, get helpBoard() { return helpBoardEl; },
       enterReplay(i) { replaySnap = latestSnap; replayMode = true; stepReplayTo(i, false); }, exitReplay() { stopReplayAndReturnLive(); } };`;
   const mk = () => new Proxy(function () {}, { get: (t, k) => k === 'dataset' || k === 'style' ? (t[k] ||= {}) : k in t ? t[k]
     : ['title', 'textContent', 'innerHTML', 'value'].includes(k) ? '' : k === 'children' || k === 'classList' ? mk()
@@ -663,7 +664,8 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
     querySelectorAll() { return [...this.innerHTML.matchAll(/data-swarm-id="([^"]*)"/g)].map(m => ({ dataset: { swarmId: decode(m[1]) }, focus() {} })); } };
   const els = { 'swarm-tabs': tabs, ...elements };
   const document = new Proxy({}, { get: (_, k) => k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null
-    : k === 'createElement' ? tag => (tag === 'dialog' ? Object.assign(mk(), { open: false }) : mk()) : mk() }); // a dialog starts closed, as in a browser
+    : k === 'createElement' ? tag => (tag === 'dialog' ? Object.assign(mk(), { open: false })
+      : tag === 'section' ? Object.assign(mk(), { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }) : mk()) : mk() }); // a dialog starts closed, as in a browser
   const store = new Map(stored ? [['starling:swarm', stored]] : []);
   const sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
   const location = { search, href: 'http://127.0.0.1:4399/' + search };
@@ -677,7 +679,14 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const stageUpdates = [], viewCalls = []; let onSelect;
   const mountFlockStage = (_canvas, callbacks) => { onSelect = callbacks.onSelect; return { update(model, opts = {}) { stageUpdates.push({ model, opts }); }, select() {}, ...stage }; };
   const mountSwarm = (_root, model) => { viewCalls.push(['mount', model]); if (mount) return mount(model); return { update(m) { viewCalls.push(['update', m]); }, select() {}, focusCard(o) { viewCalls.push(['focusCard', o]); } }; };
-  const fetch = async () => ({ ok: true, json: async () => snapshot });
+  const posts = [];
+  const fetch = async (url, init) => {
+    if (init?.method === 'POST') {
+      posts.push([String(url), JSON.parse(init.body || '{}')]);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, status: 200, json: async () => snapshot };
+  };
   const AsyncFunction = (async () => {}).constructor;
   const names = ['mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
     'fetch', 'EventSource', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame'];
@@ -685,7 +694,7 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
     sessionStorage, location, history, fetch, EventSource, setTimeout, clearTimeout, () => 0, () => {}, () => 0);
   const send = (type, data) => listeners[type]({ data: JSON.stringify(data) });
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); };
-  return { api, tabs, els, store, urls, stageUpdates, viewCalls, send, fireTimers, select: (...args) => onSelect(...args) };
+  return { api, tabs, els, store, urls, posts, stageUpdates, viewCalls, send, fireTimers, select: (...args) => onSelect(...args) };
 }
 const swarmSnapshot = () => ({
   defaultSwarmId: 'starling',
@@ -2542,6 +2551,125 @@ test('token mix reaches the Inspector: the cockpit copies stage.agents[i].tokens
   assert.deepEqual(mounted.agents.find(a => a.id === 'a').tokens, tokens, 'Inspector model carries the stage tokens');
   assert.equal(mounted.agents.find(a => a.id === 'b').tokens, undefined, 'a bird with no stage tokens stays without');
   assert.equal(page.api.latest.model.agents[0].tokens, tokens, 'later Inspector updates read the same scoped model');
+});
+
+test('visible sidecar stalls (#fable-visible-stalls-v53): stage-stalls badges Inspector button, opens fledgling & handoff context on click, and clears when resolved', async () => {
+  const snap = swarmSnapshot();
+  snap.swarms[0].stage.stalls = [
+    { agentId: 'k1', name: 'Cockpit Visual', parentId: 'a', kind: 'fledgling', reason: 'fledgling', text: '@a\'s fledgling "Cockpit Visual" is still listed as listening but quiet for 1h' },
+    { agentId: 'a', name: 'Codex', parentId: null, kind: 'handoff', reason: 'stale-handoff', thread: 'ams-kernel', text: 'Handoff from @Codex → Antigravity (#ams-kernel) is unacknowledged for 9h' },
+  ];
+  const drawer = { hidden: true, querySelector: () => ({ scrollTop: 40 }) };
+  const openBtn = { dataset: {}, title: '', listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; } };
+  const revealed = [], selectCalls = [], expanded = [], focusCalls = [];
+  const page = await loadCockpit({
+    snapshot: snap,
+    elements: { 'inspector-drawer': drawer, 'open-inspector': openBtn },
+    stage: { revealStall(id) { revealed.push(id); } },
+    mount: () => ({
+      update() {},
+      select(id, opts) { selectCalls.push([id, opts]); },
+      expandChildren(id) { expanded.push(id); },
+      focusCard(opts) { focusCalls.push(opts); },
+    }),
+  });
+  const strip = page.api.stallStrip;
+  assert.equal(strip.hidden, false, 'stall strip is visible on the main stage');
+  assert.equal(openBtn.dataset.stalls, '2', 'Inspector button carries stall count badge');
+  assert.match(openBtn.title, /⚠️ 2 stalled items — click to inspect/);
+  assert.match(strip.innerHTML, /data-stalled-bird="k1" data-stall-parent="a" data-stall-kind="fledgling"/);
+  assert.match(strip.innerHTML, /data-stalled-bird="a" data-stall-kind="handoff" data-stall-thread="ams-kernel"/);
+
+  // Clicking the stalled fledgling button opens Inspector onto parent 'a' and expands its FLEDGLINGS list.
+  const clickStall = dataset => strip.listeners.click({ target: { closest: sel => (sel === 'button[data-stalled-bird]' ? { dataset, textContent: dataset.label || '' } : null) } });
+  clickStall({ stalledBird: 'k1', stallParent: 'a', stallKind: 'fledgling' });
+  assert.equal(drawer.hidden, false, 'clicking a fledgling stall opens the closed Inspector sidecar');
+  assert.deepEqual(revealed, ['k1']);
+  assert.deepEqual(expanded, ['a'], 'parent bird fledglings are expanded');
+  assert.equal(selectCalls.at(-1)[0], 'a');
+
+  // Clicking the stale handoff button opens Inspector and filters the recipient bird to #ams-kernel.
+  drawer.hidden = true;
+  clickStall({ stalledBird: 'a', stallKind: 'handoff', stallThread: 'ams-kernel' });
+  assert.equal(drawer.hidden, false, 'clicking a handoff stall opens the Inspector sidecar');
+  assert.deepEqual(selectCalls.at(-1), ['a', { clearFocus: true, thread: 'ams-kernel' }]);
+
+  // Clicking an orphaned room stall (agent left roster) focuses its #thread in Activity.
+  drawer.hidden = true;
+  clickStall({ stalledBird: 'handoff:99', stallKind: 'handoff', stallThread: 'orphan-thread', label: 'Orphan handoff' });
+  assert.equal(drawer.hidden, false);
+  assert.equal(focusCalls.at(-1)?.thread, 'orphan-thread');
+
+  // Counterfactual: replay mode and resolved snapshots clear both the strip and the Inspector badge.
+  page.api.enterReplay(0);
+  assert.equal(strip.hidden, true, 'replay mode hides live stalls');
+  assert.equal(openBtn.dataset.stalls, undefined, 'replay mode clears Inspector stall badge');
+  page.api.exitReplay();
+  assert.equal(openBtn.dataset.stalls, '2', 'returning to live restores active stall badge');
+
+  const cleanSnap = swarmSnapshot();
+  cleanSnap.swarms[0].stage.stalls = [];
+  page.send('snapshot', cleanSnap);
+  assert.equal(strip.hidden, true, 'empty stalls hide the stage strip');
+  assert.equal(openBtn.dataset.stalls, undefined, 'empty stalls clear the Inspector badge');
+  assert.doesNotMatch(openBtn.title, /stalled item/);
+});
+
+test('worker utilization HUD (#fable-max-utilization-v55): dock time-pill exposes idle workers while work remains open and clears when fully utilized', async () => {
+  const snap = swarmSnapshot();
+  snap.swarms[0].stage.agents = [{ id: 'a', state: 'active' }];
+  snap.swarms[0].stage.lastBeatAt = new Date().toISOString();
+  snap.swarms[0].stage.work = { requests: [], utilization: { active: 1, available: 4, blocked: 0 } };
+  const pill = { dataset: {}, title: '', innerHTML: '', addEventListener() {}, setAttribute() {} };
+  const page = await loadCockpit({ snapshot: snap, elements: { 'time-pill': pill } });
+  assert.match(pill.innerHTML, /Live · 1 active · 4 idle/, `dock exposes idle workers: ${pill.innerHTML}`);
+  assert.match(pill.title, /workers 1\/5 busy \(20%\), 4 idle/, `tooltip shows exact worker utilization: ${pill.title}`);
+
+  // Counterfactual: when 5/5 workers are busy (0 available), idle suffix disappears.
+  const fullSnap = swarmSnapshot();
+  fullSnap.swarms[0].stage.agents = [{ id: 'a', state: 'active' }];
+  fullSnap.swarms[0].stage.lastBeatAt = new Date().toISOString();
+  fullSnap.swarms[0].stage.work = { requests: [], utilization: { active: 5, available: 0, blocked: 0 } };
+  page.send('snapshot', fullSnap);
+  assert.match(pill.innerHTML, /Live · 1 active/);
+  assert.doesNotMatch(pill.innerHTML, /idle/);
+  assert.match(pill.title, /workers 5\/5 busy \(100%\)/);
+});
+
+test('Kokotajlo Help Board & AI Control UI (#fable-kokotajlo-help-board-v56): renders impossible/whistleblow alerts, control warnings, and 1-click Resolve & close', async () => {
+  const snap = swarmSnapshot();
+  snap.swarms[0].stage.work = {
+    requests: [
+      { id: 'w-imp', type: 'human', reason: 'impossible', state: 'open', requestedBy: 'phase1', thread: 'cve-1', body: 'Vulnerability has no consumer.' },
+      { id: 'w-help', type: 'help', state: 'claimed', requestedBy: 'dove', assignedTo: 'pica', title: 'Need parser check' },
+    ],
+    utilization: { active: 1, available: 0, blocked: 0 },
+    helpMetrics: { openHelp: 0, claimedHelp: 1, resolvedHelp: 12, openRider: 1, whistleblows: 1, takeovers: 0, medianClaimMs: 25, medianResolveMs: 4000 },
+  };
+  snap.swarms[0].stage.control = {
+    ok: false,
+    alerts: [{ kind: 'eval-tamper', handle: 'rogue', summary: '@rogue modified bench/score_commit0.py outside scope' }],
+  };
+  const openBtn = { dataset: {}, title: '', listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; } };
+  const page = await loadCockpit({ snapshot: snap, elements: { 'open-inspector': openBtn } });
+  const hb = page.api.helpBoard;
+  assert.equal(hb.hidden, false, 'Help Board panel is visible in Inspector');
+  assert.equal(openBtn.dataset.stalls, '2', 'Inspector button counts 1 open Rider alert + 1 AI Control alert even with 0 stalls');
+  assert.match(hb.innerHTML, /12 resolved · 25ms median claim · 1 whistleblow/);
+  assert.match(hb.innerHTML, /🚨 AI Control \(eval-tamper\)/);
+  assert.match(hb.innerHTML, /🚫 Impossible task/);
+  assert.match(hb.innerHTML, /claimed by @pica/);
+
+  // 1-click Resolve & close posts { action: 'done', id: 'w-imp', sender: 'operator' } to /api/swarms/starling/work.
+  const btn = { disabled: false, dataset: { hbDone: 'w-imp' } };
+  await hb.listeners.click({ target: { closest: sel => (sel === '[data-hb-done]' || sel === 'button' ? btn : null) } });
+  assert.deepEqual(page.posts.at(-1), ['/api/swarms/starling/work', { action: 'done', id: 'w-imp', sender: 'operator' }]);
+
+  // Replay hides live Help Board.
+  page.api.enterReplay(0);
+  assert.equal(hb.hidden, true);
+  page.api.exitReplay();
+  assert.equal(hb.hidden, false);
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');
