@@ -14,10 +14,14 @@
 //   --no-gif           stop after the MP4s
 //
 // What is real and what is the film's: the board, the birds, the cards and every move they make are the
-// product's own page replaying bridge/demo-fixture.json (bridge/demo-server.mjs). The recorder adds three
-// things and changes nothing in the product: the camera (a CSS transform on <body>, one per frame), the
-// captions (outside <body>, so they stay put), and a harness label under each bird (read from the
-// fixture's roster: the board itself names birds by handle, and colours them by harness).
+// product's own page replaying bridge/demo-fixture.json (bridge/demo-server.mjs). The film's own, all set
+// by this recorder on the loaded page and nowhere in the product:
+//   - the camera (a CSS transform on <body>, one per frame);
+//   - the captions (outside <body>, so they stay put);
+//   - a harness label under each bird (read from the fixture's roster: the board itself names birds by
+//     handle, and colours them by harness);
+//   - under the goal shot the stage fades to the page's colour, so the goal bar stands alone;
+//   - the replay dock is hidden for the whole film: the caption plate sits where it is.
 //
 // Clocks: the demo server's Date.now and the page's virtual time (CDP) advance together, one frame at a
 // time, so frames are evenly spaced on any machine. CLOCK maps film seconds to story seconds: the story
@@ -48,7 +52,7 @@ const OUT_H = Math.round(OUT_W * PAGE.h / PAGE.w);
 
 const shot = (x, y, w) => ({ x, y, w, h: w * PAGE.h / PAGE.w });
 const SHOTS = {
-  goal: shot(356, 0, 568),    // the goal bar, the lead under it
+  goal: shot(340, -154.5, 600), // the goal bar, centred; the frame reaches above the page, which is why the stage is faded
   wide: shot(0, 0, 1280),     // the whole page
   split: shot(245, 140, 640), // the lead on the board's edge, To do and Doing
   help: shot(138, 275, 720),  // To do and Doing over the asker (tula) and the peer who answers (kavi)
@@ -57,40 +61,47 @@ const SHOTS = {
 
 /** The camera starts moving to `to` at `at` and arrives `move` seconds later; it holds until the next line. */
 const CAMERA = [
-  { at: 0, to: 'goal', move: 0 },
-  { at: 2.3, to: 'wide', move: 1.1 },
-  { at: 6.0, to: 'split', move: 0.9 },
-  { at: 11.0, to: 'help', move: 0.7 },
-  { at: 16.2, to: 'judge', move: 1.0 },
-  { at: 20.8, to: 'wide', move: 1.2 },
+  { at: 0, to: 'wide', move: 0 },
+  { at: 1.5, to: 'goal', move: 1.0 },
+  { at: 4.3, to: 'wide', move: 1.1 },
+  { at: 7.7, to: 'split', move: 0.9 },
+  { at: 12.7, to: 'help', move: 0.7 },
+  { at: 17.9, to: 'judge', move: 1.0 },
+  { at: 22.5, to: 'wide', move: 1.2 },
 ]; // a moving frame costs a GIF about ten times a still one: the moves are short and the holds are long
-const FILM_SECONDS = 25.5;
+const FILM_SECONDS = 27.2;
+/** While the camera is on the goal bar the stage (the canvas: board, birds, wire) is faded out behind it. */
+const STAGE_FADE = { from: 1.55, to: 5.0, fadeIn: 0.8, fadeOut: 0.7 };
+const PAGE_COLOUR = 'rgb(245, 243, 248)'; // what the canvas paints behind the goal bar
 
 /** Film second -> story second (bridge/demo-fixture.json `at`), linear between the points. */
 const CLOCK = [
-  [0, 0],        // the goal, an empty board
-  [6.0, 1.4],    //   ... still empty while the birds are named
-  [6.9, 1.48],   // push in; the first task is handed out as the camera settles
-  [11.0, 7.6],   // three tasks, three owners, To do -> Doing
-  [11.7, 10.8],  // on to the help request
-  [15.0, 15.06], // tula asks (11.0), kavi claims it (14.0)
-  [16.2, 17.5],
-  [17.0, 44.3],  // time-lapse under the pan: the first review, the reject, the fix, the counterfactual
-  [19.0, 45.5],  // VERDICT: ACCEPT (45.5): Review -> Done
-  [22.0, 48.5],  // the lead starts the merge (47.0)
-  [25.5, 52.0],  // merged (50.0)
+  [0, 0],        // the flock, the goal, an empty board
+  [7.7, 1.4],    //   ... still empty while the birds are named
+  [8.6, 1.48],   // push in; the first task is handed out as the camera settles
+  [12.7, 7.6],   // three tasks, three owners, To do -> Doing
+  [13.4, 10.8],  // on to the help request
+  [16.7, 15.06], // tula asks (11.0), kavi claims it (14.0)
+  [17.9, 17.5],
+  [18.7, 44.3],  // time-lapse under the pan: the first review, the reject, the fix, the counterfactual
+  [20.7, 45.5],  // VERDICT: ACCEPT (45.5): Review -> Done
+  [23.7, 48.5],  // the lead starts the merge (47.0)
+  [27.2, 52.0],  // merged (50.0)
 ];
 // The page falls behind the story when one frame is more than about 40 ms of it (2x at 50 fps), so every
 // beat plays at about 2x or less and the fast stretches are over by the time the camera settles.
 
 /** One caption at a time, lower third. Five words or fewer, each true of the fixture. */
 const CAPTIONS = [
-  { from: -0.5, to: 2.2, text: 'One goal' }, // already up on the first frame: it is the still a page shows first
-  { from: 3.3, to: 5.9, text: 'Claude Code, Codex and Antigravity' },
-  { from: 6.9, to: 10.8, text: 'They split the work' },
-  { from: 11.8, to: 16.0, text: 'One asks, another answers' },
-  { from: 17.3, to: 20.6, text: 'An outside judge approves' },
-  { from: 22.1, to: 25.5, text: 'A swarm of coding agents' },
+  // The film opens and closes on the same shot, caption and labels: the first frame is the still a page
+  // shows before the GIF plays, and the loop joins on a match.
+  { from: -0.5, to: 1.5, text: 'A swarm of coding agents' },
+  { from: 2.1, to: 4.4, text: 'One goal' },
+  { from: 5.3, to: 7.6, text: 'Claude Code, Codex and Antigravity' },
+  { from: 8.6, to: 12.5, text: 'They split the work' },
+  { from: 13.5, to: 17.7, text: 'One asks, another answers' },
+  { from: 19.0, to: 22.3, text: 'An outside judge approves' },
+  { from: 23.8, to: 27.2, text: 'A swarm of coding agents' },
 ];
 
 /**
@@ -99,11 +110,14 @@ const CAPTIONS = [
  * these are read off the page; the flock stands 13-25 px left while remo's two subagents share the wire).
  */
 const WIRE = { tula: [205, 639], jori: [495, 651], kavi: [785, 651], remo: [1075, 639] };
+const LEAD = [686, 178, 'left'];
 const LABELS = [
-  { from: 3.0, to: 10.9, stagger: 0.12, birds: { lead: [686, 178, 'left'], ...WIRE } },
-  { from: 11.5, to: 16.1, stagger: 0, birds: { tula: WIRE.tula, jori: [482, 651], kavi: [760, 652] } },
-  { from: 17.2, to: 25.5, stagger: 0, birds: { jori: WIRE.jori, kavi: WIRE.kavi }, note: { jori: 'judge' } },
-  { from: 21.0, to: 25.5, stagger: 0.12, birds: { lead: [686, 178, 'left'], tula: WIRE.tula, remo: WIRE.remo } },
+  { from: -0.5, to: 1.7, stagger: 0, birds: { lead: LEAD, ...WIRE } },
+  { from: 4.9, to: 12.6, stagger: 0.08, birds: { lead: LEAD, ...WIRE } },
+  { from: 13.2, to: 17.8, stagger: 0, birds: { tula: WIRE.tula, jori: [482, 651], kavi: [760, 652] } },
+  { from: 18.9, to: 22.9, stagger: 0, birds: { jori: WIRE.jori }, note: { jori: 'judge' } },
+  { from: 18.9, to: 27.2, stagger: 0, birds: { kavi: WIRE.kavi } },
+  { from: 22.8, to: 27.2, stagger: 0.1, birds: { jori: WIRE.jori, lead: LEAD, tula: WIRE.tula, remo: WIRE.remo } },
 ];
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 
@@ -140,7 +154,8 @@ function storyAt(t) {
 }
 
 const FADE = 0.3;
-const fadeAt = (t, from, to) => smooth((t - from) / FADE) * (to >= FILM_SECONDS ? 1 : smooth((to - t) / FADE));
+/** 0..1: up over `fadeIn` from `from`, down over `fadeOut` to `to`; what is up at the end of the film stays up. */
+const fadeAt = (t, from, to, fadeIn = FADE, fadeOut = FADE) => smooth((t - from) / fadeIn) * (to >= FILM_SECONDS ? 1 : smooth((to - t) / fadeOut));
 
 /** Everything the page needs for the frame at film second `t`. */
 function frameAt(t) {
@@ -149,6 +164,7 @@ function frameAt(t) {
   return {
     transform: `translate(${(-cam.x * z).toFixed(3)}px,${(-cam.y * z).toFixed(3)}px) scale(${z.toFixed(5)})`,
     labelScale: z ** -0.55, // labels stay legible in the wide shot without shouting in a close one
+    scrim: fadeAt(t, STAGE_FADE.from, STAGE_FADE.to, STAGE_FADE.fadeIn, STAGE_FADE.fadeOut),
     captions: CAPTIONS.map(c => fadeAt(t, c.from, c.to)),
     labels: LABELS.flatMap(g => Object.keys(g.birds).map((who, n) => fadeAt(t, g.from + n * g.stagger, g.to))),
   };
@@ -158,12 +174,21 @@ function frameAt(t) {
 // In the page: build the captions and labels once, then set one frame.
 // ---------------------------------------------------------------------------------------------
 
-function setupPage({ captions, labels }) {
+function setupPage({ captions, labels, pageColour }) {
   const font = getComputedStyle(document.body).fontFamily; // the page's own font
   const html = document.documentElement;
   html.style.overflow = 'hidden';
-  html.style.background = getComputedStyle(document.body).backgroundColor;
+  html.style.background = pageColour;
   document.body.style.transformOrigin = '0 0';
+  const stage = document.getElementById('stage-wrap');
+  const dock = document.querySelector('footer.dock');
+  if (!stage || !dock) throw new Error('record-hero: the page has no #stage-wrap or footer.dock');
+  dock.style.visibility = 'hidden';
+  // Over the stage, under the HUD (the goal bar and the tabs are z-index 12).
+  const scrim = document.createElement('div');
+  scrim.style.cssText = `position:fixed;inset:0;z-index:1;pointer-events:none;opacity:0;background:${pageColour}`;
+  stage.after(scrim);
+  globalThis.__heroScrim = scrim;
   const make = (parent, css, text) => {
     const el = document.createElement('div');
     el.style.cssText = css;
@@ -172,7 +197,7 @@ function setupPage({ captions, labels }) {
     return el;
   };
   // Captions hang on <html>, outside the transformed <body>: they are the film's, not the board's.
-  // The plate sits at the foot of the frame, under the labels; in the wide shots that is over the replay dock.
+  // The plate sits at the foot of the frame, under the labels: in the wide shots, where the replay dock was.
   const lower = make(html, 'position:fixed;left:0;right:0;bottom:9px;height:0;z-index:2147483647;pointer-events:none');
   globalThis.__heroCaptions = captions.map(text => make(lower,
     `position:absolute;left:50%;bottom:0;box-sizing:border-box;min-width:640px;text-align:center;white-space:nowrap;opacity:0;`
@@ -197,6 +222,7 @@ function setupPage({ captions, labels }) {
 
 function setFrame(f) {
   document.body.style.transform = f.transform;
+  globalThis.__heroScrim.style.opacity = f.scrim.toFixed(3);
   globalThis.__heroCaptions.forEach((el, i) => {
     const o = f.captions[i];
     el.style.opacity = o.toFixed(3);
@@ -251,7 +277,7 @@ async function record() {
   // Set on this session, so nothing Chrome does behind a capture can take it away.
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: PAGE.w, height: PAGE.h, deviceScaleFactor: SCALE, mobile: false });
   await advance(50); await sleep(100);
-  const seen = await page.evaluate(setupPage, { captions: CAPTIONS.map(c => c.text), labels });
+  const seen = await page.evaluate(setupPage, { captions: CAPTIONS.map(c => c.text), labels, pageColour: PAGE_COLOUR });
   if (seen.innerWidth !== PAGE.w || seen.innerHeight !== PAGE.h || seen.dpr !== SCALE || seen.canvas !== PAGE.w * SCALE) {
     throw new Error(`record-hero: the page is not ${PAGE.w}x${PAGE.h} at ${SCALE}x: ${JSON.stringify(seen)}`);
   }
@@ -331,7 +357,7 @@ function storyboard() {
   console.log('storyboard (film s: shot, caption, story s)');
   CAMERA.forEach((key, i) => {
     const end = CAMERA[i + 1]?.at ?? FILM_SECONDS;
-    const caption = CAPTIONS.find(c => c.from >= key.at - 0.01 && c.from < end)?.text || '';
+    const caption = CAPTIONS.find(c => (c.from + c.to) / 2 >= key.at && (c.from + c.to) / 2 < end)?.text || '';
     console.log(`  ${key.at.toFixed(1).padStart(4)}-${end.toFixed(1).padStart(4)}  ${key.to.padEnd(5)}  ${key.move ? `move ${key.move} s` : 'cut in  '}  "${caption}"  story ${storyAt(key.at).toFixed(1)}-${storyAt(end).toFixed(1)}`);
   });
 }
