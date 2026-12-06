@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { limitsRecord, runChained, userStatusLineCommand, writeLimits } from '../bridge/claude-statusline.mjs';
 import { CLAUDE_NO_SUBSCRIPTION, claudeLimitsCapacity, createClaudeCapacityReader } from '../bridge/swarm-capacity.mjs';
-import { claudeStatusLineSettings } from '../bridge/spawn-launch.mjs';
+import { claudeStatusLineSettings, scaleClaudeArgv } from '../bridge/spawn-launch.mjs';
 import { createOrchestration } from '../bridge/orchestration.mjs';
 import { weeklyCapacityLabel } from '../ui/swarm-ui.mjs';
 
@@ -161,6 +161,16 @@ test('launch: one --settings JSON whose status line is this script, shell-quoted
   assert.equal(settings.statusLine.type, 'command');
   assert.equal(settings.statusLine.command, `'/usr/bin/node' '/srv/it'\\''s here/bridge/claude-statusline.mjs'`);
   assert.equal(settings.statusLine.refreshInterval, undefined);
+});
+
+test('scale-up: the board\'s "add a Claude bird" argv carries the status-line --settings', () => {
+  const argv = scaleClaudeArgv({ root: '/srv/starling', dir: '/work/app', tagArgs: ['--tag', 'captest'], extra: ['--model', 'claude-haiku-5-5'], nodePath: '/usr/bin/node' });
+  assert.deepEqual(argv.slice(0, 9), ['hcom', '1', 'claude', '--headless', '--tag', 'captest', '--dir', '/work/app', '--json']);
+  assert.deepEqual(argv.slice(9, 11), ['--model', 'claude-haiku-5-5']);
+  const at = argv.indexOf('--settings');
+  assert.ok(at > 0, `scale-up argv has --settings: ${JSON.stringify(argv)}`);
+  assert.equal(argv[at + 1], claudeStatusLineSettings('/srv/starling', '/usr/bin/node'));
+  assert.equal(argv.filter(a => a === '--settings').length, 1);
 });
 
 test('weekly limit from status line reaches a Claude bird on the board', t => {
