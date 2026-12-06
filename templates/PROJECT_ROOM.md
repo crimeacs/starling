@@ -16,6 +16,8 @@ Use this template only if an existing tool does not already provide the same inf
 
 ## Participants
 
+Integrator: @handle (defaults to the lead)
+
 | Agent | Genuine harness / session reference | Current responsibility |
 |---|---|---|
 | [Name] | [Claude Code / Codex / agy; actual reference] | [Task-specific role] |
@@ -47,3 +49,6 @@ Use this template only if an existing tool does not already provide the same inf
 ## Review and result
 
 [Actual artifact reviewed; findings/questions; owner's response; verification; remaining limitations.]
+
+After every card is Done, the integrator checks that the parts work together and meet the criteria in
+Finished means. Record the check and its result with `starling work integrate --swarm <id> -- "<check and result>"`.

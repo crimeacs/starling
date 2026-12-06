@@ -87,8 +87,11 @@ import {
   resolveGoalEpoch,
 } from './goal-epoch.mjs';
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
+import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
+import { verifiedCardsReady } from './integrator.mjs';
 import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
@@ -613,6 +616,7 @@ let cachedStageMemo = null;
 let cachedStageMemoBySwarm = new Map();
 let lastBuiltSnapshot = null;
 let lastBuiltSnapshotAt = 0;
+let lastGoodSnapshot = null;
 
 const MAX_WAITERS = 64;
 const eventWaiters = new Set();
@@ -772,6 +776,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
     cachedStageMemo = null;
     cachedStageMemoBySwarm.clear();
     lastBuiltSnapshot = null;
+    lastGoodSnapshot = null;
     retainedStageLookup = { idByHandle: new Map(), boardCards: [] };
     retainedStageLookupBySwarm.clear();
     retainedHandleToSwarm.clear();
@@ -984,39 +989,60 @@ function mapRunState(runState) {
 const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
+const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
 
-async function fetchAndCacheAgyConv(convId) {
-  const [conv, kidsResp] = await Promise.all([
-    callConversationService('GetConversation', { conversationId: convId }),
-    callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
-  ]);
-  const entry = { conv, kidsResp, at: Date.now(), refreshing: null };
-  const prev = agyConvCache.get(convId);
-  agyConvCache.set(convId, entry);
-  if (prev && JSON.stringify([prev.conv?.state?.runState, prev.kidsResp?.conversations?.length]) !== JSON.stringify([conv?.state?.runState, kidsResp?.conversations?.length])) {
-    scheduleBroadcast(false);
-  }
-  return entry;
+function freshAgyStatus(entry) {
+  return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
 }
 
-async function getAgyConvCached(convId, force = false) {
+async function refreshAgyConv(convId, entry) {
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  const previousState = entry.unavailable ? null : entry.conv?.state?.runState;
+  const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
+  const previousQuota = entry.trajectoryCapacity;
   const now = Date.now();
-  const hit = agyConvCache.get(convId);
-  const ttl = force ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
-  if (hit && now - hit.at < ttl) return hit;
-  if (hit && !force && now - hit.at < 30000) {
-    if (!hit.refreshing) {
-      hit.refreshing = fetchAndCacheAgyConv(convId).catch(() => null).finally(() => {
-        const cur = agyConvCache.get(convId);
-        if (cur) cur.refreshing = null;
-      });
-    }
-    return hit;
+  const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
+    && now - (entry.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+  const quotaResult = probeQuota
+    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
+    : null;
+  const [conv, kidsResp, quota] = await Promise.all([
+    callConversationService('GetConversation', { conversationId: convId }),
+    callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
+    quotaResult,
+  ]).catch(() => [null, null, null]);
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+
+  entry.checkedAt = Date.now();
+  entry.refreshing = false;
+  entry.unavailable = conv?.id !== convId;
+  if (!entry.unavailable) Object.assign(entry, { conv, kidsResp, at: entry.checkedAt });
+  if (!entry.unavailable && conv.state?.runState === 'RUN_STATE_RUNNING') {
+    entry.trajectoryCapacity = null;
+    entry.trajectoryAt = 0;
+  } else if (probeQuota) {
+    entry.trajectoryCapacity = quota ?? previousQuota;
+    entry.trajectoryAt = now;
   }
-  if (hit?.refreshing) return hit.refreshing;
-  const p = fetchAndCacheAgyConv(convId);
-  if (hit) hit.refreshing = p;
-  return p;
+  const state = entry.unavailable ? null : conv.state?.runState;
+  const children = entry.unavailable ? null : kidsResp?.conversations?.length;
+  lastBuiltSnapshot = null;
+  if (state !== previousState || children !== previousChildren ||
+      JSON.stringify(entry.trajectoryCapacity) !== JSON.stringify(previousQuota)) scheduleBroadcast(false);
+}
+
+function getAgyConvCached(convId, force = false) {
+  let entry = agyConvCache.get(convId);
+  if (!entry) {
+    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
+    agyConvCache.set(convId, entry);
+  }
+  const interval = force && !entry.unavailable ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
+  if (!entry.refreshing && Date.now() - entry.checkedAt >= interval) {
+    entry.refreshing = true;
+    setImmediate(() => { void refreshAgyConv(convId, entry); });
+  }
+  return entry;
 }
 
 // An official Antigravity conversation idle (RUN_STATE_IDLE, no running child) for this long is
@@ -1039,16 +1065,15 @@ function formatIdleAge(ms) {
 function parkedAgyHandles(sessions = loadAgySessions()) {
   const out = new Set();
   for (const [handle, binding] of Object.entries(sessions || {})) {
-    const hit = binding?.conversationId ? agyConvCache.get(binding.conversationId) : null;
+    const hit = freshAgyStatus(agyConvCache.get(binding?.conversationId));
     if (hit?.conv && agyConversationParked(hit.conv, null)) out.add(handle.toLowerCase());
   }
   return out;
 }
 
-async function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
+function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
   const sessions = sessionsOverride || loadAgySessions();
   if (!Object.keys(sessions).length) return projected;
-  const { lsAddress } = getLsCredentials();
   const presentIds = new Set((projected.agents || []).map(a => String(a.id).split('/').pop().toLowerCase()));
   const baseAgents = [...(projected.agents || [])];
   // Ensure Antigravity sessions assigned to this swarm appear even before their first adhoc hcom row
@@ -1067,29 +1092,29 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       thread: [],
     });
   }
-  const agents = await Promise.all(baseAgents.map(async agent => {
+  const agents = baseAgents.map(agent => {
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    if (!lsAddress) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
-    const { conv, kidsResp } = (await getAgyConvCached(binding.conversationId, force)) || {};
-    if (!conv?.id) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
+    const entry = getAgyConvCached(binding.conversationId, force);
+    const observedAt = entry.at ? new Date(entry.at).toISOString() : '';
+    const boundAgent = {
+      ...agent,
+      provider: binding.label || 'Antigravity',
+      sessionId: binding.conversationId,
+      task: agent.task || binding.task || '',
+      artifact: agent.artifact || binding.artifact || '',
+      observedAt,
+    };
+    const fresh = freshAgyStatus(entry);
+    if (!fresh) return {
+      ...boundAgent,
+      state: 'unknown',
+      rawState: 'unknown',
+      stateDetail: entry.at ? 'Antigravity status unavailable. Showing the last observation time.' : 'Waiting for Antigravity status.',
+      children: null,
+    };
+    const { conv, kidsResp } = fresh;
     const runState = conv.state?.runState || '';
     const children = Array.isArray(kidsResp?.conversations)
       ? observeAntigravityNativeChildren(conv.id, kidsResp.conversations, mapRunState)
@@ -1112,18 +1137,15 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       stateDetail = `${roleBadge}Antigravity session parked · idle ${formatIdleAge(parked.idleMs)} · conv ${conv.id.slice(0, 8)}`;
     }
     return {
-      ...agent,
-      provider: binding.label || 'Antigravity',
-      sessionId: conv.id,
+      ...boundAgent,
       state: mappedState,
+      rawState: runState,
       stateDetail,
       ...(parked ? { agyParked: true } : {}),
       ...(mappedState === 'active' && activity ? { liveActivity: activity } : {}),
-      task: agent.task || binding.task || '',
-      artifact: agent.artifact || binding.artifact || '',
       children,
     };
-  }));
+  });
   return { ...projected, agents };
 }
 
@@ -1301,13 +1323,25 @@ async function enrichRoomMetadata(
 
 let cachedRoster = [];
 let cachedRosterAt = 0;
+let rosterObservedAt = 0;
+let rosterFailure = null;
+let rosterReading = null;
 const rosterStatusTimes = new WeakMap();
 let lastAgyRejoinAt = 0;
 let agyRejoinRunning = false;
-async function getRoster(force = false) {
-  if (!force && Date.now() - cachedRosterAt < 12000 && cachedRoster.length) return cachedRoster;
-  let { stdout } = await execHcomFastAsync(['list', '--json'], { timeout: 8000 });
-  let list = JSON.parse(stdout).filter(r => r.tool !== 'antigravity');
+async function refreshRoster() {
+  let list;
+  try {
+    // Leave time to serve the last good frame within the CLI's 8 s snapshot deadline.
+    const { stdout } = await execHcomFastAsync(['list', '--json'], { timeout: 5000 });
+    list = JSON.parse(stdout).filter(r => r.tool !== 'antigravity');
+  } catch (error) {
+    const safeError = new Error(`hcom list --json failed: ${failureDetail(error)}`);
+    rosterFailure = { error: safeError, retryAt: Date.now() + 2000 };
+    warnOperation('hcom list --json', error);
+    throw safeError;
+  }
+  rosterFailure = null;
   const observedAt = Date.now();
   for (const row of list) {
     if (Number.isFinite(row.status_age_seconds)) rosterStatusTimes.set(row, observedAt - row.status_age_seconds * 1000);
@@ -1332,8 +1366,21 @@ async function getRoster(force = false) {
     }
   }
   cachedRoster = list;
-  cachedRosterAt = Date.now();
+  rosterObservedAt = observedAt;
+  cachedRosterAt = observedAt;
   return cachedRoster;
+}
+
+async function getRoster(force = false) {
+  if (rosterReading) return rosterReading;
+  if (rosterFailure && Date.now() < rosterFailure.retryAt) throw rosterFailure.error;
+  if (!force && !rosterFailure && Date.now() - cachedRosterAt < 12000 && cachedRoster.length) return cachedRoster;
+  rosterReading = refreshRoster();
+  try {
+    return await rosterReading;
+  } finally {
+    rosterReading = null;
+  }
 }
 
 function loadSwarmLead() {
@@ -1871,7 +1918,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         Object.entries(desc.sessions || {}).map(([k, v]) => [k, { ...v, task: '', artifact: '' }]),
       )
     : desc.sessions;
-  const withAgy = await enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
+  const withAgy = enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
   injectRecordedLead(withAgy, desc.explicitLead, epochEvents.length ? epochEvents : desc.events);
   const cleaned = applyCleanProviderNames(withAgy, desc.sessions, epochEvents.length ? epochEvents : desc.events, desc.explicitLead);
   const model = normalizeModel(cleaned);
@@ -1934,13 +1981,13 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.
   if (!swarmEnded && typeof visualBeatsMod.boardCompletion === 'function') {
+    const cards = nextLookup?.boardCards || stage.board || [];
     const completion = visualBeatsMod.boardCompletion({
       room: { work: (withRoom.room || model.room)?.work, openRequests: model.room?.openRequests ?? withRoom.room?.openRequests },
-      board: nextLookup?.boardCards || stage.board || [],
+      board: cards,
       agents: Array.isArray(stage.agents) ? stage.agents : null,
     });
-    stage.lifecycle = { ...stage.lifecycle, complete: completion.complete };
-    if (completion.complete) stage.lifecycle.hint = `All work done · ./starling end --swarm ${desc.id}`;
+    stage.lifecycle = { ...stage.lifecycle, cardsReady: verifiedCardsReady(completion, cards) };
   }
   const ams = amsLib?.summarizeAmsHealth
     ? amsLib.summarizeAmsHealth({
@@ -2189,6 +2236,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
 // journal shows every remembered member's latest life event is `stopped`, it records an
 // automatic end with that last board settled (bridge/swarm-end.mjs).
 const SWARM_MEMBERS_FILE = join(RUNTIME_DIR, 'swarm-members.json');
+const membershipPublisher = createFilePublisher('swarm membership snapshot');
 let seenSwarms = null;
 let seenSwarmsWrittenAt = 0;
 let seenSwarmsStamp = '';
@@ -2256,15 +2304,14 @@ function rememberSwarmMembers(entries, descriptors) {
   }
   pruneDirectoryAliases(seen);
   const stamp = JSON.stringify([...seen]);
-  if (stamp !== seenSwarmsStamp && Date.now() - seenSwarmsWrittenAt > 5000) {
+  if (stamp !== seenSwarmsStamp && Date.now() - seenSwarmsWrittenAt > 5000 && membershipPublisher.ready()) {
     try {
-      const tmp = `${SWARM_MEMBERS_FILE}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ swarms: Object.fromEntries(seen) }) + '\n');
-      renameSync(tmp, SWARM_MEMBERS_FILE);
-      seenSwarmsStamp = stamp;
-      seenSwarmsWrittenAt = Date.now();
+      if (membershipPublisher.publish([[SWARM_MEMBERS_FILE, JSON.stringify({ swarms: Object.fromEntries(seen) }) + '\n']])) {
+        seenSwarmsStamp = stamp;
+        seenSwarmsWrittenAt = Date.now();
+      }
     } catch (err) {
-      console.error('[swarm-end] members write warning:', err?.message || err);
+      warnOperation('swarm membership snapshot', err);
     }
   }
 }
@@ -2296,6 +2343,7 @@ async function buildSnapshot(forceRoster = false) {
     lastBuiltSnapshot &&
     lastBuiltSnapshot.gen === (acc.resets || 0) &&
     lastBuiltSnapshot.cursor === acc.cursor &&
+    !rosterFailure &&
     cachedRosterAt > 0 &&
     Date.now() - lastBuiltSnapshotAt < 1200
   ) {
@@ -2309,7 +2357,10 @@ async function buildSnapshot(forceRoster = false) {
     const cursorSnap = acc.cursor;
     const evictedSnap = acc.evicted || 0;
     const roster = await getRoster(forceRoster);
+    const observedRosterAt = rosterObservedAt;
     const sessions = loadAgySessions();
+    const sessionIds = new Set(Object.values(sessions).map(binding => binding?.conversationId));
+    for (const id of agyConvCache.keys()) if (!sessionIds.has(id)) agyConvCache.delete(id);
     const partitionNow = () => partitionSwarmSessions({
       rootDir: ROOT,
       runtimeDir: RUNTIME_DIR,
@@ -2351,6 +2402,7 @@ async function buildSnapshot(forceRoster = false) {
       verification: lastVerification,
       descriptors: partitioned.descriptors,
       rawRoster: roster,
+      rosterObservedAt: observedRosterAt,
       rawSessions: sessions,
     };
     // Generation + cursor fence: never let a delayed pre-reset build overwrite post-reset caches!
@@ -2370,6 +2422,7 @@ async function buildSnapshot(forceRoster = false) {
       retainedThreadRouting = partitioned.threadRouting;
       retainedDefaultSwarmId = built.defaultSwarmId;
       lastBuiltSnapshot = built;
+      lastGoodSnapshot = built;
       lastBuiltSnapshotAt = Date.now();
     }
     return built;
@@ -2382,6 +2435,24 @@ async function buildSnapshot(forceRoster = false) {
     task.then(clearInFlight, clearInFlight);
   }
   return task;
+}
+
+// Display endpoints can return a stale frame. Actions still require a successful snapshot.
+async function buildDisplaySnapshot(forceRoster = false) {
+  try {
+    return await buildSnapshot(forceRoster);
+  } catch (error) {
+    if (error !== rosterFailure?.error) warnOperation('build snapshot', error);
+    if (lastGoodSnapshot?.gen !== (acc.resets || 0)) throw error;
+    return { ...lastGoodSnapshot, snapshotStale: true };
+  }
+}
+
+function snapshotFreshness(snapshot) {
+  return {
+    snapshotStale: snapshot.snapshotStale === true,
+    rosterAgeMs: Math.max(0, Date.now() - snapshot.rosterObservedAt),
+  };
 }
 
 // SSE client management & serialized, generation-fenced publication + auto swarm_board projection sync
@@ -2428,7 +2499,7 @@ function scheduleBoardSync(snap = null) {
         await writeSwarmBoardProjection({ accumulator: acc });
       }
     } catch (err) {
-      console.error('[board-sync] warning:', err.message);
+      warnOperation('board projection', err);
     }
   }, 1500);
 }
@@ -2446,7 +2517,8 @@ async function runSerializedBroadcast() {
       broadcastQueued = false;
       const doForce = pendingForceBroadcast;
       pendingForceBroadcast = false;
-      const snap = await buildSnapshot(doForce);
+      const snap = await buildDisplaySnapshot(doForce).catch(() => null);
+      if (!snap) continue;
       // Monotonic generation + cursor fence: never regress published state to an older cursor in the same DB generation
       if (snap.gen > lastPublishedGen) {
         lastPublishedGen = snap.gen;
@@ -2456,7 +2528,7 @@ async function runSerializedBroadcast() {
       } else {
         continue;
       }
-      scheduleBoardSync(snap);
+      if (!snap.snapshotStale) scheduleBoardSync(snap);
       if (!sseClients.size) continue;
       const payload = {
         uiVersion: UI_VERSION,
@@ -2473,12 +2545,14 @@ async function runSerializedBroadcast() {
         evicted: snap.evicted,
         subagentCount: snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       };
       const fp = JSON.stringify({
         g: snap.gen,
         c: snap.cursor,
+        stale: snap.snapshotStale === true,
         v: snap.verification?.at,
         tabs: payload.swarmTabs.revision,
         sw: (snap.swarms || []).map(s => [
@@ -2493,6 +2567,7 @@ async function runSerializedBroadcast() {
           s.stage?.lifecycle?.endedAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
+          s.stage?.integrator,
           (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId, x.capacity, x.modelTier]),
         ]),
       });
@@ -2503,7 +2578,7 @@ async function runSerializedBroadcast() {
       }
     } while (broadcastQueued || pendingForceBroadcast);
   } catch (err) {
-    console.error('[sse-broadcast] error:', err.message);
+    warnOperation('publish SSE snapshot', err);
   } finally {
     lastBroadcastDoneAt = Date.now();
     broadcastRunning = false;
@@ -2692,6 +2767,9 @@ const CLIENT_HTML = `<!doctype html>
   .goal-text { font-weight: 600; font-size: 13px; letter-spacing: -.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .goal-horizon { font: 700 12px/1 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink2); padding-left: 9px; border-left: 1px solid var(--edge); white-space: nowrap; flex: none; }
   .goal-horizon:empty { display: none; }
+  .goal-roles { color: var(--ink2); font-size: 11px; max-width: min(45%, 260px); flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .goal-roles:empty { display: none; }
+  @media (max-width: 650px) { .goal-roles { display: none; } }
   .hud-actions { justify-self: end; display: flex; gap: 8px; }
   .swarm-tabs { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 12px; max-width: min(100%, 1120px); min-width: 0; }
   .swarm-tab-list { display: flex; gap: 4px; min-width: 0; }
@@ -2822,6 +2900,7 @@ const CLIENT_HTML = `<!doctype html>
     <button type="button" class="hud-panel goal-pill" id="goal-pill" aria-expanded="false" aria-controls="goal-popover" title="Swarm goal & long-horizon checklist">
       <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>
       <span class="goal-text" id="goal-headline">Loading goal…</span>
+      <span class="goal-roles" id="goal-roles"></span>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">
@@ -2926,7 +3005,12 @@ const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
-  getNativeStatus: conversationId => agyConvCache.get(conversationId),
+  getNativeStatus: conversationId => {
+    const entry = agyConvCache.get(conversationId);
+    // Quota evidence can remain valid while the conversation state is unverified.
+    return freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+  },
+  remindIntegrator: sendOrchestrationMessage,
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;
@@ -3028,7 +3112,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/snapshot') {
-      const snap = await buildSnapshot(url.searchParams.get('refresh') === '1');
+      const snap = await buildDisplaySnapshot(url.searchParams.get('refresh') === '1');
       const requestedSwarm = (url.searchParams.get('swarm') || '').trim().toLowerCase();
       let chosen = null;
       if (requestedSwarm) {
@@ -3041,7 +3125,7 @@ const server = createServer(async (req, res) => {
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       const swarmTabs = swarmTabPreferences();
-      const cacheKey = !requestedSwarm ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
+      const cacheKey = !requestedSwarm && !snap.snapshotStale ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
       if (cacheKey && snap._defaultSnapKey === cacheKey && typeof snap._defaultSnapJson === 'string') {
         res.end(snap._defaultSnapJson);
         return;
@@ -3061,6 +3145,7 @@ const server = createServer(async (req, res) => {
         evicted: snap.evicted,
         subagentCount: chosen ? chosen.subagentCount : snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       });
@@ -3710,6 +3795,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stream') {
+      const snap = await buildDisplaySnapshot();
       if (sseClients.size >= MAX_SSE_CLIENTS) {
         const oldest = sseClients.values().next().value;
         if (oldest) {
@@ -3728,7 +3814,6 @@ const server = createServer(async (req, res) => {
       req.on('close', () => sseClients.delete(res));
       req.on('error', () => sseClients.delete(res));
 
-      const snap = await buildSnapshot(false);
       writeSseFrame(res, 'snapshot', {
         uiVersion: UI_VERSION,
         swarmTabs: swarmTabPreferences(),
@@ -3744,6 +3829,7 @@ const server = createServer(async (req, res) => {
         evicted: snap.evicted,
         subagentCount: snap.subagentCount,
         rssMb: snap.rssMb,
+        ...snapshotFreshness(snap),
         verification: snap.verification,
         commStats: summarizeCommStats(),
       });
