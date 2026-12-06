@@ -1,15 +1,67 @@
 # Help board
 
-A stuck bird posts its blocker with `./starling ask --swarm <id> --thread <thread> -- "<blocker>"`, and one free
-peer claims it. [Swarm help and backlog](swarm-work.md) covers that queue. This page covers what happens when a
-bird cannot or should not wait for a peer.
+A stuck bird posts its blocker with `./starling ask --swarm <id> --thread <thread> -- "<blocker>"`. Starling then
+asks one bird at a time to take it. [Swarm help and backlog](swarm-work.md) covers the queue and its commands.
+This page covers how a request finds a bird, and what happens when a bird cannot or should not wait for a peer.
 
 ## When a bird goes quiet
 
-If a bird is stuck, or stops reporting while it is working, Starling opens one help card for it. The card gives
-the reason, how long the bird has been stuck and the card it was working on. A listening peer takes it from the
-queue like any other request, and the card closes when the stall clears. Fledgling stalls appear in the stage's
-stall list.
+Starling opens one help card for a bird that has been blocked for 3 minutes, or that holds work and has shown no
+sign of life for 30 minutes. The card says who is stuck, on what, since when and what is known. The card closes
+when the bird moves again.
+
+One stall is one request. If the bridge restarts while the bird is still stuck, the same request comes back as it
+was, with the bird that has it and the birds already asked. A bird that is out of capacity and holds no card gets
+no request. Fledgling stalls appear in the stage's stall list.
+
+## Who is asked
+
+One bird at a time, in this order:
+
+1. A free bird. It has 3 minutes to answer.
+2. A busy bird. It keeps its own work going and puts a native subagent on the request. It has 5 minutes.
+3. The lead, once, with the list of the birds asked before it. It has 5 minutes.
+4. If nobody is left, the card becomes a **Rider** card, `Nobody can help @bird`. It gives the reason bird by
+   bird, and it goes back to the queue when a bird becomes free.
+
+A card whose bird cannot go on (a takeover) and a plain `./starling ask` go down the same ladder.
+
+Not asked: the stuck bird, a bird that is stuck itself, a bird that already helps another, a bird out of
+capacity, and a bird that refused this request or took it and let it go. A busy bird that did not answer can be
+asked again when it is free.
+
+## How a bird answers
+
+Each request has a thread of its own, `help-<stuck bird>-<id>`. The ask names it. Starling reads only the asked
+bird's lines on that thread, and a reply to the ask on any thread. What the bird writes about its own work on the
+stuck card's thread is not an answer.
+
+| First line of the answer | What happens |
+| --- | --- |
+| "Taking it", "On it", "Looking now", "Spawned a subagent on it" | The bird has the card. It moves to **Doing** and says `@bird is on it`, with the bird's own words |
+| "I cannot", "Busy, can't right now", "Ask someone else" | The next bird is asked at once |
+| Anything else: "ok", a question, "I will look at it tomorrow" | No answer yet. The time runs on, and then the next bird is asked |
+
+A refusal in the line wins over a take in the same line ("Got it, but I can't today"). While no bird has
+answered, the card stays in **To do** and says who was asked and how long ago: `asked @bird · 2m`.
+
+A bird that has the request writes on its thread when something changes. After 30 minutes without a line from
+that bird, the next bird is asked. To let go of the request sooner, the bird says "giving it back" there. A report
+that has "can't" in it ("Still can't fix the prompt, trying another way") is a report, and the bird keeps the
+request. When the work moves again, the bird closes the request:
+
+```sh
+./starling work done <request-id> --swarm <id> --as <bird>
+```
+
+Known limits:
+
+- A bird that starts on a takeover on the card's own thread, without an answer to the ask, is not read. A second
+  bird is asked when the time is up.
+- A long report whose first line has a take phrase in it ("… and I will do it") can read as a take.
+- A request, a line of the lead or a `CANDIDATE:` line on the request's thread opens a board card of its own
+  beside the help card.
+- The time in the request text ("since 2:10 PM (4m)") is the time when the request was filed.
 
 ## When a bird needs you (or blows the whistle)
 
