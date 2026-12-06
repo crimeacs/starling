@@ -221,6 +221,13 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   const backlog = own(message(34500, 'starling-work', `[starling-work:9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b] Backlog assignment\nRequested by @claudelead in swarm release.\nRebuild the chart palette in ui/palette.css\n${envelope('dipper')} 9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b --swarm release --as dipper.`,
     'dipper', { intent: 'request', thread: 'palette' }));
   assert.deepEqual(cardsOf([backlog]).map(c => [c.id.split('.')[0], c.ownerId]), [['post-34500', 'starling-release/dipper']]);
+  // Queue work that only has the word "judge" in it is work, not a review assignment (ibis #35069).
+  for (const [id, task] of [[34501, 'Judge the three palette options in ui/palette.css against the brand sheet and write the comparison'],
+    [34502, 'Add a judge panel to the Inspector in ui/judge-panel.mjs'], [34503, 'Independent outside judge pass on the export: check the fonts in tools/export.py and fix what is wrong']]) {
+    const work = own(message(id, 'starling-work', `[starling-work:9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b] Backlog assignment\nRequested by @claudelead in swarm release.\n${task}\n${envelope('dipper')} 9d2d603c-1402-4f6f-8f6e-0c1d2e3f4a5b --swarm release --as dipper.`,
+      'dipper', { intent: 'request', thread: `task-${id}` }));
+    assert.deepEqual(cardsOf([work]).map(c => [c.id.split('.')[0], c.ownerId, c.what]), [[`post-${id}`, 'starling-release/dipper', task]], task);
+  }
   // A bird that asks for a review in the same words is a bird's request, as before.
   assert.equal(cardsOf([{ ...judge, instance: 'claudelead', data: { ...judge.data, from: 'claudelead', sender_kind: 'instance' } }]).length, 1);
 }

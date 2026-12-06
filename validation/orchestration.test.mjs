@@ -966,6 +966,28 @@ test('lead #34435: the utilization pass files at most one judge item per head, a
   pass();
   assert.equal(reviews().length, 4, 'the cut is not handed out again when its card changes');
 
+  // osprey #34962, U2: a new head after a REJECT, with the rejected head named first, is new work for a judge.
+  const alice = { id: 'post-40000', lane: 'review', ownerId: 'release/pipit', label: 'Export fix', thread: 'export-fix',
+    candidates: [{ by: 'release/pipit', summary: 'bird/alice aaaaaa1: first version', seq: 40000 }], updatedSeq: 40000, freshness: { lastEventAt: ago(now, 90), live: false } };
+  entry.stage.board = [alice];
+  pass();
+  alice.candidates.push({ by: 'release/pipit', summary: 'After the REJECT of aaaaaa1: bird/alice is at bbbbbb2, both must-fixes in.', seq: 40200 });
+  alice.freshness = { lastEventAt: ago(now, 90), live: false };
+  pass();
+  assert.deepEqual(reviews().slice(4).map(item => item.autoWork.head), ['aaaaaa1', 'bbbbbb2'], 'U2: the head is the commit the branch is at, not the rejected one named before it');
+  // U3: two cards, two heads, and both candidates name main's commit first.
+  const merged = (id, bird, sha) => ({ id, lane: 'review', ownerId: `release/${bird}`, label: `Merge of ${bird}`, thread: `merge-${bird}`,
+    candidates: [{ by: `release/${bird}`, summary: `Main 447e7c7 is merged in. bird/${bird} ${sha}: suites pass.`, seq: 41000 }], updatedSeq: 41000, freshness: { lastEventAt: ago(now, 90), live: false } });
+  entry.stage.board = [merged('post-41000', 'pipit', 'ccccc33'), merged('post-41100', 'osprey', 'ddddd44')];
+  pass();
+  assert.deepEqual(reviews().slice(6).map(item => item.autoWork.head), ['ccccc33', 'ddddd44'], 'U3: main\'s commit is not the head; each card gets its judge');
+  // What a text hands in, case by case.
+  for (const [text, head] of [['bird/alice bbbbbb2: the two must-fixes', 'bbbbbb2'], ['Rebased: bird/x was at aaaaaa1, is now at bbbbbb2', 'bbbbbb2'],
+    ['[R4 round 4] bird/pipit dc01cf7. Main 9272691 is merged in, ui/demo.html rebuilt', 'dc01cf7'], ['bird/alice aaaaaa1 was rejected; bird/alice is at bbbbbb2 now', 'bbbbbb2'], ['Main 447e7c7 is merged in; the fix is ddddd44.', 'ddddd44'],
+    ['Both must-fixes are in e76ae25f1c (bird/dipper).', 'e76ae25'], ['Fixed (work item 42293fce): bird/alice aaaaaa1', 'aaaaaa1'],
+    ['Work ab1faa1c', null], ['continue R8 on top of 79e6f53', null], ['merged in 447e7c7, nothing else', null], ['Second version of the export, fonts fixed.', null],
+    ['Deck v9 in decks/v9.pptx, 1234567 bytes', null]]) assert.equal(workApi.headIn(text), head, text);
+
   // 4. A journal written by the code before this rule: its item for a head is found by the head in its text.
   const oldDir = mkdtempSync(join(tmpdir(), 'starling-one-judge-old-'));
   t.after(() => rmSync(oldDir, { recursive: true, force: true }));
@@ -982,6 +1004,13 @@ test('lead #34435: the utilization pass files at most one judge item per head, a
     { state: 'done', autoWork: { kind: 'review', key: 'review:work-old:3', cardId: 'work-old' } })); return all; });
   workApi.reconcileBoardUtilization(old, entry, old.load(), { workers, lead: 'claudelead', now });
   assert.equal(old.load().length, 2, 'nothing new for a head or a card the old code already handed out');
+  // An older item is known by the head it was filed for, not by any commit its text names.
+  old.mutate(all => { all.push(Object.assign(createRequest({ swarm: 'release', startedAt: entry.goal.startedAt, requestedBy: 'pipit', thread: 'merge-pipit', type: 'backlog',
+    body: '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Merge of pipit" (#merge-pipit).\nLatest candidate: Main 447e7c7 is merged in. bird/pipit ccccc33: suites pass.' }),
+    { state: 'done', autoWork: { kind: 'review', key: 'review:post-41000:41000', cardId: 'post-41000' } })); return all; });
+  entry.stage.board = [merged('post-41200', 'pipit', 'ccccc33'), { ...cut, id: 'post-42000', label: 'Cut at 447e7c7', thread: 'cut-2', updatedSeq: 42000 }];
+  workApi.reconcileBoardUtilization(old, entry, old.load(), { workers, lead: 'claudelead', now });
+  assert.deepEqual(old.load().slice(3).map(item => item.autoWork.head), ['447e7c7'], 'ccccc33 was handed out by the older code; 447e7c7 was only named in that text');
 });
 
 test('workCards attach verifiable work-item provenance and real-time live vs idle freshness', () => {
