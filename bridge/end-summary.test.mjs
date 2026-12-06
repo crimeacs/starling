@@ -204,7 +204,7 @@ test('R11: line one answers the goal from the journal: the file, its accepted ve
   assert.deepEqual(s.parts.next, ['Nothing: it is done.']);
   // The file the rider opens, as posted (the CLI and the bridge put the path found on disk here).
   assert.deepEqual(s.deliverable, { path: SLIDE, eventId: 31989 });
-  assert.deepEqual(mechanicalSummary({ ...facts, delivery: { ...facts.delivery, path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } }).deliverable, { path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx', eventId: 31989 });
+  assert.deepEqual(mechanicalSummary({ ...facts, delivery: { ...facts.delivery, path: '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } }).deliverable, { path: '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx', eventId: 31989 });
   // The verdict on the delivered file is the first thing behind the text.
   assert.deepEqual([s.evidence[0].kind, s.evidence[0].ref, s.evidence[0].ok, s.evidence[0].text], ['verdict', 31989, true, '@judge accepted version 9b']);
   // No working names: no card title is a subject in the four lines.
@@ -1011,8 +1011,8 @@ test('the request a bird receives carries the template and the board facts', () 
   assert.match(body, /It refuses a conclusion that is a count of cards, that does not name the delivered file, or that names a card id or a hash/);
   // What the journal shows delivered is handed to the author; with none read, the line is absent.
   assert.doesNotMatch(body, /Delivered, as the journal shows it/);
-  const withDelivery = summaryRequest({ swarm: 'bain', to: 'lead', facts: { ...slideFacts(), delivery: { ...slideFacts().delivery, path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } } });
-  assert.match(withDelivery, /\nDelivered, as the journal shows it: \/work\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx, version 9b \(candidate #31546 by @carto\); accepted by @judge \(#31989\); 4 earlier versions before it\. On disk: \/home\/rider\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx\n/);
+  const withDelivery = summaryRequest({ swarm: 'bain', to: 'lead', facts: { ...slideFacts(), delivery: { ...slideFacts().delivery, path: '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } } });
+  assert.match(withDelivery, /\nDelivered, as the journal shows it: \/work\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx, version 9b \(candidate #31546 by @carto\); accepted by @judge \(#31989\); 4 earlier versions before it\. On disk: \/srv\/decks\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx\n/);
   assert.match(body, /Board facts for the goal "Public release":/);
   assert.match(body, /\.\/starling summary --swarm release --as lark/);
   for (const flag of ['--conclusion', '--means', '--why', '--next', '--evidence verdict:#<event>']) assert.ok(body.includes(flag), flag);

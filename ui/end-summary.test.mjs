@@ -161,7 +161,7 @@ test('a board where most cards closed unverified reads as such', () => {
 });
 
 test('R11: the delivered file is on the card under line one, as a path a click copies', () => {
-  const path = '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
+  const path = '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
   const html = renderEndSummary(base({ deliverable: { path, eventId: 31989 } }));
   assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span>${path}</span><i>Copy path</i></button></dd>`));
   assert.match(renderEndSummary(base({ deliverable: { path } }), { copied: true }), /<i>Copied<\/i>/);
