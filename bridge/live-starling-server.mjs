@@ -985,38 +985,42 @@ const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
 
-async function fetchAndCacheAgyConv(convId) {
+function freshAgyStatus(entry) {
+  return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
+}
+
+async function refreshAgyConv(convId, entry) {
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  const previousState = entry.unavailable ? null : entry.conv?.state?.runState;
+  const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
   const [conv, kidsResp] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
     callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
-  ]);
-  const entry = { conv, kidsResp, at: Date.now(), refreshing: null };
-  const prev = agyConvCache.get(convId);
-  agyConvCache.set(convId, entry);
-  if (prev && JSON.stringify([prev.conv?.state?.runState, prev.kidsResp?.conversations?.length]) !== JSON.stringify([conv?.state?.runState, kidsResp?.conversations?.length])) {
-    scheduleBroadcast(false);
-  }
-  return entry;
+  ]).catch(() => [null, null]);
+  if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+
+  entry.checkedAt = Date.now();
+  entry.refreshing = false;
+  entry.unavailable = conv?.id !== convId;
+  if (!entry.unavailable) Object.assign(entry, { conv, kidsResp, at: entry.checkedAt });
+  const state = entry.unavailable ? null : conv.state?.runState;
+  const children = entry.unavailable ? null : kidsResp?.conversations?.length;
+  lastBuiltSnapshot = null;
+  if (state !== previousState || children !== previousChildren) scheduleBroadcast(false);
 }
 
-async function getAgyConvCached(convId, force = false) {
-  const now = Date.now();
-  const hit = agyConvCache.get(convId);
-  const ttl = force ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
-  if (hit && now - hit.at < ttl) return hit;
-  if (hit && !force && now - hit.at < 30000) {
-    if (!hit.refreshing) {
-      hit.refreshing = fetchAndCacheAgyConv(convId).catch(() => null).finally(() => {
-        const cur = agyConvCache.get(convId);
-        if (cur) cur.refreshing = null;
-      });
-    }
-    return hit;
+function getAgyConvCached(convId, force = false) {
+  let entry = agyConvCache.get(convId);
+  if (!entry) {
+    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
+    agyConvCache.set(convId, entry);
   }
-  if (hit?.refreshing) return hit.refreshing;
-  const p = fetchAndCacheAgyConv(convId);
-  if (hit) hit.refreshing = p;
-  return p;
+  const interval = force && !entry.unavailable ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
+  if (!entry.refreshing && Date.now() - entry.checkedAt >= interval) {
+    entry.refreshing = true;
+    setImmediate(() => { void refreshAgyConv(convId, entry); });
+  }
+  return entry;
 }
 
 // An official Antigravity conversation idle (RUN_STATE_IDLE, no running child) for this long is
@@ -1039,16 +1043,15 @@ function formatIdleAge(ms) {
 function parkedAgyHandles(sessions = loadAgySessions()) {
   const out = new Set();
   for (const [handle, binding] of Object.entries(sessions || {})) {
-    const hit = binding?.conversationId ? agyConvCache.get(binding.conversationId) : null;
+    const hit = freshAgyStatus(agyConvCache.get(binding?.conversationId));
     if (hit?.conv && agyConversationParked(hit.conv, null)) out.add(handle.toLowerCase());
   }
   return out;
 }
 
-async function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
+function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverride = null) {
   const sessions = sessionsOverride || loadAgySessions();
   if (!Object.keys(sessions).length) return projected;
-  const { lsAddress } = getLsCredentials();
   const presentIds = new Set((projected.agents || []).map(a => String(a.id).split('/').pop().toLowerCase()));
   const baseAgents = [...(projected.agents || [])];
   // Ensure Antigravity sessions assigned to this swarm appear even before their first adhoc hcom row
@@ -1067,29 +1070,29 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       thread: [],
     });
   }
-  const agents = await Promise.all(baseAgents.map(async agent => {
+  const agents = baseAgents.map(agent => {
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    if (!lsAddress) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
-    const { conv, kidsResp } = (await getAgyConvCached(binding.conversationId, force)) || {};
-    if (!conv?.id) {
-      return {
-        ...agent,
-        provider: binding.label || 'Antigravity',
-        sessionId: binding.conversationId,
-        task: agent.task || binding.task || '',
-        artifact: agent.artifact || binding.artifact || '',
-      };
-    }
+    const entry = getAgyConvCached(binding.conversationId, force);
+    const observedAt = entry.at ? new Date(entry.at).toISOString() : '';
+    const boundAgent = {
+      ...agent,
+      provider: binding.label || 'Antigravity',
+      sessionId: binding.conversationId,
+      task: agent.task || binding.task || '',
+      artifact: agent.artifact || binding.artifact || '',
+      observedAt,
+    };
+    const fresh = freshAgyStatus(entry);
+    if (!fresh) return {
+      ...boundAgent,
+      state: 'unknown',
+      rawState: 'unknown',
+      stateDetail: entry.at ? 'Antigravity status unavailable. Showing the last observation time.' : 'Waiting for Antigravity status.',
+      children: null,
+    };
+    const { conv, kidsResp } = fresh;
     const runState = conv.state?.runState || '';
     const children = Array.isArray(kidsResp?.conversations)
       ? observeAntigravityNativeChildren(conv.id, kidsResp.conversations, mapRunState)
@@ -1112,18 +1115,15 @@ async function enrichOfficialAntigravityAgents(projected, force = false, session
       stateDetail = `${roleBadge}Antigravity session parked · idle ${formatIdleAge(parked.idleMs)} · conv ${conv.id.slice(0, 8)}`;
     }
     return {
-      ...agent,
-      provider: binding.label || 'Antigravity',
-      sessionId: conv.id,
+      ...boundAgent,
       state: mappedState,
+      rawState: runState,
       stateDetail,
       ...(parked ? { agyParked: true } : {}),
       ...(mappedState === 'active' && activity ? { liveActivity: activity } : {}),
-      task: agent.task || binding.task || '',
-      artifact: agent.artifact || binding.artifact || '',
       children,
     };
-  }));
+  });
   return { ...projected, agents };
 }
 
@@ -1871,7 +1871,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         Object.entries(desc.sessions || {}).map(([k, v]) => [k, { ...v, task: '', artifact: '' }]),
       )
     : desc.sessions;
-  const withAgy = await enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
+  const withAgy = enrichOfficialAntigravityAgents(withClaudeKids, forceRoster, scopedSessions);
   injectRecordedLead(withAgy, desc.explicitLead, epochEvents.length ? epochEvents : desc.events);
   const cleaned = applyCleanProviderNames(withAgy, desc.sessions, epochEvents.length ? epochEvents : desc.events, desc.explicitLead);
   const model = normalizeModel(cleaned);
@@ -2310,6 +2310,8 @@ async function buildSnapshot(forceRoster = false) {
     const evictedSnap = acc.evicted || 0;
     const roster = await getRoster(forceRoster);
     const sessions = loadAgySessions();
+    const sessionIds = new Set(Object.values(sessions).map(binding => binding?.conversationId));
+    for (const id of agyConvCache.keys()) if (!sessionIds.has(id)) agyConvCache.delete(id);
     const partitionNow = () => partitionSwarmSessions({
       rootDir: ROOT,
       runtimeDir: RUNTIME_DIR,
@@ -2926,7 +2928,7 @@ const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
-  getNativeStatus: conversationId => agyConvCache.get(conversationId),
+  getNativeStatus: conversationId => freshAgyStatus(agyConvCache.get(conversationId)),
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;

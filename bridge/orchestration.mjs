@@ -219,9 +219,15 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const managed = new Map(workers.map(worker => [worker.handle, worker]));
       const remaining = [];
       const stopped = prior?.epoch === epoch ? [...prior.stopped] : [];
+      const nativeIds = new Set(Object.values(desc?.sessions || {}).map(binding => binding?.conversationId).filter(Boolean));
       for (const agent of fresh.stage.agents || []) {
         const handle = handleOf(agent.id);
-        if (handle === leadHandle || !liveStates.has(agent.state)) continue;
+        if (handle === leadHandle) continue;
+        if (agent.state === 'unknown' && nativeIds.has(agent.sessionId)) {
+          remaining.push({ handle, reason: 'Native Antigravity status is unavailable' });
+          continue;
+        }
+        if (!liveStates.has(agent.state)) continue;
         const worker = managed.get(handle);
         if (!worker) remaining.push({ handle, reason: 'Worker ownership or current process could not be verified' });
         else if (worker.provider === 'antigravity') {
