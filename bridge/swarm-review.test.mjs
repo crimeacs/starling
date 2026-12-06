@@ -1025,18 +1025,78 @@ rule('one merge command per owner and branch, for the latest accepted head, also
     const sent = claimReviewNotices(rounds.store, rounds.entry, { events: rounds.events, lead: 'lead', repoRoot: () => '/repo' });
     assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'ccccccc']]);
   } finally { rounds.close(); }
-  // An earlier head that was accepted while the later one still waits for its verdict keeps its own command.
+  // An earlier head accepted after its owner delivered a later one: that head is no longer the branch
+  // tip, so no command for it (lead #34336). The later head gets the command when it is accepted.
   const early = swarm();
   try {
     const a = deliver(early, 'wick', '4a65840', 'r4-a', 'First round');
-    deliver(early, 'wick', 'd6e840b', 'r4-b', 'Second round');
+    const b = deliver(early, 'wick', 'd6e840b', 'r4-b', 'Second round');
     early.setMerged(new Set());
     early.frame();
     early.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 4a65840', { thread: 'r4-a' });
     early.frame();
-    assert.deepEqual([early.card(a.asked).waitingOn, early.card(a.asked).mergeWith], ['merge', undefined]);
-    assert.deepEqual(claimReviewNotices(early.store, early.entry, { events: early.events, lead: 'lead', repoRoot: () => '/repo' }).map(notice => command.exec(notice.body)?.[1]), ['4a65840']);
+    assert.deepEqual([early.card(a.asked).waitingOn, early.card(a.asked).mergeWith, early.card(a.asked).mergeMoved], ['merge', undefined, 'd6e840b']);
+    assert.deepEqual(claimReviewNotices(early.store, early.entry, { events: early.events, lead: 'lead', repoRoot: () => '/repo' }), []);
+    early.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick d6e840b', { thread: 'r4-b' });
+    early.frame();
+    assert.deepEqual([early.card(b.asked).waitingOn, early.card(a.asked).mergeWith], ['merge', 'd6e840b']);
+    assert.deepEqual(claimReviewNotices(early.store, early.entry, { events: early.events, lead: 'lead', repoRoot: () => '/repo' }).map(notice => command.exec(notice.body)?.[1]), ['d6e840b']);
   } finally { early.close(); }
+});
+
+// Lead #34336: a merge command goes out only for the head the latest outside ACCEPT names, never for
+// a head a later verdict rejected or a later head replaced, and never for a head already in main.
+rule('no merge command for a head that was rejected since, replaced by a later head, or is in main', async s => {
+  const command = /Merge it, run from \/repo: \.\/starling git merge @wick --approved-by @(\w+) --sha (\w+)$/;
+  const told = world => claimReviewNotices(world.store, world.entry, { events: world.events, lead: 'lead', repoRoot: () => '/repo' })
+    .map(notice => [notice.kind, ...(command.exec(notice.body) || []).slice(1)]);
+  const accepted = world => {
+    const { asked } = deliver(world, 'wick', 'bbaf352', 'r4', 'Round 6');
+    world.setMerged(new Set());
+    world.frame();
+    world.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick bbaf352\nCOUNTERFACTUAL: mutant caught.', { thread: 'r4', intent: 'ack' });
+    world.frame();
+    assert.deepEqual([world.card(asked).waitingOn, world.card(asked).acceptedBy], ['merge', id('vire')]);
+    return asked;
+  };
+  // The plain case: the command names the accepted head and who accepted it.
+  accepted(s);
+  assert.deepEqual(told(s), [['merge', 'vire', 'bbaf352']]);
+  // Replaced: the owner has reported a later head of that branch (here in a message that sits on no card).
+  const moved = swarm();
+  try {
+    const asked = accepted(moved);
+    moved.say('wick', ['vire', 'lead'], 'For judging: bird/wick 0f58b30, main merged in.', { thread: 'cut' });
+    moved.frame();
+    assert.deepEqual([moved.card(asked).waitingOn, moved.card(asked).mergeMoved], ['merge', '0f58b30']);
+    assert.equal(reviewNoticesDue(moved.entry, moved.store.load()), false);
+    assert.deepEqual(told(moved), [], 'the accepted head is no longer the tip of the branch');
+    // The later head is delivered on its own card and accepted: one command, for it.
+    const next = deliver(moved, 'wick', '05cf3a3', 'r4b', 'Round 7');
+    moved.frame();
+    moved.say('sable', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick 05cf3a3\nCOUNTERFACTUAL: mutant caught.', { thread: 'r4b', intent: 'ack' });
+    moved.frame();
+    assert.deepEqual([moved.card(next.asked).waitingOn, moved.card(asked).mergeWith], ['merge', '05cf3a3']);
+    assert.deepEqual(told(moved), [['merge', 'sable', '05cf3a3']]);
+  } finally { moved.close(); }
+  // Rejected since: another bird's REJECT of the accepted head comes before the command went out.
+  const rejected = swarm();
+  try {
+    const asked = accepted(rejected);
+    rejected.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick bbaf352: a restart sends four merge commands.', { thread: 'r4', intent: 'ack' });
+    rejected.frame();
+    assert.deepEqual([rejected.card(asked).lane, rejected.card(asked).waitingOn], ['doing', 'rework']);
+    assert.deepEqual(told(rejected), []);
+  } finally { rejected.close(); }
+  // In main already: Done by its merge, nothing to tell anyone.
+  const merged = swarm();
+  try {
+    const asked = accepted(merged);
+    merged.setMerged(new Set(['bbaf352']));
+    merged.frame();
+    assert.equal(merged.card(asked).lane, 'done');
+    assert.deepEqual(told(merged), []);
+  } finally { merged.close(); }
 });
 
 for (const [name, check] of rules) {

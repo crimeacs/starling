@@ -342,7 +342,8 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
         }
       }
       // Not while git has yet to say whether the head is in main (the first frames after a start).
-      if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !card.mergeUnknown && !review.mergeToldAt) {
+      // Nor for a head its owner has since moved past (card.mergeMoved): it is not the branch tip any more.
+      if (review.outcome === 'accepted' && card?.waitingOn === 'merge' && !card.mergeUnknown && !card.mergeMoved && !review.mergeToldAt) {
         // The owner's latest accepted head on that branch contains this one: the command is for that head.
         // A covered card never names its own head (it may be one a judge rejected): the head that covers it, which the card carries.
         const head = card.mergeWith || (card.coveredBy ? card.coveredHead : card.head);
@@ -369,7 +370,7 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
 
 /** Whether claimReviewNotices has anything to send: asked on every frame, so it never opens the journal. */
 export function reviewNoticesDue(entry, requests) {
-  const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge' && !card.mergeUnknown).map(cardKey));
+  const waitsForMerge = new Set((entry.stage.board || []).filter(card => card?.id && !card.workType && card.waitingOn === 'merge' && !card.mergeUnknown && !card.mergeMoved).map(cardKey));
   const questions = openQuestions(entry.stage.board || [], requests);
   if (questions.length) {
     const asked = new Set(requests.filter(item => current(item, entry) && item.review?.ask).map(item => item.review.key));

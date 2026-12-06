@@ -1681,28 +1681,32 @@ function coverEarlierHeads(slots, records) {
 // The later head counts wherever its owner named it: on another card, or in a message that sits
 // on no card ("for judging: bird/dipper-r8 481385e", release #32770). One line of heads per
 // branch: a head on the owner's second branch supersedes nothing on its first.
-function markSuperseded(slots, records = []) {
-  const at = slot => slot.submissionSeq || slot.reviewSeq || 0;
-  const line = (ownerId, branch) => {
-    const owner = String(ownerId).split('/').pop().toLowerCase();
-    return `${ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
-  };
-  // Every head a bird reported on a branch of its own, in journal order (a head reported without a branch is on its own).
+const headLine = (ownerId, branch) => {
+  const owner = String(ownerId).split('/').pop().toLowerCase();
+  return `${ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
+};
+// Every head a bird reported on a branch of its own, per line, in journal order (a head reported without a branch is on its own).
+function headReports(records) {
   const reports = new Map();
   for (const { message, beat } of records) {
     if (!beat.fromId || message.ams?.verdict) continue;
     const head = deliveredHead(message);
     if (!head) continue;
-    const key = line(beat.fromId, message.headBranch);
+    const key = headLine(beat.fromId, message.headBranch);
     if (!reports.has(key)) reports.set(key, []);
     const list = reports.get(key);
     // A head named again is the report it first was: mentioning an old head moves nothing.
     if (!list.some(report => sameHead(report.head, head))) list.push({ seq: beat.seq, head });
   }
+  return reports;
+}
+function markSuperseded(slots, records = []) {
+  const at = slot => slot.submissionSeq || slot.reviewSeq || 0;
+  const reports = headReports(records);
   for (const slot of slots) {
     const { card } = slot;
     if (!card.replay || !card.head || !card.ownerId || card.lane !== 'review' || card.waitingOn !== 'review' || !at(slot)) continue;
-    const later = (reports.get(line(card.ownerId, card.headBranch)) || []).findLast(report => report.seq > at(slot) && !sameHead(report.head, card.head));
+    const later = (reports.get(headLine(card.ownerId, card.headBranch)) || []).findLast(report => report.seq > at(slot) && !sameHead(report.head, card.head));
     if (later) card.supersededBy = later.head;
   }
 }
@@ -1764,14 +1768,10 @@ function holdForMerge(slots, merged, approver = null, resolve = () => null) {
 // owner's cards that wait for the merge on one branch, the one delivered last names the head to
 // merge; the others carry it (`mergeWith`, and who accepted it), so one command goes out for one
 // head even when that card is not among those the board shows (release, after #33320).
-function mergeWithLatest(slots) {
+function mergeWithLatest(slots, records = []) {
   // When the owner reported the head (a verdict moves reviewSeq, so that is not it).
   const at = slot => slot.headSeq || slot.submissionSeq || slot.reviewSeq || 0;
-  const line = card => {
-    const owner = String(card.ownerId).split('/').pop().toLowerCase();
-    const branch = card.headBranch || '';
-    return `${card.ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
-  };
+  const line = card => headLine(card.ownerId, card.headBranch);
   const waiting = slots.filter(slot => slot.card.replay && slot.card.lane === 'review' && slot.card.waitingOn === 'merge' && slot.card.head && slot.card.ownerId);
   const latest = new Map();
   for (const slot of waiting) {
@@ -1783,6 +1783,14 @@ function mergeWithLatest(slots) {
     if (top === slot || sameHead(top.card.head, slot.card.head)) continue;
     slot.card.mergeWith = top.card.head;
     slot.card.mergeWithBy = top.card.acceptedBy || top.card.judgedBy || null;
+  }
+  // Lead #34336: an accepted head its owner has since moved past is no longer the tip of the branch
+  // (`./starling git merge` refuses it): nobody is told to merge it. It is Done when main has it.
+  const reports = headReports(records);
+  for (const [key, top] of latest) {
+    const later = (reports.get(key) || []).findLast(report => report.seq > at(top) && !sameHead(report.head, top.card.head));
+    if (!later) continue;
+    for (const slot of waiting) if (line(slot.card) === key) slot.card.mergeMoved = later.head;
   }
 }
 
@@ -2245,7 +2253,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   coverEarlierHeads(slots, records);
   markSuperseded(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
-  mergeWithLatest(slots);
+  mergeWithLatest(slots, records);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
   const shared = findingsIn(events);
