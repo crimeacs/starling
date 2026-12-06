@@ -6,17 +6,17 @@ First public alpha.
 
 ### Added
 
-- Run real Claude Code, Codex and Antigravity sessions as one local swarm. Watch assignments, help requests, handoffs and review on one board.
-- Queue peer help, open a help card when a worker stalls and send rider alerts for decisions that need a person.
-- Organize work with independent exploration, a selected candidate and outside review. Use optional Git worktrees and reviewed merges tied to an exact commit.
-- Try the board with `./starling demo`, a scripted replay that needs Node but no agent sessions or logins.
-- Install from checksum-verified hcom assets when a matching macOS or Linux build is available. The installer can build hcom from source with Rust when needed.
-- Diagnose local prerequisites with `./starling doctor` and move stopped swarm rooms with `./starling swarm move`.
-- Install the `starling` command and the swarm skill for your user, with installer flags to skip either set of links.
+- Claude Code, Codex and Antigravity (through Google's official app) run as one local swarm, with assignments, help requests, handoffs and review on one board.
+- A bird can queue a help request for one peer to claim. A help card opens when a bird stalls, and rider alerts reach a person when a decision needs one.
+- Work can follow a reviewed loop: explore apart, commit to one candidate, then outside review. Git worktrees are optional, and reviewed merges are tied to an exact commit.
+- `./starling demo` replays a scripted swarm on the board. It needs Node but no agent sessions or logins.
+- The installer downloads checksum-verified hcom assets when a matching macOS or Linux build is available, and otherwise builds hcom from source with Rust.
+- `./starling doctor` checks local prerequisites. `./starling swarm move` moves stopped swarm rooms.
+- The installer links the `starling` command and the swarm skill for your user; `--no-link` and `--no-skill` skip either.
 
 ### Fixed
 
-- Report harness login and effective Git identity during first-run checks.
-- Start the stall timer when a listening bird begins work.
+- First-run checks report the harness login and the effective Git identity.
+- The stall timer starts when a listening bird begins work.
 
 See the [v0.1.0 release notes](docs/launch/release-notes-v0.1.0.md).
