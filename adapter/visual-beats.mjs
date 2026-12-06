@@ -862,6 +862,20 @@ function ownSubmission(slots, record, ctx) {
   return held.length === 1 && isResubmission(held[0], record, ctx) ? held[0] : null;
 }
 
+/**
+ * R12 (rule 16): a bird hands its next commit to the judge of its own card as a reply to a note the lead sent to
+ * several birds ("READY for judging: …", #37157 answering #36771). It is the next round on the bird's card, not
+ * an answer on the note's card, which is nobody's.
+ */
+function handInOnOwnCard(slots, record, parent, ctx) {
+  const { message, beat } = record;
+  if (!parent || !beat.fromId || beat.fromId === ctx.leadId || !message.displayThread) return null;
+  if (parent.card.ownerId === beat.fromId || parent.ask?.to === beat.fromId || parent.judgeIds?.some(id => beat.toIds.includes(id))) return null;
+  const held = slots.filter(slot => slot !== parent && slot.card.thread === message.displayThread && slot.card.ownerId === beat.fromId
+    && slot.card.lane !== 'cancelled' && slot.origin < beat.seq && !slot.movedOn && slot.judgeIds?.some(id => beat.toIds.includes(id)));
+  return held.length === 1 && isResubmission(held[0], record, ctx) ? held[0] : null;
+}
+
 /** The card a "Progress:" report is about: one its sender holds in To do or Doing (the replied-to one first). */
 function progressCard(slots, { message, beat }, parent) {
   // Not a request the lead has since replaced with a newer one to this bird (#28183, open for four hours).
@@ -1334,7 +1348,7 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   const targetLane = applyBoardMove(slot, record, subject);
   if (targetLane === 'done' && message.ams?.verdict === 'ACCEPT') slot.acceptedSeq = beat.seq;
   // Something was handed in after the report (HANDOFF:, CANDIDATE:): the card is a review like any other.
-  if (targetLane && ['handoff', 'candidate'].includes(beat.beatKind) && card.replay?.report) delete card.replay.report;
+  if (targetLane && (['handoff', 'candidate'].includes(beat.beatKind) || message.judgeRequest) && card.replay?.report) delete card.replay.report;
   return targetLane ? { cardId: slot.card.id, targetLane } : null;
 }
 
@@ -1386,9 +1400,23 @@ function backlogTask(text) {
   return /\[task\s*:\s*([^\]\n]+)\]/i.exec(task)?.[1]?.trim() || task;
 }
 
+// R12 (rule 16): the lead's judge request names the hand-in it sends to the judge ("dipper #36385") without
+// replying to it, and may name another file. It is that hand-in's review: it belongs to the card the hand-in
+// is on, not to a card of its own that the task's card then waits beside for ever.
+function citedHandIn({ message, beat, parentSeq }, linked, senders) {
+  if (!message.judgeRequest || parentSeq || !message.displayThread) return null;
+  for (const [, id] of String(message.text || '').matchAll(/#(\d{3,})\b/g)) {
+    const seq = Number(id), slot = linked.get(seq), by = senders.get(seq);
+    if (slot && by && by !== beat.fromId && !beat.toIds.includes(by) && slot.card.ownerId === by
+      && slot.card.thread === message.displayThread) return slot;
+  }
+  return null;
+}
+
 function matchOrPost(slots, record, subject, parent, ctx = {}) {
   const reviewed = reviewedSlot(slots, record, parent, ctx);
   if (reviewed !== undefined) return reviewed;
+  if (ctx.cited) return ctx.cited;
   if (record.ownReviewReply) {
     if (!parent || (record.message.displayThread && parent.card.thread && record.message.displayThread !== parent.card.thread)
       || (subject.explicitFiles && !subject.pathKeys.every(key => parent.pathKeys.includes(key)))) return null;
@@ -1407,7 +1435,7 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
         && slot.card.thread === record.message.displayThread && (!slot.ask || slot.ask.by === record.beat.fromId)) slot.movedOn = record.beat.seq;
     }
   }
-  const match = findBoardCard(slots, record, subject, parent, { ...ctx, ask }) || ownSubmission(slots, record, ctx);
+  const match = handInOnOwnCard(slots, record, parent, ctx) || findBoardCard(slots, record, subject, parent, { ...ctx, ask }) || ownSubmission(slots, record, ctx);
   if (match) return match;
   const { message, beat } = record;
   const kind = beat.beatKind;
@@ -1596,6 +1624,8 @@ function settleAnsweredRequests(slots, records, linked) {
     // R12: the lead's request to a bird is answered by what that bird tells the lead, not by a note it sends
     // someone else on the thread (#33842, to the judge). A progress report says the work goes on.
     const own = ours.filter(record => recipients.has(record.beat.fromId) && (!slot.ask || record.beat.toIds.includes(slot.ask.by)));
+    // A card that waits for the judge the requester sent it to is not "answered, nothing left" (rule 16).
+    if (card.lane === 'review' && slot.judgeIds?.length && card.reviewerId && slot.judgeIds.includes(card.reviewerId) && card.reviewerId !== slot.ask?.by) continue;
     // A CANDIDATE is delivered work too (rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
     if (own.some(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind))) continue;
     const latest = new Map(own.map(record => [record.beat.fromId, record]));
@@ -1714,6 +1744,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
   }
   const visible = new Map(slots.map(slot => [slot.card.id, slot]));
   const linked = new Map();
+  const senders = new Map();
   const handoffAudience = new Map();
   const moves = new Map();
   const checkpoints = slots.flatMap(slot => rows(slot.card.replay?.checkpoints)
@@ -1731,10 +1762,12 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     const { message, beat, parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
+    senders.set(seq, beat.fromId);
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     if (canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
-      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), ctx);
+      const cited = citedHandIn(record, linked, senders);
+      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), cited ? { ...ctx, cited } : ctx);
       if (slot) {
         linked.set(seq, slot);
         const result = boardOutcome(slot, record, subject, ctx);
