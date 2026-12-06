@@ -319,10 +319,11 @@ rule('the board copy says where each review stands and counts the queue by judge
   const bare = projectReviews(s.entry, []).board;
   assert.deepEqual(bare, JSON.parse(before));
   // A swarm that ends settles its board from these cards: where a review stood is a live fact and
-  // is not kept in the closed record.
+  // is not kept in the closed record. The closed cards read as main's settleBoard writes them.
   const settled = settleBoard(board);
   assert.ok(settled.every(card => card.lane === 'closed' && !card.review));
-  assert.deepEqual(settled.map(card => card.next), JSON.parse(before).map(card => card.next));
+  assert.deepEqual(settled.map(card => card.next), settleBoard(JSON.parse(before)).map(card => card.next));
+  assert.ok(settled.every(card => card.next === 'Closed when the swarm ended · not verified'));
 });
 
 rule('the bridge does all of it on its own frames: opens the review, invites a bird, shows the queue, passes a REJECT on', async s => {
