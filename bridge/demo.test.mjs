@@ -326,6 +326,8 @@ function listing(dir) {
 }
 
 // 5. The live bridge's port is never taken.
-await assert.rejects(startDemo({ port: 4399 }), /live bridge/);
+// The live port is passed explicitly: the default comes from STARLING_PORT, which a user may have set.
+await assert.rejects(startDemo({ port: 4399, livePort: 4399 }), /live bridge/);
+await assert.rejects(startDemo({ port: 4519, livePort: 4519 }), /live bridge/);
 
 console.log('DEMO_OK');
