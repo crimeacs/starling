@@ -115,3 +115,6 @@ Same rails as before: read-only SSH, no venue calls with trading credentials, no
 - DEPLOYED (owner-approved): bird/btcrypto-classifier -> main 58eb42a -> kalshi-market-research decae3dc, verified
 - BRTI real money ACCEPT: +10.085 on 3 tickets; 8.685 from the NEAR feed error (feed median -8.2 bps); +1.40 on a correct feed
 - bird/openrouter-fix-deploy ee61a2c ACCEPT + lead review OK (deploy with barrier in one trading deploy)
+- NHL October holdout (btecon 8df6cec): PAUSE stands; 'wait 2 min' fails the holdout
+- bird/barrier-fixed-deploy 1e0edf4 ACCEPT (z 3.0 safe not more profitable; gain is the discovery fix); follow-up: guard cf_telemetry calls
+- KXTGAW fix attempt ACCEPT: PAUSE, not promoted (0 test fills). econ upstream: no fix (with judge). treasury, whitehouse, BRTI shadow candidates with judge

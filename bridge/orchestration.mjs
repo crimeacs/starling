@@ -6,7 +6,8 @@ import { whoKnows } from '../adapter/findings.mjs';
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, PROVIDER_NAMES, reconcileStallHelp, reconcileTakeovers, workCards } from './swarm-work.mjs';
+import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, workCards } from './swarm-work.mjs';
+import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
@@ -236,6 +237,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         const leadHandle = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
         try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
         catch (err) { console.error('[starling-work] could not update capacity takeovers:', err.message); }
+        try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
         if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'
           && item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null))) {
           queueMicrotask(() => {
@@ -246,9 +249,22 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
+      const recentCommits = flightNow();
       if (entry.model) {
-        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
+        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: recentCommits }).slice(0, 12); }
         catch (err) { console.error('[starling-who]', err.message); }
+      }
+      try {
+        entry.stage.control = auditEvalIntegrity({
+          commits: recentCommits,
+          board: entry.stage.board || [],
+          events: desc?.events || [],
+        });
+        if (!entry.ended && entry.stage.lifecycle?.state !== 'ended' && !entry.stage.control.ok) {
+          entry.hasAttention = true;
+        }
+      } catch (err) {
+        console.error('[starling-control]', err.message);
       }
       entry.stage.integrator = projectIntegration(entry, {
         configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
@@ -312,8 +328,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const text = typeof body.body === 'string' ? body.body.trim() : '';
     const thread = body.thread || '';
     if (!text || text.length > 12000 || (thread && !threadPattern.test(thread))) return [400, fail('Supply a work description and a valid thread name')];
+    if (body.reason && !ESCALATION_REASONS.has(body.reason)) {
+      return [400, fail('Escalation reason must be impossible, integrity, or decision')];
+    }
     const item = createRequest({
       swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: sender, thread, body: text, type: body.type,
+      reason: body.reason || null,
     });
     store.mutate(items => { items.push(item); return item; });
     refresh();
