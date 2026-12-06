@@ -40,7 +40,8 @@ const orbit = [
 // 1. Live: the stuck-at-69% arithmetic is reproduced, unchanged.
 {
   const s = summarizeBoardProgress(orbit);
-  assert.deepEqual(s, { total: 10, todo: 2, doing: 0, review: 6, done: 2, blocked: 4, pct: 69 });
+  // R4: 'wave7a-judge' waits for its verdict (waitingOn: 'review'); that is the review queue, not a block.
+  assert.deepEqual(s, { total: 10, todo: 2, doing: 0, review: 6, done: 2, blocked: 3, pct: 69 });
   assert.equal(summarizeAmsHealth({ board: orbit }).phase, 'backtrack');
 }
 
