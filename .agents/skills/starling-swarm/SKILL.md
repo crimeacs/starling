@@ -143,6 +143,8 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 
 When you tell the rider the goal is done, run `./starling end --swarm <slug>` in the same turn. Until you do, the board cannot tell a finished swarm from one that waits: after 10 minutes with nobody working and nothing in flight it reads "Finished? idle 23m" with what is left, and after 45 minutes it ends by itself (the end record says `idle`; a new dispatch or a post in the swarm reopens it). A decision you asked the rider for holds it at "Waiting for you" instead.
 
+When every bird has reported and you have not answered, the board reads "Waiting for lead" with the number of reports, and after 10 minutes Starling tells you once (an Antigravity lead gets that one notice in its conversation). Read the reports (`./runtime/hcom-env.sh hcom events --full --last 30`), then dispatch the next work or end the swarm. A swarm that waits for a lead whose turn is over ends by itself after the same 45 quiet minutes.
+
 When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
 
 ## 6. Git-Native Flight (Every Bird on Its Own Branch)
