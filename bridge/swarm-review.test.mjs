@@ -546,10 +546,11 @@ rule('merge receipts: a head waits for a merge only on its owner\'s bird branch,
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).trim();
   const commit = (file, message) => { writeFileSync(join(dir, file), `${message}\n`); git('add', file); git('commit', '-q', '-m', message); return git('rev-parse', '--short=7', 'HEAD'); };
   const settle = async (receipts, asks) => {
-    for (let i = 0; i < 200; i++) {
+    // Real git on a machine that may be busy: a generous wall-clock bound, and no re-asking meanwhile.
+    for (const deadline = Date.now() + 90_000; Date.now() < deadline;) {
       const answers = asks.map(([head, owner]) => receipts.lookup(head, owner));
       if (answers.every(answer => answer !== undefined)) return answers;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
     throw new Error('git did not answer');
   };
@@ -562,7 +563,7 @@ rule('merge receipts: a head waits for a merge only on its owner\'s bird branch,
     const offBird = commit('b.txt', 'same work on a clean branch');
     git('checkout', '-q', 'main');
     // A repo with no merges yet: Starling can merge alice's branch, and only alice's branch.
-    let receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    let receipts = createMergeReceipts({ root: dir });
     assert.deepEqual(await settle(receipts, [[onBird, 'alice'], [offBird, 'alice'], [onBird, 'bob'], ['dead999', 'alice']]), [false, 'untracked', 'untracked', null],
       'on bird/alice; on another branch; no bird/bob; a commit git does not know');
     // The repo merges its own way (a plain merge on main, no Starling receipt anywhere): no merge is tracked.
@@ -570,17 +571,49 @@ rule('merge receipts: a head waits for a merge only on its owner\'s bird branch,
     commit('c.txt', 'feature');
     git('checkout', '-q', 'main');
     git('merge', '-q', '--no-ff', '-m', 'Merge claude/feature', 'claude/feature');
-    receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    receipts = createMergeReceipts({ root: dir });
     assert.deepEqual(await settle(receipts, [[onBird, 'alice']]), ['untracked'], 'main has merged since this head forked, never through Starling');
     // Once main carries a Starling merge receipt, the repo merges through Starling.
     git('checkout', '-q', '-b', 'bird/bob', 'main');
     const bobs = commit('d.txt', 'bob work');
     git('checkout', '-q', 'main');
     git('merge', '-q', '--no-ff', '-m', `merge bird/bob: 1 commit(s) from @bob\n\nBird: @bob\nApproved-by: @carol\nReviewed-sha: ${git('rev-parse', bobs)}`, 'bird/bob');
-    receipts = createMergeReceipts({ root: dir, ttlMs: 0 });
+    receipts = createMergeReceipts({ root: dir });
     assert.deepEqual(await settle(receipts, [[onBird, 'alice'], [bobs, 'bob']]), [false, true]);
     assert.equal(receipts.approver(bobs), 'carol');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+rule('merge receipts: a git call that was killed or could not start is no answer; it is asked again', async () => {
+  // What a busy machine does: the process is killed at its timeout, or cannot be spawned at all.
+  const killed = Object.assign(new Error('killed'), { killed: true, signal: 'SIGKILL', code: null });
+  const noSpawn = Object.assign(new Error('spawn git EAGAIN'), { code: 'EAGAIN' });
+  // Each question fails this many times before git answers it.
+  const fails = { 'merge-base aaaaaaa main': [killed], 'rev-parse refs/heads/bird/alice^{commit}': [noSpawn], 'merge-base aaaaaaa refs/heads/bird/alice': [noSpawn, killed],
+    'log main': [killed], 'rev-list aaaaaaa..main': [noSpawn], 'merge-base bbbbbbb main': [killed] };
+  const truth = { 'merge-base aaaaaaa main': [{ code: 1 }], 'rev-parse refs/heads/bird/alice^{commit}': [null, 'abc\n'], 'merge-base aaaaaaa refs/heads/bird/alice': [null],
+    'log main': [null, ''], 'rev-list aaaaaaa..main': [null, '0\n'], 'merge-base bbbbbbb main': [{ code: 128 }] };
+  let changes = 0;
+  const receipts = createMergeReceipts({ root: '/repo', retryMs: 2, onChange: () => { changes++; },
+    run: (cmd, args, opts, done) => {
+      const key = args[0] === 'merge-base' ? `merge-base ${args[2]} ${args[3]}` : `${args[0]} ${args.at(-1)}`;
+      assert.ok(truth[key], `unexpected git call: ${key}`);
+      const failure = fails[key].shift();
+      queueMicrotask(() => (failure ? done(failure) : done(...truth[key])));
+    } });
+  const answers = new Set();
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+    const now = [receipts.lookup('aaaaaaa', 'alice'), receipts.lookup('bbbbbbb', 'alice')];
+    answers.add(now.map(answer => (answer === undefined ? 'pending' : String(answer))).join(' '));
+    if (now.every(answer => answer !== undefined)) break;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.deepEqual([receipts.lookup('aaaaaaa', 'alice'), receipts.lookup('bbbbbbb', 'alice')], [false, null], `answers on the way: ${[...answers]}`);
+  // Never a definite answer made out of a failed call: no 'untracked' for the head on bird/alice, no early null.
+  assert.ok(![...answers].some(answer => answer.includes('untracked') || answer.startsWith('null')), `answers on the way: ${[...answers]}`);
+  assert.equal([...answers].at(-1), 'false null');
+  assert.deepEqual(Object.values(fails).map(left => left.length), [0, 0, 0, 0, 0, 0], 'each question was asked again until git answered');
+  assert.equal(changes, 2, 'one change per head, when its real answer came');
 });
 
 rule("the swarm tab's dot agrees with the header through the whole demo: lit for the rider only", async () => {

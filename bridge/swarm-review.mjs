@@ -398,7 +398,7 @@ export function projectReviews(entry, requests) {
  * merge that brought it into base (`./starling git merge` writes it), when that merge reviewed this
  * head or a later one that contains it; null otherwise. It is known before lookup answers true.
  */
-export function createMergeReceipts({ root, base = 'main', onChange = () => {}, ttlMs = 30_000, run = execFile } = {}) {
+export function createMergeReceipts({ root, base = 'main', onChange = () => {}, ttlMs = 30_000, retryMs = 1000, run = execFile } = {}) {
   const heads = new Map();
   const approvers = new Map();
   let version = 0;
@@ -406,37 +406,48 @@ export function createMergeReceipts({ root, base = 'main', onChange = () => {}, 
   const git = (args, done) => run('git', args, {
     cwd: root, timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', LC_ALL: 'C' },
   }, done);
+  // git did not run to an exit code: killed at its timeout, or never started (a busy machine). That
+  // is no answer. Read as "not in main" or "not on the branch" it would show a card Done and then
+  // take it back.
+  const unanswered = err => Boolean(err) && (err.killed || Boolean(err.signal) || typeof err.code !== 'number');
   function ask(head, owner, entry) {
     entry.running = true;
     const settle = (merged, approver = null) => {
-      entry.running = false;
-      entry.at = Date.now();
+      Object.assign(entry, { running: false, at: Date.now(), failures: 0 });
       if (merged === entry.merged && entry.known && approver === (approvers.get(head) ?? null)) return;
       Object.assign(entry, { merged, known: true });
       if (merged === true) approvers.set(head, approver);
       version++;
       onChange();
     };
+    // Say nothing new and ask again shortly; after a few tries the next lookup asks.
+    const again = () => {
+      entry.failures = (entry.failures || 0) + 1;
+      if (entry.failures > 5) { Object.assign(entry, { running: false, at: Date.now() }); return; }
+      setTimeout(() => ask(head, owner, entry), retryMs * entry.failures).unref?.();
+    };
     git(['merge-base', '--is-ancestor', head, base], err => {
-      // Exit 0: an ancestor of base. Exit 1: not one. Anything else (128: unknown commit or base, a timeout): cannot tell.
-      if (!err) return receipt(head, approver => settle(true, approver));
+      if (unanswered(err)) return again();
+      // Exit 0: an ancestor of base. Exit 1: not one. Any other exit code (128): git does not know the commit or the base.
+      if (!err) return receipt(head, approver => settle(true, approver), again);
       if (err.code !== 1) return settle(null);
       // A lookup that names no owner only asks whether the head is in base.
       if (!owner) return settle(false);
-      mergeable(head, owner, yes => settle(yes ? false : 'untracked'));
+      mergeable(head, owner, yes => settle(yes ? false : 'untracked'), again);
     });
   }
   // The first merge on base's own line that contains the head is the one that brought it in.
-  function receipt(head, done) {
+  function receipt(head, done, again) {
     const format = '%H%x09%(trailers:key=Approved-by,valueonly,separator=%x2C)%x09%(trailers:key=Reviewed-sha,valueonly,separator=%x2C)';
     git(['log', '--first-parent', '--merges', '--ancestry-path', '--reverse', `--format=${format}`, `${head}..${base}`], (err, stdout) => {
+      if (unanswered(err)) return again();
       const [, by = '', reviewed = ''] = String((!err && stdout) || '').split('\n', 1)[0].split('\t');
       const approver = /^@?([\w-]+)$/.exec(by.trim())?.[1].toLowerCase() || null;
       const sha = reviewed.trim().toLowerCase();
       if (!approver || !/^[0-9a-f]{7,40}$/.test(sha)) return done(null);
       if (sha.startsWith(head) || head.startsWith(sha)) return done(approver);
       // The merge reviewed a later commit: its approval covers this head only if that commit contains it.
-      git(['merge-base', '--is-ancestor', head, sha], failed => done(failed ? null : approver));
+      git(['merge-base', '--is-ancestor', head, sha], failed => (unanswered(failed) ? again() : done(failed ? null : approver)));
     });
   }
   // Can `./starling git merge @owner --sha head` merge this head here? Two conditions (judge merl
@@ -445,14 +456,21 @@ export function createMergeReceipts({ root, base = 'main', onChange = () => {}, 
   //   2. the repo merges through Starling: base carries a Starling merge receipt (a "Bird: @…"
   //      trailer), or base has not merged anything since this head forked from it. A repo that has
   //      merged since then without a single Starling receipt merges its own way.
-  function mergeable(head, owner, done) {
+  function mergeable(head, owner, done, again) {
     if (!/^[\w-]+$/.test(owner)) return done(false);
-    git(['merge-base', '--is-ancestor', head, `refs/heads/bird/${owner}`], missing => {
+    const branch = `refs/heads/bird/${owner}`;
+    git(['rev-parse', '--verify', '--quiet', `${branch}^{commit}`], missing => {
+      if (unanswered(missing)) return again();
       if (missing) return done(false);
-      if (starlingMerges) return done(true);
-      git(['log', '-1', '--merges', '--format=%H', '--grep=^Bird: @', base], (err, stdout) => {
-        if (!err && String(stdout || '').trim()) { starlingMerges = true; return done(true); }
-        git(['rev-list', '--count', '--first-parent', '--merges', `${head}..${base}`], (failed, count) => done(!failed && Number(String(count || '').trim()) === 0));
+      git(['merge-base', '--is-ancestor', head, branch], outside => {
+        if (unanswered(outside) || (outside && outside.code !== 1)) return again();
+        if (outside) return done(false);
+        if (starlingMerges) return done(true);
+        git(['log', '-1', '--merges', '--format=%H', '--grep=^Bird: @', base], (err, stdout) => {
+          if (err) return again();
+          if (String(stdout || '').trim()) { starlingMerges = true; return done(true); }
+          git(['rev-list', '--count', '--first-parent', '--merges', `${head}..${base}`], (failed, count) => (failed ? again() : done(Number(String(count || '').trim()) === 0)));
+        });
       });
     });
   }
