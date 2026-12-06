@@ -2886,6 +2886,9 @@ const CLI_COMMANDS = {
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
   }],
+  stop: ['@<bird> [--swarm <id>] [--as <handle>] [--dry-run] (retire one bird: hcom stop; an Antigravity peer is unbound, its app untouched)', {
+    switches: '--dry-run', values: '--swarm --as', min: 1, max: 1, noun: '@<bird>',
+  }],
   bench: ['[--json]', { switches: '--json' }],
   verify: ['[--json]', { switches: '--json' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
