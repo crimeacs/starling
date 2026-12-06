@@ -273,3 +273,69 @@ test('scale-up: the server launches board-added Claude birds through scaleClaude
     'the /api/scale Claude launch passes scaleClaudeArgv(...) as its argv');
   assert.doesNotMatch(claudeBranch, /'hcom', '1', 'claude'/, 'no second, hand-built Claude argv that could miss the status line');
 });
+
+test('a Claude lead Starling did not launch shows its own account\'s limits, never another account\'s', t => {
+  const runtimeDir = tmp(t);
+  mkdirSync(join(runtimeDir, 'claude-limits'));
+  const mine = 'a'.repeat(64);
+  const other = 'b'.repeat(64);
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const week = used => ({ used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 86400 });
+  writeFileSync(join(runtimeDir, 'claude-limits', 'bird-mine.json'), JSON.stringify({ seven_day: week(36), five_hour: null, spend_limit: null, at, account: mine }));
+  writeFileSync(join(runtimeDir, 'claude-limits', 'bird-other.json'), JSON.stringify({ seven_day: week(90), five_hour: null, spend_limit: null, at: new Date().toISOString(), account: other }));
+  const reader = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  assert.equal(reader.forAccount(mine).weeklyRemainingPct, 64);
+  assert.equal(reader.forAccount('c'.repeat(64)).state, 'unknown', 'an account with no record stays unknown');
+  assert.equal(reader.forAccount('not-a-key').state, 'unknown');
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    dispatch: async () => ({ event_id: 1, delivered_to: [] }),
+  });
+  const swarm = 'lead-fixture';
+  const entry = () => ({
+    id: swarm, goal: { startedAt: new Date().toISOString() }, model: { agents: [{ id: `${swarm}/claudelead` }] },
+    stage: { agents: [{ id: `${swarm}/claudelead`, sessionId: '', provider: 'Claude Code', state: 'listening' }] },
+  });
+  const descriptor = { id: swarm, events: [], sessions: {}, roster: [{ tag: swarm, base_name: 'claudelead', name: 'claudelead', tool: 'adhoc', session_id: '', status: 'listening' }] };
+  const before = entry();
+  orch.project([before], [descriptor], () => true);
+  assert.equal(before.stage.agents[0].capacity.state, 'unknown', 'no recorded account: unknown, as before');
+  writeFileSync(join(runtimeDir, 'claude-lead-accounts.json'), JSON.stringify({ claudelead: { account: mine, at } }));
+  const after = entry();
+  orch.project([after], [descriptor], () => true);
+  const capacity = after.stage.agents[0].capacity;
+  assert.equal(capacity.weeklyRemainingPct, 64, `the lead shows its own account's limit: ${JSON.stringify(capacity)}`);
+  assert.equal(capacity.source, 'Claude Code status line (another session)');
+});
+
+test('an Antigravity bird shows the account\'s live quota over an old quota error in its history', t => {
+  const runtimeDir = tmp(t);
+  const swarm = 'agy-quota-fixture';
+  const resetTime = new Date(Date.now() + 3 * 3600_000).toISOString();
+  let accountQuota = { remainingFraction: 0.5, resetTime, at: Date.now() };
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), refresh: () => {},
+    getNativeStatus: () => ({
+      trajectoryCapacity: { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(Date.now() + 2 * 86400_000).toISOString(), source: 'Antigravity quota error' },
+      accountQuota,
+    }),
+    dispatch: async () => ({ event_id: 1, delivered_to: [] }),
+  });
+  const project = () => {
+    const entry = {
+      id: swarm, goal: { startedAt: new Date().toISOString() }, model: { agents: [{ id: `${swarm}/agy1` }] },
+      stage: { agents: [{ id: `${swarm}/agy1`, sessionId: 'conv-1', provider: 'Antigravity', state: 'listening' }] },
+    };
+    orch.project([entry], [{ id: swarm, events: [], roster: [], sessions: { agy1: { conversationId: 'conv-1', swarm } } }], () => true);
+    return entry.stage.agents[0];
+  };
+  const live = project();
+  assert.equal(live.capacity.state, 'available', JSON.stringify(live.capacity));
+  assert.equal(live.capacity.weeklyRemainingPct, 50);
+  assert.equal(live.capacity.resetsAt, resetTime);
+  assert.notEqual(live.state, 'blocked', 'not grounded by an old error');
+  accountQuota = { remainingFraction: 0, resetTime, at: Date.now() };
+  const empty = project();
+  assert.equal(empty.capacity.state, 'exhausted');
+  assert.equal(empty.state, 'blocked');
+});

@@ -979,6 +979,41 @@ async function callConversationService(method, body) {
   }
 }
 
+// The Antigravity account's live model quota (GetUserStatus), read at most once a minute. Starling's
+// birds run Gemini models, which share one pool: the lowest remaining fraction among them is the bird's.
+const AGY_ACCOUNT_QUOTA_MS = 60000;
+let agyAccountQuota = null;
+let agyAccountQuotaAt = 0;
+let agyAccountQuotaBusy = false;
+function geminiQuota(userStatus) {
+  const configs = userStatus?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
+  if (!Array.isArray(configs)) return null;
+  let best = null;
+  for (const c of configs) {
+    const q = c?.quotaInfo;
+    if (!/^(gemini|orchestrator)\b/i.test(String(c?.label || '')) || !Number.isFinite(q?.remainingFraction)) continue;
+    if (!best || q.remainingFraction < best.remainingFraction) best = { remainingFraction: q.remainingFraction, resetTime: q.resetTime || null };
+  }
+  return best;
+}
+function refreshAgyAccountQuota() {
+  if (agyAccountQuotaBusy || Date.now() - agyAccountQuotaAt < AGY_ACCOUNT_QUOTA_MS) return agyAccountQuota;
+  const { lsAddress, csrfToken } = getLsCredentials();
+  if (!lsAddress || !csrfToken) return agyAccountQuota;
+  agyAccountQuotaBusy = true;
+  agyAccountQuotaAt = Date.now();
+  fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+    method: 'POST', body: '{}', signal: AbortSignal.timeout(4000),
+    headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': csrfToken },
+  }).then(res => (res.ok ? res.json() : null)).then(json => {
+    const quota = geminiQuota(json);
+    const changed = JSON.stringify(quota) !== JSON.stringify(agyAccountQuota && { remainingFraction: agyAccountQuota.remainingFraction, resetTime: agyAccountQuota.resetTime });
+    agyAccountQuota = quota ? { ...quota, at: Date.now() } : agyAccountQuota;
+    if (changed && quota) { lastBuiltSnapshot = null; scheduleBroadcast(false); }
+  }).catch(() => {}).finally(() => { agyAccountQuotaBusy = false; });
+  return agyAccountQuota;
+}
+
 function mapRunState(runState) {
   if (runState === 'RUN_STATE_RUNNING') return 'active';
   if (runState === 'RUN_STATE_IDLE') return 'listening';
@@ -3031,7 +3066,9 @@ const orchestration = createOrchestration({
   getNativeStatus: conversationId => {
     const entry = agyConvCache.get(conversationId);
     // Quota evidence can remain valid while the conversation state is unverified.
-    return freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+    const status = freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+    const accountQuota = refreshAgyAccountQuota();
+    return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
   refresh: () => scheduleBroadcast(true),

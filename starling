@@ -199,6 +199,18 @@ function loadSwarmLead() {
   try { return JSON.parse(readFileSync(SWARM_LEAD_FILE, 'utf-8')); } catch { return null; }
 }
 
+// A Claude Code lead that Starling did not launch has no status-line record of its own. Its account key,
+// computed here in the lead's own environment, lets the board show that account's limits for it.
+async function recordClaudeLeadAccount(handle) {
+  if (!/^[\w-]{1,64}$/.test(handle || '')) return;
+  const { accountKey: claudeAccountKey } = await import('./bridge/claude-statusline.mjs');
+  const file = join(RUNTIME_DIR, 'claude-lead-accounts.json');
+  let map = {};
+  try { map = JSON.parse(readFileSync(file, 'utf-8')) || {}; } catch {}
+  map[handle] = { account: claudeAccountKey(process.env), at: new Date().toISOString() };
+  writeFileSync(file, JSON.stringify(map, null, 2) + '\n');
+}
+
 function saveSwarmLead(lead) {
   const rec = {
     provider: lead.provider || 'CLI',
@@ -1018,6 +1030,7 @@ async function cmdUp(args) {
     throw new Error(`No bird could start: ${launchProblems.map(problem => problem.replace(/\s+/g, ' ').trim()).join('\n')}`);
   }
   for (const problem of launchProblems) console.error(problem);
+  if (detectedLead.provider === 'Claude Code') await recordClaudeLeadAccount(detectedLead.handle).catch(() => {});
   await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
   const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');

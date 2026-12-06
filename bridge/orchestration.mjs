@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { whoKnows } from '../adapter/findings.mjs';
 
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
@@ -34,6 +34,15 @@ export function stopReportOrigin(entry, lead, events, target) {
 export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
   const codex = createCodexCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  const leadAccountsFile = join(runtimeDir, 'claude-lead-accounts.json');
+  let leadAccounts = { mtimeMs: -1, map: {} };
+  const leadAccount = handle => {
+    try {
+      const { mtimeMs } = statSync(leadAccountsFile);
+      if (mtimeMs !== leadAccounts.mtimeMs) leadAccounts = { mtimeMs, map: JSON.parse(readFileSync(leadAccountsFile, 'utf8')) || {} };
+    } catch { leadAccounts = { mtimeMs: -1, map: {} }; }
+    return Object.hasOwn(leadAccounts.map, handle) ? leadAccounts.map[handle]?.account : null;
+  };
   const store = createWorkStore(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
   const stopping = new Set();
@@ -119,10 +128,20 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           quotaFailures.delete(agent.sessionId);
           capacity = UNKNOWN_CAPACITY;
         }
+        // The account's live quota outranks an old quota error in a conversation's history; only a quota
+        // failure seen after that reading keeps the bird grounded.
+        const live = native?.accountQuota;
+        if (live && Date.now() - live.at < 5 * 60 * 1000 && !(observedFailure && observedFailure.at > live.at && capacity.state === 'exhausted')) {
+          capacity = antigravityAccountCapacity(live);
+        }
       } else if (row?.tool === 'codex') {
         capacity = codex(row.transcript_path);
       } else if (row?.tool === 'claude') {
         capacity = claude(row.session_id);
+      }
+      if (capacity.state === 'unknown' && !nativeIds.has(agent.sessionId) && /claude/i.test(agent.provider || agent.harness || '')) {
+        const account = leadAccount(handleOf(agent.id));
+        if (account) capacity = claude.forAccount(account);
       }
       const tier = modelTier(agent.model);
       const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';

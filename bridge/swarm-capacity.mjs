@@ -133,7 +133,7 @@ export function createClaudeCapacityReader(dir) {
     }
     records = next;
   };
-  return (sessionId, now = Date.now()) => {
+  const read = (sessionId, now = Date.now()) => {
     scan(now);
     const own = sessionId ? records.get(String(sessionId)) : null;
     if (!own) return UNKNOWN;
@@ -153,6 +153,19 @@ export function createClaudeCapacityReader(dir) {
     const other = claudeLimitsCapacity(freshest.record, now, { otherSession: true });
     return other.state === 'unknown' ? ownCapacity : other;
   };
+  // A session with no record of its own (a lead Starling did not launch), whose account key was recorded
+  // in its own environment: the freshest record of that same account, marked as another session's.
+  read.forAccount = (account, now = Date.now()) => {
+    if (typeof account !== 'string' || !/^[0-9a-f]{64}$/.test(account)) return UNKNOWN;
+    scan(now);
+    let freshest = null;
+    for (const entry of records.values()) {
+      if (entry.record?.account !== account || (!entry.record?.seven_day && !entry.record?.five_hour)) continue;
+      if (!freshest || entry.at > freshest.at) freshest = entry;
+    }
+    return freshest ? claudeLimitsCapacity(freshest.record, now, { otherSession: true }) : UNKNOWN;
+  };
+  return read;
 }
 
 // Read a provider error, never a task, model message, or quoted example. A reset is displayed
@@ -207,3 +220,17 @@ export function modelTier(model) {
 }
 
 export { UNKNOWN as UNKNOWN_CAPACITY };
+
+/** Capacity from the Antigravity account's live model quota ({ remainingFraction, resetTime, at }). */
+export function antigravityAccountCapacity(quota) {
+  if (!quota || !Number.isFinite(quota.remainingFraction)) return UNKNOWN;
+  const pct = Math.max(0, Math.min(100, Math.round(quota.remainingFraction * 100)));
+  const reset = Date.parse(quota.resetTime);
+  return {
+    state: quota.remainingFraction <= 0 ? 'exhausted' : 'available',
+    weeklyRemainingPct: pct,
+    resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
+    observedAt: Number.isFinite(quota.at) ? new Date(quota.at).toISOString() : null,
+    source: 'Antigravity quota',
+  };
+}
