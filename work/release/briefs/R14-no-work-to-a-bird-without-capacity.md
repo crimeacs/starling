@@ -29,3 +29,16 @@ and reuse it; do not add a second detector. Failing rules first with the real sh
 private file names). Never spawn a real Codex bird to test; use fakes. Never stop the bridge on 4399.
 CANDIDATE first on thread release-capacity (short: where the fact lives today, what you add). Then build; sha to
 ibis and the lead.
+
+## Added 22:16Z, founder, same board: "noone is claiming takeover, this is wrong"
+Help lane shows "Takeover · @volu" with no claimant. Facts at 22:15:36Z: takeover dcfa82e2 opened 22:12:02
+(#35922). In the 3.5 minutes after, the journal has NO message offering it to anyone. Birds: @kestrel (Claude,
+spawned as the judge) listening and free; @milo (Claude) working; @falcon (Antigravity worker) launch_failed;
+the lead is Antigravity. The card "Dissect Bio Slide template" still sits in Doing under grounded @volu.
+5. A takeover is offered at once, by the same ladder as help (R8): a free bird on another harness now; else a busy
+   bird (subagent); else the lead, who is told "nobody can take it: spawn a bird or reassign" with the command.
+   Find out why nothing was sent here (was kestrel excluded as the judge? is a takeover not a ladder item? did
+   the pass not run?) and show it on the real journal. If the only free bird is the reserved judge, the lead is
+   told that in one message within a minute, not silence. One offer path, the ladder's; no third assigner.
+6. A bird whose launch failed (@falcon "launch_failed") is shown as failed with the reason and the lead is told
+   once; it is not drawn as a bird waiting on the wire.
