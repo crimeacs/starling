@@ -599,6 +599,9 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
   ].join('\n');
 }
 
+/** The commit a text names: the first short or full sha in it (hex with a digit and a letter), as its first 7. */
+const headIn = text => /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/.exec(String(text || ''))?.[0].slice(0, 7) || null;
+
 export const IDLE_STEAL_GRACE_MS = 45_000;
 export const IDLE_RESUME_AFTER_MS = 120_000;
 
@@ -762,6 +765,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
       changed = true;
     }
 
+    const reviewed = scoped.filter(item => item.autoWork?.kind === 'review');
     // 5. Dispatch an idle non-contributor outside Judge onto unreviewed `review` cards (unassigned or bottlenecked on Lead) after graceMs.
     for (const card of board) {
       if (freeSlots <= 0) break;
@@ -770,11 +774,17 @@ export function reconcileBoardUtilization(store, entry, requests, {
       if (revHandle && revHandle !== lead) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
-      const revSeq = Array.isArray(card.candidates) && card.candidates.length
-        ? (card.candidates.at(-1)?.seq || card.updatedSeq || 0)
-        : (card.updatedSeq || 0);
-      const key = `review:${card.id}:${revSeq}`;
+      // One judge item per head (lead #34435). The key used to change with every line on the card (updatedSeq), so a
+      // card that was already judged was handed out again each time somebody wrote on it: "Swarm Work" three times.
+      // Now: a head (the commit the latest candidate or the card's title names) is handed out once, on whatever card
+      // and however often it is named; a candidate that names no head once per candidate; a card with nothing
+      // submitted once. An item of the older code is found by the head in its text, or by its card.
+      const latest = Array.isArray(card.candidates) && card.candidates.length ? card.candidates.at(-1) : null;
+      const head = headIn(latest?.summary) || headIn(`${card.label || ''} ${card.title || ''}`);
+      const key = latest ? `review:${card.id}:${latest.seq || 0}` : `review:${card.id}`;
       if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
+      if (head ? reviewed.some(item => item.autoWork.head === head || String(item.body || '').includes(head))
+        : !latest && reviewed.some(item => item.autoWork.cardId === card.id)) continue;
       const excluded = [...new Set([
         handleOf(card.ownerId),
         ...(Array.isArray(card.candidates) ? card.candidates.map(c => handleOf(c?.by)) : []),
@@ -796,8 +806,9 @@ export function reconcileBoardUtilization(store, entry, requests, {
       });
       item.excluded = excluded;
       if (ownerProvider) item.preferAvoidProvider = ownerProvider;
-      item.autoWork = { kind: 'review', key, cardId: card.id };
+      item.autoWork = { kind: 'review', key, cardId: card.id, ...(head ? { head } : {}) };
       all.push(item);
+      reviewed.push(item);
       seenKeys.add(key);
       if (card.thread) coveredThreads.add(card.thread);
       freeSlots--;
