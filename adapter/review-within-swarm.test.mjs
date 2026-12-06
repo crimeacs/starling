@@ -834,6 +834,16 @@ rule('what comes back in an explore round is a proposal: it waits for the choice
     say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
     assert.equal(Boolean(cardOf(board(events), task).proposal), false);
   }
+  // A request that only talks about explore rounds is not one: the tag counts among the tags a message
+  // opens with, not in its running text. The lead's #38199 as sent, which asked for this very rule; the
+  // read-only simulation of my hand-in showed its card as a proposal, so no judge would have come.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', "[task: R4 follow-up: go] Go, all three, one commit on main 88554e9 (f153ea8 is merged). Add a fourth: explore candidates get no judge each. A CANDIDATE sent in an explore round (reply to an ams explore, or [phase: explore]) waits for the lead's choice, not a verdict; only the chosen one, once built and handed in, is reviewed. Rule with rafa's #37614 and vero's #37604 shape. Hand in 'for judging' so the live queue invites the judge itself; tell me if it does not.", { thread: 'review', intent: 'request' });
+    say('wick', 'lead', '[R4 follow-up] For judging: bird/wick ccccccc, one commit on main 88554e9.\nNEXT: watching the live queue.', { thread: 'review', replyTo: task });
+    const card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, card.waitingOn, card.head, Boolean(card.proposal)], ['review', 'review', 'ccccccc', false]);
+  }
   // Outside an explore round a CANDIDATE is a delivery, as before.
   {
     const { events, say } = journal();

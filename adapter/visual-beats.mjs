@@ -1069,6 +1069,14 @@ const requesterVerdict = (slot, { message, beat, parentSeq, ownReviewReply }) =>
   && !message.judgeRequest && beat.fromId && parentSeq && parentSeq === slot.origin && slot.submissionSeq > parentSeq
   && slot.card.ownerId && !slot.contributors.has(beat.fromId) && slot.card.lane === 'review' && slot.card.waitingOn === 'review');
 
+// The phase a message is tagged with: "[phase: explore]" among the tags it opens with ("[task: …] [phase: explore] …").
+// The same words in running text are talk about a phase (the lead's #38199 described this rule and
+// was read as an explore request).
+const openingPhase = message => {
+  const tags = /^(?:\s*\[[^\]\n]*\])+/.exec(String(message.text || ''))?.[0] || '';
+  return /\[phase:\s*(explore|prove|build|judge|backtrack)\]/i.exec(tags)?.[1].toLowerCase() || null;
+};
+
 function applyBoardMove(slot, record, subject) {
   const { message, beat, parentSeq, reviewOnlyClaim, parentKind } = record;
   const card = slot.card;
@@ -1077,7 +1085,8 @@ function applyBoardMove(slot, record, subject) {
   const submission = kind === 'candidate' || kind === 'handoff';
   if ((!lanes[kind] && !note) || card.lane === 'cancelled' || beat.seq <= card.updatedSeq) return null;
   // The round the card is in: the phase of the latest request or phase note on it (never a judge request).
-  if (message.ams?.phase && message.ams.phase !== 'judge' && !message.judgeRequest && (kind === 'dispatch' || kind === 'sync')) slot.roundPhase = message.ams.phase;
+  const round = openingPhase(message);
+  if (round && round !== 'judge' && !message.judgeRequest && (kind === 'dispatch' || kind === 'sync')) slot.roundPhase = round;
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
   // (R4: the pass's nudge to resume joins its card and changes nothing on it.)
   if (resumeNudge(message)) return null;
@@ -1196,7 +1205,7 @@ function applyBoardMove(slot, record, subject) {
       // R4 (lead #38199): what a bird sends back while its card is in an explore round, or marks as
       // an exploration itself, is a proposal. It waits for the lead's choice, not for a verdict; the
       // chosen one is reviewed once it is built and handed in (a later prove or build request ends the round).
-      if (submission) card.proposal = slot.roundPhase === 'explore' || message.ams?.phase === 'explore';
+      if (submission) card.proposal = slot.roundPhase === 'explore' || openingPhase(message) === 'explore';
     }
     if (submission) {
       if (message.judgeRequest) {
