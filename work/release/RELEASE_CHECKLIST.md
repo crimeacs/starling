@@ -22,8 +22,9 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P2 CLI papercuts + walkthrough fixes | @lark #16928 -> #17519 | ✅ 66005bf |
 | P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren #18589 | ✅ a173b43 |
-| F3 `starling stop` | @lark | ⏳ 888dad9 in review |
-| P1 hover title = @handle | @dove (from @kite, capacity) | ⏳ aa23803 in review |
+| F3 `starling stop` | @lark #16095 REJECT (must refuse a lead of ANY swarm) | ⏳ @dove fixing |
+| C1 real Claude weekly/5h limits on cards (founder ask) | @lark | ⏳ @pica building (card b4035fbf) |
+| P1 hover title = @handle | @dove #19555 (screenshots 1440 light/dark, 390 dark) | ✅ 5a58245 |
 
 ## Release gates
 | Gate | Evidence | State |
@@ -34,3 +35,7 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | README quickstart verbatim on a fresh clone of the export | @rook r-check on c1e690b: verify 32/32; up without logins exposed P2 fix | ⏳ rerun on final RC |
 | Retire @releaseagy1 with `starling stop` | | ⏳ after F3 |
 | Founder sees this checklist | | ⏳ |
+
+## Not gating (deferred: Codex weekly capacity exhausted 2026-12-06 ~03:40Z)
+- @tern: verify reports a suite that timed out but passes on one rerun as "slow", not FAIL.
+- @hula: P3c nit 1, serve the last frame at once and refresh the hcom roster in the background, plus tests for the hung case and the warning dedupe.
