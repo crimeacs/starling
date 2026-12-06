@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { distillBoardCards } from '../adapter/visual-beats.mjs';
+import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
 import { parseAmsSignal } from '../adapter/ams.mjs';
 import { changeRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork } from './swarm-work.mjs';
 import { createOrchestration } from './orchestration.mjs';
@@ -97,6 +97,10 @@ rule('only a card with a submitted head or an artifact opens a review', async s 
   assert.equal(reviews.length, 0);
   assert.equal(needsReviewer({ ...card, hasDeliverable: true }), true, 'an artifact is something to judge');
   assert.equal(needsReviewer({ ...card, head: 'abc1234' }), true);
+  // "!" without a head is the owner's own report of an open issue, or a Blocked row of the Work
+  // table: nothing was submitted, so nobody is asked to judge it. With a head it is a delivery.
+  assert.equal(needsReviewer({ ...card, hasDeliverable: true, badge: '!' }), false);
+  assert.equal(needsReviewer({ ...card, head: 'abc1234', badge: '!' }), true);
   for (const state of [{ lane: 'doing', waitingOn: 'rework' }, { waitingOn: 'merge' }, { lane: 'done', waitingOn: null }, { workType: 'human' }, { ownerId: null }]) {
     assert.equal(needsReviewer({ ...card, head: 'abc1234', ...state }), false, JSON.stringify(state));
   }
@@ -308,6 +312,11 @@ rule('the board copy says where each review stands and counts the queue by judge
   assert.deepEqual(twice, { board, queue });
   const bare = projectReviews(s.entry, []).board;
   assert.deepEqual(bare, JSON.parse(before));
+  // A swarm that ends settles its board from these cards: where a review stood is a live fact and
+  // is not kept in the closed record.
+  const settled = settleBoard(board);
+  assert.ok(settled.every(card => card.lane === 'closed' && !card.review));
+  assert.deepEqual(settled.map(card => card.next), JSON.parse(before).map(card => card.next));
 });
 
 rule('the bridge does all of it on its own frames: opens the review, invites a bird, shows the queue, passes a REJECT on', async s => {

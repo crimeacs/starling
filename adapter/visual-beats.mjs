@@ -735,7 +735,9 @@ export const SWARM_LIFECYCLE_MARKER = /^\s*SWARM-(?:END|REOPEN)\s*:/i;
  * stay cancelled; every other card closes visibly: review/doing as unverified, todo as not
  * started. Nothing is ever promoted to done. Returns new card objects; input is untouched. */
 export function settleBoard(cards = []) {
-  return rows(cards).map(card => {
+  // Where a review stood (bridge/swarm-review.mjs projectReviews) is a live fact: a settled card keeps its own words.
+  const plain = card => { if (!card?.review) return card; const { review, ...rest } = card; return { ...rest, next: review.plainNext }; };
+  return rows(cards).map(plain).map(card => {
     if (!card || typeof card !== 'object') return card;
     if (card.lane === 'closed') return { ...card, settled: true };
     if (card.lane === 'done' || card.lane === 'cancelled') return { ...card, settled: true };

@@ -1963,6 +1963,11 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
+    // R4: reviews are handled within the swarm (board rules, then the bridge's review queue).
+    ...(existsSync(join(ROOT, 'bridge', 'swarm-review.test.mjs'))
+      ? [['adapter/review-within-swarm.test.mjs', join(ROOT, 'adapter', 'review-within-swarm.test.mjs')],
+        ['bridge/swarm-review.test.mjs', join(ROOT, 'bridge', 'swarm-review.test.mjs')]]
+      : []),
     ['bridge/agy-snapshot.test.mjs', join(ROOT, 'bridge', 'agy-snapshot.test.mjs')],
     ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))

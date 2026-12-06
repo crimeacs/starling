@@ -37,6 +37,8 @@ export const reviewKey = card => `${cardKey(card)}@${card.head || `s${submission
 export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
   if (!card?.id || card.workType || card.lane !== 'review' || card.waitingOn !== 'review' || !card.ownerId) return false;
   if (!card.head && !card.hasDeliverable) return false;
+  // "!" without a head is the owner's report of an open issue (or a Blocked row): nothing was submitted to judge.
+  if (card.badge === '!' && !card.head) return false;
   const chosen = card.replay?.autoReview ? [] : card.replay?.judgeIds || [];
   return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && LIVE.has(agents.get(id)?.state));
 }
