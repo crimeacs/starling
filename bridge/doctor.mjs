@@ -6,7 +6,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { claudeTrustedKey, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
-export const NODE_MIN = '22.5';
+// node:sqlite loads without --experimental-sqlite from 22.13 (22.12 and 23.0-23.3 lack it), so doctor also
+// asks the running Node for it instead of trusting the version alone.
+export const NODE_MIN = '22.13';
+const builtinSqlite = () => {
+  try { return Boolean(process.getBuiltinModule?.('node:sqlite')?.DatabaseSync); } catch { return false; }
+};
 export const GIT_MIN = '2.38';
 
 export function versionAtLeast(have, min) {
@@ -36,6 +41,7 @@ export function runDoctor({
   root,
   exec = spawnSync,
   nodeVersion = process.versions.node,
+  hasSqlite = nodeVersion === process.versions.node ? builtinSqlite() : versionAtLeast(nodeVersion, NODE_MIN),
   home = homedir(),
   swarms = {},
   readConfig = () => readClaudeConfig(join(home, '.claude.json')),
@@ -47,8 +53,9 @@ export function runDoctor({
   const hcomEnv = join(root, 'runtime', 'hcom-env.sh');
   const bin = name => join(root, 'runtime', 'bin', name);
 
-  add('node', versionAtLeast(nodeVersion, NODE_MIN) ? 'ok' : 'fail', `node ${nodeVersion}`,
-    versionAtLeast(nodeVersion, NODE_MIN) ? '' : `Install Node >= ${NODE_MIN} (it has node:sqlite built in): https://nodejs.org`);
+  const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
+  add('node', nodeOk ? 'ok' : 'fail', `node ${nodeVersion}${nodeOk || !versionAtLeast(nodeVersion, NODE_MIN) ? '' : ' (no built-in node:sqlite)'}`,
+    nodeOk ? '' : `Starling needs Node >= ${NODE_MIN} (22 LTS or 24+), which has node:sqlite built in: https://nodejs.org or 'nvm install 22'`);
 
   const git = run(exec, 'git', ['--version']);
   const gitV = (git.out.match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || '';
