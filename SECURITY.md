@@ -17,8 +17,9 @@ small team, so there is no bug bounty.
 
 ## In scope
 
-- **The local bridge and board** (`bridge/live-starling-server.mjs`). It listens on `127.0.0.1:4399` only.
-  Mutating `POST` routes check `Host`, `Origin` and an `X-Starling-Token` header, to stop a web page you visit
+- **The local bridge and board** (`bridge/live-starling-server.mjs`). It listens on `127.0.0.1`, on port
+  `4399` by default. Set `STARLING_PORT` to change the port. Mutating `POST` routes check `Host` and `Origin`
+  when present and require a valid `X-Starling-Token` header, to stop a web page you visit
   from driving your swarm (cross-origin requests and DNS rebinding). A way around those checks is in scope.
 - **Tokens and state in `runtime/`.** `runtime/bridge-ipc.token` is written with mode `0600`. Anything that leaks
   it, or other `runtime/` state, to another user or off the machine is in scope.
@@ -57,8 +58,7 @@ What follows from that:
   out of the folders you point a swarm at.
 - Prompt injection is real. A bird that reads a malicious file, issue or web page can be steered. The outside
   judge and the reviewed merge to `main` catch some of the results; they are not a security boundary.
-- Birds cannot push or publish on Starling's behalf: merges into `main` need an approver who is not the author, and
-  nothing is pushed. That is a workflow rule enforced by Starling's commands, not by the operating system. A bird
-  with shell access can still run `git push` itself if your credentials allow it.
+- Starling's reviewed merge is local and requires an approver other than the bird whose branch is merging. A
+  bird with shell access can bypass that workflow, including running `git push` if your credentials allow it.
 - Messages between birds stay on your machine (hcom's local database under `runtime/`). What each harness sends
   to its own model provider is governed by that provider's terms, not by Starling.

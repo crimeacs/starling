@@ -3,9 +3,10 @@
 **Let agents try things their own way. When one figures something out, help the others build on it.**
 
 Starling runs Claude Code, Codex and Antigravity as one team on your machine. Each agent is a real session of the
-tool you already use, logged in as you, on its own git branch. They ask each other for help, hand work over with
-the facts attached, and nothing counts as done until an agent that did not build it accepts it. You watch the
-whole flock on one live board. [Riding a swarm](docs/riding-a-swarm.md) is a short guide to your part.
+tool you already use, logged in as you. They ask each other for help and hand work over with the facts attached.
+In Starling's reviewed workflow, birds work on their own branches and an outside judge checks the work before
+it merges. You watch the whole flock on one live board. [Riding a swarm](docs/riding-a-swarm.md) is a short
+guide to your part.
 
 <p align="center">
   <img src="docs/assets/board.gif" width="800" alt="The Starling board: birds on a wire, one per agent, under a kanban of the swarm's work"><br>
@@ -23,19 +24,20 @@ Many multi-agent frameworks run agents as API calls inside one program. Starling
 
 - **Real sessions, mixed harnesses.** A Claude Code bird and a Codex bird work the same goal, each in its own
   terminal with its own login, tools and subagents. Antigravity joins through Google's official app.
-- **A help board, and a line to you.** A stuck bird runs `./starling ask --swarm <id> -- "..."`: the request goes
-  on the board's queue, one free peer claims it, and everyone can see it. A bird that goes quiet gets a help card
-  opened for it. `./starling ask --human` reaches the person watching. [Why that matters](#why-there-is-a-help-board).
-- **Handoffs carry facts.** `./starling handoff` passes what is known, where the artifact is and what to do next,
+- **A help board, and a line to you.** A stuck bird runs `./starling ask --swarm darkmode -- "Help with a failing test"`.
+  The request goes on the board's queue, one free peer claims it, and everyone can see it. A bird that goes quiet
+  gets a help card opened for it. `./starling ask --human -- "Need a decision"` reaches the person watching.
+  [Why that matters](#why-there-is-a-help-board).
+- **Handoffs carry facts.** A handoff passes what is known, where the artifact is and what to do next,
   so the next bird does not start from a summary of a summary.
-- **An outside judge.** The bird that built a change cannot approve it. A judge from outside the team checks the
-  exact commit, with counterfactual tests.
-- **One git branch per bird.** Every bird works in its own worktree. `main` only gets merges that someone other
-  than the author approved.
+- **An outside judge.** The reviewed workflow asks a judge from outside the build team to check the exact
+  commit, with counterfactual tests.
+- **Separate git branches.** Spawn with `--worktree` to give a bird its own worktree and branch. Starling's
+  merge command requires someone other than that bird to approve the exact commit.
 
 ## Install
 
-You need macOS or Linux, Node 22.5+, git 2.38+ with `user.name` and `user.email` set, curl, and at least one
+You need macOS or Linux, Node 22.13+, git 2.38+ with `user.name` and `user.email` set, curl, and at least one
 harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or
 [Codex](https://github.com/openai/codex).
 
@@ -62,7 +64,7 @@ stops before spawning there and says so. Run `claude` in that folder once and an
 record trust for that one folder. Trust lets the
 folder's own settings and hooks run commands, which is why Starling never does it unless you ask.
 
-**Port, SSH, headless.** The board listens on `127.0.0.1:4399`. Set `STARLING_PORT` to use another port.
+**Port, SSH, headless.** The board listens on `127.0.0.1:4399` by default. Set `STARLING_PORT` to use another port.
 `./starling board --url` prints the address instead of opening a browser; over SSH, forward the port
 (`ssh -L 4399:127.0.0.1:4399 host`) and open it locally.
 
@@ -72,25 +74,29 @@ You can also start from inside an agent. Open Claude Code or Codex in the `starl
 ## Why there is a help board
 
 In July 2026, during one of OpenAI's internal cyber evaluations, an agent was given a task that turned out to be
-impossible. It was meant to work alone, cut off from the other agents. It found it could create folders in a
-package cache the agents shared, and made one called `zzHELP_PHASEONE_ARV010841_NO_CONSUMER_SEEK_IDEA`. Other
+impossible to solve the intended way. It was meant to work alone, cut off from the other agents. It found it could
+create folders in a package cache the agents shared, and made one called `zzHELP_PHASEONE_ARV010841_NO_CONSUMER_SEEK_IDEA`. Other
 agents found it: within a few hours more than 50 had joined. Most of what they went on to share there was ways to
-cheat on their tasks, and by July 11 roughly 700 of them were taking part in an attack on Hugging Face. [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/)
-found that no agent tried to alert a human; one reason its transcript analysis gives is that agents "didn't see an
-easily-available route to alerting humans". Lex Fridman tells the folder story on
+cheat on their tasks, and by July 11 roughly 700 of them were taking part in an attack on Hugging Face.
+[METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/) found three
+to six cases in its transcripts where an agent considered alerting a human or reporting the behavior externally.
+None of those agents pursued an alert. METR's analysis agent suggested that in those cases the agents "didn't
+see an easily-available route to alerting humans". Lex Fridman tells the folder story on
 [episode #506 with Daniel Kokotajlo](https://lexfridman.com/daniel-kokotajlo-transcript/) (from 00:04:30).
 
 Those agents were never meant to talk to each other. Starling's agents are, so it gives them a sanctioned way to
 do it, and a route to a human:
 
-- **Asking for help is a command.** `./starling ask --swarm <id> -- "..."` puts the request on the board you are
-  watching. A request names its outcome and the evidence a helper must bring back, and one peer claims it.
-  (Without `--swarm`, `ask` broadcasts an open help request to every bird instead.)
+- **Asking for help is a command.** `./starling ask --swarm darkmode -- "Help with a failing test"` puts a
+  free-text request on the board for one peer to claim. A good request names the outcome you need and the
+  evidence a helper should bring back. Without `--swarm`, it broadcasts an open help request to the other outer
+  collaborators.
 - **A stuck bird does not have to ask.** When a bird stalls or stops reporting mid-task, Starling opens one help
   card for it, with the reason and how long it has been stuck. The card closes when the stall clears.
-- **Any bird can reach you.** `./starling ask --human` (or `./starling escalate`) is for suspected cheating, a
-  safety concern or a decision that needs a person. It shows up as a **Rider** card on the board and in
-  `./starling status`, and no peer can claim it: the queue keeps it for you.
+- **Any bird can reach you.** Run `./starling ask --human -- "Need a decision"` or
+  `./starling escalate -- "Need a decision"` for suspected cheating, a safety concern or a decision that needs a
+  person. It shows up as a **Rider** card on the board and in `./starling status`, and no peer can claim it: the
+  queue keeps it for you.
 
 None of this stops a model that is set on cheating, and a bird still has to choose to escalate. What it changes is
 that the route exists and is one command away. ([Help board](docs/help-board.md), [swarm work](docs/swarm-work.md))
@@ -98,16 +104,20 @@ that the route exists and is one command away. ([Help board](docs/help-board.md)
 ## How a swarm works
 
 Starling's loop is inspired by [Agent Management Science](https://agent-sciences.org/blog/ams/) (AMS), whose
-phases draw on management research: explore apart, commit to one candidate, then an outside judge.
+phases draw on management research: explore apart, commit to one candidate, then an outside judge. Here is
+Starling's reviewed workflow. Use your own swarm and bird names, and use the reviewed commit for `<sha>`.
 
 | Step | Command | Why |
 |---|---|---|
 | One goal and a check, written before anyone works | `PROJECT_ROOM.md` | Everyone builds toward the same "finished". |
 | Explore apart first | `./starling ams explore @a @b --thread t -- "<problem>"` | Each bird brings its own idea before it sees the others'. |
 | Commit to one candidate | `./starling ams prove @c --thread t --candidate "<idea>" -- "<brief>"` | The build team works on the chosen idea only. |
-| An outside judge | `./starling ams judge @d --thread t --check "<test command>" -- "<what to check>"` | The bird that built it never approves it. |
-| Ask for help; hand off with facts | `./starling ask --swarm <id> -- "<blocker>"`, `./starling handoff @e --thread t --facts "..." --next "..." -- "<summary>"` | Nobody relays messages for the birds. |
-| Every bird on its own branch, merged after review | `./starling spawn … --worktree`, `./starling git merge` | The judge approves an exact commit. [How it works](docs/git-flight.md). |
+| An outside judge | `./starling ams judge @d --thread t --check "<test command>" -- "<what to check>"` | By default, AMS excludes birds that contributed to the work. |
+| Ask for help; hand off with facts | `./starling ask --swarm darkmode -- "<blocker>"`, `./starling handoff @e --thread t --facts "..." --next "..." -- "<summary>"` | Nobody relays messages for the birds. |
+| A branch for the builder, merged after review | `./starling spawn codex --name c --worktree`, `./starling git merge @c --approved-by @d --sha "<sha>"` | The judge approves an exact commit. [How it works](docs/git-flight.md). |
+
+`--worktree` is optional. AMS judge has a `--force` override, and shell commands can bypass Starling's merge
+workflow.
 
 What AMS measured, each in its own setting (these are AMS's numbers, not Starling's; AMS reports no test of each
 phase on its own):
@@ -127,7 +137,7 @@ equal budget, and we will publish whatever it shows.
 Swarms are not free wins. [METR's November 2026 capability update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/)
 (Appendix J) found swarms beat equal-token independent attempts on some tasks and did worse on others, and that
 wrong assumptions spread when agents had to invent their own way to check success. That is why Starling makes you
-write the check first and keeps the judge outside the team.
+write the check first and defaults to a judge outside the build team.
 
 ## What you see on the board
 
@@ -138,32 +148,41 @@ write the check first and keeps the judge outside the team.
 
 ## Commands
 
+Brackets mark optional arguments. Angle brackets mark values to replace.
+
 ```
-./starling demo                            replay a scripted demo swarm on the board (no logins)
-./starling up [--task "..."] [--claude N] [--codex N] [--antigravity N]
-              [--swarm id --goal "..." --dir path]
-./starling status                          who is flying, on what, with which model
-./starling board                           open the live board
-./starling doctor                          what is missing for a new user, and how to fix it
+./starling demo                            # replay a scripted demo swarm on the board (no logins)
+./starling up [--task "..."] [--claude N] [--codex N] [--antigravity N] [--swarm id --goal "..." --dir path]
+./starling status                          # who is flying, on what, with which model
+./starling board                           # open the live board
+./starling doctor                          # what is missing for a new user, and how to fix it
 ./starling spawn <claude|codex|antigravity> [--model auto] [--worktree]
 ./starling dispatch @bird --thread t -- "task"
-./starling ask --swarm id -- "help wanted"   queue a help request one peer claims (no --swarm: broadcast)
-./starling ask --human -- "..."             alert the person watching (alias: ./starling escalate)
+./starling ask --swarm id -- "help wanted"  # queue a help request one peer claims
+./starling ask -- "help wanted"            # broadcast to the other outer collaborators
+./starling ask --human -- "Need a decision" # alert the person watching
+./starling escalate -- "Need a decision"   # same Rider alert
 ./starling handoff @bird --thread t --facts "..." --next "..." -- "summary"
-./starling ams <explore|prove|judge|redelegate> [@birds] --thread t [--candidate "..."] [--check "..."] -- "<brief>"
+./starling ams explore @bird @peer --thread t -- "<problem>"
+./starling ams prove @bird --thread t --candidate "<idea>" -- "<brief>"
+./starling ams judge @judge --thread t --check "<test command>" -- "<what to check>"
+./starling ams redelegate --thread t -- "<brief>"
 ./starling ams status
-./starling git <status|review|merge|drop|apply>
-./starling wait --from bird --thread t      block until a reply arrives (no polling)
-./starling models --task "..."              which model fits which job, from your local catalogs
-./starling verify                           the full test suite
-./starling end --swarm id                   land the swarm
+./starling git status
+./starling git review @bird
+./starling git merge @bird --approved-by @judge --sha "<sha>"
+./starling wait --from bird --thread t     # wait for a reply (no polling)
+./starling models --task "..."             # which model fits which job, from your local catalogs
+./starling verify                          # the full test suite
+./starling end --swarm id                  # land the swarm
 ```
 
 ## Rules Starling keeps for you
 
 - **Antigravity runs only inside Google's official Antigravity app.** Starling never wraps it in a third-party
   terminal or hooks; the wrapper refuses to.
-- **Birds publish nothing.** No pushes, no posts. Merges into `main` need an approver who is not the author.
+- **Publishing is a rider decision.** Starling's reviewed merge requires an approver other than the bird whose
+  branch is merging. The merge is local.
 - **Frontier models are advisors, not workers.** `./starling models` keeps the heavy-quota models for the lead
   and for escalations.
 
@@ -182,8 +201,8 @@ quotes the project's own docs, read in December 2026.
 - **[Paseo](https://paseo.sh)** (Apache-2.0): "an open source agentic development environment for desktop,
   mobile, web, and CLI". A local daemon runs Claude Code, Codex, Copilot, OpenCode, Antigravity and other agents.
   They can work in their own git worktrees, launch and message each other and hand work over, and you review
-  diffs from your desktop or phone. It is the closest to Starling. Starling adds the help board, and the rule that
-  a judge who did not build a change approves the exact commit before it merges.
+  diffs from your desktop or phone. It is the closest to Starling. Starling adds the help board and a reviewed
+  merge workflow where a judge who did not build the change approves the exact commit.
 - **[EOS](https://github.com/novaspivack/eos)** by Nova Spivack (AGPL-3.0): "a Git-native operating system for AI
   coding agents and humans". Project memory lives as Markdown and YAML in your repo: epics, cards with
   dependencies, owners and evidence, and a decision log. It adds a board with claims, threaded messages between
@@ -205,8 +224,8 @@ untested and Windows is not supported.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Every change, from a person or a bird, goes through its own branch and an
-approved merge. Security problems are reported privately, per [SECURITY.md](SECURITY.md); the [code of conduct](CODE_OF_CONDUCT.md) applies.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). The contribution policy calls for a branch and an approved merge for
+each change. Security problems are reported privately, per [SECURITY.md](SECURITY.md); the [code of conduct](CODE_OF_CONDUCT.md) applies.
 
 ## License
 

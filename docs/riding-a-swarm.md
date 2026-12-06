@@ -102,27 +102,27 @@ One free peer claims the request, and the request and its outcome stay on the bo
 which knowledge ([Wegner 1987](https://doi.org/10.1007/978-1-4612-4634-3_9)). In an experiment with three-person
 groups solving a murder mystery, groups in which everyone was told who held extra clues about each suspect
 discussed more of the clues only one member had and picked the right suspect more often. Forewarning a member
-that they themselves would get extra information about one suspect, without the rest of the group knowing, did
-not have that effect ([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012)). What
-helped was the whole group knowing who knows what. That is one experiment with people, so treat it as a reason
-to keep the record, not as a guarantee.
+that they themselves would get extra information about one suspect, without the rest of the group knowing,
+produced neither gain. This was one experiment with human teams.
+([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012))
 
 ## 5. Decide who brings the work together
 
 Splitting the work is the easy part. Someone has to check that the pieces fit: that they make the same
 assumptions, agree on the interfaces between them, and pass the checks together, and that one bird's improvement
 did not break something another bird owns. Name that bird before the pieces are done, and write the name in
-`PROJECT_ROOM.md`. Then an outside judge, a bird that built none of it, checks the combined result:
+`PROJECT_ROOM.md`. In Starling's reviewed workflow, an outside judge checks the combined result:
 
 ```bash
 ./starling ams judge @sola --thread offline-sync --check "node --test test/offline-replay.test.mjs" -- \
   "Reconnect fix plus timeout recovery at bird/tobi commit 3f9c2a1d7e04. Check that 200 offline edits replay in order."
 ```
 
-The judge approves an exact commit, and the merge takes only that commit into `main`:
+To merge into `main` through Starling, replace `<sha>` with the commit the judge reviewed. In this example it is
+`3f9c2a1d7e04`.
 
 ```bash
-./starling git merge @tobi --approved-by @sola --sha 3f9c2a1d7e04
+./starling git merge @tobi --approved-by @sola --sha "<sha>"
 ```
 
 **The research.** Heath and Staudenmayer argued that people's everyday ideas about organizing focus on dividing
