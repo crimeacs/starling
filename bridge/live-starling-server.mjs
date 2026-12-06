@@ -165,7 +165,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v55';
+const UI_VERSION = 'fable-review-queue-v56';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
