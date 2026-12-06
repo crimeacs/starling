@@ -356,7 +356,8 @@ const fromBird = (ev, handle, target) => ev?.type === 'message' && typeof ev.dat
   && [handle, handleOf(target)].includes(handleOf(ev.data.from));
 // "I cannot", unless the same line says the bird is doing it some other way.
 const DECLINES = /^\W*(?:pass\b|no\b|sorry\b|(?:i\s+)?(?:cannot|can't|can not|am unable|am not able|won't|will not)\b|unable\b|not able\b|declin)|\b(?:cannot|can't|can not|unable to|not able to)\s+(?:take|help|spare|do)\b|\bout of (?:\w+ )?capacity\b/i;
-const TAKES = /\b(?:taking|took|i have it|have it|on it|i will|i'll|i am|i'm|starting|started|spawn(?:ed|ing)?|subagent|doing|picked up|unblock(?:ed|ing))\b/i;
+// "I am unable", "I am out of capacity" and "I will not" are not a bird saying it has it.
+const TAKES = /\b(?:taking|took|i have it|have it|on it|i will(?! not\b)|i'll|i(?: a|')m(?! (?:unable|not|out of|sorry|afraid)\b)|starting|started|spawn(?:ed|ing)?|subagent|doing|picked up|unblock(?:ed|ing))\b/i;
 export const declinesHelp = text => {
   const line = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').trim().split('\n')[0];
   return DECLINES.test(line) && !TAKES.test(line);
@@ -741,7 +742,8 @@ function reconcileClaims(requests, workers, events) {
   for (const item of requests) {
     if (!dispatchable(item) || !holdsWorker(item)) continue;
     const owner = byHandle.get(item.assignedTo);
-    const stopped = !owner && events.some(ev => ev.type === 'life' && ev.data?.action === 'stopped'
+    // The lead, asked for help, has no session on record here: a stopped bird with none is not the lead leaving.
+    const stopped = !owner && item.assignedSessionId && events.some(ev => ev.type === 'life' && ev.data?.action === 'stopped'
       && ev.data?.snapshot?.session_id === item.assignedSessionId);
     const delivery = item.state === 'dispatching' && events.find(ev => ev.type === 'message'
       && ev.data?.text?.startsWith(controlTag(item.id))
