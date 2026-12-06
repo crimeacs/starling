@@ -947,6 +947,7 @@ function boardSlot(card, { historical = false } = {}) {
     amsActive: !historical && Boolean(card.replay?.amsActive || card.candidates?.length || card.counterfactuals),
     judgeIds: !historical && Array.isArray(card.replay?.judgeIds) ? card.replay.judgeIds : null,
     autoReview: !historical && Boolean(card.replay?.autoReview),
+    handedTo: !historical && Array.isArray(card.replay?.handedTo) ? card.replay.handedTo : null,
     submissionReviewers: historical ? null : Array.isArray(card.replay?.submissionReviewers) ? card.replay.submissionReviewers : previousAudience,
     reviewClaimants: historical ? [] : rows(card.replay?.reviewClaimants),
     counterfactualSeqs: historical ? [] : rows(card.replay?.counterfactualSeqs),
@@ -1152,6 +1153,9 @@ function applyBoardMove(slot, record, subject) {
     if (!message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
       const head = deliveredHead(message);
       if (head) { card.head = head; card.headBranch = message.headBranch || null; }
+      // The birds the owner handed this delivery to. One of them that did not work on the card
+      // has it in front of it: the review queue asks nobody else meanwhile (release #33150).
+      slot.handedTo = submission ? beat.toIds.filter(id => id !== card.ownerId) : slot.handedTo;
     }
     if (submission) {
       if (message.judgeRequest) {
@@ -2209,7 +2213,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt }) => {
     // Still waiting at the delivery the verdict was about: the question is open.
     if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
@@ -2219,6 +2223,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
     if (amsActive) card.replay.amsActive = true;
     if (judgeIds) card.replay.judgeIds = [...judgeIds];
     if (autoReview) card.replay.autoReview = true;
+    if (handedTo?.length) card.replay.handedTo = [...handedTo];
     if (submissionReviewers) card.replay.submissionReviewers = [...submissionReviewers];
     if (reviewClaimants.length) card.replay.reviewClaimants = reviewClaimants;
     if (counterfactualSeqs.length) card.replay.counterfactualSeqs = counterfactualSeqs;

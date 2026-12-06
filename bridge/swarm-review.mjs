@@ -48,7 +48,9 @@ export function needsReviewer(card, { agents = new Map(), lead = '' } = {}) {
   if (String(card.id).startsWith('agent-')) return false;
   // Its owner has delivered a later head on the same branch: that head is the one to judge (lead #30409).
   if (card.supersededBy) return false;
-  const chosen = card.replay?.autoReview ? [] : card.replay?.judgeIds || [];
+  // A judge a person chose, or a bird the owner handed this delivery to that did not work on the card.
+  const worked = new Set(card.contributors || []);
+  const chosen = [...(card.replay?.autoReview ? [] : card.replay?.judgeIds || []), ...(card.replay?.handedTo || []).filter(id => !worked.has(id))];
   const able = id => { const agent = agents.get(id); return LIVE.has(agent?.state) && agent.capacity?.state !== 'exhausted'; };
   return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id));
 }

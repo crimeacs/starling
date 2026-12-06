@@ -877,6 +877,54 @@ rule('a REJECT after another bird accepted goes to the owner and asks for no jud
   } finally { early.close(); }
 });
 
+// release, 2026-12-06 (#33150, #33157), found by the restart simulation: dipper sent its new head
+// to its judge and the lead ("R8 round 2 for judging: bird/dipper-r8 8b3b08b … @osprey"), osprey
+// answered "re-judging … now", and the review queue would still have invited ibis. A delivery its
+// owner handed to a bird that did not work on the card is with that bird.
+rule('a delivery its owner handed to a bird that did not work on it asks for no second judge', async s => {
+  const agentsById = () => new Map(s.agents.map(agent => [agent.id, agent]));
+  const task = s.say('lead', 'wick', '[task: R8 round 2] Fix the two must-fixes and reply with the sha.', { thread: 'help', intent: 'request' });
+  s.say('wick', ['vire', 'lead'], 'R8 round 2 for judging: bird/wick-r8 8b3b08b, one commit on 481385e. @vire: this answers your REJECT. Not judged.', { thread: 'help', replyTo: task, intent: 'request' });
+  let { reviews } = s.frame();
+  assert.deepEqual([s.card(task).lane, s.card(task).waitingOn, s.card(task).head, s.card(task).replay.handedTo], ['review', 'review', '8b3b08b', [id('vire'), id('lead')]]);
+  assert.equal(needsReviewer(s.card(task), { agents: agentsById(), lead: 'lead' }), false);
+  assert.equal(reviews.length, 0);
+  await s.dispatch();
+  assert.equal(s.sent.length, 0, 'nobody else is invited');
+  // That bird's verdict judges the card.
+  s.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick-r8 8b3b08b\nCOUNTERFACTUAL: mutant caught.', { thread: 'help', intent: 'ack' });
+  s.setMerged(() => 'untracked');
+  s.frame();
+  assert.deepEqual([s.card(task).lane, s.card(task).judgedBy], ['done', id('vire')]);
+  // It cannot answer (out of capacity, or gone): the review queue takes the card.
+  const out = swarm();
+  try {
+    const asked = out.say('lead', 'wick', '[task: R8 round 2] Fix the two must-fixes and reply with the sha.', { thread: 'help', intent: 'request' });
+    out.say('wick', ['vire', 'lead'], 'READY: bird/wick 8b3b08b. @vire: for you.', { thread: 'help', replyTo: asked, intent: 'request' });
+    out.agents.find(agent => agent.id === id('vire')).capacity = { state: 'exhausted' };
+    assert.deepEqual(out.frame().reviews.map(item => [item.review.head, item.state]), [['8b3b08b', 'open']]);
+  } finally { out.close(); }
+  // Handed to the lead only, or to a bird that worked on the card: as before, the queue asks a free bird.
+  for (const [to, helper] of [[['lead'], null], [['sable', 'lead'], 'sable']]) {
+    const other = swarm();
+    try {
+      const asked = other.say('lead', 'wick', '[task: R8 round 2] Fix the two must-fixes and reply with the sha.', { thread: 'help', intent: 'request' });
+      if (helper) other.say(helper, 'lead', 'FIX: I patched the retry for wick, in bridge/relay.mjs.', { thread: 'help', replyTo: asked });
+      other.say('wick', to, 'READY: bird/wick 8b3b08b.', { thread: 'help', replyTo: asked, intent: 'request' });
+      assert.deepEqual(other.frame().reviews.map(item => [item.review.head, item.state]), [['8b3b08b', 'open']], `handed to ${to}`);
+    } finally { other.close(); }
+  }
+  // The owner's next head, sent to the lead only, is a new delivery: the queue asks for a judge.
+  const next = swarm();
+  try {
+    const asked = next.say('lead', 'wick', '[task: R8 round 2] Fix the two must-fixes and reply with the sha.', { thread: 'help', intent: 'request' });
+    next.say('wick', ['vire', 'lead'], 'READY: bird/wick 8b3b08b. @vire: for you.', { thread: 'help', replyTo: asked, intent: 'request' });
+    assert.equal(next.frame().reviews.length, 0);
+    next.say('wick', 'lead', 'READY: bird/wick 9c4c19c, one more fix on top.', { thread: 'help', replyTo: asked });
+    assert.deepEqual(next.frame().reviews.map(item => [item.review.head, item.state]), [['9c4c19c', 'open']]);
+  } finally { next.close(); }
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }
