@@ -1188,6 +1188,26 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.match(line, /⏸ Idle now \(no agent active\)/, line);
   s.leave();
 
+  // A report on the lead's request waits for the lead to read it. The lead is not judging it: no "Reviewing
+  // Candidate", no "Independently verifying" on the lead (seen in the render of the slice, 2026-12-06).
+  const reported = card({ id: 'post-33212', title: 'Exact deploy runbook', label: 'Exact deploy runbook', thread: 'bt-quake', lane: 'review', waitingOn: 'review',
+    ownerId: 'room/btquake', reviewerId: 'room/claudelead', awaitingId: 'room/claudelead', next: 'Reported · waiting for @claudelead', replay: { report: 33828 },
+    ...source(33212, 'claudelead'), freshness: { lastEventId: 33828, lastEventAt: ago(23), live: false } });
+  const birdTips = () => { const tips = s.drawn.birds.map(bird => { const tip = s.hoverAt(bird.x, bird.y).join(' | '); s.leave(); return tip; }); return tips.join(' || '); };
+  s.update({ agents: birds(waiting), board: [rework, reported, accepted] });
+  let tips = birdTips();
+  assert.doesNotMatch(tips, /Reviewing Candidate|Independently verifying/, `a report is not a review by the lead: ${tips}`);
+  assert.match(tips, /Report to read/, `the lead has a report to read: ${tips}`);
+  assert.doesNotMatch(tips, /Assigned · Idle/, `a report to read is not an assignment the lead sits on: ${tips}`);
+  assert.match(tips, /Waiting on @btwx · 27m/, `the lead still says what it waits for: ${tips}`);
+  line = s.hover('Exact deploy runbook').join(' | ');
+  assert.match(line, /Reported · waiting for @claudelead/, line);
+  s.leave();
+  // Counterfactual: the same card handed in for a verdict makes its reviewer a reviewing bird.
+  s.update({ agents: birds(waiting), board: [rework, { ...reported, replay: {}, next: "Waiting for @claudelead's verdict" }, accepted] });
+  tips = birdTips();
+  assert.match(tips, /Reviewing Candidate/, `a real review still shows: ${tips}`);
+
   // Every bird it asked has answered and none is working: when it last wrote, and what came back since.
   s.update({ agents: birds({ on: [], lastSentAt: ago(27), reportsSince: 6 }), board: [rework, onThread, accepted] });
   assert.ok(s.texts().includes('last message 27m ago · 6 reports since'), JSON.stringify(s.texts()));

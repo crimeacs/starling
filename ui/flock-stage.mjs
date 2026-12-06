@@ -1721,6 +1721,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         closedAs: lane === 'closed' ? c.closedAs : null,
         waitingOn: c.waitingOn === 'input' || c.waitingOn === 'review' || c.waitingOn === 'rework' ? c.waitingOn : null,
         awaitingId: c.awaitingId || null,
+        // R12: the card holds a report on a request, waiting to be read by the one who asked (no verdict is owed).
+        reported: Boolean(c.replay?.report),
         reworkCount: wholeCount(c.reworkCount),
         hasDeliverable: Boolean(c.hasDeliverable),
         updatedSeq: finiteNumber(c.updatedSeq),
@@ -1937,7 +1939,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function birdState(id, agent, card) {
     if (isGrounded(agent)) return 'grounded';
     if (agent.state === 'blocked' || cardWait(card) === 'input') return 'asking';
-    if (card?.lane === 'review' && card.reviewerId === id) return 'reviewing';
+    // R12: a report on a request waits to be read by the one who asked; no verdict is owed, so that bird is not reviewing.
+    if (card?.lane === 'review' && card.reviewerId === id && !card.reported) return 'reviewing';
     const activeChild = Array.isArray(agent.children) && agent.children.some(child => child?.state === 'active' || child?.state === 'launching');
     if (!stageEnded && (agent.state === 'active' || agent.state === 'launching' || activeChild)) return 'working';
     if (cardWait(card) === 'rework') return 'rework';
@@ -4788,6 +4791,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
                 ? `${toolCue(a).emoji} Working`
                 : authoredReviewCard
                   ? 'Submitted · In Review'
+                  : activeCard?.reported && activeCard.reviewerId === id
+                    ? 'Report to read'
                   : activeCard?.lane === 'todo'
                     ? 'Assigned · Queued'
                     : activeCard
