@@ -389,6 +389,11 @@ const askWindow = mode => (mode === 'free' ? ASK_FREE_WINDOW_MS : ASK_BUSY_WINDO
 // A bird that took a request and then wrote nothing on its thread while the trouble stands: after this long the
 // next bird is asked. It is the stall detector's limit for a bird that holds a card and does nothing (STALL_AFTER_MS).
 export const ASK_QUIET_LIMIT_MS = 30 * 60 * 1000;
+// R14 item 5: a send the journal has not confirmed in this time did not arrive. The request is offered again and
+// the bird is not written down as asked. (Takeover dcfa82e2 held a bird's three minutes for a send that never left.)
+export const ASK_UNCONFIRMED_MS = 30 * 1000;
+// A help or takeover request that has reached no bird this long after it was opened: the lead is told once.
+export const OFFER_OVERDUE_MS = 60 * 1000;
 const SUBAGENT_TOOL = Object.freeze({ claude: 'the Agent (Task) tool', codex: 'spawn_agent', antigravity: 'invoke_subagent' });
 const fromBird = (ev, handle, target) => ev?.type === 'message' && typeof ev.data?.text === 'string'
   && [handle, handleOf(target)].includes(handleOf(ev.data.from));
@@ -537,7 +542,15 @@ export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) 
       changed = true;
       continue;
     }
-    // A send whose delivery was never confirmed ("dispatching") has no reply to look for, but it does run out of time.
+    // A send whose delivery was never confirmed ("dispatching") did not arrive: the journal would show it by now.
+    // The request is open again, for the same bird if it is still the one. Its last error stays, for the lead.
+    if (item.state === 'dispatching') {
+      if (now - Date.parse(at) < ASK_UNCONFIRMED_MS) continue;
+      Object.assign(item, { state: 'open', assignedTo: null });
+      delete item.ask;
+      changed = true;
+      continue;
+    }
     // Its lines about this request: on the request's own thread, or a reply to the ask wherever the bird put it.
     // A bird that took a card over works on that card's thread: once it has taken it, its lines there count too.
     const threads = [askThreadOf(item), ...(item.takeover && item.ask.acceptedAt ? [item.thread] : [])];
@@ -578,6 +591,40 @@ export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) 
   return changed;
 }
 
+/**
+ * R14 item 5: help and takeover requests that have reached no bird OFFER_OVERDUE_MS after they were opened, each
+ * marked as told in the journal before it is returned (one message to the lead per request, ever). "Reached" is a
+ * delivered ask: one in hand now, or any bird in the history.
+ */
+export function claimOverdueOffers(store, entry, { now = Date.now() } = {}) {
+  const overdue = item => current(item, entry) && isHelp(item) && item.state !== 'done' && !item.offerOverdueToldAt
+    && !(item.asked || []).length && !(item.ask && item.state === 'claimed')
+    && now - Date.parse(item.createdAt) >= OFFER_OVERDUE_MS;
+  if (!store.load().some(overdue)) return [];
+  return store.mutate(all => {
+    const late = all.filter(overdue);
+    if (!late.length) return;
+    for (const item of late) item.offerOverdueToldAt = new Date(now).toISOString();
+    return late;
+  }) || [];
+}
+
+/** What the lead is told about one of them: what waits, why nothing was delivered, and what to run. */
+export function overdueOfferNotice(item, { now = Date.now(), lead = 'lead' } = {}) {
+  const minutes = Math.max(1, Math.round((now - Date.parse(item.createdAt)) / 60000));
+  const what = item.takeover ? `the takeover of "${cardGist(item.takeover.card, 60)}" (was @${item.requestedBy}'s)` : `the help request of @${item.requestedBy}`;
+  const why = item.nobody?.reasons?.length
+    ? `Nobody in the swarm can ${item.takeover ? 'take' : 'help with'} it: ${item.nobody.reasons.map(reason => `@${reason.handle} ${reason.why}`).join(', ')}.`
+    : item.error ? `Starling could not send it: ${item.error}. It keeps trying, one bird at a time.`
+      : item.nobody ? 'There is no other bird in the swarm to offer it to.'
+        : 'No bird was free to be offered it yet. Starling keeps trying, one bird at a time.';
+  return [
+    `No offer delivered: ${what} has reached no bird in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+    why,
+    `If it cannot wait, give it to a bird yourself: ./starling dispatch @<bird>${item.thread ? ` --thread ${item.thread}` : ''} -- "<the assignment>", or start one: ./starling spawn <claude|antigravity> --swarm ${item.swarm}. Then close this request: ./starling work done ${item.id} --swarm ${item.swarm} --as ${lead}`,
+  ].join('\n');
+}
+
 /** The message a helper gets: the request as it stands on the card, then what is wanted of this bird in particular. */
 export function askMessage(item, { mode, handle, provider = null, busyOn = '' }) {
   const who = `@${item.requestedBy}`;
@@ -587,7 +634,9 @@ export function askMessage(item, { mode, handle, provider = null, busyOn = '' })
   const wanted = mode === 'free' ? ''
     : mode === 'subagent'
       ? `You are busy${busyOn ? ` on "${busyOn}"` : ''}; keep that going. Put a subagent on this now (${SUBAGENT_TOOL[provider] || 'your harness\'s subagent tool'}) and give it this message as its brief. `
-      : `No bird could take this${history ? ` (${history})` : ''}, so it comes to you. Do it, put a subagent on it, or give it to a bird by name. `;
+      : `No bird could take this${history ? ` (${history})` : ''}, so it comes to you. Do it, put a subagent on it, ${item.takeover
+        ? `give it to a bird by name (./starling dispatch @<bird>${item.thread ? ` --thread ${item.thread}` : ''} -- "<the assignment>") or start a bird for it (./starling spawn <claude|antigravity> --swarm ${item.swarm})`
+        : 'or give it to a bird by name'}. `;
   // Only lines on the request's own thread (or replies to this message) are read as an answer: say so.
   const next = mode === 'lead' ? 'the rider' : 'the next bird';
   return [
@@ -887,6 +936,7 @@ function reconcileClaims(requests, workers, events) {
     if (delivery) {
       item.state = 'claimed';
       item.deliveryEventId = delivery.id;
+      delete item.error;
       changed = true;
     }
     if (stopped || owner?.agent.capacity?.state === 'exhausted' || (owner && owner.sessionId !== item.assignedSessionId)) {
@@ -904,7 +954,7 @@ function reconcileClaims(requests, workers, events) {
 export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
   const running = new Set();
   const handoffs = new Map();
-  async function schedule({ entry, workers, events, canDispatch, lead = null }) {
+  async function schedule({ entry, workers, events, canDispatch, canRun = null, lead = null }) {
     if (running.has(entry.id) || !canDispatch()) return;
     running.add(entry.id);
     try {
@@ -992,7 +1042,12 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
           target, sender: 'starling-work', intent: 'request', thread: mode ? askThreadOf(item) : item.thread, worker,
           // A busy bird and the lead are asked while they work: the message waits in their inbox.
           ...(mode && mode !== 'free' ? { kind: 'ask' } : {}),
-          canDispatch: () => canDispatch() && (!(item.stall || item.autoWork) || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
+          // R14 item 5: an offer down the ladder is still right for as long as the swarm runs and the request is
+          // still reserved for this bird. That another event arrived while the bridge read the roster does not
+          // make it wrong: on a busy machine that is every frame, and the offer never left.
+          canDispatch: () => (mode && canRun ? canRun() : canDispatch())
+            && (!(mode || item.stall || item.autoWork) || store.load().some(record => record.id === item.id && record.state === 'dispatching'
+              && (!mode || record.assignedTo === handle))),
           body: mode ? askMessage(item, { mode, handle, provider: worker?.provider, busyOn }) : [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
@@ -1003,9 +1058,13 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
         store.mutate(all => {
           const claim = all.find(record => record.id === item.id);
           if (!claim || claim.state !== 'dispatching') return;
+          const failure = receipt.rejected || !receipt.event_id ? receipt.error || 'Delivery is awaiting journal confirmation' : null;
+          // Said once per request and reason: a refused offer leaves no other trace (the journal keeps only the last error).
+          if (failure && claim.error !== failure) console.warn(`[starling-work] ${claim.id.slice(0, 8)} for @${handle} ${receipt.rejected ? 'was not sent' : 'may not have been sent'}: ${failure}`);
           if (receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === handle || handleOf(recipient) === handleOf(target))) {
             claim.state = 'claimed';
             claim.deliveryEventId = receipt.event_id;
+            delete claim.error;
           } else if (receipt.rejected) {
             claim.state = 'open';
             claim.assignedTo = null;
