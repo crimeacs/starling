@@ -463,7 +463,9 @@ test('R11: a bird the swarm does not list is tied to the goal by writing on a th
   await fx.start();
   const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'done');
 
-  // The end record holds the list, written once: who is tied, how, and on which threads.
+  // The end record holds the list, written once: who is tied, how, and on which threads. One spelling
+  // per bird: the bridge, which writes the list first, knows a bird of another swarm by its hcom name
+  // ("elsewhere-hobo"); `./starling end` reads the roster and stores the name its branch carries.
   const record = fx.ends().swarms[fx.swarm];
   assert.deepEqual(record.goalBirds, [
     { handle: 'hobo', tie: 'thread', threads: ['parser'] },
@@ -515,6 +517,8 @@ test('R11: a bird the swarm does not list is tied to the goal by writing on a th
   old.endSummary = receipt.endSummary;
   writeFileSync(join(fx.runtime, 'swarm-ends.json'), JSON.stringify(data));
   assert.doesNotMatch((await fx.run('status', '--swarm', fx.swarm, '--json')).endSummary.parts.why, /merge/, 'as frozen, the old record shows no merge');
+  // COUNTERFACTUAL: the bridge has filled the list by now, under the names hcom shows.
+  assert.deepEqual(fx.ends().swarms[fx.swarm].goalBirds.filter(bird => bird.tie === 'thread').map(bird => bird.handle), ['elsewhere-hobo', 'elsewhere-pipit']);
   // Reading its summary completes it once: the list, and the tied bird's merge inside the goal's window.
   const completed = await fx.run('summary', '--swarm', fx.swarm, '--json');
   assert.equal(completed.endSummary.facts.merges, 1);

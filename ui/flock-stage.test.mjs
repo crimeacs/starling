@@ -889,13 +889,15 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.update({ ...ended, endSummary: { finished: true } });
   assert.ok(s.texts().includes('Finished'), 'the finished board says so');
   assert.ok(!s.texts().includes('Ended') && !s.texts().includes('33% verified'), 'and not "Ended · 33% verified"');
+  // The counter's figures are drawn one by one: its "/" is on the board only when "1/3" is.
+  assert.ok(!s.texts().includes('/'), 'nor the count of cards');
   // COUNTERFACTUAL: a summary that is not finished keeps the count.
   s.update({ ...ended, endSummary: { finished: false } });
-  assert.ok(s.texts().includes('Ended') && s.texts().includes('33% verified') && !s.texts().includes('Finished'));
+  assert.ok(s.texts().includes('Ended') && s.texts().includes('33% verified') && s.texts().includes('/') && !s.texts().includes('Finished'));
   // Replay shows the board as it was: never "Finished".
   s.update({ ...ended, endSummary: { finished: true } }, { replay: true, resetEdges: true,
     timelineEvent: { seq: 3, boardAt: model.board, ams: model.ams, summary: { total: 3, done: 1, review: 1, todo: 1, doing: 0, blocked: 1, pct: 62 } } });
-  assert.ok(!s.texts().includes('Finished'));
+  assert.ok(!s.texts().includes('Finished') && s.texts().includes('/'), 'a replay keeps its counter');
   s.update(ended);
 
   s.update(ended, { replay: true, resetEdges: true,

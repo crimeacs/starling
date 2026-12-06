@@ -2064,6 +2064,10 @@ async function endFactsBase(record, { snap = null, ties = null } = {}) {
 // A stored `record.goalBirds` is the list (written once, by whoever ended the swarm); the messages
 // are read again from the whole journal, because a bird of another swarm is not in this swarm's.
 // Null when the journal cannot be read: the ties are then not computed, which is not "nobody".
+// The bridge usually writes the list first, and it knows a bird of another swarm only by its hcom
+// name ("release-inka"). The roster read here says that bird is "inka", the name its branch and its
+// cards carry: the stored list is given that one spelling (`respelled`) and saved so. Who is on the
+// list does not change, and a bird the roster no longer knows keeps the name it has.
 async function goalTiesFor(record, { snap = null } = {}) {
   try {
     const [es, { goalTies }] = await Promise.all([import('./bridge/end-summary.mjs'), import('./bridge/goal-ties.mjs')]);
@@ -2079,9 +2083,22 @@ async function goalTiesFor(record, { snap = null } = {}) {
     ].map(who).filter(handle => handle && handle !== 'room');
     const whole = await readJournalEvents('');
     const ties = goalTies({ board: record.board, events: whole, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, handle: who });
-    const birds = Array.isArray(record.goalBirds) ? record.goalBirds : ties.birds;
-    return { birds, computed: !Array.isArray(record.goalBirds), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };
+    const stored = Array.isArray(record.goalBirds) ? spellGoalBirds(record.goalBirds, who) : null;
+    return { birds: stored || ties.birds, computed: !stored, respelled: Boolean(stored) && JSON.stringify(stored) !== JSON.stringify(record.goalBirds),
+      spell: list => spellGoalBirds(list, who), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };
   } catch { return null; }
+}
+function spellGoalBirds(birds, who) {
+  const byHandle = new Map();
+  for (const bird of birds) {
+    const raw = String(typeof bird === 'string' ? bird : bird?.handle || '');
+    const handle = who(raw) || raw.toLowerCase();
+    if (!handle) continue;
+    const seen = byHandle.get(handle);
+    byHandle.set(handle, { handle, tie: seen?.tie === 'member' || bird?.tie === 'member' ? 'member' : 'thread',
+      threads: [...new Set([...(seen?.threads || []), ...(Array.isArray(bird?.threads) ? bird.threads : [])])].sort() });
+  }
+  return [...byHandle.keys()].sort().map(handle => byHandle.get(handle));
 }
 
 // One spelling per bird for everything the summary compares: hcom's "<tag>-<handle>", a card's
@@ -2131,12 +2148,15 @@ async function ownSummaryEvents(swarmId, record, members, who, ties = null) {
 
 // `goalBirds` is written once per end record: a list already there (the bridge's, or an earlier
 // call's) is kept, and with no list to give the field stays absent, which reads "not computed".
-function saveEndSummary(record, endSummary, endFacts, goalBirds = null) {
+// The one change ever made to a stored list is its spelling (goalTiesFor).
+function saveEndSummary(record, endSummary, endFacts, ties = null) {
+  const goalBirds = ties?.birds;
   return import('./bridge/swarm-end.mjs').then(({ loadSwarmEnds, saveSwarmEnd }) => {
     // Re-read: the bridge may have completed the record (journal event id) since we loaded it.
     const latest = loadSwarmEnds(RUNTIME_DIR).swarms[record.swarm];
     const base = latest && latest.endedAt === record.endedAt ? latest : record;
-    const birds = Array.isArray(base.goalBirds) ? base.goalBirds : Array.isArray(goalBirds) ? goalBirds : null;
+    // The list on the record as it is now (the bridge may have written it since we loaded) keeps its birds, in one spelling.
+    const birds = Array.isArray(base.goalBirds) ? (ties?.spell ? ties.spell(base.goalBirds) : base.goalBirds) : Array.isArray(goalBirds) ? goalBirds : null;
     return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts, ...(birds ? { goalBirds: birds } : {}) });
   });
 }
@@ -2228,7 +2248,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
     }
   }
   let summary = es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note, request, checkRequest });
-  await saveEndSummary(record, summary, facts, ties?.birds);
+  await saveEndSummary(record, summary, facts, ties);
   if (request && waitSummarySec > 0) {
     const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
     const until = Date.now() + waitSummarySec * 1000;
@@ -2267,8 +2287,8 @@ async function cmdSummary(args) {
   const facts = await endFactsFor(record, { ties });
   // A record frozen before the rule: its facts and its list are completed here, once, and saved
   // with the next write, so the board reads the same facts as this command.
-  const completed = Boolean(ties && record.endFacts?.cards && (!record.endFacts.tied || !Array.isArray(record.goalBirds) || record.endFacts.delivery === undefined));
-  if (completed) record = { ...record, endFacts: facts, ...(Array.isArray(record.goalBirds) ? {} : { goalBirds: ties.birds }) };
+  const completed = Boolean(ties && record.endFacts?.cards && (!record.endFacts.tied || !Array.isArray(record.goalBirds) || ties.respelled || record.endFacts.delivery === undefined));
+  if (completed) record = { ...record, endFacts: facts, goalBirds: ties.birds };
   // A bird's summary as stored; Starling's own rebuilt from the frozen board, so an old record reads like a new one.
   const current = es.summaryOfRecord(record, { note: `No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template` });
   const show = (summary, extra = {}) => {
@@ -2279,7 +2299,7 @@ async function cmdSummary(args) {
   if (!writing && !opts.verdict) {
     if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts, goalBirds: ties?.birds }));
     if (!record.endSummary || !record.endFacts || completed) {
-      await saveEndSummary(record, current, facts, ties?.birds);
+      await saveEndSummary(record, current, facts, ties);
       if (completed) await nudgeBridge(opts.swarm);
     }
     return show(current);
@@ -2318,7 +2338,7 @@ async function cmdSummary(args) {
     es.recordOutsideCheck(current, check);
     const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
     const checked = es.recordOutsideCheck(current, { ...check, eventId });
-    await saveEndSummary(record, checked, facts, ties?.birds);
+    await saveEndSummary(record, checked, facts, ties);
     await nudgeBridge(opts.swarm);
     return show(checked, { checked: true });
   }
@@ -2335,7 +2355,7 @@ async function cmdSummary(args) {
     ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, tied: Boolean(ties), aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
     swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
   });
-  await saveEndSummary(record, summary, facts, ties?.birds);
+  await saveEndSummary(record, summary, facts, ties);
   await tell(`End summary written by @${by}: ${summary.statusLabel}.`);
   // The bird asked at the end to check it hears when there is something it can accept: a summary
   // whose citations resolve. Best effort and bounded; the summary is saved either way.
