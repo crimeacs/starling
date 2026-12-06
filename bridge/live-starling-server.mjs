@@ -149,6 +149,7 @@ const ROOM_FILE = join(ROOT, 'PROJECT_ROOM.md');
 const getHomeRoomFile = () => homeRoomFile(ROOT, RUNTIME_DIR);
 const ROOM = 'starling-room';
 const PORT = Number(process.env.STARLING_PORT || 4399);
+const BRIDGE_STARTED_AT = new Date().toISOString();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
 const UI_VERSION = 'fable-meaningful-murmuration-v49';
 
@@ -2972,7 +2973,7 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, root: ROOT, pid: process.pid, cursor: acc.cursor }));
+      res.end(JSON.stringify({ ok: true, root: ROOT, pid: process.pid, startedAt: BRIDGE_STARTED_AT, cursor: acc.cursor }));
       return;
     }
 
@@ -4055,7 +4056,7 @@ server.listen(PORT, '127.0.0.1', () => {
   try {
     lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 2000 }).trim();
   } catch {}
-  writeJsonAtomic(PID_FILE, { pid: process.pid, lstart, root: ROOT });
+  writeJsonAtomic(PID_FILE, { pid: process.pid, port: server.address().port, startedAt: BRIDGE_STARTED_AT, lstart, root: ROOT });
   const { lsAddress } = getLsCredentials();
   console.log(JSON.stringify({
     listening: `http://127.0.0.1:${PORT}`,
@@ -4092,10 +4093,15 @@ function shutdown() {
     try { res.end(); } catch {}
   }
   sseClients.clear();
-  try { unlinkSync(PID_FILE); } catch {}
   try { unlinkSync(IPC_TOKEN_FILE); } catch {}
   server.closeAllConnections?.();
-  server.close(() => process.exit(0));
+  server.close(() => {
+    try {
+      const record = JSON.parse(readFileSync(PID_FILE, 'utf8'));
+      if (record.pid === process.pid && record.startedAt === BRIDGE_STARTED_AT) unlinkSync(PID_FILE);
+    } catch {}
+    process.exit(0);
+  });
   setTimeout(() => process.exit(0), 1500).unref();
 }
 

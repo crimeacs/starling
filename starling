@@ -53,6 +53,12 @@ import {
 } from './bridge/hcom-fast.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
+const emitWarning = process.emitWarning;
+process.emitWarning = function (warning, ...args) {
+  const message = typeof warning === 'string' ? warning : warning?.message;
+  if (message?.includes('SQLite is an experimental feature')) return;
+  return emitWarning.call(this, warning, ...args);
+};
 
 // Machine-readable identity of the submitted bytes (#7348/#7365): for every `--artifact` path that is a
 // readable regular file, its SHA-256. AMS uses this tag ahead of any digest written in prose.
@@ -258,9 +264,9 @@ function resolveSenderIdentity(explicitAs = '') {
   return null; // falls back to `-b` (CLI Operator)
 }
 
-async function checkBridgeHealth() {
+async function checkBridgeHealth(port = PORT) {
   try {
-    const res = await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.ok && data?.root === ROOT) return data;
@@ -287,39 +293,64 @@ function isOwnedLegacyFollowerCommand(cmd, hcomEnvPath) {
   );
 }
 
+function readBridgePidRecord() {
+  let raw;
+  try { raw = readFileSync(PID_FILE, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const parsed = raw.trimStart().startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
+    const { pid, port = PORT, root, startedAt, lstart } = parsed;
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || (root && root !== ROOT)
+      || !Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('invalid bridge identity');
+    return { pid, port, startedAt, lstart, raw };
+  } catch (err) {
+    throw new Error(`Cannot verify the bridge PID file ${PID_FILE}: ${err.message}`);
+  }
+}
+
+function isPidRunning(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) {
+    if (err.code === 'ESRCH') return false;
+    throw err;
+  }
+}
+
 async function stopOwnedBridgeAndLegacyFollowers() {
   const killedPids = new Set();
   const bridgePath = join(ROOT, 'bridge', 'live-starling-server.mjs');
   const hcomEnvPath = join(ROOT, 'runtime', 'hcom-env.sh');
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const recorded = readBridgePidRecord();
 
-  if (existsSync(PID_FILE)) {
-    try {
-      const rawPid = readFileSync(PID_FILE, 'utf-8').trim();
-      const parsed = rawPid.startsWith('{') ? JSON.parse(rawPid) : { pid: Number(rawPid), lstart: '' };
-      const pid = Number(parsed?.pid);
-      const expectedLstart = typeof parsed?.lstart === 'string' ? parsed.lstart.trim() : '';
-      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+  if (recorded && isPidRunning(recorded.pid)) {
+    const { pid, port, startedAt, lstart } = recorded;
+    const health = await checkBridgeHealth(port);
+    let owned = health?.pid === pid && (!startedAt || health.startedAt === startedAt);
+    if (!owned && !health && (!startedAt || lstart)) {
+      // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
+      try {
         const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
-          encoding: 'utf-8',
-          timeout: 3000,
+          encoding: 'utf8', timeout: 3000,
         }).trim();
-        const actualLstart = expectedLstart
-          ? execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 3000 }).trim()
-          : '';
-        const m = /^(\d+)\s+(.*)$/.exec(uidCmd);
-        const lstartOk = !expectedLstart || actualLstart === expectedLstart;
-        if (
-          m &&
-          lstartOk &&
-          (currentUid === null || Number(m[1]) === currentUid) &&
-          isNodeBridgeCommand(m[2], bridgePath)
-        ) {
-          try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
-        }
+        const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
+        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+          encoding: 'utf8', timeout: 3000,
+        }).trim();
+        owned = Boolean(match && (!lstart || actualStart === lstart)
+          && (currentUid === null || Number(match[1]) === currentUid) && isNodeBridgeCommand(match[2], bridgePath));
+      } catch {}
+    }
+    if (!owned && isPidRunning(pid)) {
+      throw new Error(`Cannot verify the Starling bridge at port ${port} (PID ${pid}). Inspect ${PID_FILE} and the bridge log.`);
+    }
+    try {
+      if (owned) {
+        process.kill(pid, 'SIGTERM');
+        killedPids.add(pid);
       }
-    } catch {}
-    rmSync(PID_FILE, { force: true });
+    } catch (err) { if (err.code !== 'ESRCH') throw err; }
   }
   // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
   try {
@@ -339,13 +370,22 @@ async function stopOwnedBridgeAndLegacyFollowers() {
   } catch {}
   if (killedPids.size) {
     for (let i = 0; i < 12; i++) {
-      const alive = [...killedPids].filter(p => {
-        try { process.kill(p, 0); return true; } catch { return false; }
-      });
+      const alive = [...killedPids].filter(isPidRunning);
       if (!alive.length) break;
       await new Promise(r => setTimeout(r, 80));
     }
   }
+  if (recorded) {
+    const after = readBridgePidRecord();
+    const health = await checkBridgeHealth(recorded.port);
+    if (health?.pid === recorded.pid || (after?.raw === recorded.raw && isPidRunning(recorded.pid))) {
+      throw new Error(`The Starling bridge is still running at port ${recorded.port}. Inspect ${PID_FILE} and the bridge log.`);
+    }
+    if (after?.raw === recorded.raw) rmSync(PID_FILE);
+  } else if (await checkBridgeHealth()) {
+    throw new Error('The Starling bridge is still running. Check its PID file and bridge log.');
+  }
+  return killedPids.size;
 }
 
 async function ensureBridgeRunning({ restart = false } = {}) {
@@ -576,9 +616,11 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
 }
 
 function printHumanStatus(snap) {
-  const leadLabel = snap.lead?.provider
-    ? `👑 Lead: ${snap.lead.provider}${snap.lead.displayName && snap.lead.displayName !== snap.lead.provider ? ` (${snap.lead.displayName})` : ''}`
-    : '👑 Lead: Auto';
+  const provider = snap.lead?.provider || 'Auto';
+  const displayName = snap.lead?.displayName;
+  const leadName = !displayName || displayName === provider ? provider
+    : displayName.startsWith(`${provider} (`) ? displayName : `${provider} (${displayName})`;
+  const leadLabel = `👑 Lead: ${leadName}`;
   console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
   if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
     const tabs = snap.swarms
@@ -766,7 +808,14 @@ async function cmdUp(args) {
   }
 
   const addClaude = wantClaude - haveClaude;
-  if (addClaude > 0) {
+  const addCodex = wantCodex - haveCodex;
+  const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
+  const claudeProblem = addClaude > 0 && harnessLaunchProblem('claude', { root: ROOT });
+  const codexProblem = addCodex > 0 && harnessLaunchProblem('codex', { root: ROOT });
+  if (claudeProblem) console.error(`Skipping ${addClaude} Claude Code worker(s).\n${claudeProblem}`);
+  if (codexProblem) console.error(`Skipping ${addCodex} Codex worker(s).\n${codexProblem}`);
+
+  if (addClaude > 0 && !claudeProblem) {
     const chosenClaude = !claudeModel || claudeModel === 'auto' ? autoRec.claude.model : claudeModel;
     const chosenEffort = effortFlag || (!claudeModel || claudeModel === 'auto' ? autoRec.claude.effort : '');
     const modelFlags = [
@@ -791,8 +840,7 @@ async function cmdUp(args) {
     }
   }
 
-  const addCodex = wantCodex - haveCodex;
-  if (addCodex > 0) {
+  if (addCodex > 0 && !codexProblem) {
     const chosenCodex = !codexModel || codexModel === 'auto' ? autoRec.codex.model : codexModel;
     const chosenEffort = effortFlag || (!codexModel || codexModel === 'auto' ? autoRec.codex.effort : '');
     const modelFlags = [
@@ -1694,6 +1742,12 @@ async function cmdVerify(args) {
   if (!ok) process.exitCode = 1;
 }
 
+async function cmdDown(args) {
+  if (args.length) throw new Error('Usage: ./starling down');
+  const signaled = await stopOwnedBridgeAndLegacyFollowers();
+  console.log(signaled ? 'Starling bridge stopped.' : 'Starling bridge is already stopped.');
+}
+
 async function cmdReset() {
   console.log('Stopping bridge, follower, and hcom workers...');
   await stopOwnedBridgeAndLegacyFollowers();
@@ -1833,6 +1887,11 @@ async function cmdSpawn(args) {
   // Release A1 (2): hcom names the bird what --name says (hcom --instance-name), or the spawn fails; it is
   // never silently renamed. Antigravity names its own peer below.
   const isHcomBird = providerRaw === 'claude' || providerRaw === 'codex';
+  if (isHcomBird) {
+    const { harnessLaunchProblem } = await import('./bridge/doctor.mjs');
+    const problem = harnessLaunchProblem(providerRaw, { root: ROOT });
+    if (problem) throw new Error(problem);
+  }
   const baseName = name && isHcomBird ? launch.birdBaseName(name, swarmId) : '';
   if (baseName && !hcomSupportsInstanceName()) {
     throw new Error('This hcom cannot name a new bird (no --instance-name): it was built before this Starling. Rebuild it with ./install.sh --rebuild-hcom, or spawn without --name.');
@@ -2536,6 +2595,7 @@ async function cmdAms(args) {
 const [sub = 'status', ...rest] = process.argv.slice(2);
 try {
   if (sub === 'up') await cmdUp(rest);
+  else if (sub === 'down') await cmdDown(rest);
   else if (sub === 'ams') await cmdAms(rest);
   else if (sub === 'goal') await cmdGoal(rest);
   else if (sub === 'models') await cmdModels(rest);
@@ -2582,6 +2642,7 @@ try {
       '  ./starling spawn <claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--worktree] [--trust] [--no-wait]',
       '  ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (a recorded swarm on the real board: no harness, hcom or login needed)',
       '  ./starling doctor [--json]                    (node, git, hcom, harnesses, logins, Claude folder trust; each problem with its fix)',
+      '  ./starling down                               stop the local board bridge',
       '  ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--task "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]',
       '  ./starling lead [claude|codex|antigravity|cli|@handle]',
       '  ./starling status [--refresh] [--json]',
