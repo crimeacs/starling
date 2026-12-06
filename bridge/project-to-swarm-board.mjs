@@ -6,13 +6,14 @@
  * `~/.gemini/antigravity/brain/` or modifying builtin assets.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { homeRoomFile } from './multi-swarm.mjs';
+import { createFilePublisher } from './resilient-io.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
@@ -21,6 +22,7 @@ const AGY_SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const SWARM_CONV_ID = '00000000-0000-4000-8000-000073746172';
 const APPDATA_ROOT = join(ROOT, 'runtime', 'projected-swarm-appdata');
 const SWARM_DIR = join(APPDATA_ROOT, 'brain', SWARM_CONV_ID, '.system_generated', 'swarm');
+const projectionPublisher = createFilePublisher('board projection');
 
 let roomBriefMod = null;
 async function loadRoomBriefMod() {
@@ -74,8 +76,7 @@ export async function writeSwarmBoardProjection({
   cursor: prebuiltCursor = null,
   events: prebuiltEvents = null,
 } = {}) {
-  mkdirSync(SWARM_DIR, { recursive: true });
-  mkdirSync(join(APPDATA_ROOT, 'sidecar_data', 'swarm', 'swarm_board', 'data'), { recursive: true });
+  if (!projectionPublisher.ready()) return { skipped: 'ENOSPC' };
 
   const observedAt = new Date().toISOString();
   let model;
@@ -181,7 +182,6 @@ export async function writeSwarmBoardProjection({
       time: fmtLocalBoardTime(ev.ts || ev.timestamp),
     }));
   }
-  writeFileSync(join(SWARM_DIR, 'board.jsonl'), boardLines.join('\n') + (boardLines.length ? '\n' : ''));
 
   // 2. Build members.json preserving real provider/model labels and honest wake/working mapping
   const membersObj = {
@@ -205,10 +205,6 @@ export async function writeSwarmBoardProjection({
       killed: a.state === 'disconnected',
     };
   });
-  writeFileSync(
-    join(SWARM_DIR, 'members.json'),
-    JSON.stringify({ title: model.title, members: membersObj }, null, 2) + '\n',
-  );
 
   // 3. Build validated view.json (< 64 KB)
   const attention = [];
@@ -273,7 +269,6 @@ export async function writeSwarmBoardProjection({
     viewJson.attention = viewJson.attention.slice(0, 5);
     viewJsonStr = JSON.stringify(viewJson) + '\n';
   }
-  writeFileSync(join(SWARM_DIR, 'view.json'), viewJsonStr);
 
   // 4. Build view.html (strictly enforced < 64 KB cap for swarm_board NarratorFrameHost)
   const starlingSrc = readFileSync(join(ROOT, 'ui', 'starling.mjs'), 'utf-8')
@@ -369,7 +364,13 @@ if (window.narrator?.onData) window.narrator.onData(() => render());
     if (Buffer.byteLength(viewHtml) < 64000) break;
     viewHtml = buildViewHtml(aCap, tCap, bCap);
   }
-  writeFileSync(join(SWARM_DIR, 'view.html'), viewHtml);
+  const published = projectionPublisher.publish([
+    [join(SWARM_DIR, 'members.json'), JSON.stringify({ title: model.title, members: membersObj }, null, 2) + '\n'],
+    [join(SWARM_DIR, 'view.json'), viewJsonStr],
+    [join(SWARM_DIR, 'view.html'), viewHtml],
+    [join(SWARM_DIR, 'board.jsonl'), boardLines.join('\n') + (boardLines.length ? '\n' : '')],
+  ], [SWARM_DIR, join(APPDATA_ROOT, 'sidecar_data', 'swarm', 'swarm_board', 'data')]);
+  if (!published) return { skipped: 'ENOSPC' };
 
   return {
     swarmConvId: SWARM_CONV_ID,
