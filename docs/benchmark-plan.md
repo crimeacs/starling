@@ -50,26 +50,27 @@ cash-equivalent cost and wall-clock. A swarm that scores 5 points higher at 8× 
 from one that scores higher at equal cost. Before publishing, an agent that ran no arm checks the numbers
 against the raw logs, including on a copy with one planted wrong number.
 
-## Oracle (written, run pending)
+## Oracle and Stage 0–1 Results
 
 `bench/score_commit0.py <library> [--commit base|reference] [--dir attempt]` clones the library, builds a
 fresh `uv` venv with the dataset's Python version and runs its tests. It never calls a model. The score is
 **passed / test cases that pass at the reference commit**, so an attempt that breaks test collection scores 0
 instead of shrinking its own denominator.
 
-As of 2026-12-04 the scorer resolves all 54 dataset rows, and wcwidth, cachetools, deprecated, tinydb and
-portalocker set up with only pytest and their own extras. It has not run, because running it executes
-third-party library code, which this machine's agent permissions block until a maintainer allows it. The
-sanity check, at no model spend, expects `base` ≈ 0 and `reference` = 1.0 for wcwidth and cachetools.
+Stage 0 (oracle sanity on `wcwidth`, `voluptuous`, `cachetools` and `tinydb`) and Stage 1 (`x: solo` vs.
+`y: agent + subagents` vs. `z: Starling AMS swarm` on `voluptuous` + `tinydb`, 349 held-out reference tests) are
+complete and published in [benchmark-results.md](benchmark-results.md) with raw JSON in
+[benchmark-stage1-results.json](benchmark-stage1-results.json) and transcript/counterfactual verification in
+[verify_stage1.py](../bench/verify_stage1.py).
 
 ## Staged rollout and spend
 
-| Stage | Scope | Spend |
+| Stage | Scope | Status / Spend |
 |---|---|---|
-| 0 | oracle sanity on 2 libraries (above) | none |
-| 1 | x/y/z on 2 small lite libraries, 1 run each, to size tokens and wall-clock | subscription only; budget check first |
-| 2 | full `lite` × 3 arms × 3 runs (144 runs) with Claude Code | estimate from stage 1; a maintainer approves the number before it starts |
-| 3 | Terminal-Bench 2.0 control, Codex repeat | same |
+| 0 | oracle sanity on 4 `lite` libraries (`wcwidth`, `voluptuous`, `cachetools`, `tinydb`) | **Done** (`0.026/0.0/0.712/0.0` at `base`, `1.0` at `reference`; [results](benchmark-results.md)) |
+| 1 | `x`/`y`/`z` pilot on `voluptuous` + `tinydb` (`349` held-out tests, 1 run each) to size tokens & wall-clock | **Done** (`x=347/349` at `173k` tok, `y=349/349` at `438k` tok, `z=349/349` at `672k` tok + silent cache-bug analysis; [results](benchmark-results.md)) |
+| 2 | full `lite` × 3 arms × 3 runs (144 runs) at equalized token budget | pending maintainer spend sign-off |
+| 3 | Terminal-Bench 2.0 control, Codex repeat | pending |
 
 Subscription runs are not cash but use the same weekly limits as real swarm work. API-billed runs are checked
 against a spending cap first. Nothing runs past stage 1 until a maintainer has seen its cost per run.

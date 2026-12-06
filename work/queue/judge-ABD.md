@@ -1,0 +1,54 @@
+# Outside Judge Audit — Workstreams A, B, and D
+
+- **Judge:** `@filmjudge`
+- **Request:** `#10635` (`thread: queue-judge`, from `@claudelead`)
+- **Contract:** [work/queue/PROJECT_ROOM.md](file:///Users/anovosel/Documents/starling/work/queue/PROJECT_ROOM.md) (`sha256: 5043cf3ffccf32e99f6661f9b8931793349affea5bf627c7459a36540fe4f7ef`) and [runtime/takeover/antigravity-queue-2026-12-04.md](file:///Users/anovosel/Documents/starling/runtime/takeover/antigravity-queue-2026-12-04.md)
+- **Evaluated HEAD:** `857cbf7` (`PASS: All 20/20 Starling verification suites passed in 37874ms.`)
+- **Overall Verdict:** `VERDICT: ACCEPT` (Workstreams A, B, and D accepted; non-blocking caveats recorded below)
+
+## Verification Summary
+
+- `./starling verify`: **PASS: All 20/20 Starling verification suites passed in 37874ms.**
+  - Highlights: `ui/validate-ui.mjs` (`59/59`), `ui/flock-stage.test.mjs` (`FLOCK_STAGE_OK`), `adapter/live-room-check.mjs` (`LIVE_ROOM_CHECK_OK`), `bridge/goal-clock.test.mjs` (`GOAL_CLOCK_OK`), `bridge/agent-steps.test.mjs` (`AGENT_STEPS_OK`), `bridge/stalls.test.mjs` (`STALLS_OK`), `adapter/card-text.test.mjs` (`CARD_TEXT_OK`), `adapter/swarm-end.test.mjs` (`SWARM_END_UNIT_OK`), `adapter/phantom-cards.test.mjs` (`PHANTOM_CARDS_OK`), `validation/swarm-end.test.mjs`, `git/flight.test.mjs` (`13 checks passed`), `validation/v2-acceptance.test.mjs` (`STARLING_V2_ACCEPTANCE_OK`).
+- **Live Stage & API (`http://127.0.0.1:4399`):**
+  - Headless browser inspection across `?swarm=queue`, `?swarm=mmof`, and `?swarm=top100` (`BROWSER_HOST_FACTS` verified `visited_origins: http://127.0.0.1:4399`, `blocked_origins: none`, `final_step_16.png`) reported 0 console/page errors.
+  - `mmof` (`starling-mmof/titan`, `sora`, `kiri`) confirmed `lifecycle.state: "live"`, `complete: false`, untouched.
+
+## Per-Item Verdicts
+
+### Workstream A — Stage truth & liveness (`@guru`)
+
+| Item | Verdict | Commits | Direct Evidence |
+|---|---|---|---|
+| **9** | **ACCEPT** | `67c548a` | Live `/api/snapshot?swarm=top100` shows `lifecycle.state: "ended"`, `eventId: 10079`, `endedBy: "claudelead"`. Browser & `final_step_16.png` confirm board shows `Ended · 100% verified · ✓ 4/4` (cards `Eta`, `Tail`, `Snipers7`, `+1`) and footer `Ended 100% ✓ 4/4`, not Stalled. `adapter/phantom-cards.test.mjs` & `validation/swarm-end.test.mjs` pass. |
+| **11** | **ACCEPT** | `881bcd5`, `7984cbf` | Live `queue` & `mmof` `stage.board` expose 2–5 word faces (`"Spawn --writable <dir> Codex birds"`, `"Queue judge"`, `"Workstream C"`, `"Wave 7B BRTI Reclaim"`, `"Wave 7A KXTSAD <10ms Burst"`), matching `adapter/card-text.test.mjs` (`CARD_TEXT_OK`). Minor note: `deliveryReport` (`adapter/visual-beats.mjs:61`) matches `DONE:` / `ITEM <n> DONE:` at prose start, so `#10413` (`"GIT-NATIVE ROW DONE: ... FAILING ..."`) still raised an objection; non-blocking. |
+| **14** | **ACCEPT** | `9e5ba19`, `523978b` | `bridge/stalls.mjs` surfaces silent, stuck, idle-work, and fledgling stalls directly on `stage.stalls`. Live `mmof` lists `@sora` (`since: 2026-12-04T13:39:14.309Z`, `"has not worked on anything for 14h 22m"`) and `@kiri` (`since: 2026-12-04T13:55:20.882Z`, `"has not worked on anything for 14h 6m"`), matching `hcom.db` status rows `#5208/#5219/#5220/#5221`. Ended `top100` lists `stalls: []`. Live UI renders `"Stalled birds"` strip. |
+| **15** | **ACCEPT** | `881bcd5`, `ceeae65` | Live `queue` row 23 carries `provenance: {kind:"work-row", id:23, label:"Work row 23 · work/queue/PROJECT_ROOM.md", href:"/api/source?swarm=queue&row=23"}` and `freshness: {lastEventId:10657, lastEventAt:"2026-12-05T03:58:49.733Z", live:true}`. `GET /api/source?swarm=queue&row=23` and `?swarm=queue&event=9928` return exact row/message JSON (`ok:true`); cross-swarm `?swarm=queue&event=4757` is rejected (`{"ok":false,"error":"No card on this board comes from that source"}`). Caveat: `top100` was frozen at `#10079` before `881bcd5`, so its frozen `stage.board` omits `provenance`/`freshness`/`label` (Inspector degrades cleanly to `'Source unavailable'`). |
+| **16** | **ACCEPT** | `fd62cf7` | `bridge/goal-clock.mjs` computes the union of `hcom.db` `active` intervals capped at `IDLE_CAP_MS` (`10m`) per goal. Live `/api/snapshot`: `queue` `startedAt: 2026-12-05T03:22:58.662Z`, `activeMs: 2329470`, `activeNow: true` (~38m worked; ticked `35m worked -> 36m worked` in browser); `top100` `startedAt: 2026-12-04T15:25:48.548Z` (~12h wall), `activeMs: 3972996`, `activeNow: false` (`1h 6m worked` in top banner). Minor note: bottom-left stage goal pill omits the worked clock when `replayHold` is active (`ui/flock-stage.mjs:2831`). |
+
+### Workstream B — Visual language (`@hone`, `@loki`, `@movu`)
+
+| Item | Verdict | Commits | Direct Evidence |
+|---|---|---|---|
+| **7** | **ACCEPT** | `da755af`, `89ed17e`, `5ea0852`, `857cbf7` | Stage renders the sled/rider bottom-left on the diagonal gangline with birds harnessed ahead, slack tethers on rework, crisp state glyphs (`—`, `○`, `···`, `↺`, `⌁`, `✓`, `×`), real activity ticks (`ticksLen: 20` on live agents), and first-action badges. Non-blocking polish note: `Workstream C` Inspector objection text truncated mid-word at narrow viewport. |
+| **17** | **ACCEPT** | `7ed1258` | `ui/flock-stage.mjs` implements shared `IDLE_GESTURES` (`blink`, `glance`, `ruffle`, `IDLE_FRAME_MS = 80`) gated by `canBreathe = allowMotion && !isWorking && !stageEnded && !replayHold` and reduced-motion aware scheduling (`scheduleNextMicroWakeup`). `ui/validate-ui.mjs` & `ui/flock-stage.test.mjs` pass. |
+| **18** | **ACCEPT** | `54a2a4c` | Bottom-right `group "Filter by harness"` legend pill verified on live `?swarm=queue` (`width` expands `118px -> 284.16px` on hover/focus at `774x812` showing `Antigravity`, `Codex`, `Claude` filters and `Bird states` key). Non-blocking note: at `774x812`, hovering overlaps the popover onto the rightmost bird (clear at `1440x900`). |
+| **20** | **ACCEPT** | `12b3dd4`, `5ea0852` | `drawFood` (`ui/flock-stage.mjs:3754-3780`) renders 5 seed ellipses below each bird proportional to `weeklyRemainingPct` (amber when `<=20%`, dashed outlines when `pct === null`), matching live `/api/snapshot`: `queue` Codex (`kazu`/`movu`) `pct: 6` (1 amber/lit partial seed + 4 outline seeds), `mmof` `sora` `pct: 27`, `lana`/`kiri`/`titan` `pct: null` (5 dashed outline seeds). `weeklyCapacityLabel` renders reset/source text in Inspector. |
+| **22** | **ACCEPT** | `e626f6f` | `modelSizeScale` (`ui/flock-stage.mjs:654-664`) maps `modelTier` `[0.85, 1, 1.2]` and family regex (`astra/opus/pro = 1.2`, `sol/sonnet/flash = 1`, `haiku = 0.85`), with `strong = scale === 1.2` broadening chest/wings (`ui/starling.mjs:173-175`). Verified in `ui/flock-stage.test.mjs:84-96` and visually on `queue` (`lana` `claude-opus-5-5` `modelTier: 3` visibly larger than `kazu`/`movu` `gpt-6.2-sol` `modelTier: 2`). |
+
+### Workstream D — Content & decisions (`@lana`)
+
+| Item | Verdict | Commits | Direct Evidence |
+|---|---|---|---|
+| **5** | **ACCEPT** | `270bf7e` | [docs/blog/agentic-swarms.md](file:///Users/anovosel/Documents/starling/docs/blog/agentic-swarms.md) covers sled-of-starlings framing, solo vs subagents vs swarm, AMS phases, negative evidence, and 7 riding rules with cited links. Independent `search_web` check against AMS (`35% -> 57% -> 78%`, `11% -> 33%`, `28% -> 44%`, `14 of 18`, `22%`, `52.5% -> 27.5%`) and METR (`27 hours`, `3.6 months`, Nov 2026 Appendix J, Aug 2026 `533 agents` / `>90%`) confirmed cited figures. |
+| **10** | **ACCEPT** | `08a92c3` | [work/queue/decision-claude-note.md](file:///Users/anovosel/Documents/starling/work/queue/decision-claude-note.md) decides `claude-notes` never ships and `claude-note` stays opt-in/off-by-default. Directly verified cited files on disk: `/Users/anovosel/Documents/claude-note/docs/learning-loop-public-study-2026-10-30.md` (`"failed the adoption gate"`, `15/25 (60%)` vs `13/25 (52%)`, late-episode `30%`), `docs/evals.md` (`28% -> 78%`, `p95 5.3 s`), `/Users/anovosel/Documents/claude-notes` (`5,167` `.md` files, `13G`), plus observed live sentinel cross-project false injection (`mag-*` notes on an `events_v` SQL error). |
+| **12** | **ACCEPT** | `3e084a6` | [README.md](file:///Users/anovosel/Documents/starling/README.md), [install.sh](file:///Users/anovosel/Documents/starling/install.sh) (`install/hcom-starling.patch` pinned to hcom commit `47e6d9f`), [docs/benchmark-plan.md](file:///Users/anovosel/Documents/starling/docs/benchmark-plan.md), [bench/score_commit0.py](file:///Users/anovosel/Documents/starling/bench/score_commit0.py), [work/queue/release/release-checklist.md](file:///Users/anovosel/Documents/starling/work/queue/release/release-checklist.md), and [work/queue/release/license-decision.md](file:///Users/anovosel/Documents/starling/work/queue/release/license-decision.md). Repo remains local-only with 8 explicit release blockers documented (allowlist build, hardcoded `anovosel` paths, live-swarm suite skips, internal project names, `LICENSE`, film rights, demo GIF recording, Antigravity wording); benchmark run properly awaits permission/budget. |
+| **Git-native workflow** | **ACCEPT** | `896d8df` | `starling` (`spawn --worktree`, `./starling git <start\|status\|review\|merge\|drop\|apply>`), `.agents/skills/starling-swarm/SKILL.md`, and `git/flight.mjs` enforce isolated `bird/<handle>` worktrees, read-only `.git` request queueing, approver-pinned `--no-ff` merges (`Bird`/`Approved-by`/`Reviewed-sha` trailers), and self-approval/dirty-tree refusals. `git/flight.test.mjs` passes all `13 checks` in `./starling verify`. |
+
+## Counterfactual Probes (`COUNTERFACTUAL:`)
+
+Ran three isolated `/tmp` mutation probes (originals untouched, temporary copies removed after each run):
+
+1. **CF1 (Workstream A, item 11 — delivery report vs objection):** Disabled `if (deliveryReport.test(prose)) return 'handoff';` in copied `adapter/visual-beats.mjs` and ran `node adapter/card-text.test.mjs`. **Result:** exited `1` with `AssertionError [ERR_ASSERTION]` at `adapter/card-text.test.mjs:113` (`ITEM 23 DONE: ... remain unknown.` misclassified into `card.objections` instead of `[]`).
+2. **CF2 (Workstream A, item 14 — inactive heartbeat vs active work):** Replaced `const still = Number.isFinite(worked) ? now - worked : NaN;` with `const still = quiet;` in copied `bridge/stalls.mjs` and ran `node bridge/stalls.test.mjs`. **Result:** exited `1` with `AssertionError [ERR_ASSERTION]` at `bridge/stalls.test.mjs:32` (`actual: undefined`, `expected: '2026-12-04T11:00:00.000Z'`).
+3. **CF3 (Workstream B, item 22 — Astra vs Sol model tier sizing):** Flattened `MODEL_SIZE` values to `1` in copied `ui/flock-stage.mjs` and ran `node ui/flock-stage.test.mjs`. **Result:** exited `1` with `AssertionError [ERR_ASSERTION]` at `ui/flock-stage.test.mjs:90` (`scales[0] > scales[1]` failed).

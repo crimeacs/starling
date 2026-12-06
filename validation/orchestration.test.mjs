@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
+import { changeRequest, confirmedWorkers, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { antigravityTrajectoryCapacity, codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
 import { readAntigravityTrajectoryCapacity } from '../bridge/agy-trajectory.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
@@ -399,11 +399,12 @@ test('trajectory exhaustion grounds a parked Antigravity worker and reroutes its
 test('mounted work board requires a combined check, schedules scoped workers, and reports Stop to the origin thread', { timeout: 25000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-orchestration-'));
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const fledgling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const reviewer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   let bridge;
   t.after(async () => {
-    await Promise.all([worker, reviewer, unrelated, bridge].map(stopChild));
+    await Promise.all([worker, fledgling, reviewer, unrelated, bridge].map(stopChild));
     rmSync(root, { recursive: true, force: true });
   });
   for (const name of ['starling', 'adapter', 'bridge', 'ui', 'git']) cpSync(join(source, name), join(root, name), { recursive: true });
@@ -433,6 +434,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const rows = [
     row('lead', swarm, 'claude', 'lead-session', 'listening'),
     row('kazu', swarm, 'codex', 'worker-session', 'listening', worker),
+    row('limo', swarm, 'codex', '', 'listening', fledgling),
     row('tern', swarm, 'claude', 'reviewer-session', 'listening', reviewer),
     row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
@@ -448,10 +450,20 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   writeFileSync(file, taskEvents.map(event => JSON.stringify(event)).join('\n') + '\n');
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, goal: 'Verify the orchestrator',
-    handles: ['lead', 'kazu', 'tern'], lead: { handle: 'lead', provider: 'Claude Code', originThread: 'original-room', originReplyTo: '1' },
+    handles: ['lead', 'kazu', 'limo', 'tern'], lead: { handle: 'lead', provider: 'Antigravity', originThread: 'original-room', originReplyTo: '1' },
   } } }));
+  const agyOut = join(runtime, 'agy-send-message.json');
+  const fakeLs = join(runtime, 'bin/language_server');
+  writeFileSync(fakeLs, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(agyOut)}, JSON.stringify({ argv: process.argv.slice(2), ls: process.env.ANTIGRAVITY_LS_ADDRESS, csrf: process.env.ANTIGRAVITY_CSRF_TOKEN }));\n`, { mode: 0o755 });
+  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
+    lead: { swarm, conversationId: 'conv-lead-fixture', relayIncoming: false },
+  }));
+  writeFileSync(join(runtime, 'agy-ls-env.json'), JSON.stringify({
+    lsAddress: '127.0.0.1:59999', csrfToken: 'csrf-stop-fixture', agentApi: fakeLs,
+  }));
   const port = await freePort();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_')));
+  env.HOME = root;
   env.STARLING_PORT = String(port);
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let bridgeErrors = '';
@@ -503,7 +515,15 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.ok(who.some(r => r.handle === 'lead' && r.threads.some(t => t.thread === 'original-room')), JSON.stringify(who));
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
-  assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });
+  assert.deepEqual(start.stage.work.utilization, { active: 1, available: 2, blocked: 0 });
+  assert.deepEqual(
+    confirmedWorkers({
+      swarm: { id: swarm, stage: { agents: [{ id: `${swarm}/ghost`, sessionId: '', state: 'listening' }] } },
+      roster: [{ name: `${swarm}-ghost`, base_name: 'ghost', tag: swarm, tool: 'codex', session_id: '', status: 'listening', process_bound: false }],
+    }),
+    [],
+    'unbound session_id without process_bound must never be confirmed as a stoppable worker',
+  );
   assert.equal((await post('stop', { confirm: true, goalStartedAt: start.goal.startedAt }, 'bad-token'))[0], 400);
   assert.equal((await post('stop', { confirm: true, goalStartedAt: 'stale' }))[0], 409);
   assert.equal((await post('work', { action: 'add', type: 'backlog', sender: 'other', body: 'Cross-swarm attempt' }))[0], 403);
@@ -543,9 +563,18 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const stopArgs = { confirm: true, goalStartedAt: (await snapshot()).goal.startedAt };
   const [status, stopped] = await post('stop', stopArgs);
   assert.equal(status, 200, JSON.stringify(stopped));
-  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'tern']);
+  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'limo', 'tern']);
   assert.equal(stopped.report.delivered, true);
+  assert.equal(stopped.report.channel, 'antigravity');
+  assert.equal(stopped.report.conversationId, 'conv-lead-fixture');
+  const agySent = JSON.parse(readFileSync(agyOut, 'utf8'));
+  assert.equal(agySent.argv[0], 'agentapi');
+  assert.equal(agySent.argv[1], 'send-message');
+  assert.equal(agySent.ls, '127.0.0.1:59999');
+  assert.equal(agySent.csrf, 'csrf-stop-fixture');
+  assert.ok(agySent.argv.some(arg => arg.includes('[Starling stop report]')));
   assert.equal(worker.signalCode, 'SIGTERM');
+  assert.equal(fledgling.signalCode, 'SIGTERM');
   assert.equal(reviewer.signalCode, 'SIGTERM');
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
@@ -859,4 +888,54 @@ test('R1: takeover rules: once per session and card, withdrawn if unclaimed when
   run();
   assert.deepEqual([byCard('c-own').length, byCard('c-review').length], [2, 1]);
   assert.deepEqual(workApi.claimTakeoverNotices(store, entry).map(item => item.takeover.sessionId), ['k2']);
+});
+
+test('workCards attach verifiable work-item provenance and real-time live vs idle freshness', () => {
+  const entry = {
+    id: 'mmofstrat',
+    stage: {
+      agents: [
+        { id: 'starling-mmofstrat/judge', state: 'active' },
+        { id: 'starling-mmofstrat/idlebird', state: 'listening' },
+      ],
+      work: {
+        requests: [
+          {
+            id: 'ef25c14b-8ac5-480b-aab0-acd8abbc31ae',
+            type: 'help',
+            stall: { agentId: 'starling-mmofstrat/demo', reason: 'stuck' },
+            requestedBy: 'demo',
+            assignedTo: 'judge',
+            state: 'claimed',
+            createdAt: '2026-12-06T16:00:00.000Z',
+            claimedAt: '2026-12-06T16:05:00.000Z',
+            title: '@demo is blocked for 1h',
+            body: 'Investigate why @demo is stuck.',
+          },
+          {
+            id: 'a7969886-555b-4fb9-b1db-3295a56f44ee',
+            type: 'human',
+            requestedBy: 'cryptobird',
+            assignedTo: null,
+            state: 'open',
+            createdAt: '2026-12-06T15:30:00.000Z',
+            title: 'Ops decision on orphan IOC intents',
+            body: 'Ops decision (@cryptobird): 32 orphan IOC intents.',
+          },
+        ],
+      },
+    },
+  };
+  const cards = workApi.workCards(entry);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].provenance?.kind, 'work-item');
+  assert.equal(cards[0].provenance?.href, '/api/source?swarm=mmofstrat&work=ef25c14b-8ac5-480b-aab0-acd8abbc31ae');
+  assert.match(cards[0].provenance?.label, /^Help item ef25c14b · @demo$/);
+  assert.equal(cards[0].freshness?.lastEventAt, '2026-12-06T16:05:00.000Z');
+  assert.equal(cards[0].freshness?.live, true, 'assigned active bird marks work card live');
+
+  assert.equal(cards[1].provenance?.kind, 'work-item');
+  assert.match(cards[1].provenance?.label, /^Rider decision a7969886 · @cryptobird$/);
+  assert.equal(cards[1].freshness?.lastEventAt, '2026-12-06T15:30:00.000Z');
+  assert.equal(cards[1].freshness?.live, false, 'counterfactual: unassigned rider card is never marked live');
 });

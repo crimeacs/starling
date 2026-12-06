@@ -86,6 +86,38 @@ let replayIdx = 0;
 let lastReplayTouchAt = 0;
 let isDraggingTrack = false;
 
+// ---- Speed telemetry: rolling window of the last 12 fast beats, surfaced only as a tooltip. ----
+const BEAT_WINDOW = 12;
+const fastBeats = [];          // [{ seq, ingestMs, deliveryMs }]
+let lastFastBeatInfo = null;   // { seq, ingestMs, deliveryMs }
+let lastCommStats = null;      // snap.commStats from the bridge, when present
+const finiteMs = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+const median = xs => {
+  const v = xs.filter(x => x !== null).sort((a, b) => a - b);
+  return v.length ? v[Math.floor((v.length - 1) / 2)] : null;
+};
+const fmtMs = v => (v === null ? '–' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
+function renderSpeedTooltip() {
+  const btn = document.getElementById('open-inspector');
+  if (!btn) return;
+  const parts = [];
+  const stallCount = Number(btn.dataset?.stalls || 0);
+  if (stallCount > 0) parts.push(`⚠️ ${stallCount} stalled item${stallCount === 1 ? '' : 's'} — click to inspect`);
+  if (fastBeats.length) {
+    parts.push(`⚡ beat ${fmtMs(median(fastBeats.map(b => b.deliveryMs)))}ms p50 · ingest ${fmtMs(median(fastBeats.map(b => b.ingestMs)))}ms (last ${fastBeats.length})`);
+  }
+  const cs = lastCommStats;
+  if (cs && typeof cs === 'object') {
+    const bits = [];
+    if (finiteMs(cs.avgIngestMs) !== null) bits.push(`avg ingest ${fmtMs(finiteMs(cs.avgIngestMs))}ms`);
+    if (Number.isFinite(cs.fastBeats)) bits.push(`${cs.fastBeats} fast`);
+    if (Number.isFinite(cs.waitersWoken)) bits.push(`${cs.waitersWoken} woken`);
+    if (typeof cs.rosterSource === 'string' && cs.rosterSource) bits.push(`roster ${cs.rosterSource}`);
+    if (bits.length) parts.push(bits.join(' · '));
+  }
+  btn.title = parts.length ? `Inspector\n${parts.join('\n')}` : 'Inspector';
+}
+
 const HARNESS_LEGEND_MAP = [
   ['Antigravity', 'cobalt'],
   ['Codex', 'jade'],
@@ -395,10 +427,20 @@ function renderStageStalls(snap) {
   const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
   const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
   stallStrip.hidden = stalls.length === 0;
+  const inspectorBtn = document.getElementById('open-inspector');
+  if (inspectorBtn) {
+    const ds = inspectorBtn.dataset || (inspectorBtn.dataset = {});
+    if (stalls.length > 0) ds.stalls = String(stalls.length);
+    else delete ds.stalls;
+    renderSpeedTooltip();
+  }
   const html = stalls.map(stall => {
     const label = typeof stall.text === 'string' && stall.text
       ? stall.text : `${stall.name || stall.agentId} · Stalled`;
-    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}" title="${escHtml(label)}">${escHtml(label)}</button>`;
+    const parentAttr = stall.parentId ? ` data-stall-parent="${escHtml(stall.parentId)}"` : '';
+    const kindAttr = stall.kind ? ` data-stall-kind="${escHtml(stall.kind)}"` : '';
+    const threadAttr = stall.thread || stall.card?.thread ? ` data-stall-thread="${escHtml(stall.thread || stall.card?.thread)}"` : '';
+    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}"${parentAttr}${kindAttr}${threadAttr} title="${escHtml(label)} · Click to inspect">${escHtml(label)}</button>`;
   }).join('');
   if (stallStrip.innerHTML !== html) {
     const focused = document.activeElement?.dataset?.stalledBird;
@@ -683,8 +725,26 @@ function toggleMurmuration() {
 }
 paintMurmurationSwitch(stage.murmuration?.() ?? true);
 stallStrip.addEventListener('click', event => {
-  const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
+  const btn = event.target?.closest('button[data-stalled-bird]');
+  if (!btn) return;
+  const bird = btn.dataset.stalledBird;
+  const parentId = btn.dataset.stallParent || '';
+  const kind = btn.dataset.stallKind || '';
+  const thread = btn.dataset.stallThread || '';
   if (bird) stage.revealStall?.(bird);
+  setInspectorOpen(true, true);
+  if (kind === 'fledgling' && parentId) {
+    selectedAgentId = parentId;
+    view?.select?.(parentId);
+    view?.expandChildren?.(parentId);
+    updatePeekCard();
+  } else if (bird && !bird.startsWith('handoff:') && !bird.startsWith('request:')) {
+    selectedAgentId = bird;
+    view?.select?.(bird, thread ? { clearFocus: true, thread } : undefined);
+    updatePeekCard();
+  } else if (thread) {
+    view?.focusCard?.({ cardId: bird, thread, card: { id: bird, title: btn.textContent || 'Stalled item', lane: kind === 'request' ? 'todo' : 'review' } });
+  }
 });
 
 flockBadges?.addEventListener?.('click', e => {
@@ -1624,35 +1684,52 @@ view = mountSwarm(root, firstScoped.model, {
   },
 });
 
-// ---- Speed telemetry: rolling window of the last 12 fast beats, surfaced only as a tooltip. ----
-const BEAT_WINDOW = 12;
-const fastBeats = [];          // [{ seq, ingestMs, deliveryMs }]
-let lastFastBeatInfo = null;   // { seq, ingestMs, deliveryMs }
-let lastCommStats = null;      // snap.commStats from the bridge, when present
-const finiteMs = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
-const median = xs => {
-  const v = xs.filter(x => x !== null).sort((a, b) => a - b);
-  return v.length ? v[Math.floor((v.length - 1) / 2)] : null;
-};
-const fmtMs = v => (v === null ? '–' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
-function renderSpeedTooltip() {
-  const btn = document.getElementById('open-inspector');
-  if (!btn) return;
-  const parts = [];
-  if (fastBeats.length) {
-    parts.push(`⚡ beat ${fmtMs(median(fastBeats.map(b => b.deliveryMs)))}ms p50 · ingest ${fmtMs(median(fastBeats.map(b => b.ingestMs)))}ms (last ${fastBeats.length})`);
+// Inline Source Proof viewer: clicking a card's provenance link in the Inspector fetches the
+// exact underlying record (/api/source) and renders it inline instead of opening raw JSON in a tab.
+root?.addEventListener?.('click', async ev => {
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button) return;
+  const link = ev.target?.closest?.('a.sb-card-source');
+  if (!link) return;
+  const href = link.getAttribute?.('href') || link.href || '';
+  if (!href.startsWith('/api/source?')) return;
+  ev.preventDefault?.();
+  const boxHost = link.closest?.('.sb-card-focus');
+  if (!boxHost) return;
+  const existing = boxHost.querySelector?.('.sb-source-proof');
+  if (existing && existing.dataset?.href === href) {
+    existing.remove();
+    return;
   }
-  const cs = lastCommStats;
-  if (cs && typeof cs === 'object') {
-    const bits = [];
-    if (finiteMs(cs.avgIngestMs) !== null) bits.push(`avg ingest ${fmtMs(finiteMs(cs.avgIngestMs))}ms`);
-    if (Number.isFinite(cs.fastBeats)) bits.push(`${cs.fastBeats} fast`);
-    if (Number.isFinite(cs.waitersWoken)) bits.push(`${cs.waitersWoken} woken`);
-    if (typeof cs.rosterSource === 'string' && cs.rosterSource) bits.push(`roster ${cs.rosterSource}`);
-    if (bits.length) parts.push(bits.join(' · '));
+  existing?.remove?.();
+  const box = document.createElement('div');
+  box.className = 'sb-source-proof';
+  box.dataset.href = href;
+  box.textContent = 'Loading raw source proof…';
+  link.closest('p')?.after(box);
+  try {
+    const res = await fetch(href);
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      box.textContent = `Source check failed: ${data?.error || res.status}`;
+      return;
+    }
+    if (data.kind === 'message') {
+      const head = [`Journal message #${data.id}`, data.from && `from @${String(data.from).replace(/^@/, '')}`, Array.isArray(data.to) && data.to.length && `→ ${data.to.join(', ')}`, data.thread && `#${data.thread}`, data.at].filter(Boolean).join(' · ');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(data.text || '')}</pre>`;
+    } else if (data.kind === 'work-row') {
+      const head = [`${data.path || 'PROJECT_ROOM.md'}${data.line ? `:${data.line}` : ''}`, `row ${data.id}`, data.editedAt && `edited ${data.editedAt}`].filter(Boolean).join(' · ');
+      const body = [`Task:     ${data.task || '—'}`, `Owner:    ${data.owner || '—'}`, `State:    ${data.state || '—'}`, data.artifact && `Artifact: ${data.artifact}`].filter(Boolean).join('\n');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(body)}</pre>`;
+    } else if (data.kind === 'work-item') {
+      const head = [`work-requests.json · ${data.id}`, `state=${data.state}`, data.requestedBy && `by @${data.requestedBy}`, data.assignedTo && `assigned @${data.assignedTo}`, data.claimedAt || data.createdAt].filter(Boolean).join(' · ');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(data.body || data.title || '')}</pre>`;
+    } else {
+      box.innerHTML = `<pre class="sb-sp-body">${escHtml(JSON.stringify(data, null, 2))}</pre>`;
+    }
+  } catch (err) {
+    box.textContent = `Could not load source proof: ${err?.message || err}`;
   }
-  btn.title = parts.length ? `Inspector\n${parts.join('\n')}` : 'Inspector';
-}
+});
 
 // Malformed frames are dropped, never thrown: one bad frame must not kill the live stream handler.
 const parseFrame = data => { try { return JSON.parse(data); } catch { return null; } };

@@ -17,8 +17,12 @@ export function confirmedWorkers({ swarm, roster, bindings = {}, lead }) {
     const agent = scoped.get(handle);
     if (!agent || handle === leader || row.parent_name || bindings[handle] || !eligibleTool(row.tool)) return [];
     if (row.tag !== swarm.id || row.remote || row.device_id || (row.tool !== 'claude' && row.tool !== 'codex')) return [];
-    if (!row.session_id || row.session_id !== agent.sessionId || !live.has(row.status)) return [];
-    return [{ handle, target: row.name, provider: row.tool, sessionId: row.session_id, state: row.status !== 'listening' ? row.status : (row.unread_count > 0 ? 'active' : agent.state), processBound: row.process_bound === true, agent }];
+    // A freshly launched Codex bird has no session id until its first turn (row and stage both
+    // empty). The exact flock tag plus the hcom-tracked process still prove ownership, so it can be
+    // stopped; a session id that is present must match.
+    const unbound = !row.session_id && !agent.sessionId && row.process_bound === true;
+    if ((!unbound && (!row.session_id || row.session_id !== agent.sessionId)) || !live.has(row.status)) return [];
+    return [{ handle, target: row.name, provider: row.tool, sessionId: row.session_id || null, state: row.status !== 'listening' ? row.status : (row.unread_count > 0 ? 'active' : agent.state), processBound: row.process_bound === true, agent }];
   });
   for (const [handle, binding] of Object.entries(bindings)) {
     const agent = scoped.get(handle);
@@ -34,7 +38,7 @@ export function workMetrics(workers, requests) {
   const totals = { active: 0, available: 0, blocked: 0 };
   for (const worker of workers) {
     if (worker.agent.capacity?.state === 'exhausted' || worker.state === 'blocked') totals.blocked++;
-    else if (worker.state !== 'listening' || childBusy(worker.agent) || claimed.has(worker.handle)) totals.active++;
+    else if (!worker.sessionId || worker.state !== 'listening' || childBusy(worker.agent) || claimed.has(worker.handle)) totals.active++;
     else totals.available++;
   }
   return totals;
@@ -249,7 +253,7 @@ export function claimTakeoverNotices(store, entry) {
 
 export function planAssignments(workers, requests) {
   const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
-  const idle = workers.filter(worker => worker.state === 'listening' && !busy.has(worker.handle)
+  const idle = workers.filter(worker => worker.sessionId && worker.state === 'listening' && !busy.has(worker.handle)
     && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted')
     .sort((a, b) => String(a.handle).localeCompare(String(b.handle)));
   const assignments = [];
@@ -423,15 +427,34 @@ export function cardGist(text, max = 72) {
 
 export function workCards(entry) {
   const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
+  const working = new Set(entry.stage.agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id));
+  const q = encodeURIComponent(entry.id || 'starling');
   return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human'))
-    .map(item => ({
-      id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
-      // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
-      label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
-        : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
-      requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
-      badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
-    }));
+    .map(item => {
+      const ownerId = agents.get(item.assignedTo) || null;
+      const kindLabel = item.type === 'human' ? 'Rider decision' : item.takeover ? 'Takeover' : 'Help item';
+      const shortId = String(item.id || '').slice(0, 8);
+      return {
+        id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
+        what: item.body || item.title || '',
+        // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
+        label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
+          : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
+        requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
+        badge: item.assignedTo ? null : '?', ownerId,
+        provenance: {
+          kind: 'work-item',
+          id: item.id,
+          label: `${kindLabel} ${shortId}${item.requestedBy ? ` · @${item.requestedBy}` : ''}`,
+          href: `/api/source?swarm=${q}&work=${encodeURIComponent(item.id)}`,
+        },
+        freshness: {
+          lastEventId: null,
+          lastEventAt: item.claimedAt || item.createdAt || null,
+          live: Boolean(ownerId && working.has(ownerId)),
+        },
+      };
+    });
 }
 
 export function changeRequest(store, entry, { action, id, sender, lead }) {

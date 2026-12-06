@@ -4,7 +4,7 @@
 // the request's task, never "Work Item" / "Work7". `title` stays the matching key.
 // Run: node adapter/card-text.test.mjs
 import assert from 'node:assert/strict';
-import { distillBoardCards } from './visual-beats.mjs';
+import { distillBoardCards, settleBoard } from './visual-beats.mjs';
 
 const ids = new Map(['lead', 'codex', 'judge', 'kiri', 'titan', 'hone', 'riko'].map(h => [h, `q/${h}`]));
 const message = (id, from, text, to, fields = {}) => ({ id, type: 'message', instance: from,
@@ -56,8 +56,20 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   const card = board([handoff]).find(c => c.id.startsWith('post-500'));
   assert.equal(card.what, 'Goal Epoch Stage Scoping & Subagent Retirement');
   assert.equal(card.detail, card.what, 'the hover text is the plain line, not the raw message');
+  assert.equal(card.deliverable, 'goal-epoch.mjs', 'deliverable carries the clean basename');
+  assert.equal(card.summary, undefined, 'status-only ready-for-audit chatter never becomes a candidate summary');
   assert.equal(card.next, "Waiting for @codex's verdict");
   assert.doesNotMatch(card.label, /\[|AMS|#/);
+
+  // When a bird submits a substantive CANDIDATE summary, card.summary captures what actually changed;
+  // settling the board updates closed cards' `next` instead of leaving stale waiting text.
+  const substantive = message(502, 'kiri', 'CANDIDATE: Prunes stale subagents after 30m idle and scopes replay beats to goalStartedAt [artifact: bridge/goal-epoch.mjs]',
+    'codex', { thread: 'goal-epoch-scoping', reply_to: '500' });
+  const updated = board([handoff, substantive]).find(c => c.id.startsWith('post-500'));
+  assert.match(updated.summary, /Prunes stale subagents after 30m idle/);
+  const [closedCard] = settleBoard([updated]);
+  assert.equal(closedCard.lane, 'closed');
+  assert.equal(closedCard.next, 'Closed when the swarm ended · not verified');
 }
 
 // 3. Requests: judge, explore (Task: line), nested swarm tag, help. No protocol shouting.

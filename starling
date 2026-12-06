@@ -1588,24 +1588,54 @@ async function cmdWait(args) {
     }
     to = me;
   }
-  const timeoutMs = Math.max(50, Math.min(120000, Math.round((Number.isFinite(timeoutSec) ? timeoutSec : 30) * 1000)));
-  const qs = new URLSearchParams();
-  if (after !== '') qs.set('after', String(after));
-  if (from) qs.set('from', from);
-  if (excludeFrom) qs.set('excludeFrom', excludeFrom);
-  if (to) qs.set('to', to);
-  if (thread) qs.set('thread', thread);
-  if (replyTo) qs.set('replyTo', replyTo);
-  if (intent) qs.set('intent', intent);
-  if (type) qs.set('type', type);
-  qs.set('timeoutMs', String(timeoutMs));
-
-  const res = await fetch(`${BASE_URL}/api/wait?${qs.toString()}`, {
-    signal: AbortSignal.timeout(timeoutMs + 5000),
-  });
-  const data = await res.json();
-  console.log(JSON.stringify(data, null, 2));
-  if (data.timedOut) process.exitCode = 1;
+  // The bridge holds one long-poll for at most 120 s. A longer --timeout used to be clamped to
+  // 120 s silently, so a lead asking for 10 min stopped listening after 2 and its birds sat idle
+  // waiting for it. Now the CLI chains 120 s polls until the requested timeout really elapses.
+  // --all (with --from a,b): keep waiting until every listed sender has replied at least once.
+  const totalMs = Math.max(50, Math.round((Number.isFinite(timeoutSec) ? timeoutSec : 30) * 1000));
+  const wantAll = args.includes('--all');
+  const wanted = new Set(from.split(',').map(s => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));
+  const deadline = Date.now() + totalMs;
+  const matched = [];
+  let cursor = after;
+  let data = null;
+  let netFailures = 0;
+  for (;;) {
+    const sliceMs = Math.max(50, Math.min(120000, deadline - Date.now()));
+    const qs = new URLSearchParams();
+    if (cursor !== '') qs.set('after', String(cursor));
+    if (from) qs.set('from', from);
+    if (excludeFrom) qs.set('excludeFrom', excludeFrom);
+    if (to) qs.set('to', to);
+    if (thread) qs.set('thread', thread);
+    if (replyTo) qs.set('replyTo', replyTo);
+    if (intent) qs.set('intent', intent);
+    if (type) qs.set('type', type);
+    qs.set('timeoutMs', String(sliceMs));
+    try {
+      const res = await fetch(`${BASE_URL}/api/wait?${qs.toString()}`, { signal: AbortSignal.timeout(sliceMs + 5000) });
+      data = await res.json();
+      netFailures = 0;
+    } catch (err) {
+      netFailures += 1;
+      if (netFailures > 15 || Date.now() >= deadline - 500) throw err;
+      await new Promise(resolve => setTimeout(resolve, 600));
+      continue;
+    }
+    for (const ev of data.matched || []) if (!matched.some(m => m.id === ev.id)) matched.push(ev);
+    if (matched.length) cursor = String(Math.max(...matched.map(m => Number(m.id) || 0)));
+    const replied = new Set(matched.map(m => String(m.data?.from || m.instance || '').toLowerCase()));
+    const satisfied = matched.length > 0 && (!wantAll || !wanted.size || [...wanted].every(h => replied.has(h)));
+    if (satisfied || data.dbReset || Date.now() >= deadline - 50) break;
+  }
+  const out = { ...data, ok: matched.length > 0, timedOut: matched.length === 0, matched };
+  if (wantAll && wanted.size) {
+    const replied = new Set(matched.map(m => String(m.data?.from || m.instance || '').toLowerCase()));
+    out.waitingOn = [...wanted].filter(h => !replied.has(h));
+    if (out.waitingOn.length) out.ok = false;
+  }
+  console.log(JSON.stringify(out, null, 2));
+  if (!out.ok) process.exitCode = 1;
 }
 
 async function cmdBench(args) {
