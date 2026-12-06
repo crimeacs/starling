@@ -118,6 +118,67 @@ const rejoined = (dir, present) => Object.keys(JSON.parse(readFileSync(join(dir,
   }
 }
 
+// lark #19775: the HOME swarm's lead lives in runtime/swarm-lead.json (./starling up, ./starling lead),
+// not swarms.json. On a fresh install the registry is empty, so a lead check that reads only swarms.json
+// would let 'stop @claudelead' disconnect the lead.
+{
+  const fresh = (files = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bird-stop-home-'));
+    writeFileSync(join(dir, 'swarm-lead.json'), JSON.stringify({ handle: 'claudelead', provider: 'Claude Code' }));
+    writeFileSync(join(dir, 'swarms.json'), JSON.stringify({ swarms: {} }));
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(value));
+    return dir;
+  };
+  const leadRoster = [{ name: 'claudelead', base_name: 'claudelead', tag: null, tool: 'claude', status: 'listening' }];
+  const dirs = [];
+  try {
+    const stopped = [];
+    const dir = fresh();
+    dirs.push(dir);
+    assert.throws(() => stopBird({ runtimeDir: dir, handle: '@claudelead', roster: leadRoster, hcomStop: name => stopped.push(name) }),
+      /@claudelead leads swarm starling: stopping it would disconnect that lead too\. End the swarm with \.\/starling end --swarm starling/,
+      'fresh install: the home lead is refused, naming the home swarm');
+    assert.throws(() => stopBird({ runtimeDir: dir, handle: 'claudelead', roster: leadRoster, dryRun: true, hcomStop: name => stopped.push(name) }),
+      /leads swarm starling/, 'a dry run is refused the same way');
+    assert.deepEqual(stopped, [], 'nothing was stopped');
+
+    // The registry names another home swarm: the refusal names that one.
+    const named = fresh({ 'swarms.json': { defaultSwarmId: 'Release', swarms: {} } });
+    dirs.push(named);
+    assert.throws(() => stopBird({ runtimeDir: named, handle: 'claudelead', roster: leadRoster, hcomStop: () => {} }), /@claudelead leads swarm release:/);
+
+    // Once the home swarm has ended, its lead is an ordinary bird; a goal begun after the end makes it the lead again.
+    const ended = fresh({ 'swarm-ends.json': { swarms: { starling: { swarm: 'starling', goalKey: '', endedAt: '2026-12-06T02:00:00Z' } }, history: [] } });
+    dirs.push(ended);
+    const receipt = stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, hcomStop: name => stopped.push(name) });
+    assert.deepEqual([receipt.hcom, stopped], [[{ name: 'claudelead', stopped: true }], ['claudelead']]);
+    writeFileSync(join(ended, 'goal-epochs.json'), JSON.stringify({ starling: { startedAt: '2026-12-06T03:00:00Z' } }));
+    assert.throws(() => stopBird({ runtimeDir: ended, handle: 'claudelead', roster: leadRoster, hcomStop: () => {} }), /leads swarm starling/);
+
+    // Another bird on the same fresh install is not affected.
+    const peer = stopBird({ runtimeDir: dir, handle: 'tula', roster, dryRun: true, hcomStop: () => {} });
+    assert.deepEqual([peer.swarm, peer.hcom.map(row => row.name)], ['release', ['release-tula']]);
+  } finally {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// lark's nit: hcom stop and the unbind are global, so the plan and receipt name every swarm the bird leaves.
+{
+  const dir = runtime();
+  try {
+    // One untagged row and one binding, in release and council: stopping it "in release" takes it out of both.
+    const shared = stopBird({ runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', roster, dryRun: true, hcomStop: () => {} });
+    assert.deepEqual([shared.swarm, shared.leaves, shared.stays], ['release', ['council', 'release'], []]);
+    // A separate row per swarm: only the named swarm's row stops, and the other swarm keeps the bird.
+    const twoRows = [...roster, { name: 'release-mira', base_name: 'mira', tag: 'release', tool: 'claude', status: 'listening' }];
+    const own = planBirdStop({ handle: 'mira', swarm: 'council', roster: twoRows, sessions, swarms, members });
+    assert.deepEqual([own.rows, own.leaves, own.stays], [['council-mira'], ['council'], ['release']]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // End to end through ./starling stop, with a fake hcom.
 {
   const root = mkdtempSync(join(tmpdir(), 'bird-stop-cli-'));
@@ -142,6 +203,11 @@ if (process.argv[2] === 'list') console.log(${JSON.stringify(JSON.stringify(rost
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(run, 'antigravity-sessions.json'), 'utf8'))), ['orion']);
     assert.throws(() => execFileSync(process.execPath, ['starling', 'stop', '@claudelead'], { cwd: root, env, encoding: 'utf8', stdio: 'pipe', timeout: 20000 }),
       err => /@claudelead leads swarm release/.test(String(err.stderr)));
+    // The home lead, known only from runtime/swarm-lead.json, is refused through the CLI too, and hcom is not asked to stop it.
+    writeFileSync(join(run, 'swarm-lead.json'), JSON.stringify({ handle: 'orion' }));
+    assert.throws(() => execFileSync(process.execPath, ['starling', 'stop', '@orion'], { cwd: root, env, encoding: 'utf8', stdio: 'pipe', timeout: 20000 }),
+      err => /@orion leads swarm starling/.test(String(err.stderr)));
+    assert.equal(readFileSync(calls, 'utf8').includes('"orion"'), false, 'no hcom stop for the home lead');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
