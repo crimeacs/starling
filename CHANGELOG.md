@@ -8,9 +8,15 @@
 - `./starling verify` prints each suite as it finishes instead of all of them at the end.
 - `./starling ams` with no arguments prints its usage. The telemetry panel is `./starling ams status`.
 - The README, the Show HN draft and the X thread describe the benchmark pilot as what it was: one run per setup, no win for the swarm, and a comparison that is not yet fair.
+- A swarm with nobody working and nothing in flight reads "Idle", then "Finished? idle 12m" after ten minutes, and ends by itself after 45 quiet minutes with a summary written from the board. A new dispatch reopens it. Tell it sooner with `./starling end`.
+- When a bird is stuck, help is asked for in order: a free bird, then a busy bird (which can use a subagent), then the lead. One request per stall.
+- An automatic review request is handed out once per commit, and it no longer makes a second card on the board.
 
 ### Fixed
 
+- A takeover or help request whose offer could not be sent is tried again on the next pass. Before, the bird was recorded as "asked, no answer" for a message that never left. If no bird has been reached after a minute, the lead is told why and what to run.
+- "Close tab" on the board works on the first click.
+- A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
 - Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
 
 ## v0.1.1 (2026-12-06)
