@@ -3465,6 +3465,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return handle ? `@${handle}` : '';
   }
 
+  /** The harness behind a bird ("Codex"), without the display name's running number ("Codex #1"). */
+  function harnessLabel(a) {
+    return (plainText(a?.provider) || agentCleanName(a)).replace(/\s*#\d+$/, '').trim();
+  }
+
   function agentCleanName(a) {
     if (!a) return '';
     return (plainText(a.name) || plainText(a.provider) || plainText(a.id)).replace(/\s*\([^)]+\)\s*$/, '').trim();
@@ -3691,6 +3696,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.font = titleFont;
     const headRowW = dotSpace + ctx.measureText(headTitle).width + (pillW ? pillW + 12 : 0);
 
+    const subLine = tip.subtitle ? ellipsizeSingleLine(tip.subtitle, metaFont, maxInnerW) : '';
     const bodyLines = tip.body ? wrapTextLines(tip.body, bodyFont, maxInnerW, tip.bodyLines || 2) : [];
     const metaLines = !tip.meta ? [] : tip.metaLines > 1
       ? wrapMetaLines(tip.meta, metaFont, maxInnerW, tip.metaLines)
@@ -3706,11 +3712,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     ctx.font = bodyFont;
     for (const bl of bodyLines) innerW = Math.max(innerW, ctx.measureText(bl).width);
     ctx.font = metaFont;
-    for (const ml of [...metaLines, ...extraLines, ...findingLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
+    for (const ml of [subLine, ...metaLines, ...extraLines, ...findingLines, tokenLine].filter(Boolean)) innerW = Math.max(innerW, ctx.measureText(ml).width);
     if (hintLine) { ctx.font = hintFont; innerW = Math.max(innerW, ctx.measureText(hintLine).width); }
     innerW = clamp(Math.ceil(innerW), 120, maxInnerW);
 
     let innerH = 18; // header row
+    if (subLine) innerH += 2 + 14;
     if (bodyLines.length) innerH += 5 + bodyLines.length * 15.5;
     if (metaLines.length) innerH += 5 + 14 * metaLines.length;
     if (extraLines.length) innerH += 5 + 14 * extraLines.length;
@@ -3787,6 +3794,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
 
     cy += 9;
+    if (subLine) {
+      cy += 2 + 7;
+      ctx.font = metaFont;
+      ctx.fillStyle = t.ink2;
+      ctx.fillText(subLine, x + padX, cy);
+      cy += 7;
+    }
     if (bodyLines.length) {
       cy += 5;
       ctx.font = bodyFont;
@@ -4448,7 +4462,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
       const badge = mark;
       if (badge && isHovered && !hoveredCardId) {
-        const cleanName = agentCleanName(a) || 'Collaborator';
+        const cleanName = birdHandle(id, a) || agentCleanName(a) || 'Collaborator';
         const openReq = findOpenQuestionForBird(id, a, activeCard);
         const rawTask = plainText(a.task).replace(/\s+/g, ' ').trim();
         const cardTitle = activeCard ? plainText(activeCard.source?.title || activeCard.title || activeCard.tag).trim() : '';
@@ -4472,7 +4486,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
             pillTone: 'amber',
             body: questionBody,
             bodyLines: 6,
-            meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
+            meta: [activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
             hint: 'Click bird to open question & reply in Inspector',
             hintTone: 'amber',
           };
@@ -4490,7 +4504,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
             body: objReason && objReason.toUpperCase() !== 'REJECT'
               ? objReason
               : (cardTitle ? `"${cardTitle}" returned from review, and ${cleanName} is currently idle.` : 'Returned from review and waiting to be picked up.'),
-            meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
+            meta: [activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
             hint: 'Click bird to inspect the review objection',
           };
         } else if (badge.kind === 'reviewing') {
@@ -4505,7 +4519,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
             body: cardTitle
               ? `Independently verifying "${cardTitle}" before it can advance to Done.`
               : (rawTask || 'Auditing a peer candidate on the shared board.'),
-            meta: [cleanName, activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
+            meta: [activeCard ? `Card: ${activeCard.tag}` : '', threadTag].filter(Boolean).join(' · '),
             hint: 'Click bird to inspect review thread & proof',
           };
         } else if (state === 'grounded' || state === 'done') {
@@ -4515,7 +4529,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
             [card.ownerId, card.reviewerId, card.judgedBy].includes(id)).length;
           hoverTooltip = {
             x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10,
-            title: stall?.name ? `@${stall.name.replace(/^@/, '')} · ${cleanName}` : cleanName, hue,
+            title: stall?.name ? `@${stall.name.replace(/^@/, '')}` : cleanName, hue,
             pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
               : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
             body: plainText(stall?.task || a.stateDetail || a.task),
@@ -4533,15 +4547,15 @@ export function mountFlockStage(canvas, callbacks = {}) {
             pill: 'Working',
             metaLines: 7,
             body: liveAct || rawTask || cardTitle || 'Actively working on its assigned swarm slice.',
-            meta: [cleanName, !replayHold && Number.isFinite(Date.parse(a.lastStepAt)) && Date.parse(a.lastStepAt) <= wallTime
+            meta: [!replayHold && Number.isFinite(Date.parse(a.lastStepAt)) && Date.parse(a.lastStepAt) <= wallTime
               ? `Last step ${ageText(wallTime - Date.parse(a.lastStepAt))} ago` : '',
               ...ticks.slice(0, 10).map(tick => `${activityTime(tick.time)} ${tick.kind}`)].filter(Boolean).join(' · '),
             hint: 'Click bird to open live workspace in Inspector',
           };
         }
       } else if (isHovered && !hoveredCardId) {
-        const cleanName = agentCleanName(a);
-        const title = a.isLead ? `👑 Lead · ${cleanName}` : cleanName;
+        const cleanName = birdHandle(id, a) || agentCleanName(a);
+        const title = a.isLead ? `👑 ${cleanName}` : cleanName;
         const openReq = isBlocked ? findOpenQuestionForBird(id, a, activeCard) : null;
         const authoredReviewCard = !activeCard
           ? cardsArr.find(cs => cs.lane === 'review' && cs.ownerId === id) || null
@@ -4610,11 +4624,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
         };
       }
       if (isHovered && !hoveredCardId && hoverTooltip) {
+        // Title: the handle people type (@remo). Subtitle: what runs it (Codex · gpt-6.2-sol).
         const model = plainText(a.model) || plainText(a.modelBadge);
-        if (model) {
-          hoverTooltip.meta = [`Model: ${model}`, hoverTooltip.meta].filter(Boolean).join(' · ');
-          hoverTooltip.metaLines = Math.max(hoverTooltip.metaLines || 0, 3);
-        }
+        const handle = birdHandle(id, a);
+        const harness = harnessLabel(a);
+        hoverTooltip.subtitle = [
+          handle && !String(hoverTooltip.title || '').includes(handle) ? handle : '',
+          a.isLead ? 'Lead' : '',
+          harness && `@${harness}` !== handle ? harness : '',
+          model,
+        ].filter(Boolean).join(' · ');
         if (!replayHold) {
           hoverTooltip.extra = weeklyCapacityLabel(a);
           // Token mix lives only in the hover card and the Inspector, never on the wire.

@@ -831,4 +831,23 @@ const board = (...cards) => ({ agents: [], board: cards });
   quota.stage.destroy();
 }
 
+// A bird's hover card is titled with the handle shown under it; the harness and model are the subtitle.
+{
+  const s = mount({ agents: [
+    { id: 'room/lead', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'listening', isLead: true, model: 'claude-opus-5-5' },
+    { id: 'room/remo', name: 'Codex #1', provider: 'Codex', variant: 'jade', state: 'listening', model: 'gpt-6.2-sol' },
+  ], board: [] });
+  const [lead, remo] = s.drawn.birds.slice(-2);
+  const tip = s.hoverAt(remo.x, remo.y);
+  assert.equal(tip.filter(t => t === '@remo').length, 2, `title is the handle (the label under the bird is the other): ${tip.join(' | ')}`);
+  assert.ok(tip.includes('Codex · gpt-6.2-sol'), `subtitle names harness and model: ${tip.join(' | ')}`);
+  assert.ok(!tip.some(t => t.includes('Codex #1')), `the display name is not the title: ${tip.join(' | ')}`);
+  assert.ok(!tip.some(t => t.startsWith('Model:')), 'the model is in the subtitle, not repeated in the meta');
+  s.leave();
+  const leadTip = s.hoverAt(lead.x, lead.y);
+  assert.ok(leadTip.includes('👑 @lead'), `lead title: ${leadTip.join(' | ')}`);
+  assert.ok(leadTip.includes('Lead · Claude Code · claude-opus-5-5'), `lead subtitle: ${leadTip.join(' | ')}`);
+  s.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');
