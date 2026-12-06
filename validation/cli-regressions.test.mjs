@@ -71,12 +71,19 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     () => invalid(['work', 'integrate'], /Missing message/),
     () => invalid(['dispatch', '@bird', '--'], /Missing message/),
     () => invalid(['swarm', 'hide'], /Missing swarm id/),
+    // Blind review and the judge panel (work/council): reachable, and their flags stay on their own actions.
+    () => invalid(['ams', 'panel'], /Missing required option --thread/),
+    () => invalid(['ams', 'review', 'status'], /Missing required option --thread/),
+    () => invalid(['ams', 'review', '@a', '@b', '--thread'], /Missing value for --thread/),
+    () => invalid(['ams', 'prove', '@a', '--from-review'], /Missing value for --from-review/),
+    () => invalid(['ams', 'explore', '@a', '--panel', '--', 'x'], /Unknown option "--panel"/),
+    () => invalid(['ams', 'judge', '@a', '--from-review', 'x', '--', 'x'], /Unknown option "--from-review"/),
     () => invalid(['made-up-command'], /Unknown command "made-up-command"/),
     () => invalid(['stauts'], /Did you mean "status"\?/),
   );
   const actionGroups = {
     git: ['start', 'status', 'review', 'merge', 'drop', 'request-commit', 'apply', 'commits'],
-    ams: ['status', 'explore', 'prove', 'build', 'judge', 'redelegate'],
+    ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'redelegate'],
     work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
   };
