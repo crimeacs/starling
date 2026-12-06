@@ -92,6 +92,7 @@ import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
+import { createMergeReceipts } from './swarm-review.mjs';
 import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
@@ -169,7 +170,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-waiting-for-lead-v72';
+const UI_VERSION = 'fable-waiting-for-lead-v74';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -1741,6 +1742,15 @@ function enrichClaudeNativeSubagents(projected, roster) {
   };
 }
 
+// R4: a card accepted on a bird branch reads Done once its head is in main. One git reader per checkout
+// a swarm works in; an answer that changes rebuilds the boards.
+const mergeReceiptsByDir = new Map();
+function mergeReceiptsFor(directory) {
+  const dir = directory || ROOT;
+  if (!mergeReceiptsByDir.has(dir)) mergeReceiptsByDir.set(dir, createMergeReceipts({ root: dir, onChange: () => scheduleBroadcast(true) }));
+  return mergeReceiptsByDir.get(dir);
+}
+
 function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity, eventsList, rawRoom = null, snapFence = {}) {
   const { genSnap = 0, cursorSnap = 0, evictedSnap = 0, roomLenSnap = 0 } = snapFence;
   const idByHandle = new Map();
@@ -1794,7 +1804,8 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
 
   const swarmKey = snapFence.swarmId || 'starling';
   const prevMemo = cachedStageMemoBySwarm.get(swarmKey) || (swarmKey === 'starling' ? cachedStageMemo : null);
-  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
+  const mergeReceipts = mergeReceiptsFor(snapFence.directory);
+  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:m${mergeReceipts.version()}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
   let edges, board, summary, timeline, nextMemo = null;
   if (prevMemo && prevMemo.key === memoKey) {
     ({ edges, board, summary, timeline } = prevMemo);
@@ -1829,6 +1840,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           events: eventsList,
           idByHandle,
           maxCards: 10,
+          mergedHeads: mergeReceipts.lookup, mergeApprover: mergeReceipts.approver,
         })
       : undefined;
 
@@ -2074,7 +2086,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     cleaned._replaceIdentity,
     epochEvents,
     withRoom.room,
-    { swarmId: desc.id, genSnap, cursorSnap: swCursor, evictedSnap, roomLenSnap },
+    { swarmId: desc.id, genSnap, cursorSnap: swCursor, evictedSnap, roomLenSnap, directory: desc.directory },
   );
   const amsLib = await getAmsMod();
   const rawDescHandles = new Set(
@@ -2207,12 +2219,13 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     0,
   );
   const activeCount = stage.agents.filter(a => a.state === 'active' || a.state === 'launching').length;
+  // R4: a card that waits on a bird (a reply, a fix, a verdict, an open help request) is the swarm's
+  // queue and does not light the tab. Rider cards and stuck reviews do: orchestration.mjs adds them
+  // (callsRider). The swarm-health risks keep their own signal.
   const hasAttention =
-    (stage?.summary?.blocked || 0) > 0 ||
     Boolean(ams?.groupthinkRisk) ||
     Boolean(ams?.ideaBasinCards?.length) ||
-    Boolean(ams?.redelegations?.length) ||
-    (Array.isArray(model?.room?.openRequests) && model.room.openRequests.some(r => r.status === 'open'));
+    Boolean(ams?.redelegations?.length);
   const rawGoal = desc.explicitGoal || withRoom.room?.goal || model.room?.goal || fallbackGoal;
   const goalInfo = {
     headline: distillGoalHeadline(rawGoal),
@@ -2443,7 +2456,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       ended: swarmEnded ? { endedAt: stage.lifecycle.endedAt, source: stage.lifecycle.source } : null,
       subagentCount,
       activeCount,
+      // A stall the board shows lights the tab too (main, 495e36d); an ended swarm never does.
       hasAttention: !swarmEnded && (hasAttention || Boolean(stage?.stalls?.length)),
+      attentionSignals: !swarmEnded && (hasAttention || Boolean(stage?.stalls?.length)),
     },
     nextMemo,
     nextLookup,

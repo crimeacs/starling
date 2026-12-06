@@ -86,7 +86,15 @@ export function createRequest({ swarm, startedAt, requestedBy, thread, body, typ
 
 const current = (item, entry) => item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null);
 const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatching';
-const dispatchable = item => item.type === 'help' || item.type === 'backlog';
+const dispatchable = item => item.type === 'help' || item.type === 'backlog' || item.type === 'review';
+/**
+ * R4: a card that waits for a verdict on something a bird submitted (a head or an artifact). Whoever
+ * owes that verdict owes review work: when that bird cannot work, the review queue
+ * (bridge/swarm-review.mjs) finds another judge. It is never a takeover, which tells a bird, possibly
+ * the card's own author, to finish the card.
+ */
+export const judgeable = card => Boolean(card?.ownerId) && !card.workType && card.lane === 'review' && card.waitingOn === 'review'
+  && Boolean(card.head || card.hasDeliverable) && !(card.badge === '!' && !card.head);
 const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
 
 const clock = iso => Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
@@ -249,7 +257,9 @@ export function reconcileTakeovers(store, entry, requests, { workers = [], event
   const why = (agent, card) => agent.capacity?.state === 'exhausted' ? { cause: 'capacity' }
     : unable.get(agent.id) && (!card || !unable.get(agent.id).cards || unable.get(agent.id).cards.has(card.id)) ? unable.get(agent.id) : null;
   const out = (agent, card) => Boolean(why(agent, card));
-  const holds = (card, agentId) => card.awaitingId === agentId || (card.ownerId === agentId && card.lane !== 'review');
+  // R4: a verdict this bird owes on another bird's delivery goes back to the review queue, not to a takeover.
+  const holds = (card, agentId) => (card.awaitingId === agentId && !(judgeable(card) && card.ownerId !== agentId))
+    || (card.ownerId === agentId && card.lane !== 'review');
   const grounded = [...agents.values()].filter(agent => handleOf(agent.id) !== lead
     && [...cards.values()].some(card => holds(card, agent.id) && out(agent, card)));
   const waiting = requests.some(item => current(item, entry) && item.takeover && !item.takeover.endedAt && item.state === 'open');
@@ -685,7 +695,7 @@ export const IDLE_RESUME_AFTER_MS = 120_000;
  */
 export function reconcileBoardUtilization(store, entry, requests, {
   workers = [], events = [], lead = null, now = Date.now(),
-  graceMs = IDLE_STEAL_GRACE_MS, resumeAfterMs = IDLE_RESUME_AFTER_MS, delivered = new Map(),
+  graceMs = IDLE_STEAL_GRACE_MS, resumeAfterMs = IDLE_RESUME_AFTER_MS, reviews = true, delivered = new Map(),
 } = {}) {
   const board = Array.isArray(entry.stage?.board) ? entry.stage.board : [];
   const openReqs = Array.isArray(entry.model?.room?.openRequests) ? entry.model.room.openRequests : [];
@@ -724,8 +734,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
       const card = cardId ? cardsById.get(cardId) : null;
       const stillValid = kind === 'open-request' ? openReqByKey.has(key)
         : kind === 'todo' ? Boolean(card && card.lane === 'todo' && !card.ownerId)
-        : kind === 'review' ? Boolean(card && card.lane === 'review' && !reviewerActive(card))
-        : kind === 'resume' ? Boolean(card && (card.lane === 'doing' || card.lane === 'review') && idleByHandle.has(targetHandle))
+        : kind === 'review' ? Boolean(reviews && card && card.lane === 'review' && !reviewerActive(card))
+        : kind === 'resume' ? Boolean(card && (card.lane === 'doing' || (reviews && card.lane === 'review')) && idleByHandle.has(targetHandle))
         : false;
       if (stillValid) continue;
       Object.assign(item, { state: 'done', completedAt: nowIso });
@@ -742,7 +752,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
     // 2. Wake idle owners/reviewers who already hold an open `doing` (or assigned `review`) card quiet >= resumeAfterMs.
     for (const card of board) {
       if (remainingSlots <= 0) break;
-      if (!card || card.workType || (card.lane !== 'doing' && card.lane !== 'review')) continue;
+      if (!card || card.workType || (card.lane !== 'doing' && !(reviews && card.lane === 'review'))) continue;
       const holderId = card.lane === 'doing' ? card.ownerId : (card.reviewerId || card.awaitingId);
       const holder = handleOf(holderId);
       if (!holder || holder === lead || !idleByHandle.has(holder)) continue;
@@ -835,7 +845,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
 
     const reviewed = scoped.filter(item => item.autoWork?.kind === 'review');
     // 5. Dispatch an idle non-contributor outside Judge onto unreviewed `review` cards (unassigned or bottlenecked on Lead) after graceMs.
-    for (const card of board) {
+    //    Off (`reviews: false`) where R4's review queue runs (bridge/swarm-review.mjs reconcileReviews): one card gets one invitation.
+    for (const card of reviews ? board : []) {
       if (freeSlots <= 0) break;
       if (!card || card.workType || card.lane !== 'review' || reviewerActive(card)) continue;
       const revHandle = handleOf(card.reviewerId || card.awaitingId);
@@ -897,7 +908,10 @@ export function planAssignments(workers, requests, { board = [] } = {}) {
     .sort((a, b) => Number(doingOwners.has(a.handle)) - Number(doingOwners.has(b.handle))
       || String(a.handle).localeCompare(String(b.handle)));
   const assignments = [];
-  for (const item of requests) {
+  // Help and takeovers first (a bird is stopped until someone comes), then reviews, each oldest first:
+  // an older review never takes the only free bird from a bird that asked for help.
+  const queue = [...requests.filter(item => item.type !== 'review'), ...requests.filter(item => item.type === 'review')];
+  for (const item of queue) {
     if (item.state !== 'open' || !dispatchable(item)) continue;
     const eligible = worker => {
       if (item.onlyWorker) return worker.handle === item.onlyWorker && !item.excluded.includes(worker.handle);
@@ -906,10 +920,11 @@ export function planAssignments(workers, requests, { board = [] } = {}) {
         && !item.excluded.includes(worker.handle)
         && worker.provider !== item.avoidProvider;
     };
-    let index = item.preferAvoidProvider
-      ? idle.findIndex(worker => eligible(worker) && worker.provider !== item.preferAvoidProvider)
-      : -1;
-    if (index < 0) index = idle.findIndex(eligible);
+    // A review item lists whom to try first (bridge/swarm-review.mjs); any other item takes the first free bird.
+    const order = worker => { const at = item.prefer?.indexOf(worker.handle) ?? -1; return at < 0 ? Infinity : at; };
+    const pick = fits => idle.reduce((best, worker, at) => fits(worker) && (best < 0 || order(worker) < order(idle[best])) ? at : best, -1);
+    let index = item.preferAvoidProvider ? pick(worker => eligible(worker) && worker.provider !== item.preferAvoidProvider) : -1;
+    if (index < 0) index = pick(eligible);
     if (index < 0) continue;
     const [worker] = idle.splice(index, 1);
     assignments.push({ item, worker });
@@ -1052,7 +1067,8 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
           canDispatch: () => (mode && canRun ? canRun() : canDispatch())
             && (!(mode || item.stall || item.autoWork) || store.load().some(record => record.id === item.id && record.state === 'dispatching'
               && (!mode || record.assignedTo === handle))),
-          body: mode ? askMessage(item, { mode, handle, provider: worker?.provider, busyOn }) : [
+          // A review carries its own text (bridge/swarm-review.mjs reviewInvitation): the judge answers with a verdict, not `work done`.
+          body: item.type === 'review' ? `${controlTag(item.id)} ${item.header}\n${item.body}` : mode ? askMessage(item, { mode, handle, provider: worker?.provider, busyOn }) : [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
             item.body,

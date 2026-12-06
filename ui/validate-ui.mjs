@@ -2436,6 +2436,10 @@ test('tasteful status cues: focused-card badges explain themselves, and clicking
     view.focusCard({ cardId: 'b1', card: { id: 'b1', title: 'Cue Card', lane: 'review', badge } });
     assert.match(root.innerHTML, new RegExp(`class="sb-cf-badge" data-badge="${badge.replace(/[?]/g, '\\?')}" title="${title}">${cue}</span>`));
   }
+  // R4: "!" on a card that waits for its verdict is the owner's report. Nobody requested changes.
+  view.focusCard({ cardId: 'b1', card: { id: 'b1', title: 'Cue Card', lane: 'review', badge: '!', waitingOn: 'review' } });
+  assert.match(root.innerHTML, /class="sb-cf-badge" data-badge="!" title="Owner reported an open issue — waiting for a verdict">! Open issue<\/span>/);
+  assert.doesNotMatch(root.innerHTML, /Changes requested/);
   view.focusCard({ cardId: 'b2', card: { id: 'b2', title: 'Unknown Badge', lane: 'doing', badge: '💥' } });
   assert.doesNotMatch(root.innerHTML, /sb-cf-badge|💥/, 'unrecognized badges are ignored');
   view.destroy();
