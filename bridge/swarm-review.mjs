@@ -78,7 +78,7 @@ export function reviewInvitation({ entry, card, lead = '', events = [], id = '<i
     `Review request [card: ${cardKey(card)}]${head ? ` [head: ${head}]` : ''}`,
     `Swarm ${entry.id}: "${title}" by @${owner} waits in Review and nobody has judged it. You did not work on it, so you are its judge.`,
     `Thread: #${thread}`,
-    ...(head ? [`Head: ${head} on bird/${owner} (see it with: git diff main...${head})`] : []),
+    ...(head ? [`Head: ${head} on bird/${card.headBranch || owner} (see it with: git diff main...${head})`] : []),
     ...(artifacts.length ? [`Artifact: ${artifacts.join(', ')}`] : []),
     ...(asked ? [`What was asked (message #${asked.id} from @${handleOf(asked.data.from)}):`, quote(asked.data.text, asked.id)] : []),
     ...(last ? [`@${owner}'s last reply (message #${last.id}):`, quote(last.data.text, last.id)] : [`@${owner}'s delivery is no longer in the bridge's event window: read thread #${thread}.`]),
@@ -144,8 +144,15 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
   const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead })).map(card => [reviewKey(card), card]));
   const merging = new Map(board.filter(card => card.waitingOn === 'merge' && !card.mergeUnknown && card.ownerId && card.head).map(card => [reviewKey(card), card]));
   const mine = requests.filter(item => current(item, entry) && item.review);
-  if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done')) return requests;
   const byKey = new Map(board.map(card => [cardKey(card), card]));
+  // Accepted, then rejected by another bird at the same head: the latest verdict decides (lead #32999).
+  const overturned = item => {
+    const card = byKey.get(item.review.card);
+    const objection = (card?.objections || []).at(-1);
+    return item.state === 'done' && item.review.outcome === 'accepted' && card && reviewKey(card) === item.review.key
+      && card.waitingOn === 'rework' && objection && objection.by !== card.ownerId ? objection : null;
+  };
+  if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done' || overturned(item))) return requests;
   const judges = new Set(board.flatMap(card => [card.judgedBy, card.acceptedBy,
     ...(card.objections || []).map(objection => objection?.by).filter(by => by && by !== card.ownerId)])
     .filter(id => id && id !== 'room').map(handleOf));
@@ -168,8 +175,17 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
       if (seen.has(key)) continue;
       seen.add(key);
       if (!card) {
-        if (item.state === 'done') continue;
         const left = byKey.get(item.review.card);
+        if (item.state === 'done') {
+          // The item's outcome follows the card, so the owner hears of a REJECT that did not reach it.
+          const objection = overturned(item);
+          if (objection) {
+            Object.assign(item.review, { outcome: 'rejected', reject: { by: handleOf(objection.by), seq: objection.seq } });
+            delete item.review.acceptedBy;
+            changed = true;
+          }
+          continue;
+        }
         const outcome = outcomeOf(item, left);
         const objection = outcome === 'rejected' ? (left.objections || []).at(-1) : null;
         Object.assign(item.review, { outcome, ...(objection ? { reject: { by: handleOf(objection.by), seq: objection.seq } } : {}),
@@ -310,7 +326,7 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
             `[starling-work:${item.id}] Review notice: changes requested on "${review.title}"${review.head ? ` (${review.head})` : ''}`,
             `@${review.reject.by} judged it REJECT${verdict ? ` in message #${verdict.id}${verdict.data.thread && verdict.data.thread !== thread ? ` on #${verdict.data.thread}` : ''}, which did not go to you` : ''}.`,
             ...(verdict ? [quote(verdict.data.text, verdict.id)] : []),
-            `Fix it, commit on bird/${owner}, and reply on #${thread} with the new head ("<sha> on bird/${owner}"). Starling then asks for a new verdict.`,
+            `Fix it, commit on bird/${card.headBranch || owner}, and reply on #${thread} with the new head ("<sha> on bird/${card.headBranch || owner}"). Starling then asks for a new verdict.`,
           ].join('\n') });
         }
       }

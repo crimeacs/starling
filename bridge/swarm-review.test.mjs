@@ -784,6 +784,99 @@ rule('merge receipts ask git once per head, off the event loop, and never take D
   } finally { Date.now = realNow; }
 });
 
+// Judge ibis, #32993 must-fix 3: the rule above calls reconcileBoardUtilization itself, so it holds
+// the option, not that the bridge passes it. This one runs the bridge's own frame on two cards the
+// review queue leaves alone on purpose (a superseded head; a card whose judge a person chose and
+// who is idle). With `reviews: true` in bridge/orchestration.mjs the utilization pass sends a
+// "[phase: judge]" backlog item for the first and a judge wake-up for the second.
+rule('one owner of review invitations, held in the bridge: no judge item and no judge wake-up from the utilization pass', async s => {
+  const sent = [];
+  const orch = createOrchestration({
+    runtimeDir: s.dir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    dispatch: async message => {
+      sent.push(message);
+      const eventId = s.say(message.sender, message.target, message.body, { thread: message.thread, intent: message.intent, external: true });
+      return { event_id: eventId, delivered_to: [message.target] };
+    },
+    remindIntegrator: async () => ({ ok: true }),
+  });
+  const tool = { claude: 'claude', codex: 'codex' };
+  const desc = { id: SWARM, events: s.events, explicitLead: { handle: 'lead' },
+    roster: s.workers.map(worker => ({ tag: SWARM, base_name: worker.handle, name: `${SWARM}-${worker.handle}`, tool: tool[worker.provider], session_id: worker.sessionId, status: 'listening' })) };
+  const idByHandle = new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id]));
+  const frame = () => {
+    s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle, maxCards: 40 });
+    s.entry.model = { agents: [] };
+    orch.project([s.entry], [desc], () => true);
+  };
+  const quiet = async () => { for (let i = 0; i < 4; i++) { frame(); await new Promise(resolve => setTimeout(resolve, 40)); } };
+  // wick's earlier head on #r7 is superseded by its later head on #r8; sable's head on #r9 has a judge the lead chose.
+  const first = deliver(s, 'wick', '36a9430', 'r7', 'Undelivered assignments');
+  deliver(s, 'wick', 'e76ae25', 'r8', 'Quota display');
+  const third = deliver(s, 'sable', '0c11ab2', 'r9', 'Idle birds');
+  s.say('lead', 'tarn', '[phase: judge] [task: Judge the idle birds change] Judge bird/sable 0c11ab2.', { thread: 'r9', intent: 'request' });
+  await quiet();
+  const board = s.entry.stage.board;
+  const superseded = board.find(card => card.id.startsWith(`post-${first.asked}`));
+  const chosen = board.find(card => card.id.startsWith(`post-${third.asked}`));
+  assert.deepEqual([superseded.lane, superseded.supersededBy, chosen.lane, chosen.replay.judgeIds], ['review', 'e76ae25', 'review', [id('tarn')]]);
+  // The fixture is old enough for both of the pass's grace periods (it reads the real clock).
+  assert.ok(Date.now() - Date.parse(superseded.freshness.lastEventAt) > 10 * 60_000 && Date.now() - Date.parse(chosen.freshness.lastEventAt) > 10 * 60_000);
+  const items = s.store.load();
+  assert.deepEqual(items.filter(item => item.autoWork).map(item => [item.autoWork.kind, item.thread]), [], 'the utilization pass opened nothing about a review');
+  assert.deepEqual(sent.filter(message => /\[phase: judge\]|INDEPENDENT JUDGE REVIEW|Complete independent Judge review/.test(message.body)).map(message => message.target), []);
+  assert.deepEqual(sent.map(message => /Review request \[card: post-\d+\] \[head: (\w+)\]/.exec(message.body)?.[1]), ['e76ae25'], "one invitation, the review queue's, for the later head");
+});
+
+// Judge ibis, #32993 must-fix 2, in the bridge: while a REJECT stands nobody is invited, and the
+// owner is the one who hears of it.
+rule('a REJECT after another bird accepted goes to the owner and asks for no judge', async s => {
+  s.setMerged(() => 'untracked');
+  const agentsById = new Map(s.agents.map(agent => [agent.id, agent]));
+  const { asked } = deliver(s);
+  s.frame();
+  await s.dispatch();
+  assert.equal(s.sent.length, 1);
+  s.say(s.sent[0].target, ['lead', 'wick'], 'VERDICT: ACCEPT — bird/wick 216edd9\nCOUNTERFACTUAL: mutant caught.', { thread: 'edit-E', replyTo: s.events.at(-1).id });
+  assert.deepEqual(s.frame().reviews.map(item => [item.state, item.review.outcome]), [['done', 'accepted']]);
+  const other = s.sent[0].target === 'sable' ? 'tarn' : 'sable';
+  const rejected = s.say(other, 'lead', 'VERDICT: REJECT — bird/wick 216edd9: the retry sends two copies.\nCOUNTERFACTUAL: probe shows 2 sends.', { thread: 'edit-E' });
+  const { reviews, queue, board } = s.frame();
+  const card = board.find(item => item.id === s.card(asked).id);
+  assert.deepEqual([card.lane, card.waitingOn, card.awaitingId, needsReviewer(card, { agents: agentsById, lead: 'lead' })], ['doing', 'rework', id('wick'), false]);
+  assert.match(card.next, new RegExp(`Changes requested by @${other} · @wick to fix`));
+  assert.deepEqual(reviews.map(item => [item.state, item.review.outcome, item.review.reject]), [['done', 'rejected', { by: other, seq: rejected }]]);
+  assert.deepEqual([queue.inReview, queue.unassigned, queue.stuck.length], [0, 0, 0]);
+  await s.dispatch();
+  assert.equal(s.sent.length, 1, 'no second invitation');
+  // The REJECT went to the lead only: Starling passes it on to the owner, once.
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' });
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.target]), [['reject', 'wick']]);
+  assert.match(notices[0].body, /Fix it, commit on bird\/wick, and reply on #edit-E/);
+  assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' }), []);
+  // A head on the owner's second branch: the invitation names that branch.
+  const second = swarm();
+  try {
+    const task = second.say('lead', 'wick', '[task: R8 stage] Work on bird/wick-r8 and reply with the sha.', { thread: 'r8', intent: 'request' });
+    second.say('wick', 'lead', 'READY: bird/wick-r8 is bbbbbbb. Suites pass.', { thread: 'r8', replyTo: task });
+    assert.deepEqual(second.frame().reviews.map(item => [item.review.head, item.state]), [['bbbbbbb', 'open']]);
+    await second.dispatch();
+    assert.match(second.sent[0].body, /Head: bbbbbbb on bird\/wick-r8 \(see it with: git diff main\.\.\.bbbbbbb\)/);
+  } finally { second.close(); }
+  // A REJECT that came before the owner reported the head: the delivery opens no review at all.
+  const early = swarm();
+  try {
+    const task = early.say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+    early.say('wick', 'lead', 'Interim: one commit on top, suites running.', { thread: 'te', replyTo: task });
+    early.say('sable', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick ccccccc: the retry sends two copies.\nCOUNTERFACTUAL: probe shows 2 sends.', { thread: 'te', intent: 'ack' });
+    early.say('wick', 'lead', 'Final: sha to merge is bird/wick ccccccc.', { thread: 'te', replyTo: task });
+    const after = early.frame();
+    assert.deepEqual([after.reviews.length, early.card(task).waitingOn, after.board.find(item => item.id === early.card(task).id).next], [0, 'rework', 'Changes requested by @sable · @wick to fix']);
+    await early.dispatch();
+    assert.equal(early.sent.length, 0);
+  } finally { early.close(); }
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }

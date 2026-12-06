@@ -75,11 +75,14 @@ function deliveredHead(message) {
   if (message.head !== undefined) return message.head;
   const text = String(message.text || '').replace(/[`*]/g, '');
   const self = String(message.from || '').toLowerCase();
-  const own = handle => { const h = handle.toLowerCase(); return Boolean(self) && (self === h || self.endsWith('-' + h)); };
+  const mine = handle => Boolean(self) && (self === handle || self.endsWith('-' + handle));
+  // The author's own branch, or a second branch of its own: "bird/dipper-r8" is dipper's.
+  const own = branch => { const b = branch.toLowerCase(); return mine(b) || [...b.matchAll(/-/g)].some(dash => mine(b.slice(0, dash.index))); };
   let head = null;
+  message.headBranch = null;
   // "216edd9 on bird/wick", "bird/wick 216edd9", "bird/wick at 216edd9", "bird/wick is 216edd9".
   for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))) {
-    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); break; }
+    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); break; }
   }
   if (!head && message.intent !== 'request') {
     const opening = text.slice(0, 400);
@@ -1106,9 +1109,14 @@ function applyBoardMove(slot, record, subject) {
   const selfReport = !peerReport || slot.contributors.has(beat.fromId);
   // Self-acceptance must not displace the submission an outside judge is reviewing.
   if (kind === 'verified' && message.ams?.verdict === 'ACCEPT' && slot.contributors.has(beat.fromId)) return null;
+  // R4 (lead #32999): for one head, the latest verdict by a bird that did not work on the card
+  // decides. An ACCEPT that names the head another bird rejected accepts it, while the owner has
+  // not delivered again.
+  const acceptsRejected = byHead && message.ams?.verdict === 'ACCEPT' && card.lane === 'doing' && card.waitingOn === 'rework';
   if (kind === 'verified' && peerReport) {
     if (selfReport && (card.lane === 'review' || card.lane === 'done')) return null;
-    if (!selfReport && (card.lane !== 'review' || slot.needsHandoff)) return null;
+    if (!selfReport && (card.lane !== 'review' || slot.needsHandoff) && !acceptsRejected) return null;
+    if (acceptsRejected) slot.needsHandoff = false;
   }
   const recipient = new Set(message.deliveredTo).size === 1 ? unique(beat.toIds) : null;
   let lane = lanes[kind];
@@ -1143,7 +1151,7 @@ function applyBoardMove(slot, record, subject) {
     // R4: the head this delivery names is what a verdict has to name; one review per head.
     if (!message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
       const head = deliveredHead(message);
-      if (head) card.head = head;
+      if (head) { card.head = head; card.headBranch = message.headBranch || null; }
     }
     if (submission) {
       if (message.judgeRequest) {
@@ -1160,7 +1168,10 @@ function applyBoardMove(slot, record, subject) {
   } else if (kind === 'finding') {
     if (peerReport) card.reviewerId = beat.fromId;
     const reopened = card.lane === 'done';
-    const withdrawn = reopened && card.judgedBy === beat.fromId && message.ams?.verdict === 'REJECT';
+    // A REJECT of an accepted card sends it back to its owner: by the bird that accepted it, or
+    // (R4, the latest verdict decides) by any other bird that did not work on the card.
+    const withdrawn = reopened && message.ams?.verdict === 'REJECT'
+      && (card.judgedBy === beat.fromId || (peerReport && !slot.contributors.has(beat.fromId)));
     if (peerReport && (card.lane === 'review' || slot.needsHandoff || withdrawn)) {
       if (card.lane === 'review' || withdrawn) card.reworkCount++;
       lane = 'doing';
@@ -1203,12 +1214,21 @@ function applyBoardMove(slot, record, subject) {
 // and read the commit from the branch, and the owner's report of that head came later (release R9,
 // 2026-12-06: #29909, then #29996). The delivery that then submits that head is already judged, by
 // a bird that did not work on the card, in a verdict given after the card was assigned.
-function acceptEarlier(slot, early, seq) {
+// A REJECT given that way counts the same (judge ibis, #32993): the latest of those verdicts
+// decides, and a rejected delivery goes to its owner as rework without waiting for a judge.
+function judgeEarlier(slot, early, seq) {
   const card = slot?.card;
   if (!card?.head || card.lane !== 'review' || card.waitingOn !== 'review' || slot.reviewSeq !== seq) return;
   const verdict = early.findLast(item => item.heads.some(token => sameHead(token, card.head))
     && !slot.contributors.has(item.by) && item.by !== card.ownerId && slot.origin > 0 && item.seq > slot.origin);
   if (!verdict) return;
+  if (verdict.verdict === 'REJECT') {
+    Object.assign(card, { lane: 'doing', badge: badges.finding, waitingOn: 'rework', awaitingId: card.ownerId,
+      reviewerId: verdict.by, verifiedBy: null, judgedBy: null, reworkCount: (card.reworkCount || 0) + 1 });
+    card.progress = cardProgress(card);
+    slot.needsHandoff = true;
+    return;
+  }
   Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
     reviewerId: verdict.by, verifiedBy: verdict.by, judgedBy: verdict.by });
   card.progress = cardProgress(card);
@@ -1509,7 +1529,9 @@ function settleAnsweredRequests(slots, records, linked) {
     // they close with their round (closeAcceptedRounds).
     if (origin.message.judgeRequest || kind === 'handoff' || origin.message.ams?.phase || !recipients.size) continue;
     const own = ours.filter(record => recipients.has(record.beat.fromId));
-    if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind))) continue;
+    // (R4: so is a CANDIDATE that names a head on its author's branch.)
+    if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind)
+      || (record.beat.beatKind === 'candidate' && record.beat.fromId === card.ownerId && deliveredHead(record.message)))) continue;
     // R4: a recipient's verdict that the replay placed on the card it judged (by its head) is this
     // request's answer all the same: "judge wick's head" is answered by the verdict, ACCEPT or REJECT.
     const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict
@@ -1632,24 +1654,35 @@ function coverEarlierHeads(slots, records) {
 }
 
 // R4 (lead #30409): a bird commits on one branch, so its later head contains its earlier ones. A
-// card that still waits for a verdict at a head its owner has since moved past, on any card, is
-// judged with the later head: it is marked `supersededBy` and asks for no judge of its own
+// card that still waits for a verdict at a head its owner has since moved past is judged with the
+// later head: it is marked `supersededBy` and asks for no judge of its own
 // (bridge/swarm-review.mjs needsReviewer). A verdict that names the earlier head still judges it.
-function markSuperseded(slots) {
+// The later head counts wherever its owner named it: on another card, or in a message that sits
+// on no card ("for judging: bird/dipper-r8 481385e", release #32770). One line of heads per
+// branch: a head on the owner's second branch supersedes nothing on its first.
+function markSuperseded(slots, records = []) {
   const at = slot => slot.submissionSeq || slot.reviewSeq || 0;
-  const latest = new Map();
-  for (const slot of slots) {
-    const { card } = slot;
-    if (!card.replay || !card.head || !card.ownerId || card.lane === 'cancelled' || !at(slot)) continue;
-    const top = latest.get(card.ownerId);
-    if (!top || at(slot) > at(top)) latest.set(card.ownerId, slot);
+  const line = (ownerId, branch) => {
+    const owner = String(ownerId).split('/').pop().toLowerCase();
+    return `${ownerId} ${!branch || owner === branch || owner.endsWith('-' + branch) ? '' : branch}`;
+  };
+  // Every head a bird reported on a branch of its own, in journal order (a head reported without a branch is on its own).
+  const reports = new Map();
+  for (const { message, beat } of records) {
+    if (!beat.fromId || message.ams?.verdict) continue;
+    const head = deliveredHead(message);
+    if (!head) continue;
+    const key = line(beat.fromId, message.headBranch);
+    if (!reports.has(key)) reports.set(key, []);
+    const list = reports.get(key);
+    // A head named again is the report it first was: mentioning an old head moves nothing.
+    if (!list.some(report => sameHead(report.head, head))) list.push({ seq: beat.seq, head });
   }
   for (const slot of slots) {
     const { card } = slot;
-    const top = latest.get(card.ownerId);
-    if (!top || top === slot || !card.replay || !card.head || card.lane !== 'review' || card.waitingOn !== 'review') continue;
-    if (!at(slot) || at(slot) >= at(top) || sameHead(card.head, top.card.head)) continue;
-    card.supersededBy = top.card.head;
+    if (!card.replay || !card.head || !card.ownerId || card.lane !== 'review' || card.waitingOn !== 'review' || !at(slot)) continue;
+    const later = (reports.get(line(card.ownerId, card.headBranch)) || []).findLast(report => report.seq > at(slot) && !sameHead(report.head, card.head));
+    if (later) card.supersededBy = later.head;
   }
 }
 
@@ -1739,13 +1772,13 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     }
   }
   const framesBySeq = new Map(frames.map(frame => [frame.seq, frame]));
-  const early = [];   // ACCEPTs whose line names a head no card had submitted yet (acceptEarlier)
+  const early = [];   // verdicts whose line names a head no card had submitted yet (judgeEarlier)
   for (const record of records) {
     const { message, beat, parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
-    if (message.ams?.verdict === 'ACCEPT' && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
-      early.push({ seq, by: beat.fromId, heads: verdictHeads(message) });
+    if (message.ams?.verdict && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
+      early.push({ seq, by: beat.fromId, heads: verdictHeads(message), verdict: message.ams.verdict });
     }
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     record.unowned = Boolean(message.ams?.verdict && parentSeq && record.parentKind === 'judge' && !linked.get(parentSeq));
@@ -1764,7 +1797,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
         if (result && (create || result.beatKind || visible.has(slot.card.id))) moves.set(seq, result);
         // R4: a verdict line (or a judge dispatch) that names several submitted heads reaches each of those cards.
         for (const other of named) if (other !== slot) boardOutcome(other, record, subject);
-        if (early.length) acceptEarlier(slot, early, seq);
+        if (early.length) judgeEarlier(slot, early, seq);
       }
     }
     // An explicit room checkpoint attests to the state at the end of its event.
@@ -2162,7 +2195,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
   coverEarlierHeads(slots, records);
-  markSuperseded(slots);
+  markSuperseded(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.

@@ -539,5 +539,129 @@ rule('a verdict that answers a judge item no card owns judges the one waiting ca
   assert.deepEqual(state(f, f.task), ['done', null, id('vire')]);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 24 rules`); process.exit(1); }
+// Judge ibis, #32993, and the lead's decision in #32999: for one head, the latest verdict by a bird
+// that did not work on the card decides, the same whether or not it replies to anything. Two judges
+// on one head is how swarm `release` worked on 2026-12-06. Before: a REJECT after another bird's
+// ACCEPT left the card "Waiting for @<the bird that had just rejected>'s verdict" and asked for a
+// judge; a REJECT given before the owner reported the head was forgotten.
+rule('for one head the latest verdict by a bird that did not work on the card decides', () => {
+  const ACC = 'VERDICT: ACCEPT — bird/wick ccccccc\nCOUNTERFACTUAL: mutant caught.';
+  const REJ = 'VERDICT: REJECT — bird/wick ccccccc: the retry sends two copies.\nCOUNTERFACTUAL: probe shows 2 sends.';
+  const text = { vire: ACC, sable: REJ };
+  const state = (events, task) => {
+    const card = cardOf(board(events, { mergedHeads: () => 'untracked' }), task);
+    return [card.lane, card.waitingOn, card.lane === 'done' ? card.judgedBy : card.awaitingId, card.head];
+  };
+  const done = ['done', null, id('vire'), 'ccccccc'];
+  const rework = ['doing', 'rework', id('wick'), 'ccccccc'];
+  // The owner reports the head, then the verdicts come, with and without a reply to the report.
+  for (const [order, expected] of [[['vire', 'sable'], rework], [['sable', 'vire'], done], [['sable'], rework], [['vire'], done], [['vire', 'sable', 'vire'], done], [['sable', 'vire', 'sable'], rework]]) {
+    for (const reply of [false, true]) {
+      const { events, say } = journal();
+      const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+      const report = say('wick', 'lead', 'READY: bird/wick is ccccccc.', { thread: 'te', replyTo: task });
+      for (const who of order) say(who, ['wick', 'lead'], text[who], { thread: 'te', intent: 'ack', ...(reply ? { replyTo: report } : {}) });
+      assert.deepEqual(state(events, task), expected, `reported, then ${order.join(', ')}${reply ? ' in reply to the report' : ''}`);
+      if (expected === rework) assert.match(cardOf(board(events), task).next, /Changes requested by @sable/);
+    }
+  }
+  // The verdicts come before the owner reports the head (the judges read it from the branch).
+  for (const [order, expected] of [[['vire', 'sable'], rework], [['sable', 'vire'], done], [['sable'], rework], [['vire'], done]]) {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+    say('wick', 'lead', 'Interim: one commit on top, suites running.', { thread: 'te', replyTo: task });
+    for (const who of order) say(who, ['wick', 'lead'], text[who], { thread: 'te', intent: 'ack' });
+    say('wick', 'lead', 'Final: sha to merge is bird/wick ccccccc.', { thread: 'te', replyTo: task });
+    assert.deepEqual(state(events, task), expected, `${order.join(', ')}, then reported`);
+    if (expected === rework) assert.match(cardOf(board(events), task).next, /Changes requested by @sable/);
+  }
+  // An early REJECT of an older head does not reject the head the owner then reports.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+    say('sable', ['wick', 'lead'], REJ, { thread: 'te', intent: 'ack' });
+    say('wick', 'lead', 'Final: bird/wick is ddddddd (one fix on top of ccccccc).', { thread: 'te', replyTo: task });
+    assert.deepEqual(state(events, task), ['review', 'review', id('lead'), 'ddddddd']);
+  }
+  // The owner's own ACCEPT after a REJECT decides nothing; the owner's next head asks for a new verdict.
+  {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Land it] Reply with the sha.', { thread: 'te', intent: 'request' });
+    say('wick', 'lead', 'READY: bird/wick is ccccccc.', { thread: 'te', replyTo: task });
+    say('vire', ['wick', 'lead'], ACC, { thread: 'te', intent: 'ack' });
+    say('sable', ['wick', 'lead'], REJ, { thread: 'te', intent: 'ack' });
+    say('wick', 'lead', 'VERDICT: ACCEPT — bird/wick ccccccc is fine, sable misread it.', { thread: 'te' });
+    assert.deepEqual(state(events, task), rework);
+    say('wick', 'lead', 'READY: bird/wick is eeeeeee, the retry sends one copy.', { thread: 'te', replyTo: task });
+    assert.deepEqual(state(events, task).slice(0, 2).concat(state(events, task)[3]), ['review', 'review', 'eeeeeee']);
+  }
+});
+
+// Lead #32999, ibis #32993: a bird can work on a second branch of its own ("bird/dipper-r8").
+rule('"bird/<owner>-<suffix> is <sha>" is a head; a later head on another branch supersedes nothing', () => {
+  for (const [text, head] of [['READY: bird/wick-r8 is bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: bbbbbbb on bird/wick-r8. Suites pass.', 'bbbbbbb'],
+    ['CANDIDATE: R8 is on bird/wick-r8 at bbbbbbb. Suites pass.', 'bbbbbbb'], ['CANDIDATE: R8 is on bird/wick at bbbbbbb. Suites pass.', 'bbbbbbb'], ['READY: merged bird/sable-r8 bbbbbbb into my tree, no sha of mine yet.', undefined],
+    ['READY: bird/wicket is bbbbbbb.', undefined]]) {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: R8 stage] Work on bird/wick-r8. Reply with the sha.', { thread: 'r8', intent: 'request' });
+    say('wick', 'lead', text, { thread: 'r8', replyTo: task });
+    assert.equal(cardOf(board(events), task).head, head, text);
+    if (head) assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).waitingOn], ['review', 'review'], text);
+  }
+  const { events, say } = journal();
+  const r7 = say('lead', 'wick', '[task: R7 relay] Reply with the sha.', { thread: 'r7', intent: 'request' });
+  say('wick', 'lead', 'READY: bird/wick is aaaaaaa. Suites pass.', { thread: 'r7', replyTo: r7 });
+  const r8 = say('lead', 'wick', '[task: R8 stage] Reply with the sha.', { thread: 'r8', intent: 'request' });
+  say('wick', 'lead', 'READY: bird/wick-r8 is bbbbbbb. Suites pass.', { thread: 'r8', replyTo: r8 });
+  let cards = board(events);
+  assert.deepEqual([cardOf(cards, r7).head, cardOf(cards, r7).supersededBy, cardOf(cards, r8).head, cardOf(cards, r8).supersededBy], ['aaaaaaa', undefined, 'bbbbbbb', undefined]);
+  // A later head on the same branch still supersedes the earlier one.
+  const r9 = say('lead', 'wick', '[task: R9 polish] Reply with the sha.', { thread: 'r9', intent: 'request' });
+  say('wick', 'lead', 'READY: bird/wick-r8 is ccccccc. Suites pass.', { thread: 'r9', replyTo: r9 });
+  cards = board(events);
+  assert.deepEqual([cardOf(cards, r7).supersededBy, cardOf(cards, r8).supersededBy, cardOf(cards, r9).supersededBy], [undefined, 'ccccccc', undefined]);
+  // A verdict that names the second branch's head judges that card.
+  say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick-r8 ccccccc\nCOUNTERFACTUAL: mutant caught.', { thread: 'r9', intent: 'ack' });
+  assert.equal(cardOf(board(events, { mergedHeads: () => 'untracked' }), r9).judgedBy, id('vire'));
+});
+
+// release, 2026-12-06 (#32131, #32770, #32949), found by the restart simulation: dipper reported
+// bird/dipper-r8 0029c3f on its card, then named a later head of that branch in a message to its
+// judge that sits on no card ("for judging: bird/dipper-r8 481385e", a reply on another thread's
+// message). The judge rejected 481385e. The card still asked for a judge of 0029c3f.
+rule('a later head the owner names in any message supersedes the head its card waits at', () => {
+  const setup = () => {
+    const j = journal();
+    const cut = j.say('lead', ['wick', 'sable', 'vire'], '[task: v1 cut] v1 is tagged. vire: stay as judge for R8.', { thread: 'cut', intent: 'request' });
+    const task = j.say('lead', 'wick', '[task: R8 plan approved] Plan approved. Build it on bird/wick-r8.', { thread: 'help', intent: 'request' });
+    j.say('wick', 'lead', 'READY: R8 (help that gets taken) is bird/wick-r8 0029c3f. Not judged.', { thread: 'help', replyTo: task });
+    return { ...j, cut, task };
+  };
+  const a = setup();
+  assert.deepEqual([cardOf(board(a.events), a.task).head, cardOf(board(a.events), a.task).supersededBy], ['0029c3f', undefined]);
+  const ask = a.say('wick', ['vire', 'lead'], 'R8 (help that gets taken) for judging: bird/wick-r8 481385e, worktree .worktrees/wick. It contains main. @vire: this is the sha.', { thread: 'help', replyTo: a.cut, intent: 'request' });
+  let card = cardOf(board(a.events), a.task);
+  assert.deepEqual([card.lane, card.waitingOn, card.head, card.supersededBy, card.next], ['review', 'review', '0029c3f', '481385e', 'Waiting with the later head 481385e']);
+  a.say('vire', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick-r8 481385e (main is its ancestor). Two must-fixes.', { thread: 'help', replyTo: ask, intent: 'ack' });
+  assert.equal(cardOf(board(a.events), a.task).supersededBy, '481385e');
+  // Naming the same head again, or a head the owner had reported before this one, supersedes nothing.
+  const b = setup();
+  b.say('wick', ['vire', 'lead'], 'For judging: bird/wick-r8 0029c3f is still the head.', { thread: 'help', replyTo: b.cut, intent: 'request' });
+  assert.equal(cardOf(board(b.events), b.task).supersededBy, undefined);
+  const c = journal();
+  const first = c.say('lead', 'wick', '[task: R7 relay] Reply with the sha.', { thread: 'r7', intent: 'request' });
+  c.say('wick', 'lead', 'READY: bird/wick is aaaaaaa. Suites pass.', { thread: 'r7', replyTo: first });
+  c.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa\nCOUNTERFACTUAL: mutant caught.', { thread: 'r7', intent: 'ack' });
+  const second = c.say('lead', 'wick', '[task: R7 notes] Reply with the sha.', { thread: 'r7b', intent: 'request' });
+  c.say('wick', 'lead', 'READY: bird/wick is bbbbbbb. Suites pass.', { thread: 'r7b', replyTo: second });
+  c.say('wick', ['vire', 'lead'], 'For the record: bird/wick aaaaaaa is what main already has.', { thread: 'cut' });
+  assert.deepEqual([cardOf(board(c.events), second).head, cardOf(board(c.events), second).supersededBy], ['bbbbbbb', undefined]);
+  // Another bird naming a head on the owner's branch supersedes nothing; nor does a head on the owner's other branch.
+  const d = setup();
+  d.say('sable', ['vire', 'lead'], 'I looked at bird/wick-r8 481385e, it builds.', { thread: 'help' });
+  d.say('wick', ['vire', 'lead'], 'Unrelated: bird/wick is ccccccc now.', { thread: 'cut' });
+  assert.equal(cardOf(board(d.events), d.task).supersededBy, undefined);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 27 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');
