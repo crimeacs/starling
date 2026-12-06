@@ -53,7 +53,7 @@ Nothing is pushed, posted or published without the founder's explicit OK.
 | H1b False 'silent' stall after a delivery (live hourly card storm) | @hula | done: eb32136 (@lark ACCEPT #14155); bridge restarted | bridge/stalls.mjs |
 | F3 `starling stop @bird`; Antigravity quota = exhausted not silent; stale LS port; work-done no-op | @dove, @hula | doing | starling, bridge/swarm-capacity.mjs |
 | R Private repo github.com/crimeacs/starling (founder OK) + v0.0.1-rc tag -> binary workflow | lead | doing: run 47591740894 | .github/workflows/hcom-binaries.yml |
-| J Outside judge for H*, V*: counterfactual checks, fresh-clone run | @releaseagy1 / judge | to do | |
+| J Outside judges for every merge (ACCEPT at exact sha, counterfactuals) | @wren, @lark, @kite (agy judge out of quota till Dec 8) | doing | |
 
 ## Git rules
 Same as work/queue/PROJECT_ROOM.md: commit your own paths only, never stash/reset/rewrite, never push.
