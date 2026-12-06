@@ -408,5 +408,42 @@ rule('an accepted head Starling cannot merge is Done on the ACCEPT, and says so'
   assert.deepEqual(asked.at(-1), ['dead999', 'wick']);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 20 rules`); process.exit(1); }
+// Release R9, 2026-12-06 (#29440, #29646, #29909, #29996): the owner's interim report named no head
+// on its branch; a judge asked through a work item accepted "bird/ibis 9c0aed7" in a reply to that
+// work item, which no card owns; the owner's final report then named that same head. Before: the
+// verdict reached no card, and the final report made the card wait for a second judge.
+rule('an ACCEPT that names a head before its owner reports it judges the card that then delivers that head', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Land the old branches] [artifact: work/briefs/old-branches.md] Merge them on your branch and report.', { thread: 'cut', intent: 'request' });
+  say('wick', 'lead', 'DONE, interim (suites still running, final sha follows). Both branches carry nothing main lacks; one more change sits on top of the merges.', { thread: 'cut', replyTo: task, intent: 'ack' });
+  const asked = say('starling-work', 'vire', '[starling-work:a4eb412d-d9b9-417f-8bdf-ceee4676596e] Backlog assignment\nRequested by @wick in swarm edit.\n[phase: judge] INDEPENDENT JUDGE REVIEW for "Land the old branches" (#cut).\nDeliverable: old-branches.md\nPost VERDICT: ACCEPT or VERDICT: REJECT.', { thread: 'cut', intent: 'request', external: true });
+  const verdict = say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — at bird/wick 9c0aed7 (merges 54045b8, 38c34b9). Judged from the interim report.', { thread: 'cut', replyTo: asked, intent: 'ack' });
+  say('wick', 'lead', 'Final. Sha to merge: bird/wick 9c0aed7 (vire ACCEPTED it). If you want the merges alone, take 38c34b9.', { thread: 'cut', replyTo: task });
+  const after = cardOf(board(events), task);
+  assert.deepEqual([after.lane, after.waitingOn, after.judgedBy, after.head], ['done', null, id('vire'), '9c0aed7'], 'accepted by the verdict that named this head');
+  // The accepted head still has to reach main: the card waits for the merge, not for a second verdict.
+  const held = cardOf(board(events, { mergedHeads: new Map([['9c0aed7', false]]) }), task);
+  assert.deepEqual([held.lane, held.waitingOn, held.acceptedBy], ['review', 'merge', id('vire')]);
+  // The owner's correction about the same head changes nothing.
+  say('wick', 'lead', 'Correction to my final: one suite on 9c0aed7 is not clean under load.', { thread: 'cut', replyTo: task });
+  assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).judgedBy], ['done', id('vire')]);
+  // A different head is new work and is judged again; so is the same head named by a bird that worked on the card.
+  say('wick', 'lead', 'One more fix on top: 5ee1c0d on bird/wick.', { thread: 'cut', replyTo: task });
+  const again = cardOf(board(events), task);
+  assert.deepEqual([again.lane, again.waitingOn, again.judgedBy, again.head], ['review', 'review', null, '5ee1c0d']);
+  const own = journal();
+  const mine = own.say('lead', 'wick', '[task: Land the old branches] [artifact: work/briefs/old-branches.md] Merge them and report.', { thread: 'cut', intent: 'request' });
+  own.say('wick', 'lead', 'VERDICT: ACCEPT — bird/wick 9c0aed7 is fine by me.', { thread: 'cut' });
+  own.say('wick', 'lead', 'Final: 9c0aed7 on bird/wick.', { thread: 'cut', replyTo: mine });
+  assert.deepEqual([cardOf(board(own.events), mine).lane, cardOf(board(own.events), mine).waitingOn], ['review', 'review'], "the owner's own ACCEPT judges nothing");
+  // A verdict given before the card was assigned is about other work.
+  const old = journal();
+  old.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 9c0aed7.', { thread: 'earlier' });
+  const later = old.say('lead', 'wick', '[task: Land the old branches] [artifact: work/briefs/old-branches.md] Merge them and report.', { thread: 'cut', intent: 'request' });
+  old.say('wick', 'lead', 'Final: 9c0aed7 on bird/wick.', { thread: 'cut', replyTo: later });
+  assert.deepEqual([cardOf(board(old.events), later).lane, cardOf(board(old.events), later).waitingOn], ['review', 'review']);
+  assert.ok(verdict > asked);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 21 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');

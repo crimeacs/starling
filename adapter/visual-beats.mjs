@@ -1196,6 +1196,22 @@ function applyBoardMove(slot, record, subject) {
   return lane;
 }
 
+// R4: an ACCEPT can name a head before any card has it: the judge was asked through a work item
+// and read the commit from the branch, and the owner's report of that head came later (release R9,
+// 2026-12-06: #29909, then #29996). The delivery that then submits that head is already judged, by
+// a bird that did not work on the card, in a verdict given after the card was assigned.
+function acceptEarlier(slot, early, seq) {
+  const card = slot?.card;
+  if (!card?.head || card.lane !== 'review' || card.waitingOn !== 'review' || slot.reviewSeq !== seq) return;
+  const verdict = early.findLast(item => item.heads.some(token => sameHead(token, card.head))
+    && !slot.contributors.has(item.by) && item.by !== card.ownerId && slot.origin > 0 && item.seq > slot.origin);
+  if (!verdict) return;
+  Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
+    reviewerId: verdict.by, verifiedBy: verdict.by, judgedBy: verdict.by });
+  card.progress = cardProgress(card);
+  slot.acceptedSeq = verdict.seq;
+}
+
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
 function boardOutcome(slot, record, subject) {
@@ -1695,10 +1711,14 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     }
   }
   const framesBySeq = new Map(frames.map(frame => [frame.seq, frame]));
+  const early = [];   // ACCEPTs whose line names a head no card had submitted yet (acceptEarlier)
   for (const record of records) {
     const { message, beat, parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
+    if (message.ams?.verdict === 'ACCEPT' && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
+      early.push({ seq, by: beat.fromId, heads: verdictHeads(message) });
+    }
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
     // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
@@ -1715,6 +1735,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
         if (result && (create || result.beatKind || visible.has(slot.card.id))) moves.set(seq, result);
         // R4: a verdict line (or a judge dispatch) that names several submitted heads reaches each of those cards.
         for (const other of named) if (other !== slot) boardOutcome(other, record, subject);
+        if (early.length) acceptEarlier(slot, early, seq);
       }
     }
     // An explicit room checkpoint attests to the state at the end of its event.
