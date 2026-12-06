@@ -934,6 +934,28 @@ test('swarm tabs: the goal bar and elapsed time belong to the active swarm only'
   assert.equal(page.els['goal-horizon'].textContent, '', 'no elapsed time is borrowed from the other swarm');
 });
 
+test('swarm tabs: the bar is not rebuilt while a pointer is held down on it, so a click is never dropped', async () => {
+  // Founder, 2026-12-06: "often this doesnt close from the first click". A beat in another swarm rebuilt the
+  // bar between press and release; the pressed button was gone, and the browser dropped the click.
+  const winListeners = {};
+  const win = new Proxy({ addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); } }, { get: (t, k) => t[k] ?? (() => {}) });
+  const page = await loadCockpit({ snapshot: swarmSnapshot(), win });
+  const before = page.tabs.innerHTML;
+  page.tabs.listeners.pointerdown({});
+  const next = swarmSnapshot();
+  next.swarms[1].stage.summary = { total: 7, done: 3 };
+  page.send('snapshot', next);
+  assert.equal(page.tabs.innerHTML, before, 'held down: the bar keeps the button that was pressed');
+  winListeners.pointerup.forEach(fn => fn({}));
+  assert.equal(page.tabs.innerHTML, before, 'the release itself does not rebuild: the click is delivered first');
+  page.fireTimers();
+  assert.match(page.tabs.innerHTML, /3\/7/, 'the waiting change appears after the click');
+  // With no press, a change rebuilds at once, as before.
+  next.swarms[1].stage.summary = { total: 7, done: 4 };
+  page.send('snapshot', next);
+  assert.match(page.tabs.innerHTML, /4\/7/);
+});
+
 test('swarm tabs: a background swarm beat pulses its tab dot, never the visible stage', async () => {
   const page = await loadCockpit({ snapshot: swarmSnapshot() });
   page.stageUpdates.length = 0;
