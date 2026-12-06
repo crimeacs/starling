@@ -19,8 +19,8 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | P1 board polish (+ tests) | @lark #15988, #16369, #16468 | ✅ |
 | P3a bind race + snapshot hotfixes | @wren #16270 | ✅ 7bb8e6d, 21b8cd9, 9c8a74c |
 | P4 templates, changelog, release notes, starter issues | @wren #15933, #16641 | ✅ |
-| P2 CLI papercuts + walkthrough fixes | @lark #17519 | ⏳ integrating with 5f842d8 (@tern) |
-| P3b Antigravity off the snapshot path | @wren #16599 | ⏳ lands with P2 |
+| P2 CLI papercuts + walkthrough fixes | @lark #16928 -> #17519 | ✅ 66005bf |
+| P3b Antigravity off the snapshot path | @wren #16599 | ✅ 66005bf |
 | P3c last-good roster, atomic writes, ENOSPC backoff | @wren | ⏳ 254bd7f in review (hula READY: 3/3 + 33 suites) |
 | F3 `starling stop` | @lark | ⏳ 888dad9 in review |
 | P1 hover title = @handle | @dove (from @kite, capacity) | ⏳ aa23803 in review |
