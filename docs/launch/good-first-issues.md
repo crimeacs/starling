@@ -13,14 +13,6 @@ real arguments, the same Git sequence works in a disposable repository.
 Use example handles and a quoted variable for the reviewed SHA, and show where the reader gets that SHA. Check
 each shell block with `bash -n`, then run the worktree, review and merge sequence in a disposable repository.
 
-## Complete the rider alert example
-
-The [help board guide](../help-board.md) offers `./starling escalate` as an alternative to `ask --human`. Run
-bare, it exits with a usage message that asks for an alert body. Readers need an example they can copy.
-
-Use `./starling escalate -- "Need a decision"` and check it against `./starling escalate --help`. The
-[CLI regression suite](../../validation/cli-regressions.test.mjs) shows how to test request parsing in a fixture.
-
 ## Offer a path-redacted doctor report for bug issues
 
 In a fixture with a registered swarm, the trust check in `runDoctor` puts the directory in the JSON check detail
