@@ -305,5 +305,5 @@ Ready. Next:
   cd "$ROOT"
   ./starling up --task "<what you want the swarm to do>"     # you lead; peers join
   ./starling board                                           # open the stage (http://127.0.0.1:${STARLING_PORT:-4399})
-  ./starling demo                                            # just looking? a recorded swarm on the same stage, no harness needed
+  ./starling demo                                            # just looking? a scripted swarm on the same stage, no harness needed
 EOF
