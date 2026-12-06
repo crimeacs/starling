@@ -1414,7 +1414,9 @@ async function goalDiscoveries(swarmId, goalStartedAt) {
     const events = (await readJournalEvents(swarmId)).filter(ev => !Number.isFinite(since) || Date.parse(iso(ev.ts)) >= since);
     let commits = [];
     try { commits = flightCommits({ root: ROOT, since: Number.isFinite(since) ? since : null }).filter(c => c.kind === 'commit'); } catch {}
-    const d = traveledDiscoveries(events, commits);
+    // The swarm's own lead routes work; its messages are not a bird building on a finding.
+    const lead = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle;
+    const d = traveledDiscoveries(events, commits, { leads: lead ? [lead] : [] });
     return { findings: d.findings, traveled: d.traveled, guesses: d.guesses, guessesTraveled: d.guessesTraveled,
       items: d.items.filter(item => item.kind === 'finding') };
   } catch (err) {

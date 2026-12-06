@@ -9,7 +9,7 @@ import { JournalAccumulator } from '../adapter/project-hcom.mjs';
 import { traveledDiscoveries } from '../adapter/findings.mjs';
 import { ensureBirdWorktree, flightCommits } from '../git/flight.mjs';
 import { initFastSqliteTailer, readSqliteEventsFromPathSync } from './hcom-fast.mjs';
-import { partitionSwarmSessions } from './multi-swarm.mjs';
+import { loadSwarmsRegistry, partitionSwarmSessions } from './multi-swarm.mjs';
 
 const exec = promisify(execFile);
 const batchSize = 2000;
@@ -118,7 +118,8 @@ export async function runSwarmRetro({ root, runtimeDir, swarmId, goal, through, 
   // handoff or its own commit. Merge messages are the approver's words, so they are not counted.
   let commits = [];
   try { commits = flightCommits({ root, since: startedAt }).filter(c => c.kind === 'commit'); } catch {}
-  const traveled = traveledDiscoveries(selected, commits);
+  const lead = (() => { try { return loadSwarmsRegistry(runtimeDir).swarms?.[swarmId]?.lead?.handle; } catch { return null; } })();
+  const traveled = traveledDiscoveries(selected, commits, { leads: lead ? [lead] : [] });
   const discoveries = { findings: traveled.findings, traveled: traveled.traveled, guesses: traveled.guesses,
     guessesTraveled: traveled.guessesTraveled, items: traveled.items.filter(item => item.kind === 'finding') };
   const journalSha256 = digest(log);

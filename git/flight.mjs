@@ -395,20 +395,23 @@ function parseFlags(argv) {
 }
 
 // ---------- Who committed what (M1: "whom do I ask?") ----------
-// A file counts for a bird only when git flight's own records put it there:
-//   - a commit the steward made for it: author <handle>@starling.local, or a `Committed-for: @handle`
-//     trailer (applyOne writes both);
-//   - a commit on the first-parent line of its own branch bird/<handle>, before or after that branch
-//     was merged (made in its worktree; commits merged into the branch from elsewhere are not on
-//     that line);
-//   - a `merge bird/<handle>` commit on <base>: the files that merge brought in (diff against its
-//     first parent). These are marked kind 'merge': the merge message is the approver's words.
-// A commit by a person, a co-author line or a path named in a message never credits a bird.
+// A file counts for a bird only through a commit git flight can tie to it:
+//   - a steward-applied commit: author <handle>@starling.local (applyOne also writes a Committed-for
+//     trailer; a trailer in any other commit is ignored, since anyone can type one);
+//   - a commit on the first-parent line of its own branch bird/<handle>, down to where that line meets
+//     <base>'s own first-parent line: what it made in its worktree, before or after the branch merged;
+//   - a commit on the first-parent line that a merge of bird/<handle> brought in, wherever that merge is
+//     (git flight's `merge bird/<handle>` on <base>, or `Merge branch 'bird/<handle>'` in another bird's
+//     branch). This keeps credit with the author after its branch is merged elsewhere or deleted.
+// A merge commit itself credits nobody: its diff is everything the merged branch brought, much of it by
+// other birds (lark #15217: bird B merging bird/A must not take A's files). A commit by a person, a
+// co-author line or a path named in a message never credits a bird.
 
 const FIELD = '\x1f';
 const RECORD = '\x1e';
-const trailerFor = body => /^Committed-for:\s*@([a-z0-9][a-z0-9_-]*)/im.exec(body)?.[1]?.toLowerCase() || null;
 const flightEmail = email => /^([a-z0-9][a-z0-9_-]*)@starling\.local$/i.exec(String(email || '').trim())?.[1]?.toLowerCase() || null;
+const MERGED_BIRD = /^(?:merge bird\/([a-z0-9][a-z0-9_-]*)\b|Merge (?:remote-tracking )?branch '?bird\/([a-z0-9][a-z0-9_-]*)'?)/;
+const isBird = handle => /^[a-z0-9][a-z0-9_-]*$/.test(handle) && !handle.startsWith('retro-');
 
 function logRecords(root, args) {
   const out = git(root, ['log', ...args, `--format=${RECORD}%H${FIELD}%ae${FIELD}%aI${FIELD}%s${FIELD}%b${FIELD}`], { allowFail: true });
@@ -419,39 +422,44 @@ function logRecords(root, args) {
   });
 }
 
+const revList = (root, args) => {
+  const out = git(root, ['rev-list', ...args], { allowFail: true });
+  return typeof out === 'string' ? out.split('\n').filter(Boolean) : [];
+};
+
 /**
- * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit'|'merge' }].
+ * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit' }].
  * `since` (ISO or ms) limits by author date; `limit` caps the history read.
  */
 export function flightCommits({ root, base = 'main', since = null, limit = 3000 } = {}) {
   root = realRoot(root);
   const window = [`-n${limit}`, ...(since ? [`--since=${new Date(since).toISOString()}`] : [])];
-  const onBranch = new Map();
+  // <base>'s own line: its direct commits and its merge commits. A bird's line stops where it meets it.
+  const baseLine = new Set(revList(root, ['--first-parent', `-n${limit * 4}`, base]));
+  const owner = new Map();
   const heads = git(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`], { allowFail: true });
   for (const branch of typeof heads === 'string' ? heads.split('\n').filter(Boolean) : []) {
     const handle = branch.slice(BRANCH_PREFIX.length).toLowerCase();
     // runSwarmRetro's reviewer trees (bird/retro-<swarm>-<key>) are not birds.
-    if (!/^[a-z0-9][a-z0-9_-]*$/.test(handle) || handle.startsWith('retro-')) continue;
-    const shas = git(root, ['rev-list', '--first-parent', '--no-merges', `${base}..${branch}`], { allowFail: true });
-    for (const sha of typeof shas === 'string' ? shas.split('\n').filter(Boolean) : []) onBranch.set(sha, handle);
+    if (!isBird(handle)) continue;
+    for (const sha of revList(root, ['--first-parent', `-n${limit}`, branch])) {
+      if (baseLine.has(sha)) break;
+      if (!owner.has(sha)) owner.set(sha, handle);
+    }
   }
-  const merges = logRecords(root, ['--first-parent', '--merges', base, ...window])
-    .map(m => ({ ...m, by: /^merge bird\/([a-z0-9][a-z0-9_-]*)\b/.exec(m.subject)?.[1]?.toLowerCase() }))
-    .filter(m => m.by && !m.by.startsWith('retro-'));
-  for (const m of merges) {
-    const shas = git(root, ['rev-list', '--first-parent', '--no-merges', `${m.sha}^1..${m.sha}^2`], { allowFail: true });
-    for (const sha of typeof shas === 'string' ? shas.split('\n').filter(Boolean) : []) if (!onBranch.has(sha)) onBranch.set(sha, m.by);
+  // Merges of bird/<h> anywhere: their first-parent range belongs to <h> unless its own branch says otherwise.
+  for (const m of logRecords(root, ['--all', '--merges', ...window])) {
+    const match = MERGED_BIRD.exec(m.subject);
+    const handle = (match?.[1] || match?.[2] || '').toLowerCase();
+    if (!isBird(handle)) continue;
+    for (const sha of revList(root, ['--first-parent', `-n${limit}`, `${m.sha}^1..${m.sha}^2`])) {
+      if (!owner.has(sha)) owner.set(sha, handle);
+    }
   }
   const out = [];
   for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window])) {
-    const by = trailerFor(c.body) || flightEmail(c.email) || onBranch.get(c.sha) || null;
-    if (by) out.push({ sha: c.sha, by, at: c.at, subject: c.subject, body: c.body, files: c.files, kind: 'commit' });
-  }
-  for (const m of merges) {
-    const { by } = m;
-    const names = git(root, ['diff', '--name-only', `${m.sha}^1`, m.sha], { allowFail: true });
-    const files = typeof names === 'string' ? names.split('\n').filter(Boolean) : [];
-    out.push({ sha: m.sha, by, at: m.at, subject: m.subject, body: m.body, files, kind: 'merge' });
+    const by = flightEmail(c.email) || owner.get(c.sha) || null;
+    if (by && isBird(by)) out.push({ sha: c.sha, by, at: c.at, subject: c.subject, body: c.body, files: c.files, kind: 'commit' });
   }
   return out;
 }

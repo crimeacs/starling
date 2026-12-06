@@ -6,8 +6,10 @@
 //    claim without evidence is a GUESS, whatever its author called it.
 // 4. Know whom to ask: record what each bird actually did (threads it wrote on, files git flight
 //    committed for it, findings it posted, verdicts it gave), never a title it gave itself.
-// 5. A discovery traveled when another bird referred to it later (by event id, reply or #thread)
-//    in a message, a handoff or a commit. A bird citing its own finding is not travel.
+// 5. A discovery traveled when another bird built on it later: replied to it or cited its event id
+//    (#123) in a message, a handoff or its own commit. Not travel: the author citing itself, a
+//    non-bird (the work queue, the operator, an outside sender, the swarm's lead), a bare #thread
+//    mention, or a reply that rejects or objects to it (lark #15217).
 import { parseAmsSignal } from './ams.mjs';
 
 const text = value => (typeof value === 'string' ? value : value == null ? '' : String(value));
@@ -74,35 +76,46 @@ export function findingsForThread(findings, thread, max = 3) {
 
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const citesId = (body, id) => new RegExp(`(?:^|[^\\w&])#${id}(?!\\d)`).test(body);
-const citesThread = (body, thread) => thread && new RegExp(`(?:^|[^\\w&/])#${escapeRe(thread)}(?![\\w-])`, 'i').test(body);
+/** Handles that are never birds, whatever they post. Callers add the swarm's lead. */
+export const NOT_BIRDS = ['operator', 'starling-work', 'bigboss', 'claudelead', 'codexlead'];
+// A reply that rejects or objects did not build on the finding: an AMS verdict REJECT or objection, a
+// line that starts with REJECT/OBJECTION (optionally after VERDICT: or [tags]), or a revert commit.
+const REJECTS = /(?:^|\n)\s*(?:\[[^\]\n]*\]\s*)*(?:\*\*)?(?:VERDICT\s*:\s*)?(?:REJECT(?:ED|S)?|OBJECTION)\b|^Revert\b/;
+const rejects = body => {
+  const signal = parseAmsSignal(body);
+  return signal.verdict === 'REJECT' || Boolean(signal.objection) || REJECTS.test(body);
+};
 
 /**
- * Which findings traveled: another bird referred to one later, by replying to it, citing its event id
- * (#123) or its thread (#storage) in a message, handoff or commit message. Guesses are counted apart;
- * a bird citing its own finding does not make it travel.
- * @param commits [{sha, by, at (ms or ISO), subject, body}] from git flight
+ * Which findings traveled: another bird built on one later, by replying to it or citing its event id
+ * (#123) in a message, handoff or its own commit. Guesses are counted apart. Not travel: the author
+ * citing itself, a sender that is not a bird (NOT_BIRDS, `leads`, outside senders), a #thread mention,
+ * or a citation that rejects or objects to the finding.
+ * @param commits [{sha, by, at (ms or ISO), subject, body, kind}] from git flight (kind 'commit' only)
+ * @param leads the swarm's lead handle(s): the lead routes work, it is not a bird building on it
  */
-export function traveledDiscoveries(events, commits = []) {
+export function traveledDiscoveries(events, commits = [], { leads = [] } = {}) {
   const found = findingsIn(events);
   const later = messages(events);
+  const notBird = new Set([...NOT_BIRDS, ...(Array.isArray(leads) ? leads : [leads])].map(handleOf).filter(Boolean));
   const result = found.map(f => {
     const by = [];
     for (const ev of later) {
-      if (idOf(ev) <= f.id) continue;
+      if (idOf(ev) <= f.id || ev.data.sender_kind === 'external') continue;
       const who = handleOf(ev.data.from);
-      if (!who || who === f.by) continue;
+      if (!who || who === f.by || notBird.has(who)) continue;
       const body = text(ev.data.text);
-      const how = replyOf(ev) === f.id ? 'reply' : citesId(body, f.id) ? 'event id' : citesThread(body, f.thread) ? 'thread' : '';
-      if (how) by.push({ who, via: `message #${idOf(ev)}`, how });
+      const how = replyOf(ev) === f.id ? 'reply' : citesId(body, f.id) ? 'event id' : '';
+      if (how && !rejects(body)) by.push({ who, via: `message #${idOf(ev)}`, how });
     }
     const at = Date.parse(f.ts);
     for (const c of Array.isArray(commits) ? commits : []) {
+      if (c.kind && c.kind !== 'commit') continue;
       const who = handleOf(c.by);
       const when = typeof c.at === 'number' ? c.at : Date.parse(c.at);
-      if (!who || who === f.by || !(when > at)) continue;
+      if (!who || who === f.by || notBird.has(who) || !(when > at)) continue;
       const body = `${text(c.subject)}\n${text(c.body)}`;
-      const how = citesId(body, f.id) ? 'event id' : citesThread(body, f.thread) ? 'thread' : '';
-      if (how) by.push({ who, via: `commit ${text(c.sha).slice(0, 9)}`, how });
+      if (citesId(body, f.id) && !rejects(body)) by.push({ who, via: `commit ${text(c.sha).slice(0, 9)}`, how: 'event id' });
     }
     return { ...f, traveledTo: [...new Set(by.map(b => b.who))], references: by };
   });
@@ -156,7 +169,8 @@ export function whoKnows({ events = [], commits = [], word = '', skip = ['operat
   }
   for (const c of Array.isArray(commits) ? commits : []) {
     const h = handleOf(c.by);
-    if (!h || ignore.has(h)) continue;
+    // Only a bird's own commit credits a file: never a merge row (lark #15217).
+    if (!h || ignore.has(h) || (c.kind && c.kind !== 'commit')) continue;
     for (const path of Array.isArray(c.files) ? c.files : []) {
       if (!hit(path)) continue;
       const b = bird(h);

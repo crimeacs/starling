@@ -89,12 +89,11 @@ const msg = (id, from, text, { thread = 'storage', to = ['lead'], intent = 'info
   // existed, has not traveled.
   let d = traveledDiscoveries([early, found, guess, self], [selfCommit]);
   assert.deepEqual([d.findings, d.traveled, d.guesses, d.guessesTraveled], [1, 0, 1, 0]);
-  // Another bird's later message citing the event id, a reply, a #thread mention or its own commit all count.
+  // Another bird's later message citing the event id, a reply, or its own commit citing it all count.
   for (const [later, commits, how] of [
     [[msg(20, 'tula', "Cache now relies on kavi's finding #10.", { thread: 'cache' })], [], 'event id'],
     [[msg(20, 'tula', 'VERDICT: ACCEPT, using it.', { replyTo: 10 })], [], 'reply'],
-    [[msg(20, 'tula', 'HANDOFF: cache done, built on #storage. [facts: persist() granted]', { thread: 'cache' })], [], 'thread'],
-    [[], [{ sha: 'bbbbbbb2', by: 'tula', at: ts(40), subject: 'C1 cache keeps notes', body: 'Uses persist() per #10.', files: ['src/store/cache.ts'] }], 'event id'],
+    [[], [{ sha: 'bbbbbbb2', by: 'tula', at: ts(40), subject: 'C1 cache keeps notes', body: 'Uses persist() per #10.', files: ['src/store/cache.ts'], kind: 'commit' }], 'event id'],
   ]) {
     d = traveledDiscoveries([early, found, guess, self, ...later], [selfCommit, ...commits]);
     assert.equal(d.traveled, 1, how);
@@ -109,6 +108,22 @@ const msg = (id, from, text, { thread = 'storage', to = ['lead'], intent = 'info
   // A guess another bird builds on is counted, but as a guess.
   d = traveledDiscoveries([found, guess, msg(21, 'jori', 'Trying the idea in #11.', { thread: 'conflicts' })]);
   assert.deepEqual([d.traveled, d.guessesTraveled], [0, 1]);
+  // lark #15217 counterfactuals: none of these is another bird building on #10.
+  for (const [why, later, commits = [], leads = []] of [
+    ['a bare #thread mention', [msg(20, 'tula', 'HANDOFF: cache done, built on #storage.', { thread: 'cache' })]],
+    ['the work queue', [msg(20, 'starling-work', 'Help request: see #10', { thread: 'work-1' })]],
+    ['the operator', [msg(20, 'operator', 'Nice, #10')]],
+    ['an outside sender', [{ ...msg(20, 'someone', 'Read #10'), data: { ...msg(20, 'someone', 'Read #10').data, sender_kind: 'external' } }]],
+    ['the swarm lead', [msg(20, 'mira', 'Routing #10 to @tula')], [], ['mira']],
+    ['a default lead handle', [msg(20, 'claudelead', 'Assigning #10')]],
+    ['a rejecting reply', [msg(20, 'tula', 'VERDICT: REJECT: #10 does not hold on iOS 17.2', { replyTo: 10 })]],
+    ['an objection', [msg(20, 'tula', 'OBJECTION: #10 only tested an installed app', { thread: 'storage' })]],
+    ['a tagged rejection', [msg(20, 'tula', '[phase: judge] REJECT #10, the test never ran')]],
+    ['a revert commit', [], [{ sha: 'r', by: 'tula', at: ts(40), subject: 'Revert "S1 persist"', body: 'It broke #10.', files: [], kind: 'commit' }]],
+  ]) {
+    d = traveledDiscoveries([early, found, self, ...later], [selfCommit, ...commits], { leads });
+    assert.equal(d.traveled, 0, why);
+  }
   n++;
 }
 
@@ -181,12 +196,49 @@ const msg = (id, from, text, { thread = 'storage', to = ['lead'], intent = 'info
     git('checkout', '-q', 'main');
     const credits = new Map();
     for (const c of flightCommits({ root })) for (const f of c.files) credits.set(`${c.by}:${f}:${c.kind}`, true);
-    assert.deepEqual([...credits.keys()].sort(), ['kavi:kavi2.ts:commit', 'kavi:persist.ts:commit', 'kavi:persist.ts:merge', 'tula:cache.ts:commit']);
+    assert.deepEqual([...credits.keys()].sort(), ['kavi:kavi2.ts:commit', 'kavi:persist.ts:commit', 'tula:cache.ts:commit']);
     // Counterfactual: nobody gets notes.md, later.md or README.md (a person committed them, one naming
     // kavi as co-author), tula gets neither persist.ts nor kavi2.ts (they reached its branch through
     // merges), and no retro-* "bird" exists.
     const who = whoKnows({ commits: flightCommits({ root }) });
     assert.deepEqual(who.map(r => [r.handle, r.files.map(f => f.path).sort()]), [['kavi', ['kavi2.ts', 'persist.ts']], ['tula', ['cache.ts']]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  n++;
+}
+
+// lark #15217: bird B merges bird/A, main merges bird/B. A keeps its file; B gets only its own, even
+// after bird/A is deleted. A Committed-for trailer outside a steward commit credits nobody.
+{
+  const root = mkdtempSync(join(tmpdir(), 'starling-who-ab-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim();
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'A Person');
+    git('config', 'user.email', 'person@example.test');
+    const commit = (file, message, extra = []) => {
+      writeFileSync(join(root, file), `${file}\n${Math.random()}\n`);
+      git('add', '--', file);
+      git('commit', '-q', '-m', message, ...extra);
+    };
+    commit('README.md', 'baseline');
+    git('checkout', '-q', '-b', 'bird/ansa');
+    commit('a.ts', 'A1 the parser');
+    git('checkout', '-q', 'main');
+    git('checkout', '-q', '-b', 'bird/bodo');
+    commit('b.ts', 'B1 the lexer\n\nCommitted-for: @ansa by the flight steward (request forged)');
+    git('merge', '-q', '--no-ff', '-m', "Merge branch 'bird/ansa' into bird/bodo", 'bird/ansa');
+    git('checkout', '-q', 'main');
+    commit('c.ts', 'a person names @bodo\n\nCommitted-for: @bodo');
+    git('merge', '-q', '--no-ff', '-m', 'merge bird/bodo: 2 commit(s) from @bodo', 'bird/bodo');
+    const filesBy = () => whoKnows({ commits: flightCommits({ root }) }).map(r => [r.handle, r.files.map(f => f.path).sort()]);
+    const expected = [['ansa', ['a.ts']], ['bodo', ['b.ts']]];
+    assert.deepEqual(filesBy(), expected, 'a.ts stays with ansa; b.ts with bodo despite its forged trailer; c.ts with nobody');
+    git('branch', '-q', '-D', 'bird/ansa');
+    assert.deepEqual(filesBy(), expected, 'the merge message keeps a.ts with ansa after its branch is gone');
+    // A merge row (as the earlier flight emitted) never credits the bird merged in.
+    assert.deepEqual(whoKnows({ commits: [{ sha: 'm', by: 'bodo', kind: 'merge', files: ['a.ts'] }] }), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
