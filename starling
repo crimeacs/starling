@@ -1943,7 +1943,7 @@ async function cmdVerify(args) {
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
     ['bridge/agy-snapshot.test.mjs', join(ROOT, 'bridge', 'agy-snapshot.test.mjs')],
-    ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 90000],
+    ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
       : []),

@@ -163,3 +163,25 @@ else if (process.argv[2] === 'events' && process.argv.includes('--follow')) {
   while (Date.now() < deadline && (back = await agent(true))?.state !== 'active') await delay(200);
   assert.equal(back?.state, 'active', 'an explicit refresh finds the session again');
 });
+
+test('a failing child listing backs off while the conversation itself is still checked', { timeout: 60000 }, async t => {
+  const lists = [];
+  const gets = [];
+  const base = await startFixture(t, {
+    handle: (req, res) => {
+      req.resume();
+      if (req.url.endsWith('/ListConversations')) { lists.push(Date.now()); res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"code":"internal"}'); }
+      if (req.url.endsWith('/GetConversation')) gets.push(Date.now());
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'idle-session', state: { runState: 'RUN_STATE_RUNNING' } }));
+    },
+  });
+  const started = Date.now();
+  while (Date.now() - started < 20000) { await fetch(`${base}/api/snapshot`, { signal: AbortSignal.timeout(5000) }).then(r => r.json()); await delay(300); }
+  const inWindow = at => at - started <= 20000;
+  const listCount = lists.filter(inWindow).length;
+  const getCount = gets.filter(inWindow).length;
+  t.diagnostic(`in 20 s: ${getCount} GetConversation, ${listCount} failing ListConversations`);
+  assert.ok(getCount >= 4, `the conversation itself is still checked at its normal cadence (${getCount})`);
+  assert.ok(listCount <= 3, `a failing child listing was asked ${listCount} times in 20 s; it should back off (3.5 s, 7 s, 14 s ...)`);
+});

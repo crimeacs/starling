@@ -995,6 +995,7 @@ const AGY_TRAJECTORY_QUOTA_MAX_MS = 600000;
 // asked about less and less often, up to once a minute. Each abandoned request keeps the LS working
 // after we stop waiting: at a 3.5 s cadence six stale sessions cost it ~350 connections a minute.
 const AGY_CONV_BACKOFF_MAX_MS = 60000;
+const AGY_KIDS_BACKOFF_MAX_MS = 600000;
 
 function freshAgyStatus(entry) {
   return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
@@ -1015,12 +1016,20 @@ async function refreshAgyConv(convId, entry) {
   const quotaResult = probeQuota
     ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
     : null;
-  const [conv, kidsResp, quota] = await Promise.all([
+  // Listing a conversation's children can take the LS > 5 s (it times out for every session on a busy
+  // LS). After a failure, ask again 3.5 s doubling to 10 min later and keep the last answer meanwhile.
+  const askKids = now >= (entry.kidsRetryAt || 0);
+  const [conv, kidsAnswer, quota] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
-    callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
+    askKids ? callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }) : undefined,
     quotaResult,
   ]).catch(() => [null, null, null]);
   if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  if (askKids) {
+    entry.kidsFailures = kidsAnswer ? 0 : (entry.kidsFailures || 0) + 1;
+    entry.kidsRetryAt = kidsAnswer ? 0 : Date.now() + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.kidsFailures - 1), AGY_KIDS_BACKOFF_MAX_MS);
+  }
+  const kidsResp = askKids ? kidsAnswer : entry.kidsResp;
 
   entry.checkedAt = Date.now();
   entry.refreshing = false;
