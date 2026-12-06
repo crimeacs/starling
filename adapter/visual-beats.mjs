@@ -1242,16 +1242,21 @@ function judgeTargets(slots, record) {
   const rank = slot => judgedHeads(message).findIndex(token => sameHead(token, slot.card.head));
   return slots.filter(slot => seatsJudge(slot, message, beat)).sort((a, b) => rank(a) - rank(b));
 }
+// A verdict that answers a message this swarm cannot see (a note to a bird of another swarm, an id
+// outside the bridge's window) has no parent to follow: it is read like one that replies to nothing.
+const unanchoredVerdict = ({ message, beat, parentSeq }) => Boolean(message.ams?.verdict && beat.fromId && !parentSeq
+  && (message.hasReplyTo || message.hasReplyToLocal));
 function verdictTargets(slots, record) {
   const named = headTargets(slots, record);
   const { message, beat } = record;
-  if (named.length || !message.ams?.verdict || !beat.fromId || message.hasReplyTo || message.hasReplyToLocal) return named;
+  const unanchored = unanchoredVerdict(record);
+  if (named.length || !message.ams?.verdict || !beat.fromId || ((message.hasReplyTo || message.hasReplyToLocal) && !unanchored)) return named;
   const waiting = slots.filter(slot => slot.card.lane === 'review' && slot.card.waitingOn === 'review' && slot.card.ownerId
     && (!slot.origin || slot.origin <= beat.seq) && !slot.contributors.has(beat.fromId));
   const invited = waiting.filter(slot => slot.judgeIds?.includes(beat.fromId));
   if (invited.length === 1) return invited;
   const onThread = message.displayThread ? waiting.filter(slot => slot.card.thread === message.displayThread) : [];
-  return onThread.length === 1 && slots.filter(slot => slot.card.thread === message.displayThread && slot.card.lane !== 'cancelled').length > 1 ? onThread : [];
+  return onThread.length === 1 && (unanchored || slots.filter(slot => slot.card.thread === message.displayThread && slot.card.lane !== 'cancelled').length > 1) ? onThread : [];
 }
 
 function matchOrPost(slots, record, subject, parent) {
@@ -1644,7 +1649,8 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     advanceCheckpoints(seq - 1);
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
-    if (named.length || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
+    // An unanchored verdict is routed only when it has exactly one card to judge.
+    if (named.length || (unanchoredVerdict(record) && verdictTargets(slots, record).length) || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
       const slot = matchOrPost(slots, record, subject, linked.get(parentSeq));
       if (slot) {

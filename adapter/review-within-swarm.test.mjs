@@ -302,5 +302,30 @@ rule("the requester's verdict on its own assignment, after the delivery, judges 
   assert.notEqual(cardOf(board(own.events), t4).judgedBy, id('sable'), 'the bird that did the work cannot accept it');
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 16 rules`); process.exit(1); }
+// 15. (live swarm `swarmblog`, #28124) A verdict given as a reply to a message this swarm cannot see
+//     (the owner's note to a bird of another swarm) is still a verdict on the card's thread by a
+//     bird that did not do the work: it judges the one card that waits for a verdict there.
+rule('a verdict whose reply target is outside the swarm judges the one waiting card of its thread', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'tarn', '[task: Research models and hardware] [artifact: work/blog/research-2.md] Write the dossier.', { thread: 'q-research-2', intent: 'request' });
+  say('tarn', 'lead', 'DONE. work/blog/research-2.md written; only that file touched.', { thread: 'q-research-2', replyTo: task, intent: 'ack' });
+  say('lead', 'tarn', 'VERDICT: ACCEPT — q-research-2 research dossier verified (primary DOIs and git checks).', { thread: 'q-research-2', replyTo: 99046 });
+  const card = cardOf(board(events), task);
+  assert.deepEqual([card.lane, card.judgedBy], ['done', id('lead')]);
+  // The owner cannot do it, and with two cards waiting on the thread nobody can tell which is meant.
+  const own = journal();
+  const t2 = own.say('lead', 'tarn', '[task: Research models and hardware] [artifact: work/blog/research-2.md] Write the dossier.', { thread: 'q-research-2', intent: 'request' });
+  own.say('tarn', 'lead', 'DONE. work/blog/research-2.md written.', { thread: 'q-research-2', replyTo: t2, intent: 'ack' });
+  own.say('tarn', 'lead', 'VERDICT: ACCEPT — my dossier is right.', { thread: 'q-research-2', replyTo: 99046 });
+  assert.equal(cardOf(board(own.events), t2).lane, 'review');
+  const two = journal();
+  const a = two.say('lead', 'tarn', '[task: Research models] [artifact: work/blog/research-2.md] Write the dossier.', { thread: 'q-research', intent: 'request' });
+  const b = two.say('lead', 'sable', '[task: Research hardware] [artifact: work/blog/research-3.md] Write the dossier.', { thread: 'q-research', intent: 'request' });
+  two.say('tarn', 'lead', 'DONE. work/blog/research-2.md written.', { thread: 'q-research', replyTo: a, intent: 'ack' });
+  two.say('sable', 'lead', 'DONE. work/blog/research-3.md written.', { thread: 'q-research', replyTo: b, intent: 'ack' });
+  two.say('vire', 'lead', 'VERDICT: ACCEPT — the dossier is verified.', { thread: 'q-research', replyTo: 99046 });
+  assert.deepEqual([cardOf(board(two.events), a).lane, cardOf(board(two.events), b).lane], ['review', 'review']);
+});
+
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 17 rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');
