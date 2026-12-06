@@ -988,8 +988,12 @@ rule('one merge command per owner and branch, for the latest accepted head, also
   assert.deepEqual([first, second, third].map(({ asked }) => [s.card(asked).waitingOn, s.card(asked).head, s.card(asked).mergeWith]),
     [['merge', '4a65840', 'bbaf352'], ['merge', 'd6e840b', 'bbaf352'], ['merge', 'bbaf352', undefined]]);
   assert.equal(held.queue.merge, 3);
+  // (Whatever the order of the items in the work journal: here the earliest round first, as on the live board.)
+  s.store.mutate(all => { all.sort((a, b) => String(a.review?.head === 'bbaf352') < String(b.review?.head === 'bbaf352') ? -1 : 1); return true; });
   const notices = claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' });
   assert.deepEqual(notices.map(notice => [notice.kind, notice.target, command.exec(notice.body)?.[1]]), [['merge', 'lead', 'bbaf352']]);
+  // The notice is headed by the card that carries the accepted head, not by an earlier round it contains.
+  assert.match(notices[0].body.split('\n')[0], /Review notice: merge needed for "Third round"$/);
   assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, lead: 'lead', repoRoot: () => '/repo' }), []);
   // The card that carries the accepted head is not on the board (it shows ten): still one command, for that head.
   const off = swarm();
@@ -1000,6 +1004,7 @@ rule('one merge command per owner and branch, for the latest accepted head, also
     off.store.mutate(all => { const gone = all.findIndex(item => item.review?.head === 'bbaf352'); if (gone >= 0) all.splice(gone, 1); return true; });
     const sent = claimReviewNotices(off.store, off.entry, { events: off.events, lead: 'lead', repoRoot: () => '/repo' });
     assert.deepEqual(sent.map(notice => [notice.kind, command.exec(notice.body)?.[1]]), [['merge', 'bbaf352']]);
+    assert.match(sent[0].body.split('\n')[0], /Review notice: merge needed for @wick's head bbaf352, which contains "(First|Second) round"$/);
   } finally { off.close(); }
   // Judge ibis's repro (#34247): three rounds on one thread, two rejected and the third accepted, which
   // covers them. With the covering card cut off the board the command still names the accepted head,

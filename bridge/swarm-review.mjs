@@ -323,7 +323,9 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
       ].join('\n') });
     }
     const mergesTold = new Set(settled.filter(item => item.review.mergeToldAt).map(item => `${item.requestedBy}@${item.review.mergeHead}`));
-    for (const item of settled) {
+    // The card that carries the head to merge goes first: the one command for that head is headed by it.
+    const carries = item => { const card = board.get(item.review.card); return card && !card.mergeWith && !card.coveredBy ? 0 : 1; };
+    for (const item of [...settled].sort((a, b) => carries(a) - carries(b))) {
       const { review } = item;
       const card = board.get(review.card);
       const owner = item.requestedBy;
@@ -358,7 +360,7 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
         const top = repoRoot(entry.directory);
         if (!top) { review.mergeSkipped = 'no-repo'; continue; }
         notices.push({ kind: 'merge', target, thread, body: [
-          `[starling-work:${item.id}] Review notice: merge needed for "${review.title}"`,
+          `[starling-work:${item.id}] Review notice: merge needed for ${carries(item) ? `@${owner}'s head ${head}, which contains ` : ''}"${review.title}"`,
           `@${by} accepted @${owner}'s head ${head} on bird/${owner}. The card stays in Review until that head is in main.`,
           `Merge it, run from ${top}: ./starling git merge @${owner} --approved-by @${by} --sha ${head}`,
         ].join('\n') });
