@@ -755,7 +755,7 @@ async function cmdUp(args) {
     : selectedDir && resolve(selectedDir) !== ROOT
       ? slugifySwarmId(basename(resolve(selectedDir)))
       : 'starling';
-  const reservedDirectoryName = !swarmId && selectedDir && requestedId === 'starling';
+  const reservedDirectoryName = !swarmId && selectedDir && resolve(selectedDir) !== ROOT && requestedId === 'starling';
   const effectiveSwarmId = reservedDirectoryName ? 'starling-project' : requestedId;
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);

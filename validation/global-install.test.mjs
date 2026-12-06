@@ -24,6 +24,7 @@ function fixture(t) {
     '.agents/skills/starling-swarm/SKILL.md', 'templates/PROJECT_ROOM.md',
     'bridge/doctor.mjs', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs',
   ];
+  if (existsSync(join(source, 'bridge/agy-ls.mjs'))) paths.push('bridge/agy-ls.mjs');
   for (const path of paths) {
     const target = join(checkout, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -90,7 +91,7 @@ test('up from another project infers its room while explicit flags keep preceden
     res.setHeader('content-type', 'application/json');
     if (url.pathname === '/api/health') return res.end(JSON.stringify({ ok: true, root: f.checkout }));
     if (url.pathname === '/api/snapshot') {
-      snapshots.push(url.searchParams.get('swarm'));
+      snapshots.push(url.searchParams.get('swarm') || 'starling');
       return res.end(JSON.stringify({ model: { agents: [] } }));
     }
     res.writeHead(404).end('{}');
@@ -131,6 +132,11 @@ test('up from another project infers its room while explicit flags keep preceden
   assert.equal(home.directory, join(f.home, '.starling', 'rooms', 'starling'));
   const homeRoom = join(home.directory, 'PROJECT_ROOM.md');
   const homeBytes = readFileSync(homeRoom, 'utf8');
+
+  await up(f.checkout, '--dir', '.');
+  assert.equal(snapshots.at(-1), 'starling', '--dir . from the checkout must select the home swarm');
+  assert.equal(swarms()['starling-project'], undefined);
+  assert.deepEqual(swarms().starling, home);
 
   // Kite's counterfactual: --dir alone must not repoint the registered home.
   await up(f.checkout, '--dir', reserved);
