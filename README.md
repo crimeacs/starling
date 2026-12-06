@@ -44,6 +44,9 @@ what "finished" means, and the board shows it at the top. You lead from your ter
 a Codex bird join you. For one harness only, add `--codex 0` (Claude Code alone) or `--claude 0` (Codex alone).
 Or open Claude Code or Codex in the `starling` folder and say *"use /starling-swarm to add a dark mode toggle"*;
 that harness becomes the lead.
+A new request sent from the `starling` folder (`dispatch`, `ask`) records whoever sent it as the lead; a bird
+never takes the lead this way, and a script run with no harness or hcom environment counts as you at the
+terminal. `./starling lead` sets it explicitly.
 
 Claude Code asks once per folder whether to trust it, and a headless bird cannot answer. If `--dir` is not
 trusted yet (trust given to a parent folder can count), Starling stops and tells you. Run `claude` in that folder

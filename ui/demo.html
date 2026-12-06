@@ -493,6 +493,22 @@ button.stop-goal { color: var(--bad); }
 .swarm-ui .sb-source-proof { margin: 6px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--sb-edge); background: var(--sb-well); font-size: 11.5px; }
 .swarm-ui .sb-sp-head { font-weight: 600; color: var(--sb-ink2); margin-bottom: 5px; overflow-wrap: anywhere; }
 .swarm-ui .sb-sp-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--sb-ink); }
+
+.sb-help-board { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(246, 187, 66, 0.34); background: rgba(246, 187, 66, 0.06); display: grid; gap: 8px; font: 12px/1.4 var(--font-ui); color: var(--ink); }
+.sb-help-board[hidden] { display: none; }
+.sb-hb-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sb-hb-head span { font-size: 11px; color: var(--ink2); }
+.sb-hb-item { padding: 7px 9px; border-radius: 8px; background: var(--raised); border: 1px solid var(--edge); display: grid; gap: 4px; }
+.sb-hb-alert { border-color: rgba(239, 130, 123, 0.55); background: rgba(239, 130, 123, 0.10); }
+.sb-hb-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sb-hb-badge { font-weight: 600; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--track); color: var(--ink); }
+.sb-hb-badge[data-reason="impossible"], .sb-hb-badge[data-reason="integrity"] { background: rgba(246, 187, 66, 0.22); color: #f6bb42; }
+.sb-hb-meta { font-size: 11px; color: var(--ink2); flex: 1 1 auto; min-width: 0; }
+.sb-hb-actions { display: flex; gap: 4px; margin-left: auto; }
+.sb-hb-btn { border: 1px solid var(--edge); background: transparent; color: var(--ink); border-radius: 6px; padding: 2px 8px; font: 600 11px var(--font-ui); cursor: pointer; }
+.sb-hb-btn:hover:not(:disabled) { background: var(--track); }
+.sb-hb-resolve { border-color: rgba(246, 187, 66, 0.5); }
+.sb-hb-text { margin: 0; font-size: 11.5px; color: var(--ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 </style></head><body>
 <canvas id="stage" aria-label="Animated starling flock: each bird is an AI agent session, gathered around a shared board"></canvas>
 <nav class="bar" aria-label="Demo controls">

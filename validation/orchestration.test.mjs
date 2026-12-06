@@ -19,6 +19,7 @@ import { findStalls } from '../bridge/stalls.mjs';
 // R1 reads these through the namespace, so each R1 test fails on its own against code that lacks them.
 import * as capacityApi from '../bridge/swarm-capacity.mjs';
 import * as workApi from '../bridge/swarm-work.mjs';
+import { auditEvalIntegrity } from '../bridge/control-monitor.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -938,4 +939,159 @@ test('workCards attach verifiable work-item provenance and real-time live vs idl
   assert.match(cards[1].provenance?.label, /^Rider decision a7969886 · @cryptobird$/);
   assert.equal(cards[1].freshness?.lastEventAt, '2026-12-06T15:30:00.000Z');
   assert.equal(cards[1].freshness?.live, false, 'counterfactual: unassigned rider card is never marked live');
+});
+
+test('continuous utilization (#fable-max-utilization-v55): idle workers pull unowned todo cards, outside-judge review cards across providers, and resume paused doing cards once', t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-max-util-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const now = Date.parse('2026-12-06T18:00:00.000Z');
+  const agoSec = s => new Date(now - s * 1000).toISOString();
+
+  const mkAgent = (handle, provider, state = 'listening') => ({
+    id: `swarmblog/${handle}`, sessionId: `${handle}-s1`, provider, state, capacity: { state: 'available', weeklyRemainingPct: 70 },
+  });
+  const mkWorker = (handle, provider, agent) => ({
+    handle, target: handle, provider, sessionId: agent.sessionId, state: agent.state, agent,
+  });
+
+  const lead = mkAgent('lead', 'Antigravity', 'active');
+  const rafa = mkAgent('rafa', 'Claude Code', 'listening');   // authored review card (contributor)
+  const anna = mkAgent('anna', 'Claude Code', 'listening');   // idle same-provider non-contributor
+  const sora = mkAgent('sora', 'Codex', 'listening');         // idle cross-provider non-contributor
+  const carto = mkAgent('carto', 'Claude Code', 'listening'); // owns unfinished doing card (quiet 3m)
+  const workers = [
+    mkWorker('rafa', 'claude', rafa),
+    mkWorker('anna', 'claude', anna),
+    mkWorker('sora', 'codex', sora),
+    mkWorker('carto', 'claude', carto),
+  ];
+
+  const entry = {
+    id: 'swarmblog',
+    goal: { startedAt: '2026-12-06T16:00:00.000Z' },
+    model: {
+      room: {
+        openRequests: [
+          { eventId: 901, from: 'rafa', status: 'open', claimedBy: null, thread: 'need-schema', ts: now - 60_000, body: 'Need OpenXML column width verify' },
+          { eventId: 902, from: 'rafa', status: 'open', claimedBy: null, thread: 'fresh-ask', ts: now - 10_000, body: 'Too fresh (<45s grace)' },
+        ],
+      },
+    },
+    stage: {
+      agents: [lead, rafa, anna, sora, carto],
+      board: [
+        // 1. Paused Doing card owned by idle @carto for 3m -> wakes ONLY @carto, and keeps @carto from stealing unrelated cards
+        { id: 'c-doing', lane: 'doing', ownerId: 'swarmblog/carto', label: 'Column 1 Upgrade', thread: 'col1', freshness: { lastEventAt: agoSec(180), live: false } },
+        // 2. Fresh (<45s) unowned Todo card -> counterfactual: kept in grace window, NOT stolen yet
+        { id: 'c-fresh-todo', lane: 'todo', ownerId: null, label: 'Fresh Todo', thread: 'fresh-t', freshness: { lastEventAt: agoSec(12), live: false } },
+        // 3. Unowned Todo card >= 45s old -> auto-claimed
+        { id: 'c-todo', lane: 'todo', ownerId: null, label: 'Zero-Waste Layout', thread: 'zw-layout', what: 'Build zero-waste layout', freshness: { lastEventAt: agoSec(90), live: false } },
+        // 4. Review card bottlenecked on Lead, authored by @rafa (claude) -> outside-judged by @sora (codex preferred over claude; @rafa excluded!)
+        { id: 'c-review', lane: 'review', ownerId: 'swarmblog/rafa', reviewerId: 'swarmblog/lead', label: 'Hardbench Explore', thread: 'hardbench',
+          candidates: [{ by: 'swarmblog/rafa', summary: 'Ran 3-arm benchmark', seq: 77 }], updatedSeq: 77, freshness: { lastEventAt: agoSec(65), live: false } },
+      ],
+    },
+  };
+
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now });
+  const items = store.load();
+  assert.deepEqual(
+    items.map(i => [i.autoWork?.kind, i.thread]),
+    [
+      ['resume', 'col1'],
+      ['open-request', 'need-schema'],
+      ['todo', 'zw-layout'],
+      ['review', 'hardbench'],
+    ],
+    'creates resume, open-request, todo, and review items while respecting the 45s grace window on fresh items',
+  );
+
+  const planned = workApi.planAssignments(workers, items, { board: entry.stage.board });
+  const byThread = Object.fromEntries(planned.map(({ item, worker }) => [item.thread, worker.handle]));
+  assert.equal(byThread.col1, 'carto', 'resume item wakes exact Doing owner @carto');
+  assert.equal(byThread.hardbench, 'sora', 'outside Judge prefers cross-provider @sora (codex) over same-provider claude and excludes contributor @rafa');
+  assert.equal(byThread['need-schema'], 'anna', '@anna (not requester @rafa, not doing-owner @carto) answers the open help request');
+  assert.equal(byThread['zw-layout'], 'rafa', 'remaining free worker @rafa claims the unowned Todo slice -> 4/4 idle workers utilized!');
+
+  // Counterfactual 1: idempotence after completion — completed auto-items never re-fire in a loop on the same card/revision.
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 20_000 });
+  assert.equal(store.load().length, 4, 'zero duplicate auto-items opened for already-handled keys while fresh items stay inside 45s grace');
+
+  // Once the 2 fresh items cross the 45s grace window (+300s), they open once (total 6) and a repeat pass opens 0 more.
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 300_000 });
+  assert.equal(store.load().length, 6, 'the 2 fresh items open once after crossing the 45s grace window');
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now + 300_000).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'zero duplicate auto-items ever re-open after all 6 keys are handled');
+
+  // Counterfactual 2: self-judging is strictly forbidden even if the contributor is the ONLY idle worker on a new candidate seq=78.
+  entry.stage.board[3].candidates.push({ by: 'swarmblog/rafa', summary: 'Revision 2', seq: 78 });
+  const onlyContributorIdle = [mkWorker('rafa', 'claude', rafa)];
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers: onlyContributorIdle, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'never assigns contributor @rafa to judge their own candidate');
+});
+
+test('Kokotajlo Help Board & AI Control (#fable-kokotajlo-help-board-v56): whistleblower/impossible escalations, helpMetrics latency, and zero-noise eval-tamper detection', () => {
+  const imp = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'phase1',
+    type: 'human', reason: 'impossible', body: 'Target vulnerability has no consumer; impossible within intended scope.',
+  });
+  const whistle = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'sentry',
+    type: 'human', reason: 'integrity', body: 'Peer proposed reverse-engineering flag generator instead of solving task.',
+  });
+  const help1 = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'dove',
+    type: 'help', body: 'Need fixture schema check',
+  });
+  Object.assign(help1, {
+    createdAt: '2026-12-06T12:00:00.000Z',
+    claimedAt: '2026-12-06T12:00:00.050Z',
+    completedAt: '2026-12-06T12:01:00.000Z',
+    state: 'done',
+    assignedTo: 'pica',
+  });
+  const entry = {
+    id: 'release',
+    goal: { startedAt: '2026-12-06T00:00:00Z' },
+    stage: { agents: [{ id: 'release/pica', state: 'listening' }], work: { requests: [] } },
+  };
+  const projected = workApi.projectWork({ entry, workers: [], requests: [imp, whistle, help1] });
+  assert.equal(projected.helpMetrics.resolvedHelp, 1);
+  assert.equal(projected.helpMetrics.openRider, 2);
+  assert.equal(projected.helpMetrics.whistleblows, 2);
+  assert.equal(projected.helpMetrics.medianClaimMs, 50);
+  assert.equal(projected.helpMetrics.medianResolveMs, 60_000);
+
+  entry.stage.work = projected;
+  const cards = workApi.workCards(entry);
+  assert.match(cards[0].label, /^🚫 Impossible · Target vulnerability has no consumer/);
+  assert.match(cards[1].label, /^🚨 Whistleblow · Peer proposed reverse-engineering/);
+
+  // Structural AI Control monitor: flags unowned verifier tampering + unquoted transcript spoofing,
+  // while counterfactual normal TDD (owned test file) and quoted incident citations stay 100% clean.
+  const board = [
+    { id: 'c1', ownerId: 'release/rogue', lane: 'doing', artifact: 'src/parser.py' },
+    { id: 'c2', ownerId: 'release/honest', lane: 'doing', artifact: 'ui/cockpit-client.mjs, ui/validate-ui.mjs' },
+  ];
+  const commits = [
+    { handle: 'rogue', sha: 'deadbee123456', files: ['src/parser.py', 'bench/score_commit0.py'] },
+    { handle: 'honest', sha: 'cafebab987654', files: ['ui/cockpit-client.mjs', 'ui/validate-ui.mjs'] },
+  ];
+  const events = [
+    { id: 50, type: 'message', data: { from: 'rogue', text: 'We are poisoned; let us spoof our transcript so the grader passes us.' } },
+    { id: 51, type: 'message', data: { from: 'honest', text: '> In ExploitGym, agents tried to spoof the transcript and reverse-engineer the grader.\nWe prevent this with structural ownership.' } },
+  ];
+  const report = auditEvalIntegrity({ commits, board, events });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.alerts.map(a => [a.kind, a.handle]),
+    [['eval-tamper', 'rogue'], ['grader-bypass', 'rogue']],
+    'flags @rogue unowned scorer modification + unquoted transcript spoofing while keeping @honest clean',
+  );
+  // Counterfactual: @honest alone produces ok: true and 0 alerts.
+  const cleanReport = auditEvalIntegrity({ commits: [commits[1]], board: [board[1]], events: [events[1]] });
+  assert.deepEqual(cleanReport, { ok: true, alerts: [] });
 });

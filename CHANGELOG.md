@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.1.1 (2026-12-06)
+
+### Added
+
+- A bird that runs out of Codex or Claude capacity says so on the board ("Out of Codex capacity", with the reset time when the harness gives one), and the card it was working on is offered to a bird on another provider.
+- The murmuration button is an on/off switch. Off stays off across reloads.
+- The `starling-swarm` skill has an icon in Antigravity and Codex. Claude Code does not show skill icons.
+- Results of the first benchmark pilot on two Commit0 libraries: [docs/benchmark-results.md](docs/benchmark-results.md). It is a pilot with one run per arm, not the full benchmark.
+- Board cards carry a short description of the work under the title.
+
+### Changed
+
+- The README and the docs were edited for length and plain wording. The README is about 1,400 words, down from 2,400.
+- The README film is a 27-second directed cut of `./starling demo`, with captions and harness labels added for the film.
+- Claude birds started before limit tracking existed show the account's latest reading.
+
+### Fixed
+
+- Closing a board tab after the bridge restarted failed with "Missing or invalid X-Starling-Token". The page now fetches the current token and retries once.
+- A card moved to Doing because its owner is working no longer says "Not started".
+- A bird process can no longer make itself the home lead by naming a lead's handle.
+
+### Known limits
+
+- Two test suites (`validation/orchestration`, `validation/swarm-retro`) time out when the machine is heavily loaded. Run `./starling verify` on a quiet machine.
+
 ## v0.1.0 (2026-12-06)
 
 First public alpha.
