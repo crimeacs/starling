@@ -2244,6 +2244,16 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'ams.test.mjs'))
       ? [['adapter/ams.test.mjs', join(ROOT, 'adapter', 'ams.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'council.test.mjs'))
+      ? [['adapter/council.test.mjs', join(ROOT, 'adapter', 'council.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'adapter', 'judge-panel.test.mjs'))
+      ? [['adapter/judge-panel.test.mjs', join(ROOT, 'adapter', 'judge-panel.test.mjs')]]
+      : []),
+    // The fast checks only (key against patch files, no private text); --history rebuilds from git and is run by hand.
+    ...(existsSync(join(ROOT, 'bench', 'council', 'key.test.mjs'))
+      ? [['bench/council/key.test.mjs', join(ROOT, 'bench', 'council', 'key.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'room-brief.test.mjs'))
       ? [['adapter/room-brief.test.mjs', join(ROOT, 'adapter', 'room-brief.test.mjs')]]
       : []),
@@ -2824,6 +2834,7 @@ async function loadScopedSwarmAmsContext(swarmId = '') {
       base_name: h,
       name: h,
       tool: a.variant || a.provider || '',
+      provider: a.provider || '',
       status: a.state || 'listening',
     });
   }
@@ -2974,16 +2985,74 @@ async function inspectThreadLoopState(thread, swarmId = '') {
   return { ...ctx, loop, loops };
 }
 
+const AMS_PANELS_FILE = join(RUNTIME_DIR, 'ams-panels.jsonl');
+
+function readAmsPanels() {
+  if (!existsSync(AMS_PANELS_FILE)) return [];
+  return readFileSync(AMS_PANELS_FILE, 'utf-8').split('\n').filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
+/**
+ * `ams judge --panel` (work/council, llm-council Stage 2 at the judge gate): every judge gets its own
+ * dispatch, the submission's prose has the authors' names removed, at least one judge runs on a harness the
+ * authors do not use, and the panel is recorded so `ams panel` can aggregate it: unanimous ACCEPT only,
+ * a missing or unparsed verdict is not an acceptance.
+ */
+async function dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg }) {
+  const jp = await import('./adapter/judge-panel.mjs');
+  const ctx = await loadScopedSwarmAmsContext(swArg);
+  const byHandle = ctx.rosterKnown ? ctx.currentOuterByHandle : ctx.outerByHandle;
+  // A bird that left the roster is known from the board snapshot, whose `tool` may be only a colour variant:
+  // fall back to its provider, and leave the harness unknown (refused unless forced) when neither names one.
+  const toolOf = h => [byHandle.get(h), ctx.outerByHandle.get(h)].flatMap(row => [row?.tool, row?.provider]).map(jp.harnessKind).find(Boolean) || null;
+  const judges = parsed.targets.map(t => t.replace(/^@/, '').toLowerCase()).map(h => ({ handle: h, harness: toolOf(h) }));
+  const authors = [...contributors].map(h => ({ handle: h, harness: toolOf(h) }));
+  const check = jp.checkPanel({ judges, authors });
+  if (!check.ok && !forceJudge) {
+    throw new Error(`AMS Judge Panel Error on #${thread}: ${check.errors.join('; ')}. Pick other judges, or pass --force (the panel is then recorded as forced).`);
+  }
+  const submission = jp.blindSubmission(parsed.body, [...contributors]);
+  const ts = new Date().toISOString();
+  const record = {
+    ts, thread, swarm: swArg || ctx.effectiveSwarmId || '', judges, authors: authors.map(a => ({ handle: a.handle, harness: a.harness })),
+    crossHarness: check.crossHarness, forced: !check.ok, problems: check.errors, candidateRef: parsed.replyTo || null,
+    rule: 'unanimous ACCEPT; missing or unparsed = not accepted',
+  };
+  const prompt = jp.panelJudgePrompt({
+    submission, thread, artifact: parsed.artifact, digestTag: artifactDigestTag(parsed.artifact), check: checkCmd, size: judges.length,
+  });
+  // The record is appended after every send (the latest line of a thread is the one read), so a send that
+  // fails still leaves a record of who was asked. No --reply-to: the candidate message names its author;
+  // the record keeps the link instead.
+  const receipts = await jp.sendPanel({
+    record,
+    send: j => runFastSend({ targets: [j.handle], thread, intent: 'request', body: prompt, explicitAs: parsed.asHandle }),
+    save: r => appendFileSync(AMS_PANELS_FILE, JSON.stringify(r) + '\n'),
+  });
+  console.log(JSON.stringify({ ok: true, amsPhase: 'judge', panel: true, independent: true, excludedContributors: [...contributors], ...record, dispatches: receipts,
+    next: `./starling ams panel --thread ${thread}` }));
+}
+
 /**
  * Agent Management Science (`./starling ams`) phased orchestration commands:
  *   ./starling ams explore    @a @b ... --thread <t> -- "<problem>"
  *   ./starling ams prove      @team ... --thread <t> --candidate "<winning candidate>" -- "<brief>"
  *   ./starling ams judge      @judge    --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
+ *   ./starling ams judge --panel @j1 @j2 ... --thread <t> [--artifact "<p>"] [--check "<cmd>"] [--force] -- "<submission>"
+ *   ./starling ams panel      --thread <t> [--swarm <id>] [--json]   (each judge's raw text beside its parsed verdict)
  *   ./starling ams redelegate [@peer]   --thread <t> [--artifact "<p>"] [--task "<task>"] [--force] [-- "<brief>"]
  *   ./starling ams status     [--swarm <id>] [--json]
+ *   ./starling ams review     @r1 @r2 --thread <t> [--check "..."] [--quorum N] | status | decide   (adapter/council-cli.mjs)
+ *   ./starling ams prove      @team --thread <t> --from-review <explore-thread> -- "<brief>"
  */
 async function cmdAms(args) {
   const [mode = 'status', ...subArgs] = args;
+  if (mode === 'review') {
+    // Blind cross-review of the explore candidates, after karpathy/llm-council Stage 2 (work/council/candidate-luto.md).
+    const { cmdReview } = await import('./adapter/council-cli.mjs');
+    return cmdReview(subArgs, { ROOT, RUNTIME_DIR, runFastSend, loadScopedSwarmAmsContext, resolveSenderIdentity });
+  }
   if (mode === 'status') {
     let swArg = '';
     const wantJson = subArgs.includes('--json');
@@ -3031,7 +3100,10 @@ async function cmdAms(args) {
   let candidate = '';
   let checkCmd = '';
   let forceJudge = false;
+  let panelMode = false;
+  let wantJson = false;
   let swArg = '';
+  let fromReview = '';
   const cleanedArgs = [];
   let seenDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -3042,6 +3114,9 @@ async function cmdAms(args) {
     else if (t === '--check') checkCmd = subArgs[++i] || '';
     else if (t === '--swarm') swArg = subArgs[++i] || '';
     else if (t === '--force') forceJudge = true;
+    else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
+    else if (t === '--panel') panelMode = true;
+    else if (t === '--json' && mode === 'panel') wantJson = true;
     else cleanedArgs.push(t);
   }
   const parsed = parseSendFlags(cleanedArgs);
@@ -3136,6 +3211,19 @@ async function cmdAms(args) {
     return;
   }
 
+  if (mode === 'panel') {
+    const thread = String(parsed.thread || '').replace(/^#/, '').trim().toLowerCase();
+    if (!thread) throw new Error('Usage: ./starling ams panel --thread <slice> [--swarm <id>] [--json]');
+    const panel = readAmsPanels().filter(p => p.thread === thread).at(-1);
+    if (!panel) throw new Error(`No judge panel recorded for #${thread} (start one with ./starling ams judge --panel @j1 @j2 --thread ${thread} -- "<submission>").`);
+    const { scopedEvents } = await loadScopedSwarmAmsContext(swArg || panel.swarm || '');
+    const jp = await import('./adapter/judge-panel.mjs');
+    const result = jp.panelVerdict({ panel, events: scopedEvents });
+    if (wantJson) console.log(JSON.stringify({ ok: true, panel, result }, null, 2));
+    else console.log(jp.formatPanel(result));
+    return;
+  }
+
   if (!parsed.targets.length || !parsed.body) {
     throw new Error(`Usage: ./starling ams ${mode} @<agent> [@<agent2> ...] --thread <slice> -- "<message>"`);
   }
@@ -3169,6 +3257,24 @@ async function cmdAms(args) {
 
   if (mode === 'prove' || mode === 'build') {
     // AMS Phase 2 (Mihm et al. 2010 — Commit & Prune Context): send ONLY winning candidate + pruned brief!
+    if (fromReview) {
+      // The committed candidate is the one the lead recorded after the blind review; nothing else is passed on.
+      const council = await import('./adapter/council-cli.mjs');
+      const { effectiveSwarmId } = await loadScopedSwarmAmsContext(swArg);
+      const record = council.readRecord(RUNTIME_DIR, effectiveSwarmId || 'starling', fromReview);
+      if (!record) throw new Error(`AMS Prove Error: no blind review for #${fromReview}. Run ./starling ams review first.`);
+      if (!record.decision) throw new Error(`AMS Prove Error: the blind review of #${fromReview} has no decision. Run ./starling ams review decide --thread ${fromReview} -- "CHOSEN: <id>".`);
+      const d = record.decision;
+      const won = record.candidates.find(c => c.id === d.chosen);
+      const score = d.aggregate?.find(x => x.id === d.chosen);
+      candidate = [
+        `${d.chosen} by @${won.author} from blind review #${fromReview}`
+          + (score ? ` (mean rank ${score.meanRank ?? '—'}, ${score.votes} votes, ${score.falseClaims} FALSE claims)` : '')
+          + (d.override ? ` OVERRIDE: ${d.override}` : ' (with the panel)'),
+        candidate,
+      ].filter(Boolean).join(' — ');
+      if (won.artifact && !parsed.artifact) parsed.artifact = won.artifact;
+    }
     const prompt = [
       `[phase: prove] COUPLED EXECUTION (AMS Commit & Prune Context)`,
       candidate ? `Committed Candidate: ${candidate}` : '',
@@ -3222,6 +3328,10 @@ async function cmdAms(args) {
         );
       }
     }
+    if (panelMode) {
+      await dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg });
+      return;
+    }
     const prompt = [
       `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
       parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
@@ -3248,7 +3358,7 @@ async function cmdAms(args) {
     return;
   }
 
-  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | prove | judge | redelegate | status)`);
+  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | review | prove | judge | panel | redelegate | status)`);
 }
 
 const ENDPOINT_OPTIONS = '--swarm';
@@ -3270,7 +3380,7 @@ const CLI_COMMANDS = {
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
-  ams: ['<explore|prove|judge|redelegate|status> ...'],
+  ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
   dispatch: ['@<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"', { ...SEND_FLAGS, message: 'target' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
@@ -3315,9 +3425,15 @@ const CLI_GROUPS = {
   ams: {
     status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
     explore: ['@<agent> [@<agent2> ...] [--thread <t>] -- "<problem>"', { ...AMS_FLAGS, message: 'target' }],
-    prove: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..."] -- "<brief>"', { ...AMS_FLAGS, message: 'target' }],
-    build: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..."] -- "<brief>"', { ...AMS_FLAGS, message: 'target' }],
-    judge: ['@<judge> [--thread <t>] [--artifact "..."] [--check "..."] [--force] -- "<submission>"', { ...AMS_FLAGS, message: 'target' }],
+    // Blind cross-review of the explore candidates (adapter/council-cli.mjs): start with @reviewers, then status, then decide.
+    review: ['@<r1> @<r2> --thread <explore-thread> [--check "..."] [--quorum N] [--swarm <id>] [--force] | status --thread <t> [--json] | decide --thread <t> -- "CHOSEN: <id> [OVERRIDE: why]"', {
+      switches: '--force --json', values: '--thread --check --quorum --swarm --seed --as --from', tail: true, max: Infinity, required: ['--thread'],
+    }],
+    prove: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
+    build: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
+    judge: ['@<judge> [@<judge2> ... --panel] [--thread <t>] [--artifact "..."] [--check "..."] [--force] -- "<submission>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --panel`, message: 'target' }],
+    // Each panel judge's raw text beside its parsed verdict (adapter/judge-panel.mjs).
+    panel: ['--thread <t> [--swarm <id>] [--json]', { switches: '--json', values: '--thread --swarm', required: ['--thread'] }],
     redelegate: ['[@<agent>] --thread <t> [--swarm <id>] [--force] [-- "<brief>"]', { ...AMS_FLAGS, required: ['--thread'] }],
   },
   git: {

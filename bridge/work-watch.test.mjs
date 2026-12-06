@@ -375,5 +375,35 @@ test('osprey 3: one quiet spell is one key and a true duration after the dispatc
   assert.deepEqual([whole.key, whole.quietFor, whole.atLeast], ['start', 40 * 60000, false]);
   // Left out, the dispatch is read from the events, as before.
   assert.equal(idleCapacity(entry, { workers, events, lead: 'lead', now: NOW }).key, '100');
+  // osprey's corner: no dispatch known and no event of the swarm in the window. The nudge is due, without a duration.
+  const blind = read([], null);
+  assert.deepEqual([blind.key, blind.quietFor, blind.atLeast], ['start', null, false]);
+  assert.match(idleNotice(blind, entry), /^Free now, with capacity and no card: @kite\.\nWaiting on the board:/);
+  assert.doesNotMatch(idleNotice(blind, entry), /not dispatched|3060/);
+});
+
+test('ibis note 1: a card with a message that may have arrived is never offered, whatever else failed on it, in either order', () => {
+  const run = records => {
+    const entry = swarm([bird('neon'), bird('demo')], [card('post-7', 'todo', 'neon', { thread: 'slide-toolkit', title: 'Build the deck' })]);
+    const unable = applyUndelivered(entry, records);
+    return { unable, next: entry.stage.board[0].next, mark: entry.stage.agents[0].undelivered };
+  };
+  // The assignment may have arrived; a later request on its thread failed for certain.
+  let seen = run([record(7, 'failed', { uncertain: true, reason: BUSY }), record(9, 'failed')]);
+  assert.equal(seen.unable.size, 0, 'no takeover: #7 may be in the conversation');
+  assert.equal(seen.next, 'May not have reached @neon');
+  assert.deepEqual([seen.mark.text, seen.mark.eventId, seen.mark.count], ['May not have reached @neon', 7, 2]);
+  // The other order: the assignment failed for certain, its re-send may have arrived.
+  seen = run([record(7, 'failed'), record(9, 'failed', { uncertain: true, reason: UNREADABLE })]);
+  assert.equal(seen.unable.size, 0);
+  assert.equal(seen.next, 'May not have reached @neon');
+  assert.equal(seen.mark.eventId, 9);
+  // Two certain failures: offered, as before; the newest is named.
+  seen = run([record(7, 'failed'), record(9, 'failed')]);
+  assert.deepEqual([[...seen.unable.keys()], seen.next, seen.mark.eventId], [['bain/neon'], 'Could not deliver to @neon', 9]);
+  // Another card of the same bird with a certain failure is still offered.
+  const entry = swarm([bird('neon')], [card('post-7', 'todo', 'neon', { thread: 'slide-toolkit' }), card('post-20', 'todo', 'neon', { thread: 'charts' })]);
+  const unable = applyUndelivered(entry, [record(7, 'failed', { uncertain: true, reason: BUSY }), record(20, 'failed', { thread: 'charts' })]);
+  assert.deepEqual([...unable.get('bain/neon').cards], ['post-20']);
 });
 

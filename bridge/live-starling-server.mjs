@@ -166,7 +166,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-end-summary-v59';
+const UI_VERSION = 'fable-end-summary-v62';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -1310,6 +1310,17 @@ async function getRoomBriefMod() {
 }
 
 let amsMod = null;
+let councilMod;
+async function getCouncilMod() {
+  if (councilMod !== undefined) return councilMod;
+  try {
+    councilMod = await import('../adapter/council-cli.mjs');
+  } catch {
+    councilMod = null;
+  }
+  return councilMod;
+}
+
 async function getAmsMod() {
   if (amsMod) return amsMod;
   try {
@@ -2134,9 +2145,31 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         ended: swarmEnded,
       }) || (swarmEnded ? { phase: 'ended', topology: 'phased', couplingRatio: 0, groupthinkRisk: false, candidateCount: 0, objectionCount: 0, counterfactualCount: 0, independentJudges: 0, ideaBasinCards: [], redelegations: [] } : null)
     : null;
+  // Judge panels (`./starling ams judge --panel`): each judge's raw text beside the verdict parsed from it.
+  if (ams) {
+    try {
+      const panels = (await import('../adapter/judge-panel.mjs')).panelViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (panels.length) ams.panels = panels;
+    } catch (err) {
+      console.error('[judge-panel] warning:', err?.message || err);
+    }
+  }
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
+  }
+  // Blind reviews of this swarm (`./starling ams review`): Candidates / Reviews / Decision in the Inspector.
+  const councilLib = await getCouncilMod();
+  if (councilLib?.councilViews) {
+    try {
+      const council = councilLib.councilViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (council.length) {
+        stage.council = council;
+        model.council = council;
+      }
+    } catch (err) {
+      console.error('[council] warning:', err?.message || err);
+    }
   }
   const stageById = new Map(stage.agents.map(a => [a.id, a]));
   model.agents = model.agents.map(a => {

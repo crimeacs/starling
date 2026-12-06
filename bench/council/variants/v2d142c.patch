@@ -1,0 +1,179 @@
+diff --git a/ui/flock-stage.mjs b/ui/flock-stage.mjs
+index 702aca4e9b53a3012e51ed6e9f32606cb2f08f62..653c346068b065dcdf8ec150453e3dab9dd9427c 100644
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -1946,7 +1946,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     const size = birdSize(agent);
+     const r = size * 0.61;
+     if (state === 'asking') return { kind: state, x, y, r, ring: true, emoji: CUE.asking };
+-    if (state === 'grounded' && stalls.has(id) && agent.state !== 'error') return { kind: state, x, y, r, ring: true };
++    if (state === 'grounded' && stalls.has(id) && agent.state !== 'error') return { kind: state, x, y, r, ring: true, stalled: true };
+     if (state === 'reviewing') {
+       const target = card.hidden ? null : currentCardPos(card, now);
+       return { kind: state, x, y, r, target, emoji: CUE.reviewing };
+@@ -3828,8 +3828,32 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     ctx.restore();
+   }
+ 
++  function drawStallMark(x, y, r, t) {
++    ctx.save();
++    ctx.strokeStyle = t.ink3;
++    ctx.lineWidth = 1.4;
++    ctx.beginPath();
++    ctx.arc(x, y, r, 0, TAU);
++    ctx.stroke();
++
++    const badgeX = x + r * Math.SQRT1_2;
++    const badgeY = y - r * Math.SQRT1_2;
++    ctx.fillStyle = t.board;
++    ctx.beginPath();
++    ctx.arc(badgeX, badgeY, 6, 0, TAU);
++    ctx.fill();
++    ctx.fillStyle = t.ink2;
++    ctx.fillRect(badgeX - 2.5, badgeY - 3, 1.5, 6);
++    ctx.fillRect(badgeX + 1, badgeY - 3, 1.5, 6);
++    ctx.restore();
++  }
++
+   function drawBirdMark(mark, ticks, wallTime, flip, size, t, now, animate) {
+     if (mark.silent) return;
++    if (mark.stalled) {
++      drawStallMark(mark.x, mark.y, mark.r, t);
++      return;
++    }
+     if (mark.kind === 'working') {
+       const recent = ticks.filter(tick => wallTime - tick.time < TICK_LIFETIME_MS).slice(0, 10);
+       ctx.save();
+@@ -4008,17 +4032,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
+         focusPt: { x: parent.x, y: parent.y - 12 },
+         socialPt,
+       });
+-      if (stall) {
+-        ctx.save();
+-        ctx.strokeStyle = t.ink3;
+-        ctx.beginPath();
+-        ctx.arc(pt.x, pt.y, cSize * 0.62, 0, TAU);
+-        ctx.stroke();
+-        ctx.restore();
+-      }
+       ctx.save();
+-      if (stall) ctx.filter = 'grayscale(1)';
+-      if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
++      if (stall) ctx.globalAlpha = 0.85;
++      else if (isParkedOld && !isHoveredChild && cGrounded > 0.5) ctx.globalAlpha = 0.68;
+       drawBird(ctx, pt.x, pt.y - micro.hop * cGrounded, cSize, {
+         variant: cn.variant,
+         theme,
+@@ -4036,6 +4052,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
+         dense: compact,
+       });
+       ctx.restore();
++      if (stall) drawStallMark(pt.x, pt.y, cSize * 0.62, t);
+ 
+       if (isHoveredChild) {
+         const ch = cn.child || {};
+@@ -4271,7 +4288,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
+       ctx.save();
+       if (state === 'done') ctx.globalAlpha = 0.7;
+       if (state === 'grounded') {
+-        ctx.globalAlpha = 0.8;
++        ctx.globalAlpha = 0.85;
+         ctx.filter = 'grayscale(1)';
+       }
+       drawBird(ctx, px, py, size, {
+diff --git a/ui/flock-stage.test.mjs b/ui/flock-stage.test.mjs
+index 8862b1364229c6e33bc8d8fa0396e8510dda6221..d68472574cd5abb250da6f28f1e3b41043f81230 100644
+--- a/ui/flock-stage.test.mjs
++++ b/ui/flock-stage.test.mjs
+@@ -10,19 +10,34 @@ globalThis.matchMedia = query => ({ matches: query.includes('reduce'), addEventL
+ globalThis.requestAnimationFrame = fn => { nextFrame = fn; return 1; };
+ globalThis.cancelAnimationFrame = () => { nextFrame = null; };
+ const { mountFlockStage } = await import('./flock-stage.mjs');
++const { starlingPalette, STARLING_GRID } = await import('./starling.mjs');
+ 
+ /** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
+ function mount(model, opts = { resetEdges: true }) {
+   const words = [];
+-  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0 };
++  const drawn = { checks: 0, bareQuestions: 0, scales: [], birds: [], rings: [], dashes: 0, plumage: [] };
+   const listeners = {};
+   const picks = [];
+-  const gradient = () => ({ addColorStop() {} });
++  const gradient = () => ({ colors: [], addColorStop(_offset, color) { this.colors.push(color); } });
++  let plumage = null;
+   let previousTranslate = null, lastTranslate = null, lastMove = null;
+   const ctx = new Proxy({
+     measureText: text => ({ width: String(text).length * 6 }),
+     fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
+-    translate: (x, y) => { previousTranslate = lastTranslate; lastTranslate = { x, y }; },
++    filter: 'none',
++    save: () => filters.push(ctx.filter),
++    restore: () => { plumage = null; ctx.filter = filters.pop(); },
++    translate: (x, y) => {
++      previousTranslate = lastTranslate;
++      lastTranslate = { x, y };
++      if (x === -STARLING_GRID / 2 && y === -STARLING_GRID / 2) {
++        plumage = { filter: ctx.filter, colors: [] };
++        drawn.plumage.push(plumage);
++      }
++    },
++    fill: () => {
++      if (plumage) plumage.colors.push(...(ctx.fillStyle.colors || [ctx.fillStyle]));
++    },
+     scale: (x, y) => {
+       if (Math.abs(x) !== y || y >= 1) return;
+       drawn.scales.push(y);
+@@ -42,6 +57,7 @@ function mount(model, opts = { resetEdges: true }) {
+     createLinearGradient: gradient,
+     createRadialGradient: gradient,
+   }, { get: (own, key) => own[key] ?? (() => {}) });
++  const filters = [];
+   const canvas = {
+     style: {},
+     getContext: () => ctx,
+@@ -62,6 +78,7 @@ function mount(model, opts = { resetEdges: true }) {
+     drawn.birds.length = 0;
+     drawn.rings.length = 0;
+     drawn.dashes = 0;
++    drawn.plumage.length = 0;
+     clock += 1000;
+     frame(clock);
+   };
+@@ -79,6 +96,37 @@ function mount(model, opts = { resetEdges: true }) {
+ const card = (over = {}) => ({ id: 'gate', title: 'Parser Work', thread: 'parser', lane: 'done', ownerId: 'room/owner', ...over });
+ const board = (...cards) => ({ agents: [], board: cards });
+ 
++// Stall poses preserve the theme's harness palette on adults and native children.
++{
++  const originalMedia = globalThis.matchMedia;
++  try {
++    for (const theme of ['light', 'dark']) {
++      globalThis.matchMedia = query => ({
++        matches: query.includes('reduce') || theme === 'dark',
++        addEventListener() {}, removeEventListener() {},
++      });
++      for (const variant of ['jade', 'copper', 'cobalt']) {
++        const child = { id: 'child', name: 'Child', state: 'listening' };
++        const adult = { id: 'adult', name: 'Adult', variant, state: 'listening', children: [child] };
++        const s = mount({
++          agents: [adult], board: [],
++          stalls: [{ agentId: 'adult' }, { agentId: 'child', parentId: 'adult', kind: 'fledgling' }],
++        });
++        const palette = starlingPalette(variant, theme);
++        const rgb = palette.body.slice(1).match(/../g).map(hex => parseInt(hex, 16)).join(',');
++        const [fledgling, bird] = s.drawn.plumage;
++        assert.equal(bird.filter, 'none', `${theme} ${variant} adult retains its hue`);
++        assert.equal(fledgling.filter, 'none', `${theme} ${variant} fledgling retains its hue`);
++        assert.ok(bird.colors.some(color => color === palette.body || color.startsWith(`rgba(${rgb},`)));
++        assert.ok(fledgling.colors.includes(palette.belly));
++        s.stage.destroy();
++      }
++    }
++  } finally {
++    globalThis.matchMedia = originalMedia;
++  }
++}
++
+ // The raw model ID controls bird size in the actual stage. Conflicting display badges and effort
+ // have no impact. Size is recalculated when a session changes models.
+ {

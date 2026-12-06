@@ -12,6 +12,8 @@
 - A message that fails to reach an Antigravity bird is retried, and Starling reads the conversation first so the bird never gets two copies. If it still cannot be delivered, the card says "Could not deliver" or "May not have reached" and the sender is told.
 - The lead is told once when a bird waits on a permission prompt, and once when birds sit idle while cards are open.
 
+- Experimental: `./starling ams review` has reviewers rank candidates without seeing who wrote them, and `./starling ams judge --panel` asks several judges separately and accepts only a unanimous verdict. Both are tested. Neither has been measured, so there is no claim that they catch more mistakes. See [docs/blind-review.md](docs/blind-review.md).
+
 ### Changed
 
 - The README and the docs were edited for length and plain wording. The README is about 1,400 words, down from 2,400.
@@ -27,6 +29,7 @@
 ### Known limits
 
 - Two test suites (`validation/orchestration`, `validation/swarm-retro`) time out when the machine is heavily loaded. Run `./starling verify` on a quiet machine.
+- When birds sit idle, Starling hands open review cards to them by itself. One commit can get more than one review request this way.
 
 ## v0.1.0 (2026-12-06)
 

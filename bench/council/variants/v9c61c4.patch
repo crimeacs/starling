@@ -1,0 +1,72 @@
+diff --git a/bridge/token-usage.mjs b/bridge/token-usage.mjs
+index f09bba58d46cc11b9652c5a74ce23892b94b5b5a..ea65af0d65e966d166c26f5f4760ce35c259eaab 100644
+--- a/bridge/token-usage.mjs
++++ b/bridge/token-usage.mjs
+@@ -37,7 +37,8 @@
+ //     communication hcom send/ask/handoff/bundle, hcom term inject
+ //     coding        git add/commit/apply/mv/rm, sed -i / perl -i on a project file, `cat > file <<`
+ //                   to a project file, a script that writes a file (open(...,'w'|'a'),
+-//                   write_text, writeFileSync). Before testing: a call that patches and then
++//                   write_text, writeFileSync) unless every file it writes is one it names
++//                   under a temp folder or scratchpad (a target it does not name counts). Before testing: a call that patches and then
+ //                   runs the tests generated the patch. Temp/scratchpad files never count.
+ //     testing       ./starling verify, node --test / --check, a *.test.* file run by node (also
+ //                   from a loop), validate*.mjs, npm|pnpm|yarn|bun test, pytest, -m unittest,
+@@ -92,10 +93,36 @@ function projectWrite(outer, bodies) {
+     if (IN_PLACE.test(segment) && !new RegExp(TEMP).test(segment)) return 'shell:write';
+   }
+   for (const m of outer.matchAll(CAT_TO)) if (!isTemp(m[2]) && !m[2].startsWith('/dev/')) return 'shell:write';
+-  if (WRITES.test(outer) || bodies.some(b => WRITES.test(b))) return 'shell:script-writes';
++  for (const script of [outer, ...bodies]) {
++    if (!WRITES.test(script)) continue;
++    // A script that writes only to temp or scratchpad files it names is a harness (lana #11207);
++    // a target it does not name in this call (a variable from elsewhere) counts as project code.
++    const targets = writeTargets(script);
++    if (!targets.length || targets.some(t => t !== null && !isTemp(t))) return 'shell:script-writes';
++  }
+   return null;
+ }
+ 
++// The files a script writes, as far as the script itself names them: string literals, or
++// variables assigned a literal (also through Path('...') and `dir / 'name'`). null = unknown.
++function writeTargets(script) {
++  const vars = new Map();
++  for (const m of script.matchAll(/(?:^|[\s;(])(?:const\s+|let\s+|var\s+)?(\w+)\s*=\s*(?:Path\()?(['"])([^'"\n]+)\2/g)) vars.set(m[1], m[3]);
++  const resolve = expr => {
++    const e = expr.trim().replace(/^\(|\)$/g, '').trim();
++    const lit = /^(?:Path\()?(['"])([^'"\n]+)\1\)?$/.exec(e);
++    if (lit) return lit[2];
++    const joined = /^(\w+)\s*\/\s*(['"])([^'"\n]+)\2$/.exec(e);
++    if (joined) return vars.has(joined[1]) ? `${vars.get(joined[1])}/${joined[3]}` : null;
++    return /^\w+$/.test(e) && vars.has(e) ? vars.get(e) : null;
++  };
++  const out = [];
++  for (const m of script.matchAll(/((?:Path\([^()\n]*\)|\([^()\n]*\)|[\w.]+))\.write_(?:text|bytes)\(/g)) out.push(resolve(m[1]));
++  for (const m of script.matchAll(/\bopen\(\s*([^,()\n]+?)\s*,\s*(?:mode\s*=\s*)?['"][wax]/g)) out.push(resolve(m[1]));
++  for (const m of script.matchAll(/\b(?:writeFileSync|appendFileSync)\(\s*([^,()\n]+?)\s*,/g)) out.push(resolve(m[1].replace(/^`([^`$]*)`$/, "'$1'")));
++  return out;
++}
++
+ /** Category of one shell command. Returns { category, rule }. */
+ export function categorizeCommand(command) {
+   const text = String(command || '');
+diff --git a/bridge/token-usage.test.mjs b/bridge/token-usage.test.mjs
+index 7575a3c9b33baa9827dbe59cafdb584a13789024..5df2a08f03d86c973edb11307ff252f0853b5de6 100644
+--- a/bridge/token-usage.test.mjs
++++ b/bridge/token-usage.test.mjs
+@@ -40,5 +40,15 @@ assert.equal(cat("sed -i '' 's/a/b/' /private/tmp/s/h/shot.cjs && node /private/
+ // (c) Test files run from a loop.
+ assert.equal(cat('for t in adapter/a.test.mjs ui/b.test.mjs; do node $t >/dev/null 2>&1; echo "$t $?"; done'), 'testing');
++// A script that writes only files it names under a temp folder is a harness (lana #11207, v2.1):
++// the same temp test as for sed -i and cat >, applied to the script's write targets.
++assert.equal(cat("python3 - <<'PY'\nfrom pathlib import Path\nbase=Path('/private/tmp/n-feed.mjs').read_text()\nPath('/private/tmp/n-swarm.mjs').write_text(base)\nPY\nnode /private/tmp/n-swarm.mjs"), 'testing');
++assert.equal(cat("python3 - <<'PY'\nout='/private/tmp/s/scratchpad/r.json'\nopen(out,'w').write('x')\nPY"), 'reading', 'writes only a named temp file');
++assert.equal(cat("node -e \"require('fs').writeFileSync('/tmp/x.json','1')\""), 'reading');
++//     A target the call does not name is not assumed to be temp.
++assert.equal(cat("python3 - <<'PY'\nd=Path('${d}')\n(d/'probe.py').write_text('x')\nPY\npython3 ${d}/probe.py"), 'coding');
++assert.equal(cat("python3 - <<'PY'\nopen(sys.argv[1],'w').write('x')\nPY"), 'coding');
++//     One project target among temp ones is coding.
++assert.equal(cat("python3 - <<'PY'\nPath('/tmp/a.txt').write_text('1')\np='bridge/x.mjs'\nopen(p,'w').write('2')\nPY"), 'coding');
+ // Redirecting output to an evidence file is not coding.
+ assert.equal(cat('timeout 900 ./starling verify > work/x/verify.txt 2>&1'), 'testing');
+ 
