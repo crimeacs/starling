@@ -219,6 +219,9 @@ console.log('COUNCIL_REVIEW_OK');
 
   // Same-harness-only panels are refused.
   await assert.rejects(cli.cmdReview(['@eps', '--thread', 'pick'], deps), /no reviewer from another harness.*@alpha/);
+  // Judge osprey #30759: an ad-hoc session or a colour variant names no harness, so it is not "another harness".
+  outer.set('zed', { tool: 'adhoc' }); outer.set('yan', { tool: 'copper' });
+  await assert.rejects(cli.cmdReview(['@zed', '@yan', '--thread', 'pick'], deps), /no reviewer from another harness.*@alpha/);
   const started = JSON.parse(await quiet(() => cli.cmdReview(['@delta', '@eps', '--thread', 'pick', '--quorum', '2', '--check', 'tests pass'], deps)));
   assert.equal(started.ok, true);
   assert.equal(started.reviewThread, 'pick-review');

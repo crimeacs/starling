@@ -14,6 +14,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   buildReviewPrompt, collectCandidates, collectReplies, createReview, decide, revealMap, seededRng, stageView, tally,
 } from './council.mjs';
+import { harnessKind } from './judge-panel.mjs';
 
 const threadPattern = /^[\w.:-]{1,64}$/;
 const cryptoRng = () => randomInt(0, 2 ** 32) / 2 ** 32;
@@ -147,7 +148,9 @@ export async function cmdReview(args, deps) {
 
   const found = collectCandidates(events, a.thread);
   if (found.length < 2) throw new Error(`Blind review needs at least 2 CANDIDATE: replies on #${a.thread}; found ${found.length}.`);
-  const toolOf = h => String(ctx.outerByHandle?.get(h)?.tool || '').toLowerCase() || null;
+  // The harness a handle runs on, or null when its roster row names none (ad-hoc session, colour variant):
+  // unknown is never "another harness".
+  const toolOf = h => { const row = ctx.outerByHandle?.get(h); return harnessKind(row?.tool) || harnessKind(row?.provider); };
   const candidates = found.map(c => ({ ...c, tool: toolOf(c.author), body: withArtifact(deps.ROOT, c) }));
 
   // Every candidate needs at least one reviewer from another harness than its author (when known).

@@ -126,4 +126,45 @@ const REJ = 'VERDICT: REJECT — the guard is gone: a missing journal crashes ve
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// Judge osprey #30759, must-fix 2: a tool string that names no harness is "unknown", never "another harness".
+// An ad-hoc session is whatever its owner runs (the live lead is a Claude Code session listed as adhoc), and a
+// bird that left the roster may carry only its colour variant.
+for (const tool of ['adhoc', 'copper', 'cobalt', 'jade', 'Fixture harness']) assert.equal(harnessKind(tool), null, tool);
+assert.equal(harnessKind('antigravity'), 'antigravity');
+assert.equal(harnessKind('Gemini CLI'), 'gemini');
+{
+  const adhocJudge = checkPanel({ judges: [{ handle: 'bobo', harness: 'claude' }, { handle: 'claudelead', harness: 'adhoc' }], authors: claudeAuthor });
+  assert.equal(adhocJudge.ok, false);
+  assert.deepEqual(adhocJudge.crossHarness, []);
+  assert.match(adhocJudge.errors.join(';'), /no judge runs on a harness other than the author's/);
+  assert.match(adhocJudge.errors.join(';'), /@claudelead: harness unknown/);
+  // An author known only by a colour variant does not make two Claude judges "another harness".
+  const variantAuthor = checkPanel({ judges: [{ handle: 'bobo', harness: 'claude' }, { handle: 'zeno', harness: 'claude' }], authors: [{ handle: 'gone', harness: 'copper' }] });
+  assert.equal(variantAuthor.ok, false);
+  assert.deepEqual(variantAuthor.crossHarness, []);
+}
+
+// Must-fix 3: the text other agents read says when a panel was forced, and one judge named twice is one judge.
+{
+  const at = '2026-12-05T10:00:00.000Z';
+  const verdict = (from, text, id) => ({ id, type: 'message', ts: '2026-12-05T10:05:00.000Z', data: { from, thread: 't1', text } });
+  const forced = { thread: 't1', ts: at, forced: true, problems: ['@nase contributed to the submission'],
+    judges: [{ handle: 'nase', harness: 'claude' }, { handle: 'nida', harness: 'codex' }] };
+  const r = panelVerdict({ panel: forced, events: [verdict('nase', 'VERDICT: ACCEPT — fine', 1), verdict('nida', 'VERDICT: ACCEPT — fine', 2)] });
+  assert.equal(r.forced, true);
+  const first = formatPanel(r).split('\n')[0];
+  assert.match(first, /FORCED/);
+  assert.match(first, /@nase contributed to the submission/);
+  // An unforced panel's first line is unchanged.
+  const clean = panelVerdict({ panel: { ...forced, forced: false, problems: [], judges: [{ handle: 'kiri', harness: 'claude' }, { handle: 'nida', harness: 'codex' }] },
+    events: [verdict('kiri', 'VERDICT: ACCEPT — fine', 1), verdict('nida', 'VERDICT: ACCEPT — fine', 2)] });
+  assert.equal(formatPanel(clean).split('\n')[0], 'Panel #t1: ACCEPTED');
+  // --panel @a @a --force with one ACCEPT from @a is not a panel of two.
+  const twice = panelVerdict({ panel: { thread: 't1', ts: at, forced: true, problems: ['a judge is listed twice'], judges: [{ handle: 'nida', harness: 'codex' }, { handle: '@NIDA', harness: 'codex' }] },
+    events: [verdict('nida', 'VERDICT: ACCEPT — fine', 1)] });
+  assert.equal(twice.accepted, false);
+  assert.notEqual(twice.state, 'accepted');
+  assert.match(formatPanel(twice).split('\n')[0], /not accepted/);
+}
 console.log('JUDGE_PANEL_OK');

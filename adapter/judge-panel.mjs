@@ -13,15 +13,23 @@ export const PANEL_MIN_JUDGES = 2;
 
 const norm = h => String(h || '').trim().replace(/^@/, '').split('/').pop().toLowerCase();
 
-/** 'claude' | 'codex' | 'antigravity' | 'gemini' | other | null, from a roster tool/variant string. */
+// Harnesses hcom can launch, by the name its roster gives them.
+const OTHER_HARNESSES = new Set(['opencode', 'kilo', 'pi', 'omp', 'hermes', 'cursor', 'kimi', 'copilot', 'qoder', 'grok']);
+
+/**
+ * The harness a roster tool or provider string names: 'claude' | 'codex' | 'antigravity' | 'gemini' | another
+ * hcom harness | null. A string that names no harness is null (unknown), never a harness of its own: an ad-hoc
+ * session is whatever its owner runs (a Claude Code lead is listed as "adhoc"), and a bird that left the roster
+ * may be known only by its colour variant. Unknown never counts as "another harness" (checkPanel refuses it).
+ */
 export function harnessKind(tool) {
   const raw = String(tool || '').trim().toLowerCase();
   if (!raw) return null;
   if (raw.includes('claude')) return 'claude';
   if (raw.includes('codex')) return 'codex';
-  if (raw.includes('antigravity') || raw === 'agy' || raw === 'adhoc') return 'antigravity';
+  if (raw.includes('antigravity') || raw === 'agy') return 'antigravity';
   if (raw.includes('gemini')) return 'gemini';
-  return raw;
+  return OTHER_HARNESSES.has(raw) ? raw : null;
 }
 
 /**
@@ -95,7 +103,8 @@ const tsOf = ev => {
 /**
  * Aggregate a panel from journal events.
  * panel: { thread, judges: [{ handle, harness }], ts (ISO, when the panel was dispatched) }
- * Returns { state: 'accepted'|'rejected'|'split'|'incomplete', accepted, judges: [...], objections: [...] }.
+ * Returns { state: 'accepted'|'rejected'|'split'|'incomplete', accepted, forced, problems, judges: [...], objections: [...] }.
+ * forced/problems repeat what the record says about a panel sent with --force against the composition rule.
  * Per judge: state 'accept'|'reject'|'unparsed'|'missing', parsed (what the parser read) and raw (the text).
  */
 export function panelVerdict({ panel, events = [] }) {
@@ -127,10 +136,14 @@ export function panelVerdict({ panel, events = [] }) {
     return { ...base, state: 'missing', id: null, ts: null, parsed: null, raw: msgs.length ? String(msgs.at(-1).data.text || '') : '' };
   });
   const n = s => judges.filter(j => j.state === s).length;
-  const accepted = judges.length >= PANEL_MIN_JUDGES && n('accept') === judges.length;
+  // One judge named twice is one judge: the minimum counts distinct handles.
+  const distinct = new Set(judges.map(j => j.handle)).size;
+  const accepted = distinct >= PANEL_MIN_JUDGES && n('accept') === judges.length;
   const state = accepted ? 'accepted' : n('reject') && n('accept') ? 'split' : n('reject') ? 'rejected' : 'incomplete';
   const objections = judges.filter(j => j.state === 'reject').map(j => ({ handle: j.handle, reason: j.parsed.reason, counterfactual: j.parsed.counterfactual }));
-  return { thread, state, accepted, judges, objections };
+  const forced = panel?.forced === true;
+  const problems = Array.isArray(panel?.problems) ? panel.problems.map(String) : [];
+  return { thread, state, accepted, forced, problems, judges, objections };
 }
 
 /** Panel records written by `ams judge --panel` (runtime/ams-panels.jsonl), oldest first. */
@@ -158,7 +171,9 @@ export function panelViews(runtimeDir, swarmId, events, { max = 8 } = {}) {
 /** Plain-text report: each judge's raw text beside the verdict parsed from it. */
 export function formatPanel(result, { rawChars = 600 } = {}) {
   const label = { accept: 'ACCEPT', reject: 'REJECT', unparsed: 'UNPARSED (counts as not accepted)', missing: 'MISSING (counts as not accepted)' };
-  const lines = [`Panel #${result.thread}: ${result.state.toUpperCase()}${result.accepted ? '' : ' (not accepted)'}`];
+  // A forced panel says so on the first line: this text is what other agents read.
+  const forced = result.forced ? ` · FORCED (composition rule not met${result.problems?.length ? `: ${result.problems.join('; ')}` : ''})` : '';
+  const lines = [`Panel #${result.thread}: ${result.state.toUpperCase()}${result.accepted ? '' : ' (not accepted)'}${forced}`];
   for (const j of result.judges) {
     lines.push(`  @${j.handle} (${j.harness || 'harness?'}): ${label[j.state]}`);
     lines.push(`    parsed as: ${j.parsed ? `${j.parsed.verdict}${j.parsed.reason ? ` — ${j.parsed.reason}` : ''}` : '(nothing)'}`);

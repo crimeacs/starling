@@ -47,6 +47,20 @@ Use it after `./starling ams explore`, once two or more birds have replied on th
 
 Both appear in the board's Room tab while a review or a panel exists.
 
+## Known limits
+
+- A reviewer who wrote one of the candidates still votes on it. With a single readable review, that reviewer's
+  own candidate can come out first and be recorded as chosen "with the panel". `review status` also prints the
+  mean rank without self-votes; the leader is not computed from it.
+- "Blind" means names are removed from the text. The thread name and an `--artifact` path are passed on as they
+  are, so a path such as `candidate-<handle>.md` can still give the author away. A bird whose handle is a common
+  word makes the cleaned text read oddly.
+- A bird whose harness Starling cannot tell (an ad-hoc session, a bird that has left the roster) counts as
+  unknown, not as another harness. A review or panel that depends on it is refused unless you pass `--force`.
+- On the board, a split panel and an accepted one differ only in their caption.
+- The tests use recorded messages. We have no record of either command being run against live birds in a real
+  swarm.
+
 ## The benchmark
 
 `bench/council/` holds 14 real Starling commits as 42 patches: each commit's own diff, and two copies of it with

@@ -2540,6 +2540,7 @@ async function loadScopedSwarmAmsContext(swarmId = '') {
       base_name: h,
       name: h,
       tool: a.variant || a.provider || '',
+      provider: a.provider || '',
       status: a.state || 'listening',
     });
   }
@@ -2708,7 +2709,9 @@ async function dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forc
   const jp = await import('./adapter/judge-panel.mjs');
   const ctx = await loadScopedSwarmAmsContext(swArg);
   const byHandle = ctx.rosterKnown ? ctx.currentOuterByHandle : ctx.outerByHandle;
-  const toolOf = h => jp.harnessKind(byHandle.get(h)?.tool || ctx.outerByHandle.get(h)?.tool || '');
+  // A bird that left the roster is known from the board snapshot, whose `tool` may be only a colour variant:
+  // fall back to its provider, and leave the harness unknown (refused unless forced) when neither names one.
+  const toolOf = h => [byHandle.get(h), ctx.outerByHandle.get(h)].flatMap(row => [row?.tool, row?.provider]).map(jp.harnessKind).find(Boolean) || null;
   const judges = parsed.targets.map(t => t.replace(/^@/, '').toLowerCase()).map(h => ({ handle: h, harness: toolOf(h) }));
   const authors = [...contributors].map(h => ({ handle: h, harness: toolOf(h) }));
   const check = jp.checkPanel({ judges, authors });
