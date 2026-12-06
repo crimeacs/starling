@@ -7,7 +7,7 @@ commit. The same rule applies to people and to the agents ("birds") in a swarm.
 
 ```bash
 git clone https://github.com/crimeacs/starling.git starling && cd starling
-./install.sh          # checks Node, git and your harnesses, installs hcom, runs the tests
+./install.sh          # checks Node, git and your harnesses, installs hcom, runs a short smoke check
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
 
