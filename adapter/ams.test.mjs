@@ -39,6 +39,10 @@ const acceptedWork = 'the renderer in #4780, SHA-256 756902bd5eab, and its valid
 const acceptedWorkSignal = parseAmsSignal('VERDICT: ACCEPT ' + acceptedWork);
 assert.deepEqual([acceptedWorkSignal.verdict, acceptedWorkSignal.reason], ['ACCEPT', acceptedWork]);
 assert.equal(parseAmsSignal('- **VERDICT: ACCEPT the renderer in #4780**').verdict, 'ACCEPT');
+// A bold head closed after the full stop (seen from judges on the council bench) is still the verdict.
+assert.equal(parseAmsSignal("**VERDICT: REJECT.** The candidate's own test file fails.").verdict, 'REJECT');
+assert.equal(parseAmsSignal('**VERDICT: ACCEPT.** node bridge/x.test.mjs passes and the probe fails on the base.').verdict, 'ACCEPT');
+assert.equal(parseAmsSignal('**VERDICT: ACCEPT.** only if the checks succeed').verdict, null);
 assert.equal(parseAmsSignal('VERDICT: ACCEPT — Verified behavior when input is empty.').verdict, 'ACCEPT');
 assert.equal(parseAmsSignal('VERDICT: ACCEPT — the parser handles empty inputs when the cache is cold').verdict, 'ACCEPT');
 assert.equal(parseAmsSignal('VERDICT: REJECT — the parser fails if the file is empty').verdict, 'REJECT');

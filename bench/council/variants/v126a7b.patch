@@ -1,0 +1,234 @@
+diff --git a/ui/README.md b/ui/README.md
+index f9f9de3a94de559a13c639429f12dfce4951f36f..303a0d67d9bac463a3a7f2103b727fb43f3a4761 100644
+--- a/ui/README.md
++++ b/ui/README.md
+@@ -43,6 +43,23 @@ Expressions are `idle`, `focused`, `waiting`, `asking`, `done`, and `error`; `bl
+ 
+ The renderer has no internal clock or continuous animation timer. The demo's “Blink once” schedules one short animation and honors `prefers-reduced-motion`. Any embedding host owns motion scheduling and should preserve that behavior.
+ 
++### Model size on the live stage
++
++The canvas prefers `stage.agents[].modelTier` (1–3). Older snapshots use the reported `stage.agents[].model` ID. Tier 3 also has a fuller chest and wider wing. Each tier scales the bird's fitted size, including its ring and pointer target. The lead has its own base size and perch.
++
++| Reported family | Scale |
++| --- | ---: |
++| Codex Astra | 1.20× |
++| Codex Sol | 1.00× |
++| Claude Opus | 1.20× |
++| Claude Sonnet | 1.00× |
++| Claude Haiku | 0.85× |
++| Gemini Pro | 1.20× |
++| Gemini Flash | 1.00× |
++| Missing or other model ID | 1.00× |
++
++These are relative visual tiers within each harness. For example, `gpt-6.2-astra` is larger than `gpt-6.2-sol`, and `claude-opus-5-5` is larger than a Sonnet bird in the same role. The snapshot's model ID also remains available in the bird tooltip.
++
+ ## Mount the compact board
+ 
+ Include `swarm-ui.css` in the host. Feed `mountSwarm` our presentation model, **not raw hcom JSON**:
+diff --git a/ui/flock-stage.mjs b/ui/flock-stage.mjs
+index f96641294f39bbac4bb6d4d8365ab95006281cb1..39e8ab220787db2fd090ce99e96132c6c59bacff 100644
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -594,7 +594,7 @@ function starlingPlumage({ parsePath, mapPoints, mix, lin, rad, BODY, WING, CHIC
+       feathers(fill, seq(4, i => [...tp(-6, 2.4 - i * 1.5), ...tp(28.6 - [0, 0.7, 1.9, 3.6][i], 6.2 - i * 3.4), 8.4, 0.09]), flight(P, dark), mix(P.m, P.e, 0.55));
+     },
+     // One silhouette, glazed with gloss where the light catches it, and a single band of spangles.
+-    body({ fill, line, P, ink, dark }) {
++    body({ fill, line, P, ink, dark, body: BODY }) {
+       fill(blade(33, 80, 18.5, 94.5, 8), mix(P.m, P.d, 0.4));                                      // upper tail coverts
+       fill(BODY, lin(74, 26, 60, 106, [0, P.m], [0.55, mix(P.m, P.d, 0.6)], [1, P.d]));
+       fill(BODY, rad(95, 67, 30, [0, P.body, 0.9], [0.5, P.body, 0.5], [1, P.body, 0]));          // breast
+@@ -667,6 +667,19 @@ setStarlingPlumage(STARLING_PLUMAGE);
+ // The toes grip the perch this fraction of the bird's size below its centre.
+ const FEET = STARLING_PERCH / STARLING_GRID - 0.5;
+ 
++// Presentation tiers for reported model families. Unknown IDs keep the base size.
++const MODEL_SIZE = { astra: 1.2, sol: 1, opus: 1.2, sonnet: 1, haiku: 0.85, pro: 1.2, flash: 1 };
++
++function modelSizeScale({ model, modelTier } = {}) {
++  if ([1, 2, 3].includes(modelTier)) return [0.85, 1, 1.2][modelTier - 1];
++  if (typeof model !== 'string') return 1;
++  const id = model.trim().toLowerCase();
++  const family = id.match(/^(?:gpt-[\d.]+-)?(astra|sol)(?:[-.:]|$)/)?.[1]
++    ?? id.match(/^(?:claude-(?:[\d.]+-)*)?(opus|sonnet|haiku)(?:[-.:]|$)/)?.[1]
++    ?? id.match(/^gemini-[\d.]+-(pro|flash)(?:[-.:]|$)/)?.[1];
++  return MODEL_SIZE[family] ?? 1;
++}
++
+ function drawBird(ctx, cx, cy, size, opts = {}) {
+   const flip = opts.flip === -1 ? -1 : 1;
+   // A perched bird tips about its toes; one on the wing banks about its own middle.
+@@ -689,6 +702,7 @@ function drawBird(ctx, cx, cy, size, opts = {}) {
+     flap: opts.flap || 0,
+     headPitch: opts.headPitch || 0,
+     tailPitch: opts.tailPitch || 0,
++    strong: Boolean(opts.strong),
+     speaking: Boolean(opts.speaking),
+     lead: Boolean(opts.lead),
+     chick: Boolean(opts.chick),
+@@ -1318,8 +1332,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
+ 
+   const isCompact = () => agents.length > 8;
+   let peerSize = 64; // fitted in computeAnchors so a big flock on a small screen still perches without piling up
+-  // A small flock gets real presence: lead ~76, peers ~64, fledglings ~37. A dense one keeps the compact sizes.
+-  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize);
++  // A small flock gets real presence. Apply its reported model tier within each role's size.
++  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize) * modelSizeScale(a);
+   const chickFor = size => clamp(Math.round(size * (isCompact() ? 0.52 : 0.58)), 12, 38);
+   const chickSize = () => chickFor(peerSize);
+ 
+@@ -1421,33 +1435,38 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     const margin = clamp(width * 0.06, compact ? 30 : 60, 84);
+     const usable = Math.max(60, width - margin * 2);
+     const floor = height - 86; // keep clear of the dock
+-    const kidTotal = peers.reduce((sum, p) => sum + (Array.isArray(p.children) ? p.children.filter(c => c.state !== 'disconnected').length : 0), 0);
++    const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
++    const kidTotal = peers.reduce((sum, p) => sum + kidsOf(p), 0);
++    const scales = peers.map(modelSizeScale);
++    const totalScale = scales.reduce((sum, scale) => sum + scale, 0);
++    const maxScale = Math.max(...scales);
+     // Largest bird that still fits the flock into the rows available below the board.
+     const fit = size => {
+-      const rowGap = size + (size < 30 ? 22 : compact ? 30 : 42);
+-      const firstMid = Math.min(floor, boardRect.y + boardRect.h + (compact ? 58 : 78) + size * FEET);
++      const largest = size * maxScale;
++      const rowGap = largest + (size < 30 ? 22 : compact ? 30 : 42);
++      const firstMid = Math.min(floor, boardRect.y + boardRect.h + (compact ? 58 : 78) + largest * FEET);
+       const maxRows = Math.max(1, 1 + Math.floor((floor - firstMid) / rowGap));
+       const kidsW = kidTotal * chickFor(size) * 0.9;
+-      return { size, rowGap, firstMid, maxRows, need: Math.ceil((peers.length * (size + (compact ? 8 : 40)) + kidsW) / usable) };
++      const birdsW = size * totalScale + peers.length * (compact ? 8 : 40);
++      return { size, rowGap, firstMid, maxRows, need: Math.ceil((birdsW + kidsW) / usable) };
+     };
+     const tries = (compact ? [36, 30, 24, 20] : [64, 54, 44, 36]).map(fit);
+     const pick = tries.find(f => f.need <= f.maxRows) || tries[tries.length - 1];
+     peerSize = pick.size;
+     const { size, rowGap, firstMid, maxRows } = pick;
+-    const comfy = size + (compact ? 26 : 64);
+-    const rows = Math.min(maxRows, Math.max(pick.need, Math.ceil((peers.length * comfy) / usable)));
++    const breath = compact ? 26 : 64;
++    const comfyW = size * totalScale + peers.length * breath;
++    const rows = Math.min(maxRows, Math.max(pick.need, Math.ceil(comfyW / usable)));
+     const perRow = Math.ceil(peers.length / rows);
+     const sag = clamp(width * 0.024, 10, 30);
+     for (let r = 0; r < rows; r++) wires.push({ mid: firstMid + r * rowGap, sag: sag * (1 - r * 0.18) });
+ 
+     // Each bird gets a slot as wide as itself plus its fledglings, so families never sit on a neighbour.
+     const cs = chickSize();
+-    const kidsOf = a => (Array.isArray(a.children) ? a.children.filter(c => c.state !== 'disconnected').length : 0);
+-    const breath = compact ? 26 : 64;
+     for (let r = 0; r < rows; r++) {
+       const row = peers.slice(r * perRow, (r + 1) * perRow);
+       if (!row.length) continue;
+-      const slots = row.map(p => size + breath + (kidsOf(p) ? kidsOf(p) * cs * 0.9 + 8 : 0));
++      const slots = row.map(p => birdSize(p) + breath + (kidsOf(p) ? kidsOf(p) * cs * 0.9 + 8 : 0));
+       const natural = slots.reduce((a, b) => a + b, 0);
+       // Small flocks spread to roughly the board's width; crowded rows shrink their slots to fit.
+       const k = Math.min(1, usable / natural);
+@@ -4308,6 +4327,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
+ 
+       drawBird(ctx, px, py, size, {
+         variant: a.variant,
++        strong: modelSizeScale(a) === 1.2,
+         theme,
+         expression: isBlocked || activeBubble?.beatKind === 'help' ? 'asking' : a.state === 'error' ? 'error' : 'idle',
+         flap: pose ? pose.flap : micro.flap,
+diff --git a/ui/flock-stage.test.mjs b/ui/flock-stage.test.mjs
+index 7500a2f3f1035c7332a280913895c300306118b3..3312e36809cf71809d62ed74cadd5eba8578a698 100644
+--- a/ui/flock-stage.test.mjs
++++ b/ui/flock-stage.test.mjs
+@@ -14,13 +14,14 @@ const { mountFlockStage } = await import('./flock-stage.mjs');
+ /** A mounted stage plus what it wrote in its last frame: every text, and how many check / bare '?' glyphs. */
+ function mount(model, opts = { resetEdges: true }) {
+   const words = [];
+-  const drawn = { checks: 0, bareQuestions: 0 };
++  const drawn = { checks: 0, bareQuestions: 0, scales: [] };
+   const listeners = {};
+   const picks = [];
+   const gradient = () => ({ addColorStop() {} });
+   const ctx = new Proxy({
+     measureText: text => ({ width: String(text).length * 6 }),
+     fillText: (text, x, y) => { words.push({ text: String(text), x, y }); },
++    scale: (x, y) => { if (Math.abs(x) === y && y < 1) drawn.scales.push(y); },
+     lineTo: (x, y) => { if (x === 4.2 && y === -3) drawn.checks++; }, // the last stroke of drawGlyph's check
+     arc: (x, y, r, a0) => { if (x === 0 && y === -2 && r === 2.5 && Math.abs(a0 - Math.PI * 0.95) < 1e-6) drawn.bareQuestions++; },
+     createLinearGradient: gradient,
+@@ -42,6 +43,7 @@ function mount(model, opts = { resetEdges: true }) {
+     words.length = 0;
+     drawn.checks = 0;
+     drawn.bareQuestions = 0;
++    drawn.scales.length = 0;
+     clock += 1000;
+     frame(clock);
+   };
+@@ -59,6 +61,23 @@ function mount(model, opts = { resetEdges: true }) {
+ const card = (over = {}) => ({ id: 'gate', title: 'Parser Work', thread: 'parser', lane: 'done', ownerId: 'room/owner', ...over });
+ const board = (...cards) => ({ agents: [], board: cards });
+ 
++// The raw model ID controls bird size in the actual stage. Conflicting display badges and effort
++// have no impact. Size is recalculated when a session changes models.
++{
++  const ids = ['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-3-5-haiku', 'gemini-3.1-pro', 'gemini-3-flash', null];
++  const agents = ids.map((model, i) => ({ id: `room/model-${i}`, variant: 'jade', state: 'listening', model, modelBadge: 'Astra (high)' }));
++  const s = mount({ agents, board: [] });
++  const scales = s.drawn.scales.slice();
++  assert.equal(scales.length, agents.length);
++  assert.ok(scales[0] > scales[1] && scales[2] > scales[3] && scales[3] > scales[4] && scales[5] > scales[6]);
++  assert.equal(scales[1], scales[7]);
++  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, model: 'gpt-6.2-sol' } : a), board: [] });
++  assert.equal(s.drawn.scales[0], s.drawn.scales[1]);
++  s.update({ agents: agents.map((a, i) => i === 0 ? { ...a, modelTier: 1 } : a), board: [] });
++  assert.ok(s.drawn.scales[0] < s.drawn.scales[1]);
++  s.stage.destroy();
++}
++
+ // 1. The ✓ is the acceptance, not the lane. A recorded acceptance carries it everywhere.
+ {
+   const accepted = card({ badge: '✓', judgedBy: 'room/judge', verifiedBy: 'room/judge', counterfactuals: 1,
+diff --git a/ui/starling.mjs b/ui/starling.mjs
+index c7813d9643ae1ee3fbae8ba048ac5f8567280778..70950d89ca8e1bff74eb1a419e1bab6b22f2e5d1 100644
+--- a/ui/starling.mjs
++++ b/ui/starling.mjs
+@@ -169,9 +169,12 @@ function adult(o, P, lod, X) {
+   // Tail space (s along, t across), wing space, and cervical head space about the atlanto-occipital pivot (88, 42).
+   const tr = rotation(30, 90, -lift * 0.07 + tpOff), tp = (s, t) => tr(28 - s * 0.891 + t * 0.455, 93 + s * 0.455 + t * 0.891);
+   const wr = rotation(80, 54, asking ? 0.5 : lift >= 0 ? lift * 0.7 : lift * 0.1);
+-  const sp = (u, v) => [84.5 - u * 0.86 + v * 0.589, 55.4 + u * 0.545 + v * 0.929], wp = (u, v) => wr(...sp(u, v));
++  const sp = (u, v) => [84.5 - u * 0.86 + v * 0.589, 55.4 + u * 0.545 + v * 0.929];
++  const wp = (u, v) => wr(...sp(u, v * (o.strong ? 1.16 : 1)));
++  const broadenChest = (x, y) => [x + 5 * clamp((x - 74) / 22, 0, 1) * Math.max(0, 1 - Math.abs(y - 75) / 25), y];
++  const body = o.strong ? mapPoints(BODY, broadenChest) : BODY;
+   const hr = hp ? rotation(88, 42, hp) : null, hm = p => (hr ? mapPoints(p, hr) : p), hpPt = (x, y) => (hr ? hr(x, y) : [x, y]);
+-  const c = { fill, line, dot, o, P, ink, dark, tp, sp, wp, hm, hpPt };
++  const c = { fill, line, dot, o, P, ink, dark, tp, sp, wp, hm, hpPt, body };
+ 
+   // Tail: stepped rectrices, the outer ones longer, so the tip is notched.
+   if (full) X.tail(c);
+@@ -195,8 +198,8 @@ function adult(o, P, lod, X) {
+   // Body: one silhouette in the harness hue with a lighter breast; the flat art carries no speckles.
+   if (full) X.body(c);
+   else {
+-    fill(BODY, P.body);
+-    fill(BREAST, P.belly);
++    fill(body, P.body);
++    fill(o.strong ? mapPoints(BREAST, broadenChest) : BREAST, P.belly);
+     if (!mini) fill(CROWN_GLOSS, P.h, { opacity: 0.7 });
+   }
+ 
+@@ -312,13 +315,13 @@ export function setStarlingPlumage(art) {
+  */
+ export function starlingShapes({
+   variant = 'copper', expression = 'idle', blink = 0, look = 0, lookY = 0, theme = 'light',
+-  flap = 0, headPitch = 0, tailPitch = 0, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
++  flap = 0, headPitch = 0, tailPitch = 0, strong = false, speaking = false, lead = false, chick: fledgling = false, detail = 'full',
+ } = {}) {
+   variant = resolveVariant(variant);
+   theme = theme === 'dark' ? 'dark' : 'light';
+   const o = {
+     variant, theme, blink, look, lookY, flap, headPitch, tailPitch,
+-    speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
++    strong, speaking, lead, expression: EXPRESSIONS.includes(expression) ? expression : 'idle',
+   };
+   const lod = detail === 'mini' ? 0 : detail === 'mid' || !plumage ? 1 : 2;
+   return fledgling ? chick(o, PALETTES[variant][theme], lod, plumage?.chick) : adult(o, PALETTES[variant][theme], lod, plumage?.adult);

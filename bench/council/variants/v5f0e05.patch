@@ -1,0 +1,195 @@
+diff --git a/ui/cockpit-client.mjs b/ui/cockpit-client.mjs
+index 7d05671a8af28d3c50be368a51f05ba5ce508996..19d0b4b8b881b54fb9dc91df4e6ae970d85febbb 100644
+--- a/ui/cockpit-client.mjs
++++ b/ui/cockpit-client.mjs
+@@ -42,6 +42,11 @@ const goalEditor = document.getElementById('goal-editor');
+ const goalCriteria = document.getElementById('goal-criteria');
+ const goalStatus = document.getElementById('goal-status');
+ const goalSaveBtn = document.getElementById('goal-save');
++const stallStrip = document.createElement('section');
++stallStrip.className = 'hud-panel stage-stalls';
++stallStrip.setAttribute('aria-label', 'Stalled birds');
++stallStrip.hidden = true;
++document.body.append(stallStrip);
+ const stopGoalBtn = document.createElement('button');
+ stopGoalBtn.type = 'button';
+ stopGoalBtn.className = 'chip-btn plain stop-goal';
+@@ -345,6 +350,7 @@ function renderTopHud(snap) {
+     return;
+   }
+   renderGoalBanner(snap);
++  renderStageStalls(snap);
+   updateLegendTooltips(snap);
+   if (snap.verification) {
+     verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
+@@ -352,6 +358,22 @@ function renderTopHud(snap) {
+   }
+ }
+ 
++function renderStageStalls(snap) {
++  const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
++  const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
++  stallStrip.hidden = stalls.length === 0;
++  const html = stalls.map(stall => {
++    const label = typeof stall.text === 'string' && stall.text
++      ? stall.text : `${stall.name || stall.agentId} · Stalled`;
++    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}" title="${escHtml(label)}">${label}</button>`;
++  }).join('');
++  if (stallStrip.innerHTML !== html) {
++    const focused = document.activeElement?.dataset?.stalledBird;
++    stallStrip.innerHTML = html;
++    if (focused) [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
++  }
++}
++
+ function renderTimelineScrubber(snap, activeIdx) {
+   const stg = snap.stage || snap.model;
+   const tl = stg.timeline || [];
+@@ -615,6 +637,10 @@ const stage = mountFlockStage(canvas, {
+       : 'Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion';
+   },
+ });
++stallStrip.addEventListener('click', event => {
++  const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
++  if (bird) stage.revealStall?.(bird);
++});
+ 
+ flockBadges?.addEventListener?.('click', e => {
+   const hb = e.target?.closest?.('.hb[data-variant]');
+@@ -679,6 +705,7 @@ function stopReplayAndReturnLive() {
+     const tl = latestSnap.stage?.timeline || [];
+     replayIdx = Math.max(0, tl.length - 1);
+     stage.update(latestSnap.stage || latestSnap.model, { goal: latestSnap.goal, resetEdges: true, replay: false });
++    renderStageStalls(latestSnap);
+     renderTimelineScrubber(latestSnap, replayIdx);
+     updatePeekCard();
+   }
+@@ -710,6 +737,7 @@ function stepReplayTo(index, resetFirst = false) {
+     resetEdges: resetFirst,
+     replay: true,
+   });
++  renderStageStalls(src);
+   view?.update(inspectorModel(latestSnap?.model));
+   renderTimelineScrubber(src, clamped);
+   updatePeekCard();
+diff --git a/ui/flock-stage.mjs b/ui/flock-stage.mjs
+index 3f47560590e8f22268323e6f096391ab15ff3ea4..6a2ece96c66c7ee15542236f614510ebcaa81b34 100644
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -1052,8 +1052,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
+ 
+   const isCompact = () => agents.length > 8;
+   let peerSize = 64; // fitted in computeAnchors so a big flock on a small screen still perches without piling up
++  let railBirdSize = Infinity;
+   // A small flock gets real presence. Apply its reported model tier within each role's size.
+-  const birdSize = a => (a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize) * modelSizeScale(a);
++  const birdSize = a => {
++    const base = a?.isLead ? (isCompact() ? 44 : width < 640 ? 60 : 76) : peerSize;
++    return Math.min(base, a && isGrounded(a) ? railBirdSize : Infinity) * modelSizeScale(a);
++  };
+   const chickFor = size => clamp(Math.round(size * (isCompact() ? 0.52 : 0.58)), 12, 38);
+   const chickSize = () => chickFor(peerSize);
+ 
+@@ -1148,13 +1152,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     const lead = pulling.find(a => a.isLead);
+     const peers = pulling.filter(a => a !== lead);
+     const grounded = list.filter(isGrounded);
+-    const railSpan = Math.min(Math.max(35, width - start.x - 22), grounded.length * 40 + 24);
+-    gangline = { start, end, vertical, railSpan, hasBirds: pulling.length > 0 };
+-
+     const length = Math.hypot(end.x - start.x, end.y - start.y);
+     const totalScale = peers.reduce((sum, a) => sum + modelSizeScale(a), 0);
+     const maxPeerSize = isCompact() ? 42 : 64;
+     peerSize = clamp(length * (vertical ? 1.35 : 0.8) / (totalScale + 2), vertical ? 18 : 20, maxPeerSize);
++    const railSpan = Math.min(Math.max(35, width - start.x - 22), grounded.length * (peerSize * 1.3 + 10) + 24);
++    railBirdSize = grounded.length ? Math.max(14, (railSpan - 12) / grounded.length / 1.48) : Infinity;
++    gangline = { start, end, vertical, railSpan, hasBirds: pulling.length > 0 };
+     const margin = vertical ? 0.09 : 0.1;
+     const span = lead ? 0.78 : 0.94;
+     let offset = 0;
+@@ -1712,7 +1716,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
+     const now = performance.now();
+     agents = (Array.isArray(model?.agents) ? model.agents : [])
+       .filter(agent => agent && (!['inactive', 'disconnected'].includes(agent.state) ||
+-        (Array.isArray(model?.stalls) && model.stalls.some(stall => stall.agentId === agent.id))));
++        (Array.isArray(model?.stalls) && model.stalls.some(stall => !replay &&
++          (stall?.agentId === agent.id || stall?.parentId === agent.id)))));
+     const goalTitle = plainText(goal?.headline || goal?.full || model?.room?.goal).split(/\r?\n/)[0];
+     stageGoal = replay || !goalTitle ? null : { ...goal, headline: goalTitle };
+     historyCursor = replay ? Number(timelineEvent?.seq) : null;
+@@ -4253,7 +4258,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
+           const completed = cardsArr.filter(card => card.lane === 'done' &&
+             [card.ownerId, card.reviewerId, card.judgedBy].includes(id)).length;
+           hoverTooltip = {
+-            x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10, title: cleanName, hue,
++            x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10,
++            title: stall?.name ? `@${stall.name.replace(/^@/, '')} · ${cleanName}` : cleanName, hue,
+             pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
+               : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
+             body: plainText(stall?.task || a.stateDetail || a.task),
+@@ -4381,6 +4387,19 @@ export function mountFlockStage(canvas, callbacks = {}) {
+       }
+       requestPaint();
+     },
++    revealStall(agentId) {
++      const stall = stalls.get(agentId);
++      if (!stall) return;
++      const parentId = stall.parentId || stall.agentId;
++      if (!nodes.has(parentId)) return;
++      const child = stall.parentId ? [...childNodes].find(([, node]) => findChildStall(node)?.agentId === agentId) : null;
++      hoveredId = parentId;
++      hoveredChildKey = child?.[0] ?? null;
++      hoveredBadgeId = hoveredCardId = hoveredZone = null;
++      selectedId = parentId;
++      setFocus({ kind: 'agent', key: parentId });
++      requestPaint();
++    },
+     /**
+      * Narrow the board to one thing; cards and tethers that have nothing to do with it recede.
+      * `what`: { agentId } | { cardId } | { lane } | { variant } | { stuck: true }, or null to clear.
+diff --git a/ui/swarm-ui.css b/ui/swarm-ui.css
+index 9006c1affa91347dc37bf10ee6ec658b33601c6e..8f41dc56e4c8deee0acbca72a957b8ae02e5d7d8 100644
+--- a/ui/swarm-ui.css
++++ b/ui/swarm-ui.css
+@@ -22,10 +22,40 @@
+   #flock-badges { bottom: 72px; }
+ }
+ @media (max-width: 620px) {
+-  #flock-badges { right: 10px; bottom: 61px; }
++  #flock-badges { right: 10px; bottom: 108px; }
+   #flock-badges .hb { min-height: 32px; }
+ }
+ 
++.stage-stalls {
++  position: fixed;
++  top: 106px;
++  left: 50%;
++  z-index: 8;
++  display: grid;
++  max-height: 88px;
++  width: max-content;
++  max-width: min(calc(100vw - 40px), 560px);
++  overflow: auto;
++  gap: 1px;
++  padding: 5px;
++  transform: translateX(-50%);
++}
++.stage-stalls[hidden] { display: none; }
++.stage-stalls button {
++  background: transparent;
++  border: 0;
++  border-radius: 7px;
++  padding: 5px 9px;
++  color: var(--ink2);
++  cursor: pointer;
++  font: 600 11.5px/1.35 system-ui, sans-serif;
++  text-align: left;
++}
++.stage-stalls button:hover { background: var(--raised); color: var(--ink); }
++@media (max-width: 900px) {
++  .stage-stalls { top: 140px; max-height: 72px; }
++}
++
+ .goal-pop-foot > .stop-goal { margin-inline-start: auto; }
+ .sb-card-source { color: var(--sb-text); text-underline-offset: 2px; }
+ .stage-state-key {

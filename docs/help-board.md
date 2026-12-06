@@ -1,9 +1,35 @@
 # Help board
 
-Use `./starling ask --swarm <id> --thread <thread> -- "<blocker>"` to ask for peer help. When a bird is stuck or stops reporting while working, Starling opens one help card on its behalf with the reason, age, and open card. A listening peer can take the request through the usual queue. The card closes when the stall clears. Fledgling stalls appear in the stage’s stall list.
+A stuck bird posts its blocker with `./starling ask --swarm <id> --thread <thread> -- "<blocker>"`, and one free
+peer claims it. [Swarm help and backlog](swarm-work.md) covers that queue. This page covers what happens when a
+bird cannot or should not wait for a peer.
 
-Use `./starling ask --human -- "<what the rider should know>"` or `./starling escalate` for suspected cheating, a safety concern, or a decision that needs human judgment. The alert appears as a **Rider** card and in `./starling status --swarm <id>`. The queue reserves it for the rider. The operator or lead can acknowledge it with `./starling work done <request-id> --swarm <id>` after the rider has addressed it. Find the ID with `./starling work list --swarm <id>`.
+## When a bird goes quiet
 
-When Starling detects exhausted capacity, it asks the worker for a `HANDOFF` with **facts**, **artifact**, and **next**. Claimed work goes back to the queue for an eligible peer immediately. A worker whose provider already blocks responses may be unable to send a handoff.
+If a bird is stuck, or stops reporting while it is working, Starling opens one help card for it. The card gives
+the reason, how long the bird has been stuck and the card it was working on. A listening peer takes it from the
+queue like any other request, and the card closes when the stall clears. Fledgling stalls appear in the stage's
+stall list.
 
-Kokotajlo and Fridman describe a stuck agent naming a folder as a plea for help and agents using a package registry as a forum. They also recount an agent handing its findings to a peer when its budget ran out, and six agents considering human notification without following through. [Lex Fridman Podcast #506 transcript, 00:03:39–00:05:28, 00:19:12–00:19:54, and 00:25:58–00:27:06](https://lexfridman.com/daniel-kokotajlo-transcript/#chapter1). The events are from [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/) of OpenAI cyber evaluations whose agents were meant to be isolated from each other.
+## When a bird needs you (or blows the whistle)
+
+For suspected reward-hacking, an impossible task within intended scope, a safety concern or a decision that needs a person, a bird alerts the rider directly:
+
+```sh
+./starling ask --human -- "<what the rider should know>"
+./starling escalate --impossible -- "<why the task cannot be solved within intended scope>"
+./starling escalate --whistleblow -- "<suspected check tampering or out-of-scope shortcut>"
+```
+
+The alert appears as a **Rider** card on the stage (`🚫 Impossible · …` or `🚨 Whistleblow · …` when typed), inside the Inspector's **Help Board** panel, and in `./starling status --swarm <id>`. No peer can claim it: the queue keeps it for the rider. You can resolve it in one click from the Inspector's **Help Board** (**Resolve & close**) or from the CLI with `./starling work done <request-id> --swarm <id>`.
+
+## AI control and evaluator integrity
+
+Following the lessons from the ExploitGym / Artifactory incident analyzed on Lex Fridman #506 (Daniel Kokotajlo), Starling pairs its sanctioned Help Board with a low-noise structural control check (`bridge/control-monitor.mjs`):
+
+- **Protected evaluator integrity (`eval-tamper`):** When a bird's card explicitly scopes file ownership to implementation paths and that bird commits modifications to an unowned evaluator/scorer script (`validate-*.mjs`, `verify_*.py`, `score_*.py`), `stage.control` raises a targeted alert in the Inspector's Help Board and badges the Inspector button.
+- **Grader-bypass check (`grader-bypass`):** Unquoted proposals to spoof/doctor transcripts or tamper with an automated scorer surface immediately as control alerts without firing on quoted incident citations or routine unit-test TDD.
+
+## Measured latency and utilization
+
+`stage.work.helpMetrics` measures `openHelp`, `claimedHelp`, `resolvedHelp`, `whistleblows`, `medianClaimMs` (`createdAt -> claimedAt`), and `medianResolveMs` live on every snapshot. Across 92 recorded help, stall-recovery, takeover, and auto-claimed items in `runtime/swarm-work.json` (82 peer-claimed, 90 resolved), median claim latency is **19 ms** (`p90 = 28.3 s`), and `reconcileBoardUtilization` automatically assigns idle `listening` workers to unclaimed `To do` slices, unanswered room help requests, and cross-provider outside Judge reviews.

@@ -743,6 +743,17 @@ function buildMurmuration(count = SKY_FLOCK, reserve = SKY_RESERVE) {
 // the open sky around it. Wing marks only ever pass behind the board; the birds keep clear of it.
 export const MURMURATION_FIGURES = Object.freeze(['starling', 'infinity', 'star', 'wave', 'crown']);
 
+// One switch for the whole effect: the faint flock in the sky and every figure. It is kept in the
+// browser, so it holds across reloads, tabs and swarms. Anything but "off" (nothing stored yet,
+// storage blocked) is on.
+export const MURMURATION_KEY = 'starling:murmuration';
+function murmurationStore() {
+  try { return globalThis.localStorage || null; } catch { return null; }
+}
+function readMurmurationOn() {
+  try { return murmurationStore()?.getItem(MURMURATION_KEY) !== 'off'; } catch { return true; }
+}
+
 /** Catmull-Rom through `pts`, `n` samples a span: a smooth run from a handful of points. */
 function spline(pts, n = 6) {
   const out = [], last = pts.length - 1, at = i => pts[Math.max(0, Math.min(last, i))];
@@ -1031,7 +1042,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   // Murmuration: purposeful only — never flies on a random timer, only on meaningful state transitions
   // (human input micronudge, supervision/loop risk, AMS phase shift, new goal kickoff, or 100% completion)
-  // plus manual operator preview (`stage.murmurate`).
+  // plus `stage.murmurate`. All of it, and the sky's faint flock, stops while the switch is off
+  // (`stage.murmuration`).
+  let murmOn = readMurmurationOn();
   const MURMUR_MS = 7200;
   const MEANINGFUL_MURMUR_COOLDOWN_MS = 45000;
   const SUPERVISION_NUDGE_MS = 180000; // 3m gentle micronudge ONLY while human input or supervision alert stays unresolved
@@ -2209,6 +2222,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
   canvas.addEventListener('mouseleave', onMouseLeave);
   canvas.addEventListener('click', onClick);
   globalThis.addEventListener?.('keydown', onKeyDown);
+  // Another tab or window of this board flipped the switch: follow it.
+  const onStorage = e => {
+    if (e?.key === MURMURATION_KEY || e?.key === null) setMurmuration(readMurmurationOn(), { persist: false });
+  };
+  globalThis.addEventListener?.('storage', onStorage);
 
   const onReducedMotionChange = () => {
     if (reducedMotion?.matches) {
@@ -2529,11 +2547,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   /**
    * Fly a figure now. Returns its name, or false if the stage cannot (fewer than two birds, no room,
-   * or a replay on screen). Called mid-flight it reshapes the flock into the next figure from where
-   * every bird is. Under reduced motion nothing travels: the sky's marks fade into the figure and back.
+   * a replay on screen, or the effect switched off). Called mid-flight it reshapes the flock into
+   * the next figure from where every bird is. Under reduced motion nothing travels: the sky's marks fade into the figure and back.
    */
   function startMurmuration(name, now, reason = '') {
-    if (!alive || replayHold) return false;
+    if (!alive || replayHold || !murmOn) return false;
     const birds = flockNow(now);
     if (birds.length < 2) return false;
     const figure = MURMURATION_FIGURES.includes(name) ? name : MURMURATION_FIGURES[figureCursor % MURMURATION_FIGURES.length];
@@ -2598,7 +2616,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
    * deadline across 8s snapshot polls so continuing snapshots never push the 3m reminder out.
    */
   function armSupervisionMicronudge(delay = SUPERVISION_NUDGE_MS, { reschedule = false } = {}) {
-    if (!alive || replayHold || reducedMotion?.matches) {
+    if (!alive || replayHold || !murmOn || reducedMotion?.matches) {
       clearSupervisionMicronudge();
       return;
     }
@@ -2635,6 +2653,28 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function endMurmuration() {
     murm = null;
     if (!replayHold) armSupervisionMicronudge();
+  }
+
+  /**
+   * The switch. Off: a figure in flight ends now, no reminder stays armed, nothing starts and the
+   * sky is drawn without its flock. The baseline in syncMurmuration keeps following the snapshots
+   * meanwhile, so turning it back on does not fly a figure for something that happened while off.
+   */
+  function setMurmuration(on, { persist = true } = {}) {
+    const next = Boolean(on);
+    if (persist) {
+      try { murmurationStore()?.setItem(MURMURATION_KEY, next ? 'on' : 'off'); } catch { /* this page only */ }
+    }
+    if (next === murmOn) return;
+    murmOn = next;
+    if (!murmOn) {
+      murm = null;
+      clearSupervisionMicronudge();
+    } else if (alive && !replayHold && initialLoadDone) {
+      armSupervisionMicronudge();
+    }
+    callbacks.onMurmurationSwitch?.(murmOn);
+    requestPaint();
   }
 
   /**
@@ -2705,6 +2745,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     g.addColorStop(1, t.sky[1]);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, width, height);
+    if (!murmOn) return; // switched off: a plain sky
 
     // Murmuration: three alpha buckets of tiny wing marks along one sweeping ribbon. While a figure
     // is flown they brighten, grow, beat their wings and stream into it, joined by the reserve.
@@ -3215,14 +3256,24 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.fillRect(x0, y0, 3, ch);
       ctx.restore();
     }
-    ctx.strokeStyle = isHi ? hue : t.cardEdge;
+    const isCardLive = !done && cs.lane !== 'closed' && !replayHold && cs.source?.freshness?.live === true;
+    const lastCardAtMs = Date.parse(String(cs.source?.freshness?.lastEventAt || ''));
+    const isCardStale = !done && cs.lane !== 'closed' && !replayHold && !isCardLive
+      && Number.isFinite(lastCardAtMs) && (Date.now() - lastCardAtMs >= 30 * 60 * 1000);
+    const missingOnDisk = !replayHold && cs.source?.artifactCheck?.exists === false
+      && (cs.lane === 'review' || cs.lane === 'done');
+    ctx.strokeStyle = isHi ? hue : (isCardStale || missingOnDisk) ? `rgba(${t.amberRgb},0.46)` : t.cardEdge;
     ctx.lineWidth = isHi ? 1.4 : 1;
     cardPath(x0 + 0.5, y0 + 0.5, cw - 1, ch - 1, 9.5, fold);
     ctx.stroke();
     if (fold) {
-      // A deliverable is attached: the corner is turned down.
+      // A deliverable is attached: the corner is turned down (amber when an explicit path is missing on disk).
       const fx = x0 + cw - fold - 0.5, fy = y0 + fold + 0.5;
-      ctx.fillStyle = `rgba(${t.inkRgb},${dark ? 0.26 : 0.16})`;
+      ctx.fillStyle = missingOnDisk
+        ? `rgba(${t.amberRgb},0.85)`
+        : cs.source?.artifactCheck?.exists === true
+          ? `rgba(${t.inkRgb},${dark ? 0.36 : 0.24})`
+          : `rgba(${t.inkRgb},${dark ? 0.26 : 0.16})`;
       ctx.beginPath();
       ctx.moveTo(fx, y0 + 0.5);
       ctx.lineTo(x0 + cw - 0.5, fy);
@@ -3290,6 +3341,30 @@ export function mountFlockStage(canvas, callbacks = {}) {
       else drawSeat(slotX, pt.y, slotR - 2, t.ink3); // in review, no reviewer yet
     }
     if (wait === 'rework' && slot !== 'sender' && !labelFirst) pip(chipX, pt.y, chipR, 1);
+    if (isCardLive) {
+      // Real-time proof beacon: a crisp emerald pip on whichever bird is actively running right now.
+      const liveCol = dark ? '#34d399' : '#10b981';
+      const reviewerLive = slot === 'reviewer' && (reviewerNode?.agent?.state === 'active' || reviewerNode?.agent?.state === 'launching');
+      const lx = labelFirst ? x0 + 6.5 : reviewerLive ? slotX - slotR * 0.72 : chipX + chipR * 0.72;
+      const ly = labelFirst ? y0 + 6.5 : reviewerLive ? pt.y - slotR * 0.72 : pt.y + chipR * 0.68;
+      if (!reducedMotion?.matches) {
+        ctx.save();
+        ctx.globalAlpha = A * (0.24 + 0.16 * Math.sin(now / 320));
+        ctx.fillStyle = liveCol;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 5.2, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = face;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 3.9, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = liveCol;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 2.7, 0, TAU);
+      ctx.fill();
+    }
     // Times it bounced back from review: a tally of up to three ink ticks in the corner under the slot.
     const bounces = done || cs.lane === 'closed' ? 0 : Math.min(3, cs.reworkCount || 0);
     if (bounces) {
@@ -3354,9 +3429,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
       roundRect(ctx, textX, barY, textW, 2, 1);
       ctx.fill();
       if (prog > 0) {
+        ctx.save();
+        if (cs.source?.freshness && !isCardLive) ctx.globalAlpha = A * 0.38;
         ctx.fillStyle = hue;
         roundRect(ctx, textX, barY, Math.max(3, textW * (prog / 100)), 2, 1);
         ctx.fill();
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -3512,6 +3590,39 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return parts.join(' · ');
   }
 
+  function cleanCardHoverProse(raw) {
+    const str = plainText(raw);
+    if (!str) return '';
+    const taskTagMatch = /\[task\s*:\s*((?:\[[^\]\n]*\]|[^\]\n])+)\]/i.exec(str)?.[1];
+    if (taskTagMatch) {
+      const cleanedTag = taskTagMatch.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*\(#[\w-]+\)\s*$/, '').replace(/\s+/g, ' ').trim();
+      if (cleanedTag) return cleanedTag;
+    }
+    const artifactTagMatch = /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(str)?.[1];
+    if (/\bINDEPENDENT JUDGE REVIEW\b/i.test(str) && artifactTagMatch) {
+      const base = artifactTagMatch.trim().split('/').pop();
+      if (base) return `Independent review of ${base}`;
+    }
+    return str
+      .replace(/\[(?:phase|artifact|deliverable|task|thread|files?)\s*:[^\]]*\]/gi, ' ')
+      .replace(/<your\b[^>]*>/gi, ' ')
+      .replace(/\((?:AMS|#|plus\s+\d+\s+distinct\s+fallback)[^)]*\)/gi, ' ')
+      .replace(/\b(?:INDEPENDENT JUDGE REVIEW|DECOUPLED EXPLORATION|COUPLED EXECUTION|COMMIT\s*(?:&|AND)\s*PRUNE CONTEXT)\b[:\s-]*/gi, ' ')
+      .replace(/^\s*(?:[-*>]\s*)?(?:open help request|handoff|candidate|committed candidate|task|request|fyi|note)\s*:\s*/i, '')
+      .replace(/\b(?:round[- ]\d+\s+)?(?:[\w.-]+\s+){0,2}(?:v\d+\s+)?candidate\s+ready\s+for\s+(?:outside\s+)?(?:judge\s+)?(?:re-?)?(?:audit|review)\b[:.,\s-]*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.,;:\s-]+|[.\s]+$/g, '')
+      .trim();
+  }
+
+  function normHoverKey(text) {
+    return String(text || '')
+      .replace(/^(?:explore|proposal|independent review of|help needed)\s*:?\s*/i, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
   function buildCardHoverTooltip(cs, anchorX, aboveY, belowY, hues) {
     if (!cs) return null;
     const owner = cs.ownerId ? nodes.get(cs.ownerId) : null;
@@ -3523,9 +3634,32 @@ export function mountFlockStage(canvas, callbacks = {}) {
       : cs.lane === 'closed' ? closedLabel(cs) : laneDef.label;
     const pillTone = cardNeedsAttention(cs) ? 'amber' : 'neutral';
 
-    const rawFullTitle = plainText(cs.source?.what || cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task').replace(/\s+/g, ' ').trim();
-    const headTitle = cs.label || cs.tag || shortCardTitle(rawFullTitle, 'Task');
-    const body = rawFullTitle.toLowerCase() !== headTitle.toLowerCase() ? rawFullTitle : '';
+    const rawTask = cleanCardHoverProse(cs.source?.what || cs.source?.detail || cs.source?.title || cs.title || cs.tag || 'Task') || 'Task';
+    const threadLabel = cs.thread
+      ? String(cs.thread).replace(/^#/, '').replace(/[-_]+/g, ' ').trim().replace(/^./, c => c.toUpperCase())
+      : '';
+    const crypticTag = cs.tag && /\d/.test(cs.tag) && cs.tag.split(/\s+/).length === 1;
+    const headTitle = cs.label
+      || (crypticTag && threadLabel ? threadLabel : '')
+      || cs.tag
+      || shortCardTitle(rawTask, 'Task');
+
+    const latestCandRaw = plainText(cs.source?.summary)
+      || (Array.isArray(cs.candidates) && cs.candidates.length ? plainText(cs.candidates.at(-1)?.summary) : '');
+    const cleanedCand = cleanCardHoverProse(latestCandRaw);
+    const candSummary = cleanedCand.split(/\s+/).filter(Boolean).length >= 3 && cleanedCand.length >= 18
+      && normHoverKey(cleanedCand) !== normHoverKey(headTitle)
+      && normHoverKey(cleanedCand) !== normHoverKey(rawTask)
+      ? cleanedCand
+      : '';
+
+    const headKey = normHoverKey(headTitle);
+    const taskAddsDetail = Boolean(rawTask) && normHoverKey(rawTask) !== headKey;
+    const body = taskAddsDetail && candSummary
+      ? `${rawTask} — ${candSummary}`
+      : taskAddsDetail
+        ? rawTask
+        : candSummary;
     const next = plainText(cs.source?.next).trim();
 
     const ownerLabel = owner ? agentCleanName(owner.agent) : 'Unclaimed';
@@ -3551,10 +3685,50 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     if (cs.counterfactuals > 0) metaParts.push(`${cs.counterfactuals} counterfactual${cs.counterfactuals === 1 ? '' : 's'}`);
     if (cs.thread) metaParts.push(`#${cs.thread.replace(/^#/, '')}`);
-    if (cs.hasDeliverable) metaParts.push('Deliverable');
+    const rawDeliverable = plainText(
+      cs.source?.deliverable
+      || cs.source?.artifact
+      || /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(String(cs.source?.detail || ''))?.[1]
+      || '',
+    ).replace(/\]$/, '').trim();
+    const deliverableFile = rawDeliverable ? rawDeliverable.split('/').pop().trim() : '';
+    if (deliverableFile) metaParts.push(`Deliverable: ${deliverableFile}`);
+    const artCheck = isRecord(cs.source?.artifactCheck) ? cs.source.artifactCheck : null;
+    if (artCheck) {
+      if (artCheck.exists === true) {
+        const modMs = Date.parse(String(artCheck.modifiedAt || ''));
+        const modAge = Number.isFinite(modMs) ? ageText(Math.max(0, Date.now() - modMs)) : '';
+        metaParts.push(`Disk ✓${modAge ? ` (${modAge === '<1m' ? 'just now' : `${modAge} ago`})` : ''}`);
+      } else if (artCheck.exists === false) {
+        metaParts.push('Missing on disk!');
+      }
+    }
     const evidence = cardEvidence(cs.source);
     metaParts.push(evidence.label, evidence.update);
     if (evidence.live && !replayHold) metaParts.push('Live');
+
+    const hasExplicitEvidence = isRecord(cs.source?.provenance) || isRecord(cs.source?.freshness);
+    let subtitle = '';
+    if (hasExplicitEvidence && cs.lane !== 'closed') {
+      if (evidence.live && !replayHold) {
+        const activeNode = [owner, cs.lane === 'review' ? (reviewer || awaited) : null]
+          .find(n => n?.agent?.state === 'active' || n?.agent?.state === 'launching');
+        const handle = activeNode ? birdHandle(activeNode.agent?.id, activeNode.agent) : '';
+        const stepCue = activeNode ? toolCue(activeNode.agent).title.toLowerCase() : '';
+        subtitle = `🟢 Live now${handle ? ` (${handle}${stepCue ? ` · ${stepCue}` : ''})` : ''} · ${evidence.update} · ${evidence.label}`;
+      } else if (!replayHold && ['todo', 'doing', 'review'].includes(cs.lane)) {
+        const lastMs = Date.parse(String(cs.source?.freshness?.lastEventAt || ''));
+        const idleMs = Number.isFinite(lastMs) ? Math.max(0, Date.now() - lastMs) : NaN;
+        subtitle = Number.isFinite(idleMs) && idleMs >= 30 * 60 * 1000
+          ? `⚠️ Stale (${ageText(idleMs)} idle · no agent active) · ${evidence.label}`
+          : `⏸ Idle now (no agent active) · ${evidence.update} · ${evidence.label}`;
+      } else if (cs.lane === 'done') {
+        subtitle = `✓ Recorded · ${evidence.update} · ${evidence.label}`;
+      }
+    }
+    const effectivePillTone = artCheck?.exists === false && (cs.lane === 'review' || cs.lane === 'done')
+      ? 'amber'
+      : pillTone;
 
     const waitKind = cardWait(cs);
     const awaitedLabel = awaited
@@ -3603,8 +3777,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
       belowY,
       hue,
       title: headTitle,
+      subtitle,
       pill,
-      pillTone,
+      pillTone: effectivePillTone,
       body,
       bodyLines: cs.label ? 4 : 2,
       meta: metaParts.join(' · '),
@@ -4530,9 +4705,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
           hoverTooltip = {
             x: px, aboveY: py - ringR - 10, belowY: py + ringR + 10,
             title: stall?.name ? `@${stall.name.replace(/^@/, '')}` : cleanName, hue,
-            pill: state === 'done' ? `✓ ${completed} done · standing by` : stall ? 'Stalled'
-              : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : 'Error',
-            body: plainText(stall?.task || a.stateDetail || a.task),
+            // Out of capacity outranks a stall: it is why the bird is quiet, and the line under it says until when.
+            pill: state === 'done' ? `✓ ${completed} done · standing by`
+              : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : stall ? 'Stalled' : 'Error',
+            body: plainText(stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
             meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
         } else {
@@ -4563,7 +4739,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const doneOwned = cardsArr.filter(cs => cs.lane === 'done' && cs.ownerId === id).length;
         const doneJudged = cardsArr.filter(cs => cs.lane === 'done' && (cs.judgedBy === id || cs.reviewerId === id) && cs.ownerId !== id).length;
         const allBoardDone = sum.total > 0 && sum.done === sum.total;
-        const statePill = isBlocked
+        // R7: a message that did not reach this bird outranks "Assigned": it has not seen the work.
+        const undelivered = !replayHold && a.undelivered ? a.undelivered : null;
+        const statePill = undelivered
+          ? (undelivered.uncertain ? `${CUE.attention} May not have arrived` : undelivered.state === 'failed' ? `${CUE.attention} Could not deliver` : `Not delivered · ${undelivered.state === 'retrying' ? 'retrying' : 'sending'}`)
+          : isBlocked
           ? `${CUE.asking} Needs input`
           : isReviewerOnCard
             ? `${CUE.reviewing} ${isRunning ? 'Reviewing' : 'Review queued'}`
@@ -4589,7 +4769,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const doneSummaryBody = !isRunning && !refCard && (doneOwned > 0 || doneJudged > 0)
           ? `${allBoardDone ? 'All board tasks verified complete.' : 'Assigned slices verified complete.'} Standing by for next dispatch.`
           : '';
-        const body = (isBlocked && openReq?.question)
+        const body = (undelivered && `${plainText(undelivered.text)}: message #${undelivered.eventId}${undelivered.from ? ` from @${undelivered.from}` : ''}${undelivered.reason ? `. ${plainText(undelivered.reason)}` : ''}`)
+          || (isBlocked && openReq?.question)
           || liveAct
           || doneSummaryBody
           || rawTask
@@ -4678,6 +4859,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
     update(model, opts = {}) {
       setSnapshot(model, opts);
     },
+    /** The board's card well in the canvas's CSS pixels: { x, y, w, h }. A host lays its own view
+     * of an ended board there (R6: the end summary, ui/end-summary.mjs). Reads the layout only. */
+    boardBody() {
+      const g = boardGeometry();
+      return { x: g.br.x + g.pad, y: g.wellY, w: g.br.w - g.pad * 2, h: g.br.h - HEAD_H - 2 - g.pad };
+    },
     select(agentId) {
       selectedId = agentId;
       // Selection carries the focus with it, but a card the host just opened stays the focus.
@@ -4720,10 +4907,22 @@ export function mountFlockStage(canvas, callbacks = {}) {
     /**
      * Fly a murmuration figure now (one of MURMURATION_FIGURES; omitted: the next in turn). Works for
      * any flock of two or more; mid-flight it moves the flock on to the next figure. Returns the
-     * figure's name, or false when nothing was started (see startMurmuration).
+     * figure's name, or false when nothing was started (see startMurmuration), as it is while the
+     * effect is switched off.
      */
     murmurate(figureName, reason = 'Manual preview') {
       return startMurmuration(figureName, performance.now(), reason);
+    },
+    /**
+     * The murmuration switch: `murmuration(false)` turns the whole effect off (no figures, no faint
+     * flock in the sky; a figure in flight ends at once), `murmuration(true)` turns it back on, and
+     * with no argument it only reports. The choice is remembered in the browser (localStorage,
+     * MURMURATION_KEY), so every stage mounted later starts with it, and `onMurmurationSwitch(on)`
+     * fires when it changes, here or in another tab. Returns whether the effect is on.
+     */
+    murmuration(on) {
+      if (on !== undefined) setMurmuration(on);
+      return murmOn;
     },
     destroy() {
       alive = false;
@@ -4736,6 +4935,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       canvas.removeEventListener('mouseleave', onMouseLeave);
       canvas.removeEventListener('click', onClick);
       globalThis.removeEventListener?.('keydown', onKeyDown);
+      globalThis.removeEventListener?.('storage', onStorage);
       ro?.disconnect();
       media?.removeEventListener?.('change', requestPaint);
       reducedMotion?.removeEventListener?.('change', onReducedMotionChange);

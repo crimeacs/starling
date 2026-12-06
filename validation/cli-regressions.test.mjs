@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'retro', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');
@@ -71,12 +71,19 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     () => invalid(['work', 'integrate'], /Missing message/),
     () => invalid(['dispatch', '@bird', '--'], /Missing message/),
     () => invalid(['swarm', 'hide'], /Missing swarm id/),
+    // Blind review and the judge panel (work/council): reachable, and their flags stay on their own actions.
+    () => invalid(['ams', 'panel'], /Missing required option --thread/),
+    () => invalid(['ams', 'review', 'status'], /Missing required option --thread/),
+    () => invalid(['ams', 'review', '@a', '@b', '--thread'], /Missing value for --thread/),
+    () => invalid(['ams', 'prove', '@a', '--from-review'], /Missing value for --from-review/),
+    () => invalid(['ams', 'explore', '@a', '--panel', '--', 'x'], /Unknown option "--panel"/),
+    () => invalid(['ams', 'judge', '@a', '--from-review', 'x', '--', 'x'], /Unknown option "--from-review"/),
     () => invalid(['made-up-command'], /Unknown command "made-up-command"/),
     () => invalid(['stauts'], /Did you mean "status"\?/),
   );
   const actionGroups = {
     git: ['start', 'status', 'review', 'merge', 'drop', 'request-commit', 'apply', 'commits'],
-    ams: ['status', 'explore', 'prove', 'build', 'judge', 'redelegate'],
+    ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'redelegate'],
     work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
   };
@@ -330,6 +337,45 @@ test('a bird\'s root request never makes it the home lead; a lead\'s own request
   run('dispatch', '@receiver', '--as', 'kite', '--', 'new task');
   assert.equal(lead().handle, 'kite');
   assert.ok(lead().updatedAt >= chosen);
+});
+
+test('a bird process cannot move the home lead by claiming an inbox; no bird evidence keeps the caller rule (L1b)', t => {
+  const { fixture } = cliFixture(t);
+  const hcom = join(fixture, 'runtime/hcom-env.sh');
+  writeFileSync(hcom, readFileSync(hcom, 'utf-8').replace("[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }]",
+    "[{ name: 'receiver', base_name: 'receiver', tool: 'codex' }, { name: 'release-kite', base_name: 'kite', tool: 'claude', tag: 'release', session_id: 'kite-session', launch_context: { process_id: 'kite-pid' } }]"));
+  const leadFile = join(fixture, 'runtime/swarm-lead.json');
+  const home = JSON.stringify({ provider: 'Codex', handle: 'codexlead', conversationId: null, source: 'explicit', updatedAt: '2026-12-06T00:00:00.000Z' }, null, 2) + '\n';
+  const cli = (env, ...args) => execFileSync(process.execPath, [join(fixture, 'starling'), ...args], {
+    cwd: fixture, encoding: 'utf-8', stdio: 'pipe', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), ...env },
+  });
+  const dispatch = (env, ...as) => cli(env, 'dispatch', '@receiver', ...as, '--', 'new request');
+  const lead = () => JSON.parse(readFileSync(leadFile, 'utf-8'));
+  // kite as hcom launched it: its process id is bound to its roster row.
+  const kite = { HCOM_PROCESS_ID: 'kite-pid', HCOM_INSTANCE_NAME: 'release-kite', CLAUDECODE: '1', CLAUDE_SESSION_ID: 'kite-session' };
+
+  for (const [probe, as] of [['P1', []], ['P2', ['--as', 'claudelead']], ['P3', ['--as', 'bigboss']], ['P3b', ['--as', 'operator']], ['P6', ['--as', 'kite']]]) {
+    writeFileSync(leadFile, home);
+    dispatch(kite, ...as);
+    assert.equal(readFileSync(leadFile, 'utf-8'), home, `${probe}: kite's process ${as.join(' ') || 'with no --as'} leaves the home lead`);
+  }
+  // A bird that IS the lead (./starling lead @kite) keeps it fresh from its own process, as itself only.
+  writeFileSync(leadFile, home);
+  cli({}, 'lead', '@kite');
+  dispatch(kite, '--as', 'claudelead');
+  assert.equal(lead().handle, 'kite', 'the lead bird cannot hand the lead to an inbox by --as either');
+  const chosen = lead().updatedAt;
+  dispatch(kite);
+  assert.deepEqual([lead().handle, lead().updatedAt >= chosen], ['kite', true]);
+
+  // No bird evidence: unchanged. A script with no harness or hcom env is the operator (P4); Claude Code
+  // without hcom vars is the claudelead inbox (P5).
+  writeFileSync(leadFile, home);
+  dispatch({});
+  assert.deepEqual([lead().handle, lead().source], ['bigboss', 'cli-env'], 'P4');
+  writeFileSync(leadFile, home);
+  dispatch({ CLAUDECODE: '1' });
+  assert.deepEqual([lead().handle, lead().source], ['claudelead', 'claude-env'], 'P5');
 });
 
 test('spawn uses the selected swarm tag and project directory', t => {

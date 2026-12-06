@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { whoKnows } from '../adapter/findings.mjs';
 
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { antigravityCapacityError, createClaudeCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, handleOf, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
+import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
+import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
+import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
 import { integrationLifecycle, projectIntegration } from './integrator.mjs';
@@ -31,10 +33,23 @@ export function stopReportOrigin(entry, lead, events, target) {
   return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, getNativeStatus, refresh }) {
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, getNativeStatus, refresh,
+  deliveries = () => [], claimDeliveryNotices = () => [] }) {
   const codex = createCodexCapacityReader();
+  const claudeTranscript = createClaudeTranscriptCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  const leadAccountsFile = join(runtimeDir, 'claude-lead-accounts.json');
+  let leadAccounts = { mtimeMs: -1, map: {} };
+  const leadAccount = handle => {
+    try {
+      const { mtimeMs } = statSync(leadAccountsFile);
+      if (mtimeMs !== leadAccounts.mtimeMs) leadAccounts = { mtimeMs, map: JSON.parse(readFileSync(leadAccountsFile, 'utf8')) || {} };
+    } catch { leadAccounts = { mtimeMs: -1, map: {} }; }
+    return Object.hasOwn(leadAccounts.map, handle) ? leadAccounts.map[handle]?.account : null;
+  };
   const store = createWorkStore(runtimeDir);
+  const told = createNoticeLedger(runtimeDir);
+  const memory = createWatchMemory(runtimeDir);
   const schedule = createSwarmScheduler({ store, send: dispatch, refresh });
   const stopping = new Set();
   const paused = new Map();
@@ -119,16 +134,39 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           quotaFailures.delete(agent.sessionId);
           capacity = UNKNOWN_CAPACITY;
         }
+        // The account's live quota outranks an old quota error in a conversation's history; only a quota
+        // failure seen after that reading keeps the bird grounded.
+        const live = native?.accountQuota;
+        if (live && Date.now() - live.at < 5 * 60 * 1000 && !(observedFailure && observedFailure.at > live.at && capacity.state === 'exhausted')) {
+          capacity = antigravityAccountCapacity(live);
+        }
       } else if (row?.tool === 'codex') {
         capacity = codex(row.transcript_path);
       } else if (row?.tool === 'claude') {
         capacity = claude(row.session_id);
+        // The status line can be missing or older than the turn that hit the limit: the transcript's own
+        // usage-limit record then says what the status line has not said yet.
+        const refused = capacity.state === 'exhausted' ? UNKNOWN_CAPACITY : claudeTranscript(row.transcript_path);
+        if (refused.state === 'exhausted' && !(Date.parse(capacity.observedAt) >= Date.parse(refused.observedAt))) capacity = refused;
+        // No record of its own and no stated reason (a bird started before limits were recorded): the
+        // account's freshest reading, when this machine has shown only one account.
+        if (capacity.state === 'unknown' && !capacity.reason) {
+          const account = claude.soleAccount();
+          if (account) capacity = claude.forAccount(account);
+        }
+      }
+      if (capacity.state === 'unknown' && !nativeIds.has(agent.sessionId) && /claude/i.test(agent.provider || agent.harness || '')) {
+        const account = leadAccount(handleOf(agent.id));
+        if (account) capacity = claude.forAccount(account);
       }
       const tier = modelTier(agent.model);
-      const grounded = nativeIds.has(agent.sessionId) && capacity.state === 'exhausted';
+      // Out of capacity is a state of its own, whatever the harness last reported (a Codex bird that hit its
+      // limit can still read Working): the bird is blocked, and the detail says on what.
+      const harness = nativeIds.has(agent.sessionId) ? 'antigravity' : row?.tool;
       const fields = {
         capacity, ...(tier ? { modelTier: tier } : {}),
-        ...(grounded ? { state: 'blocked', stateDetail: 'Antigravity quota reached' } : {}),
+        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness]
+          ? { state: 'blocked', stateDetail: `Out of ${PROVIDER_NAMES[harness]} capacity` } : {}),
       };
       byId.set(agent.id, fields);
       return { ...agent, ...fields };
@@ -162,7 +200,77 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
   }
 
+  // One message per takeover, on the card's thread. The journal is marked before the send, so a crash or
+  // an ambiguous delivery never tells the lead twice; a failed send is logged, and the board still shows it.
+  async function tellLeadOfTakeovers(entry, leadHandle) {
+    for (const item of claimTakeoverNotices(store, entry)) {
+      const { handle, provider, until, card, cause, reason } = item.takeover;
+      const first = cause === 'undelivered' ? `Work offered: the assignment for "${card}" never reached @${handle} (${reason || 'delivery failed'}).`
+        : cause === 'approval' ? `Work offered: @${handle} still waits on a permission prompt nobody answered (${reason || 'no detail'}).`
+        : `Work moved: @${handle} ran out of ${PROVIDER_NAMES[provider] || 'harness'} capacity${until ? ` and cannot work until ${until}` : ''}.`;
+      const notOn = cause !== 'approval' && PROVIDER_NAMES[provider] ? ` that is not on ${PROVIDER_NAMES[provider]}` : '';
+      await notify({
+        target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread,
+        body: [
+          first,
+          `Its card "${card}" was dispatched directly, not through the work queue, so Starling opened takeover request ${item.id} for the next free bird${notOn}. Nothing @${handle} did was closed.`,
+          'The takeover carries the original assignment where the bridge still has it. If no such bird is free it waits in the queue: assign it yourself if it cannot wait.',
+        ].join('\n'),
+      }).catch(err => console.error('[starling-work] takeover notice to the lead failed:', err.message));
+    }
+  }
+
+  // R7: the sender of a message that could not be delivered hears it once, as a reply on the same thread.
+  // A message Starling itself sent, or one from outside the roster, goes to the lead of the recipient's swarm.
+  async function tellSendersOfUndelivered(swarms, descriptors) {
+    const registry = getRegistry().swarms || {};
+    const rows = descriptors.flatMap(desc => desc.roster || []).filter(row => liveStates.has(row.status));
+    for (const record of claimDeliveryNotices()) {
+      const entry = swarms.find(swarm => (swarm.stage?.agents || []).some(agent => agent.sessionId === record.conversationId));
+      const desc = descriptors.find(row => row.id === entry?.id);
+      const lead = handleOf(registry[entry?.id]?.lead?.handle || desc?.explicitLead?.handle || entry?.lead?.agentId);
+      // The lead may not be in the roster (a CLI or Antigravity lead): its own handle is still where it reads.
+      const sender = rows.find(row => [row.name, row.base_name].includes(record.from))?.name
+        || (handlePattern.test(lead) && handleOf(record.from) === lead ? lead : null);
+      const target = sender || (handlePattern.test(lead) ? lead : null);
+      // `uncertain`: the send got no answer and the conversation did not settle it. The bird may have the
+      // message, so the sender is not told to send it again or to give the work away.
+      const body = (record.uncertain
+        ? `#${record.eventId} may not have reached @${record.recipient}: ${record.reason}. Ask @${record.recipient} whether it has it before you send it again or assign another bird.`
+        : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
+        + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
+      if (!target || !notify) { console.error(`[starling-work] nobody to tell: ${body}`); continue; }
+      await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
+        thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body })
+        .catch(err => console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, err.message));
+    }
+  }
+
+  // R7: a bird waiting on a permission prompt cannot go on by itself. The lead hears it once per prompt.
+  async function tellLeadOfApprovals(entry, leadHandle, blocks) {
+    for (const block of blocks) {
+      if (!told.claim(`approval:${block.key}`)) continue;
+      const card = (entry.stage.board || []).find(item => !item.workType && item.thread && (item.ownerId === block.agentId || item.awaitingId === block.agentId));
+      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: card?.thread || `${entry.id}-approval`,
+        body: approvalNotice(block, entry) })
+        .catch(err => console.error(`[starling-work] could not tell the lead that @${block.handle} waits on a prompt:`, err.message));
+    }
+  }
+
+  // R7: free birds while work waits, said once per quiet spell of the lead.
+  async function tellLeadOfIdle(entry, leadHandle, idle) {
+    if (!told.claim(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) return;
+    await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-idle`, body: idleNotice(idle, entry) })
+      .catch(err => console.error('[starling-work] could not tell the lead about idle birds:', err.message));
+  }
+
   function project(swarms, descriptors, isCurrent) {
+    let undelivered = [];
+    try { undelivered = deliveries(); } catch (err) { console.error('[starling-work] undelivered records unavailable:', err.message); }
+    if (isCurrent() && undelivered.some(record => record.state === 'failed' && !record.toldAt)) {
+      queueMicrotask(() => tellSendersOfUndelivered(swarms, descriptors)
+        .catch(err => console.error('[starling-work] could not report undelivered messages:', err.message)));
+    }
     let requests;
     try {
       requests = store.load();
@@ -181,15 +289,72 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         lead: registry[entry.id]?.lead || desc?.explicitLead,
       });
       const runnable = canRun(entry);
+      const leadHandle = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
+      // R7: what keeps assigned work from being done besides capacity (bridge/work-watch.mjs).
+      let unable = new Map();
+      let prompts = [];
+      try {
+        unable = applyUndelivered(entry, undelivered);
+        if (runnable) {
+          prompts = approvalBlocks(entry, { roster: desc?.roster || [], events: desc?.events || [], lead: leadHandle,
+            remembered: sessionId => memory.get(`prompt:${sessionId}`) });
+          // What each standing prompt asked is kept for when its status event leaves the window, and dropped
+          // when the roster says that bird no longer waits on a prompt.
+          for (const block of prompts) {
+            if (block.eventId !== null) memory.set(`prompt:${block.sessionId}`, { eventId: block.eventId, since: block.since, tool: block.tool, detail: block.detail });
+          }
+          const waiting = new Set(prompts.map(block => block.sessionId));
+          for (const row of desc?.roster || []) {
+            if (row?.session_id && !waiting.has(row.session_id) && !(row.status === 'blocked' && row.status_context === 'approval')) memory.delete(`prompt:${row.session_id}`);
+          }
+        }
+        for (const [agentId, reason] of approvalUnable(prompts)) if (!unable.has(agentId)) unable.set(agentId, reason);
+      } catch (err) { console.error('[starling-work] could not read delivery and approval state:', err.message); }
       if (runnable && isCurrent()) {
         try { requests = reconcileStallHelp(store, entry, requests); }
         catch (err) { console.error('[starling-work] could not update stall help:', err.message); }
+        try {
+          // Only what certainly did not arrive is requeued: a message that may have arrived may be being worked on.
+          const lost = new Set(undelivered.filter(record => record.state === 'failed' && !record.uncertain && record.from === 'starling-work').map(record => record.eventId));
+          if (reopenUndelivered(store, entry, lost)) requests = store.load();
+        } catch (err) { console.error('[starling-work] could not requeue undelivered work:', err.message); }
+        try { requests = reconcileTakeovers(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle, unable }); }
+        catch (err) { console.error('[starling-work] could not update takeovers:', err.message); }
+        try { requests = reconcileBoardUtilization(store, entry, requests, { workers, events: desc?.events || [], lead: leadHandle }); }
+        catch (err) { console.error('[starling-work] could not update board utilization:', err.message); }
+        const untold = prompts.filter(block => block.noticeDue && !told.has(`approval:${block.key}`));
+        if (notify && handlePattern.test(leadHandle) && untold.length) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfApprovals(entry, leadHandle, untold)
+              .catch(err => console.error('[starling-work] could not report a waiting prompt:', err.message));
+          });
+        }
+        if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'
+          && item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null))) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfTakeovers(entry, leadHandle)
+              .catch(err => console.error('[starling-work] could not tell the lead about a takeover:', err.message));
+          });
+        }
       }
       entry.stage.work = projectWork({ entry, workers, requests });
       // The bridge's event window (not the whole journal; `./starling who` reads all of it) plus git flight.
+      const recentCommits = flightNow();
       if (entry.model) {
-        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: flightNow() }).slice(0, 12); }
+        try { entry.model.who = whoKnows({ events: desc?.events || [], commits: recentCommits }).slice(0, 12); }
         catch (err) { console.error('[starling-who]', err.message); }
+      }
+      try {
+        entry.stage.control = auditEvalIntegrity({
+          commits: recentCommits,
+          board: entry.stage.board || [],
+          events: desc?.events || [],
+        });
+        if (!entry.ended && entry.stage.lifecycle?.state !== 'ended' && !entry.stage.control.ok) {
+          entry.hasAttention = true;
+        }
+      } catch (err) {
+        console.error('[starling-control]', err.message);
       }
       entry.stage.integrator = projectIntegration(entry, {
         configured: registry[entry.id]?.integrator, lead: registry[entry.id]?.lead || desc?.explicitLead, requests,
@@ -199,6 +364,23 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         entry.stage.board = [...workCards(entry), ...(entry.stage.board || []).filter(card => !card.workType)];
       }
       if (!runnable) continue;
+      if (notify && handlePattern.test(leadHandle) && isCurrent()) {
+        let idle = null;
+        try {
+          // The lead's last dispatch is kept once seen: it leaves the window long before a long quiet spell ends.
+          const dispatchKey = `dispatch:${entry.id}:${entry.goal?.startedAt ?? ''}`;
+          const seen = lastLeadDispatch(desc?.events || [], workers, leadHandle);
+          if (seen) memory.set(dispatchKey, seen);
+          idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch: seen || memory.get(dispatchKey) });
+        }
+        catch (err) { console.error('[starling-work] could not read idle capacity:', err.message); }
+        if (idle && !told.has(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfIdle(entry, leadHandle, idle)
+              .catch(err => console.error('[starling-work] could not report idle birds:', err.message));
+          });
+        }
+      }
       if (remindIntegrator && entry.stage.lifecycle?.awaitingIntegration && !requests.some(item =>
         item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === entry.stage.integrator.key)) {
         queueMicrotask(() => {
@@ -253,8 +435,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const text = typeof body.body === 'string' ? body.body.trim() : '';
     const thread = body.thread || '';
     if (!text || text.length > 12000 || (thread && !threadPattern.test(thread))) return [400, fail('Supply a work description and a valid thread name')];
+    if (body.reason && !ESCALATION_REASONS.has(body.reason)) {
+      return [400, fail('Escalation reason must be impossible, integrity, or decision')];
+    }
     const item = createRequest({
       swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: sender, thread, body: text, type: body.type,
+      reason: body.reason || null,
     });
     store.mutate(items => { items.push(item); return item; });
     refresh();

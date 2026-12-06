@@ -25,3 +25,5 @@ hcom-swarm/
 /film/
 /work/
 /research/
+# Council bench runs (judge transcripts)
+bench/council/runs/

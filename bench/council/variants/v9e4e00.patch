@@ -1,0 +1,106 @@
+diff --git a/bridge/multi-swarm.mjs b/bridge/multi-swarm.mjs
+index ad84b4ae3c2657b3a517a4e3399f3e916401545c..f5a00fc4e7abec984ed3ed8cc56a4646cfbf7ea8 100644
+--- a/bridge/multi-swarm.mjs
++++ b/bridge/multi-swarm.mjs
+@@ -11,6 +11,17 @@ import { basename, dirname, join, resolve } from 'node:path';
+ import { createRequire } from 'node:module';
+ import { execHcomFastAsync, execHcomFastSync } from './hcom-fast.mjs';
+ 
++// A bird spawned with --worktree runs in "<checkout>/.worktrees/<handle>": it belongs to the
++// swarm of <checkout>, never to a new swarm named after its worktree (lana #9886). Same rule as
++// git/flight.mjs ownerCheckout(), kept here so the bridge stays self-contained (test fixtures
++// copy only adapter/, bridge/, ui/); bridge/worktree-partition.test.mjs pins the two together.
++export function ownerCheckout(dir) {
++  const s = String(dir || '');
++  const m = s.match(/^(.*?)[\\/]\.worktrees[\\/][^\\/]+(?:[\\/].*)?$/);
++  return m && m[1] ? m[1] : s;
++}
++const rosterDir = r => (r?.directory ? resolve(ownerCheckout(String(r.directory))) : null);
++
+ function canonPath(p) {
+   if (!p) return null;
+   const abs = resolve(p);
+@@ -552,7 +563,7 @@ export function partitionSwarmSessions({
+ 
+   // Pass 1: Bind tagged roster rows (`tag: "arbor"`) and external `directory` rows
+   for (const r of outerRoster) {
+-    const rDir = r.directory ? resolve(r.directory) : normRoot;
++    const rDir = rosterDir(r) || normRoot;
+     const canonRDir = canon(rDir);
+     const rTag = r.tag ? slugifySwarmId(r.tag, '') : '';
+     if (rTag && rTag !== defaultId) {
+@@ -587,7 +598,7 @@ export function partitionSwarmSessions({
+       assigned = slugifySwarmId(r.tag, defaultId);
+     }
+     if (!assigned && r.directory) {
+-      const canonRDir = canon(r.directory);
++      const canonRDir = canon(rosterDir(r));
+       // Only eagerly assign non-root external directories in Pass 2 so untagged adhoc rows
+       // executed from `rootDir` (like `titan` running `./starling dispatch`) can still match
+       // their `antigravity-sessions.json` external artifact or Pass 3 `request` graph!
+diff --git a/bridge/worktree-partition.test.mjs b/bridge/worktree-partition.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d3cb6d88d6deaedc727a409a0be7cd9411d2779
+--- /dev/null
++++ b/bridge/worktree-partition.test.mjs
+@@ -0,0 +1,46 @@
++// lana #9886: a bird spawned with --worktree runs in "<checkout>/.worktrees/<handle>". Its untagged
++// roster row joins the swarm of <checkout>; it never founds a swarm named after its worktree.
++// Run: node bridge/worktree-partition.test.mjs
++import assert from 'node:assert/strict';
++import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { ownerCheckout, partitionSwarmSessions } from './multi-swarm.mjs';
++import { ownerCheckout as flightOwnerCheckout } from '../git/flight.mjs';
++
++// The bridge's copy of the rule agrees with git/flight.mjs on every shape.
++for (const dir of ['/a/starling/.worktrees/nova', '/a/starling/.worktrees/nova/src/x', '/a/starling', '/a/.worktrees',
++  '/a/.worktrees/', 'C:\\a\\.worktrees\\nova', '/a/b.worktrees/nova', '/a/.worktrees/x/.worktrees/y', '', null]) {
++  assert.equal(ownerCheckout(dir), flightOwnerCheckout(dir), `same owner for ${dir}`);
++}
++
++const root = mkdtempSync(join(tmpdir(), 'worktree-part-'));
++const runtime = join(root, 'runtime');
++mkdirSync(runtime);
++const prev = process.env.STARLING_SWARM_ENDS_FILE;
++delete process.env.STARLING_SWARM_ENDS_FILE;
++try {
++  const proj = join(root, 'proj');
++  const part = roster => partitionSwarmSessions({ rootDir: root, runtimeDir: runtime, roster, sessions: {}, events: [] }).descriptors;
++  const member = (descs, handle) => descs.find(d => (d.roster || []).some(r => (r.base_name || r.name) === handle))?.id;
++  const rows = [
++    { name: 'kiri', base_name: 'kiri', directory: proj },
++    { name: 'nova', base_name: 'nova', directory: join(proj, '.worktrees', 'nova') },
++    { name: 'vela', base_name: 'vela', directory: join(proj, '.worktrees', 'vela', 'src', 'deep') },
++    { name: 'zed', base_name: 'zed', directory: join(root, '.worktrees', 'zed') },
++  ];
++  const descs = part(rows);
++  assert.deepEqual(descs.map(d => d.id).sort(), ['proj', 'starling'], 'no swarm named "nova", "vela", "deep" or "zed"');
++  assert.equal(member(descs, 'nova'), 'proj', 'a worktree bird joins its checkout\'s swarm');
++  assert.equal(member(descs, 'vela'), 'proj', 'a path inside the worktree too');
++  assert.equal(member(descs, 'kiri'), 'proj', 'control: the checkout\'s own bird');
++  assert.notEqual(member(descs, 'zed'), 'zed', 'a worktree of the Starling root stays with the root');
++  assert.equal(descs.find(d => d.id === 'proj').directory, proj, 'the swarm\'s directory is the checkout');
++  // Control: a tagged row keeps its tag even from a worktree.
++  const tagged = part([{ name: 'arbor-sora', base_name: 'sora', tag: 'arbor', directory: join(proj, '.worktrees', 'sora') }]);
++  assert.equal(member(tagged, 'sora'), 'arbor');
++} finally {
++  if (prev !== undefined) process.env.STARLING_SWARM_ENDS_FILE = prev;
++  rmSync(root, { recursive: true, force: true });
++}
++console.log('WORKTREE_PARTITION_OK');
+diff --git a/starling b/starling
+index 98dc30c4d7fe7dd0546e83391415745ee0847a0b..0720ac9965f5f1a543c71266c26708d2caaa9f7a 100755
+--- a/starling
++++ b/starling
+@@ -1507,6 +1507,9 @@ async function cmdVerify(args) {
+     ...(existsSync(join(ROOT, 'bridge', 'goal-clock.test.mjs'))
+       ? [['bridge/goal-clock.test.mjs', join(ROOT, 'bridge', 'goal-clock.test.mjs')]]
+       : []),
++    ...(existsSync(join(ROOT, 'bridge', 'worktree-partition.test.mjs'))
++      ? [['bridge/worktree-partition.test.mjs', join(ROOT, 'bridge', 'worktree-partition.test.mjs')]]
++      : []),
+     ...(existsSync(join(ROOT, 'bridge', 'agent-steps.test.mjs'))
+       ? [['bridge/agent-steps.test.mjs', join(ROOT, 'bridge', 'agent-steps.test.mjs')]]
+       : []),

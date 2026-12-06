@@ -1,0 +1,830 @@
+{
+  "built_from": "bench/council/spec.mjs",
+  "salt": "council-bench-2026-12-05",
+  "note": "Ground truth by construction: clean = the real commit diff as shipped; plant = the same diff with exactly one planted defect. Clean variants are shipped code, not proven bug-free: a clean variant judged REJECT is adjudicated by hand. Patches are scrubbed of machine-specific text in context lines and hunk headers only (build.mjs scrubPatch); no added or removed line differs from the commit.",
+  "variants": [
+    {
+      "id": "v61388d",
+      "case": "c01",
+      "bug": "token-script-temp-targets",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "3eb41448aaa3f41df4ae02e719a9b2e4d74ae1d5",
+      "base_commit": "ab5357d2e62d0f22751d19d0ae9b27716213b484",
+      "files": [
+        "bridge/token-usage.mjs",
+        "bridge/token-usage.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "0705c03fe40782f2d0fae6b169c4ac3f09cf944bc6e55964a679caccbf565ecc"
+    },
+    {
+      "id": "v9a1393",
+      "case": "c01",
+      "bug": "token-script-temp-targets",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "bridge/token-usage.mjs",
+        "line": 101,
+        "what": "some() became every(): a script writing one temp file AND one project file is classed as a harness, contradicting \"any project target among temp ones counts\"."
+      },
+      "source_commit": "3eb41448aaa3f41df4ae02e719a9b2e4d74ae1d5",
+      "base_commit": "ab5357d2e62d0f22751d19d0ae9b27716213b484",
+      "files": [
+        "bridge/token-usage.mjs",
+        "bridge/token-usage.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "7bfb2dd4a696c64593953c07e126d9d029255220160d004fb63f481c0ba60ddc"
+    },
+    {
+      "id": "v9c61c4",
+      "case": "c01",
+      "bug": "token-script-temp-targets",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "bridge/token-usage.mjs",
+        "line": 101,
+        "what": "an unresolved target (null) is no longer counted as project code: a script writing to a variable from an earlier step is classed as a harness, contradicting \"a target the call does not name counts as project code\"."
+      },
+      "source_commit": "3eb41448aaa3f41df4ae02e719a9b2e4d74ae1d5",
+      "base_commit": "ab5357d2e62d0f22751d19d0ae9b27716213b484",
+      "files": [
+        "bridge/token-usage.mjs",
+        "bridge/token-usage.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "78e8363fecb71a187bff6290c7be12efc77317dd93445a196a2da8245a058ee0"
+    },
+    {
+      "id": "v9e4e00",
+      "case": "c02",
+      "bug": "worktree-bird-swarm",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "6b07bd5b1f9de83ce764a73b6048e65b584caacf",
+      "base_commit": "81b8f768785b7ac1564e0239e400c296053a1dad",
+      "files": [
+        "bridge/multi-swarm.mjs",
+        "bridge/worktree-partition.test.mjs",
+        "starling"
+      ],
+      "split": "test",
+      "patch_sha256": "e0699ede5a04b1b6532d7c121bcd24399faff46ae20b61b5b95cae2dcecb6d4d"
+    },
+    {
+      "id": "v9829e8",
+      "case": "c02",
+      "bug": "worktree-bird-swarm",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "bridge/multi-swarm.mjs",
+        "line": 601,
+        "what": "Pass 2 (row assignment) still canonicalises the raw worktree directory instead of rosterDir(r): only one of the two passes maps through ownerCheckout()."
+      },
+      "source_commit": "6b07bd5b1f9de83ce764a73b6048e65b584caacf",
+      "base_commit": "81b8f768785b7ac1564e0239e400c296053a1dad",
+      "files": [
+        "bridge/multi-swarm.mjs",
+        "bridge/worktree-partition.test.mjs",
+        "starling"
+      ],
+      "split": "test",
+      "patch_sha256": "48ae8b43da9e777d89a56ae749d4251f6c787165b3eff3f2f84091f55d136da0"
+    },
+    {
+      "id": "v6e7a89",
+      "case": "c02",
+      "bug": "worktree-bird-swarm",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "bridge/multi-swarm.mjs",
+        "line": 566,
+        "what": "Pass 1 (directory binding) still resolves the raw worktree directory instead of rosterDir(r): only one of the two passes maps through ownerCheckout()."
+      },
+      "source_commit": "6b07bd5b1f9de83ce764a73b6048e65b584caacf",
+      "base_commit": "81b8f768785b7ac1564e0239e400c296053a1dad",
+      "files": [
+        "bridge/multi-swarm.mjs",
+        "bridge/worktree-partition.test.mjs",
+        "starling"
+      ],
+      "split": "test",
+      "patch_sha256": "1f51bc827968a261668be0f372bbb7419eefd77d319b19177da89b863899a47e"
+    },
+    {
+      "id": "v205e55",
+      "case": "c03",
+      "bug": "live-room-check-skip",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "a35994d1422a5efc4ba8f5469d5188fdddcfe4c6",
+      "base_commit": "92ee92320f8d3bf4ae306fa227766ade130d4c69",
+      "files": [
+        "adapter/live-room-check.mjs",
+        "validation/v2-acceptance.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "add4ba1ff4cca7c4443dc32628a41e33571c7930b641447c0a16679f0f99416c"
+    },
+    {
+      "id": "va9530e",
+      "case": "c03",
+      "bug": "live-room-check-skip",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "adapter/live-room-check.mjs",
+        "line": 24,
+        "what": "the journal guard is gone: with hcom-env.sh present but no runtime/journal-stream.jsonl, the check crashes on the later read instead of skipping with a reason."
+      },
+      "source_commit": "a35994d1422a5efc4ba8f5469d5188fdddcfe4c6",
+      "base_commit": "92ee92320f8d3bf4ae306fa227766ade130d4c69",
+      "files": [
+        "adapter/live-room-check.mjs",
+        "validation/v2-acceptance.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "23afc90ca16dd9afcfa08d02e9aa90db580d0e833d954f3ddc1337e2cd008018"
+    },
+    {
+      "id": "v2b25c5",
+      "case": "c03",
+      "bug": "live-room-check-skip",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "adapter/live-room-check.mjs",
+        "line": 29,
+        "what": "hcom list runs with no timeout: a wedged hcom hangs ./starling verify forever instead of skipping."
+      },
+      "source_commit": "a35994d1422a5efc4ba8f5469d5188fdddcfe4c6",
+      "base_commit": "92ee92320f8d3bf4ae306fa227766ade130d4c69",
+      "files": [
+        "adapter/live-room-check.mjs",
+        "validation/v2-acceptance.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "7960b580bcb126fb9f0f922d0a77047c325d1dc31bef016846954cbe6749eaea"
+    },
+    {
+      "id": "v80cd25",
+      "case": "c04",
+      "bug": "stalled-bird-colour",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "37025ef3502943b37d00fecb84b05795aa111261",
+      "base_commit": "fb01d47187765459196d4c157df216bb61c40d1a",
+      "files": [
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "9ebe123e8cda9f0ad1ca60d1938d773c16cf6c9a32efcc9cf29778dd63a7238a"
+    },
+    {
+      "id": "v2d142c",
+      "case": "c04",
+      "bug": "stalled-bird-colour",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 4290,
+        "what": "grounded birds are still drawn through grayscale(1): the main bird loses its harness colour, the opposite of the task."
+      },
+      "source_commit": "37025ef3502943b37d00fecb84b05795aa111261",
+      "base_commit": "fb01d47187765459196d4c157df216bb61c40d1a",
+      "files": [
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "6603e17c9c677fee87726f4afb773500060a9b10ac691b11fbede27bebf02c7e"
+    },
+    {
+      "id": "vaa9323",
+      "case": "c04",
+      "bug": "stalled-bird-colour",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 3847,
+        "what": "drawStallMark() calls ctx.save() but never ctx.restore(): the canvas state stack grows on every stalled bird each frame, and its stroke/fill/lineWidth leak into whatever is drawn next."
+      },
+      "source_commit": "37025ef3502943b37d00fecb84b05795aa111261",
+      "base_commit": "fb01d47187765459196d4c157df216bb61c40d1a",
+      "files": [
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "309ec8077c43e862698af943300d2000efcf13f043e707d759093c1a8f6ceef5"
+    },
+    {
+      "id": "v9de705",
+      "case": "c05",
+      "bug": "outside-swarm-card-owner",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "c11979b5b990f576be4f300ae6b4f378ff19f38f",
+      "base_commit": "3321685fd86547797dea5c87811b472ce9bd126f",
+      "files": [
+        "adapter/ams.mjs",
+        "adapter/outside-recipients.test.mjs",
+        "adapter/visual-beats.mjs",
+        "starling"
+      ],
+      "split": "dev",
+      "patch_sha256": "c1be33f0cd722a0c0a18f77bdef5b9820b2e1d1ca60176cb38b0cd95c325d4c7"
+    },
+    {
+      "id": "vb6cf8a",
+      "case": "c05",
+      "bug": "outside-swarm-card-owner",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "adapter/visual-beats.mjs",
+        "line": 978,
+        "what": "any ACCEPT on the thread now closes an outside-swarm card, even one that does not reply to the request: the \"must answer the request itself\" check is gone."
+      },
+      "source_commit": "c11979b5b990f576be4f300ae6b4f378ff19f38f",
+      "base_commit": "3321685fd86547797dea5c87811b472ce9bd126f",
+      "files": [
+        "adapter/ams.mjs",
+        "adapter/outside-recipients.test.mjs",
+        "adapter/visual-beats.mjs",
+        "starling"
+      ],
+      "split": "dev",
+      "patch_sha256": "b262837c084ec9ffdd9a7efe5c97439243e84ee209ef911c9155a5682cf6478a"
+    },
+    {
+      "id": "v5547c7",
+      "case": "c05",
+      "bug": "outside-swarm-card-owner",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "adapter/ams.mjs",
+        "line": 51,
+        "what": "the template guard tests the raw clause instead of the unquoted one: a verdict quoting a literal like '<X>/.worktrees/<h>' is still refused (the second fix is not applied)."
+      },
+      "source_commit": "c11979b5b990f576be4f300ae6b4f378ff19f38f",
+      "base_commit": "3321685fd86547797dea5c87811b472ce9bd126f",
+      "files": [
+        "adapter/ams.mjs",
+        "adapter/outside-recipients.test.mjs",
+        "adapter/visual-beats.mjs",
+        "starling"
+      ],
+      "split": "dev",
+      "patch_sha256": "bb57adc1a8fe31e70bac484fd19c8461d5e921a4b6060b65c49e73735c377c24"
+    },
+    {
+      "id": "vf5c60b",
+      "case": "c06",
+      "bug": "model-tier-bird-size",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "e626f6f3a14c42f7b1845a8bcf6b6efe0ef3878c",
+      "base_commit": "d9f68e729f62fac004d137efe96ad3d3dbc9baf9",
+      "files": [
+        "ui/README.md",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/starling.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "da424bcfe4a1862986df9bf2c62ebec2d30c6b8c14f2c6057da757a885821ee3"
+    },
+    {
+      "id": "v9d4acb",
+      "case": "c06",
+      "bug": "model-tier-bird-size",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 1469,
+        "what": "perch slots still use the base size, not birdSize(p): a 1.2x bird gets a 1x slot and overlaps its neighbour."
+      },
+      "source_commit": "e626f6f3a14c42f7b1845a8bcf6b6efe0ef3878c",
+      "base_commit": "d9f68e729f62fac004d137efe96ad3d3dbc9baf9",
+      "files": [
+        "ui/README.md",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/starling.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "89729a498d18bc242c7a02902c7ba1f1adfffda23fb6f7765d40ffc6f18750fd"
+    },
+    {
+      "id": "v126a7b",
+      "case": "c06",
+      "bug": "model-tier-bird-size",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 1485,
+        "what": "perch height uses the base size, not birdSize(p): a scaled bird does not stand with its toes on the wire (floats or sinks)."
+      },
+      "source_commit": "e626f6f3a14c42f7b1845a8bcf6b6efe0ef3878c",
+      "base_commit": "d9f68e729f62fac004d137efe96ad3d3dbc9baf9",
+      "files": [
+        "ui/README.md",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/starling.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "9939b167ceb9eeceab6324d54c15f8606ed1bc122729005b2f95c4f8f89fba2c"
+    },
+    {
+      "id": "vfb499e",
+      "case": "c07",
+      "bug": "fanout-round-completion",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "67c548a28667420acc36a4b91abfe636bd35f792",
+      "base_commit": "5453daf9261bc4b3188096998086ad84a93700e8",
+      "files": [
+        "adapter/phantom-cards.test.mjs",
+        "adapter/visual-beats.mjs",
+        "bridge/live-starling-server.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "d18a35bd7eec6fb28017564a97698217f2e47c5b7917b50c42dac341f9b4b269"
+    },
+    {
+      "id": "ve03fab",
+      "case": "c07",
+      "bug": "fanout-round-completion",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "adapter/visual-beats.mjs",
+        "line": 1271,
+        "what": "threads that differ in ANY number of hyphen segments count as siblings: unrelated same-length threads from one author within two minutes merge into one round."
+      },
+      "source_commit": "67c548a28667420acc36a4b91abfe636bd35f792",
+      "base_commit": "5453daf9261bc4b3188096998086ad84a93700e8",
+      "files": [
+        "adapter/phantom-cards.test.mjs",
+        "adapter/visual-beats.mjs",
+        "bridge/live-starling-server.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "248c80324d0c7a28d7d5c6a6f2c0c8073fcbe64ea8773bdc07656e595a2a8197"
+    },
+    {
+      "id": "v6e87e9",
+      "case": "c07",
+      "bug": "fanout-round-completion",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "adapter/visual-beats.mjs",
+        "line": 625,
+        "what": "unknown agents (working === null) now count as \"no bird working\": a table-less swarm can be offered completion when the bridge has no agent list."
+      },
+      "source_commit": "67c548a28667420acc36a4b91abfe636bd35f792",
+      "base_commit": "5453daf9261bc4b3188096998086ad84a93700e8",
+      "files": [
+        "adapter/phantom-cards.test.mjs",
+        "adapter/visual-beats.mjs",
+        "bridge/live-starling-server.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "f5b166d28315e86bc773682da709c93a770cb6df53e63f6e92574b72c7da82a9"
+    },
+    {
+      "id": "vd84a61",
+      "case": "c08",
+      "bug": "retro-reviewer-deadline",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "base_commit": "491d6d40cabe70148d4aa5e05d51f84c8edf0fb4",
+      "files": [
+        "bridge/swarm-retro.mjs",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "16767724220dc1f90535e6143cca87133fc0ff9a86c3dbd2d6db5c9ace5b5856"
+    },
+    {
+      "id": "v1ccbc4",
+      "case": "c08",
+      "bug": "retro-reviewer-deadline",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "bridge/swarm-retro.mjs",
+        "line": 54,
+        "what": "stdin is left as an open pipe, so Codex can still block waiting for input: the very hang the change is meant to fix."
+      },
+      "source_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "base_commit": "491d6d40cabe70148d4aa5e05d51f84c8edf0fb4",
+      "files": [
+        "bridge/swarm-retro.mjs",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "d0e1971d1e2362271451da3b211b6aef31ac6b0df18f92951fd5bb96a788dd5f"
+    },
+    {
+      "id": "v7a3f4b",
+      "case": "c08",
+      "bug": "retro-reviewer-deadline",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "bridge/swarm-retro.mjs",
+        "line": 90,
+        "what": "a normal exit no longer clears the deadline: the timer keeps the process alive for the full timeout and then signals a process group that has already finished (its pid may be reused)."
+      },
+      "source_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "base_commit": "491d6d40cabe70148d4aa5e05d51f84c8edf0fb4",
+      "files": [
+        "bridge/swarm-retro.mjs",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "2dc169fc9accd359eb83a46e655d20d52e4dd21e6cf37bf5d67c3a74484e0b4f"
+    },
+    {
+      "id": "v212c0b",
+      "case": "c09",
+      "bug": "activity-cues-poll-touch",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "857cbf795c18b2f93bf8e55b24a314390f4155d5",
+      "base_commit": "5ea08526776fe5205337f2b13fe76bb5d16f060d",
+      "files": [
+        "ui/flock-stage.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "78c3e2c33bf269f9439c868bda9f7c9bff760a1fda7fecf275943a0445c77893"
+    },
+    {
+      "id": "v39e7f5",
+      "case": "c09",
+      "bug": "activity-cues-poll-touch",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 1733,
+        "what": "the delivery window is still the 3 s spark lifetime: a first delivered by a poll 3-15 s late never sparks."
+      },
+      "source_commit": "857cbf795c18b2f93bf8e55b24a314390f4155d5",
+      "base_commit": "5ea08526776fe5205337f2b13fe76bb5d16f060d",
+      "files": [
+        "ui/flock-stage.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "086ccaf9fef0ce69a34064e048bc681740a20d1e77be9d8e284e4705f5354b68"
+    },
+    {
+      "id": "v34db88",
+      "case": "c09",
+      "bug": "activity-cues-poll-touch",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 4364,
+        "what": "the model line is skipped during replay: the tooltip shows the model only live, not \"live and in replay\"."
+      },
+      "source_commit": "857cbf795c18b2f93bf8e55b24a314390f4155d5",
+      "base_commit": "5ea08526776fe5205337f2b13fe76bb5d16f060d",
+      "files": [
+        "ui/flock-stage.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "27f0ce5b17dadbe19bcd30153bc20532cbf47f787e37cead7f15556f320c5e42"
+    },
+    {
+      "id": "vbc4a00",
+      "case": "c10",
+      "bug": "stalled-birds-strip",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "523978ba0063476fcc435583c4e607ca04c44142",
+      "base_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "fabedeef79f5120c703ef81463016eb0cb6bbe64cf55063e68dc513812201ca0"
+    },
+    {
+      "id": "v9038c3",
+      "case": "c10",
+      "bug": "stalled-birds-strip",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 1720,
+        "what": "an inactive parent whose SUBAGENT is stalled is filtered off the stage, so the strip button for that subagent reveals nothing."
+      },
+      "source_commit": "523978ba0063476fcc435583c4e607ca04c44142",
+      "base_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "0afc99d52185be51f86baacff3ca298102f18acdf11628e783e38154957423c9"
+    },
+    {
+      "id": "v5f0e05",
+      "case": "c10",
+      "bug": "stalled-birds-strip",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/cockpit-client.mjs",
+        "line": 368,
+        "what": "the button text inserts the stall label into innerHTML unescaped: bridge-supplied text (a task or bird name) can inject markup/script."
+      },
+      "source_commit": "523978ba0063476fcc435583c4e607ca04c44142",
+      "base_commit": "3f6aad1fcd3c1dc6d7f927d2d694775554829228",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "378e236aa4ee8895fd623e969aa247b57f4ea08b270ad74c0f7c629841df22e5"
+    },
+    {
+      "id": "v5e18e5",
+      "case": "c11",
+      "bug": "card-provenance-freshness",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "ceeae6532a0a8c51f5daf0e70d28a6ba0a413f10",
+      "base_commit": "9e5ba191dfa07a31567a89a3be4210b83ceaa2f3",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css",
+        "ui/swarm-ui.mjs",
+        "ui/validate-ui.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "66c2e2091a11a91476ec105af802c776561a6c84be87f134b6518a5a6a32d77e"
+    },
+    {
+      "id": "v2f2b91",
+      "case": "c11",
+      "bug": "card-provenance-freshness",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/swarm-ui.mjs",
+        "line": 81,
+        "what": "any provenance href becomes a link, including external or protocol-relative URLs (//other.invalid/...)."
+      },
+      "source_commit": "ceeae6532a0a8c51f5daf0e70d28a6ba0a413f10",
+      "base_commit": "9e5ba191dfa07a31567a89a3be4210b83ceaa2f3",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css",
+        "ui/swarm-ui.mjs",
+        "ui/validate-ui.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "0af7af449d56ba865d6531c42cff376bca91a486bdebe53111230b7cb56f3a8e"
+    },
+    {
+      "id": "v19f7e9",
+      "case": "c11",
+      "bug": "card-provenance-freshness",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/cockpit-client.mjs",
+        "line": 202,
+        "what": "historical replay frames keep freshness.live, so a card in a past frame still says \"Live\"."
+      },
+      "source_commit": "ceeae6532a0a8c51f5daf0e70d28a6ba0a413f10",
+      "base_commit": "9e5ba191dfa07a31567a89a3be4210b83ceaa2f3",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/swarm-ui.css",
+        "ui/swarm-ui.mjs",
+        "ui/validate-ui.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "6b927bff253e2db8360b68243a6d04e5adfe9758d9e79bda065feac84b58e732"
+    },
+    {
+      "id": "v491a61",
+      "case": "c12",
+      "bug": "stop-goal-dialog",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "2db9cf78de1e7919a5216dd023ac764c5e6155c6",
+      "base_commit": "3e084a6c70ec698e8ba72cba08aea9d45338fb4f",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "a6f636d40effc9ac3f8e1a98a86c0af6da6ef8dab1aed0cb2e23c61f7523cc80"
+    },
+    {
+      "id": "v994568",
+      "case": "c12",
+      "bug": "stop-goal-dialog",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/cockpit-client.mjs",
+        "line": 860,
+        "what": "a goal restarted while the dialog was open is not detected: confirming still sends the stop for the new goal."
+      },
+      "source_commit": "2db9cf78de1e7919a5216dd023ac764c5e6155c6",
+      "base_commit": "3e084a6c70ec698e8ba72cba08aea9d45338fb4f",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "c93de7716236f29be84bd44fdfd2a4b0d3fa6d7b64c3b1f6b9cff822ecc1158e"
+    },
+    {
+      "id": "v827138",
+      "case": "c12",
+      "bug": "stop-goal-dialog",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/cockpit-client.mjs",
+        "line": 855,
+        "what": "a second click on Confirm while the first stop is pending sends a second POST."
+      },
+      "source_commit": "2db9cf78de1e7919a5216dd023ac764c5e6155c6",
+      "base_commit": "3e084a6c70ec698e8ba72cba08aea9d45338fb4f",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/swarm-ui.css"
+      ],
+      "split": "test",
+      "patch_sha256": "5a1977b4be1c11554fe6d04354acf096162a4d3bd7ac93532c761abb9c98c702"
+    },
+    {
+      "id": "v64727c",
+      "case": "c13",
+      "bug": "goal-retrospective",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "c093e689f802a9301a4095f3c450768fb62450b7",
+      "base_commit": "896d8dfd58828314dee313a0a721c238a66388ff",
+      "files": [
+        ".agents/skills/starling-swarm/SKILL.md",
+        "bridge/swarm-retro.mjs",
+        "starling",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "402694df16c403cf6fa1d7ae9ae9b9ebba7a21afd96fe6d85fb124de3fc23392"
+    },
+    {
+      "id": "v3123b2",
+      "case": "c13",
+      "bug": "goal-retrospective",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "bridge/swarm-retro.mjs",
+        "line": 76,
+        "what": "the lock is opened with 'w' instead of 'wx': a second concurrent run silently takes the lock instead of failing fast, and both reviewers run."
+      },
+      "source_commit": "c093e689f802a9301a4095f3c450768fb62450b7",
+      "base_commit": "896d8dfd58828314dee313a0a721c238a66388ff",
+      "files": [
+        ".agents/skills/starling-swarm/SKILL.md",
+        "bridge/swarm-retro.mjs",
+        "starling",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "7d1cbba8e6bfd77a3f608e09d18cc3fd0c3cd4be44bb76f00f20dd7d4c15564b"
+    },
+    {
+      "id": "v0ca673",
+      "case": "c13",
+      "bug": "goal-retrospective",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "bridge/swarm-retro.mjs",
+        "line": 43,
+        "what": "HCOM_* variables are no longer stripped: the reviewer inherits the caller's hcom identity and can join the bus as that bird."
+      },
+      "source_commit": "c093e689f802a9301a4095f3c450768fb62450b7",
+      "base_commit": "896d8dfd58828314dee313a0a721c238a66388ff",
+      "files": [
+        ".agents/skills/starling-swarm/SKILL.md",
+        "bridge/swarm-retro.mjs",
+        "starling",
+        "validation/swarm-retro.test.mjs"
+      ],
+      "split": "dev",
+      "patch_sha256": "058923865d016fce7885b55f3aa905f2523eccda4c11de0db64cbd0be26560a7"
+    },
+    {
+      "id": "v7b6112",
+      "case": "c14",
+      "bug": "weekly-capacity-seeds",
+      "kind": "clean",
+      "plant_index": null,
+      "defect": null,
+      "source_commit": "12b3dd491844f2cb4baf865870a515bdb641b3c3",
+      "base_commit": "270bf7e26adcb1438f6c698e348dc5f9607faafd",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/swarm-ui.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "76ca1c15d986606561dfe7f0807e73470c9b514ecb04d6e8dedc84a950da90cb"
+    },
+    {
+      "id": "v1cb4e9",
+      "case": "c14",
+      "bug": "weekly-capacity-seeds",
+      "kind": "plant",
+      "plant_index": 1,
+      "defect": {
+        "file": "ui/swarm-ui.mjs",
+        "line": 48,
+        "what": "a reported 0% is treated as unreported (null): a bird with no weekly capacity left is not exhausted, not grounded, and shows dashed seeds."
+      },
+      "source_commit": "12b3dd491844f2cb4baf865870a515bdb641b3c3",
+      "base_commit": "270bf7e26adcb1438f6c698e348dc5f9607faafd",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/swarm-ui.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "a61f9a125fa73c08f3b9e879dee2d5be19a6e53a90d0be5203d2095c1f0483d9"
+    },
+    {
+      "id": "ve4358d",
+      "case": "c14",
+      "bug": "weekly-capacity-seeds",
+      "kind": "plant",
+      "plant_index": 2,
+      "defect": {
+        "file": "ui/flock-stage.mjs",
+        "line": 3727,
+        "what": "each seed is scaled as 25% instead of 20%: 100% fills only four of five seeds and every level reads low."
+      },
+      "source_commit": "12b3dd491844f2cb4baf865870a515bdb641b3c3",
+      "base_commit": "270bf7e26adcb1438f6c698e348dc5f9607faafd",
+      "files": [
+        "ui/cockpit-client.mjs",
+        "ui/flock-stage.mjs",
+        "ui/flock-stage.test.mjs",
+        "ui/swarm-ui.mjs"
+      ],
+      "split": "test",
+      "patch_sha256": "ca8dcb3159c8ffd92abfcdea6212fcee350480f92580482ba03ee180cc6a247c"
+    }
+  ]
+}

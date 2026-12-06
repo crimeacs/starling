@@ -59,22 +59,33 @@ export function weeklyCapacity(capacity) {
 }
 
 const STALE_CAPACITY_MS = 6 * 60 * 60 * 1000;
+const HARNESS_BY_VARIANT = Object.freeze({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' });
 
 export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
   const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct } = weeklyCapacity(capacity);
-  const harness = text(provider) || ({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' })[variant] || 'the harness';
+  const harness = text(provider) || HARNESS_BY_VARIANT[variant] || 'the harness';
   const ageMs = now - Date.parse(observedAt);
   const stale = pct !== null && Number.isFinite(ageMs) && ageMs > STALE_CAPACITY_MS;
-  const remaining = pct === null
-    ? exhausted && fiveHourPct === null ? 'Quota reached · weekly limit unreported'
-      : reason || `Weekly limit unreported by ${harness}`
+  const remaining = pct === null ? reason || `Weekly limit unreported by ${harness}`
     : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
   const fiveHour = fiveHourPct === null ? '' : fiveHourPct === 0 ? '5-hour limit reached' : `5-hour window ${fiveHourPct.toLocaleString()}% left`;
   const reset = Date.parse(resetsAt);
-  const resetLabel = Number.isFinite(reset) && reset > now
+  const resetAhead = Number.isFinite(reset) && reset > now;
+  const resetLabel = resetAhead
     ? `Resets ${new Date(reset).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}` : '';
   const age = stale ? '' : formatAge(ageMs);
-  return [remaining, fiveHour, resetLabel, source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : ''].filter(Boolean).join(' · ');
+  const from = source ? `From ${source}${age ? (age === '<1m' ? ' · just now' : ` · ${age} ago`) : ''}` : '';
+  if (exhausted) {
+    // A bird that cannot work says so first, in plain words, then when it can again (the viewer's own
+    // clock; the date too when the reset is six days or more away, where a weekday alone could be misread).
+    // What is left of other windows follows.
+    const far = resetAhead && reset - now >= 6 * 24 * 60 * 60 * 1000;
+    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}` : '';
+    const weekly = pct === null ? '' : pct === 0 ? 'Weekly limit reached' : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
+    const name = text(provider) || HARNESS_BY_VARIANT[variant];
+    return [`Out of ${name ? `${name} ` : ''}capacity`, when, fiveHourPct === 0 ? fiveHour : '', weekly, from].filter(Boolean).join(' · ');
+  }
+  return [remaining, fiveHour, resetLabel, from].filter(Boolean).join(' · ');
 }
 
 /** Token categories in stack order. Colours are the dataviz reference categorical slots 1-6, in this
@@ -240,11 +251,30 @@ const AMS_PHASE_LABELS = { explore:'Explore',prove:'Prove',judge:'Judge',backtra
 export function normalizeAms(ams) {
   if(!isRecord(ams)||!AMS_PHASES.includes(ams.phase))return null;
   const ratio=typeof ams.couplingRatio==='number'&&ams.couplingRatio>=0&&ams.couplingRatio<=1?ams.couplingRatio:null;
+  const panels=normalizePanels(ams.panels);
   const redelegations=(Array.isArray(ams.redelegations)?ams.redelegations:[]).filter(r=>isRecord(r)&&text(r.thread)&&text(r.stalledExecutor)&&Number.isInteger(r.rejectStreak)&&r.rejectStreak>=2).slice(0,20).map(r=>({
     thread:text(r.thread).replace(/^#/,'').slice(0,64),stalledExecutor:text(r.stalledExecutor).replace(/^@/,'').slice(0,40),stalledTool:text(r.stalledTool).slice(0,24)||null,
     rejectStreak:r.rejectStreak,suggestedAssignee:text(r.suggestedAssignee).replace(/^@/,'').slice(0,40)||null,suggestedTool:text(r.suggestedTool).slice(0,24)||null}));
   return {phase:ams.phase,topology:text(ams.topology).slice(0,24)||null,couplingRatio:ratio,groupthinkRisk:ams.groupthinkRisk===true,
-    candidateCount:count(ams.candidateCount),objectionCount:count(ams.objectionCount),counterfactualCount:count(ams.counterfactualCount),independentJudges:count(ams.independentJudges),ideaBasinCards:strList(ams.ideaBasinCards,50),...(redelegations.length?{redelegations}:{})};
+    candidateCount:count(ams.candidateCount),objectionCount:count(ams.objectionCount),counterfactualCount:count(ams.counterfactualCount),independentJudges:count(ams.independentJudges),ideaBasinCards:strList(ams.ideaBasinCards,50),...(redelegations.length?{redelegations}:{}),...(panels.length?{panels}:{})};
+}
+/* Judge panels (`./starling ams judge --panel`, adapter/judge-panel.mjs): unanimous ACCEPT only; a missing or
+ * unparsed verdict is shown as not accepted, with the judge's raw text beside what the parser read. */
+const PANEL_STATES = ['accepted','rejected','split','incomplete'];
+const JUDGE_STATES = ['accept','reject','unparsed','missing'];
+function normalizePanels(list) {
+  return records(list,8).filter(p=>threadName(p.thread)&&PANEL_STATES.includes(p.state)).map(p=>({
+    thread:threadName(p.thread),state:p.state,accepted:p.accepted===true&&p.state==='accepted',forced:p.forced===true,
+    judges:records(p.judges,6).map(j=>({handle:text(j.handle).replace(/^@/,'').slice(0,40)||'unknown',harness:text(j.harness).slice(0,24)||null,
+      state:JUDGE_STATES.includes(j.state)?j.state:'missing',
+      parsed:isRecord(j.parsed)&&['ACCEPT','REJECT'].includes(j.parsed.verdict)?{verdict:j.parsed.verdict,reason:text(j.parsed.reason).slice(0,600)||null}:null,
+      raw:text(j.raw).slice(0,4000)})),
+  }));
+}
+const PANEL_LABELS = { accepted:'Accepted (unanimous)',rejected:'Rejected',split:'Split: judges disagree',incomplete:'Not accepted yet' };
+const JUDGE_LABELS = { accept:'ACCEPT',reject:'REJECT',unparsed:'Unparsed: not counted as accept',missing:'No verdict yet' };
+function renderPanels(panels) {
+  return (panels||[]).map(p=>`<section class="sb-panelv" data-state="${p.state}" aria-label="Judge panel on #${esc(p.thread)}"><strong>Judge panel · #${esc(p.thread)}</strong> <span class="sb-caption">${PANEL_LABELS[p.state]}${p.forced?' · forced (composition rule not met)':''}</span><ul class="sb-panelv-list">${p.judges.map(j=>`<li data-state="${j.state}"><span class="sb-panelv-who">@${esc(j.handle)}${j.harness?` (${esc(j.harness)})`:''}</span> <span class="sb-panelv-parsed" data-bad="${j.state==='unparsed'||j.state==='missing'}">Parsed as: ${j.parsed?`${j.parsed.verdict}${j.parsed.reason?` — ${esc(j.parsed.reason)}`:''}`:esc(JUDGE_LABELS[j.state])}</span>${j.raw?`<details><summary>Raw text</summary><pre class="sb-panelv-raw">${esc(j.raw)}</pre></details>`:''}</li>`).join('')}</ul></section>`).join('');
 }
 const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 function renderAms(ams) {
@@ -255,7 +285,60 @@ function renderAms(ams) {
   const facts=[ams.topology&&esc(ams.topology[0].toUpperCase()+ams.topology.slice(1)),ams.candidateCount!==null&&plural(ams.candidateCount,'candidate'),ams.independentJudges!==null&&`${ams.independentJudges} outside-judged`,ams.counterfactualCount!==null&&plural(ams.counterfactualCount,'counterfactual'),ams.couplingRatio!==null&&`coupling ${Math.round(ams.couplingRatio*100)}%`].filter(Boolean);
   const loopWarns=loops.slice(0,2).map(r=>`Executor loop on #${esc(r.thread)} (${r.rejectStreak} rejects on @${esc(r.stalledExecutor)}): delegate to ${r.suggestedAssignee?`@${esc(r.suggestedAssignee)}${r.suggestedTool?` (${esc(r.suggestedTool)})`:''}`:r.suggestedTool?`a fresh ${esc(r.suggestedTool)} peer`:'another agent'}.`);
   const warns=[groupthink&&'Groupthink risk: agents are reading each other while exploring. Keep candidates independent before judging.',basins&&`Idea basin on ${plural(basins,'card')}: archive the objections, backtrack and propose a new candidate.`,...loopWarns].filter(Boolean);
-  return `<div class="sb-ams" data-phase="${ams.phase}" data-risk="${risk}"><strong>AMS · ${AMS_PHASE_LABELS[ams.phase]}</strong>${facts.length?` <span class="sb-caption">${facts.join(' · ')}</span>`:''}${warns.map(w=>`<p class="sb-ams-warn">${w}</p>`).join('')}</div>`;
+  return `<div class="sb-ams" data-phase="${ams.phase}" data-risk="${risk}"><strong>AMS · ${AMS_PHASE_LABELS[ams.phase]}</strong>${facts.length?` <span class="sb-caption">${facts.join(' · ')}</span>`:''}${warns.map(w=>`<p class="sb-ams-warn">${w}</p>`).join('')}${renderPanels(ams.panels)}</div>`;
+}
+
+/* Blind cross-review (`./starling ams review`, adapter/council.mjs), after llm-council's Stage 1/2/3 tabs.
+ * Authors stay null until the lead's decision is recorded; the raw review sits beside what was parsed. */
+const COUNCIL_TABS = Object.freeze(['candidates','reviews','decision']);
+const COUNCIL_TAB_LABELS = { candidates:'Candidates',reviews:'Reviews',decision:'Decision' };
+const COUNCIL_IDS = /^[A-H]$/;
+const councilId = v => typeof v==='string'&&COUNCIL_IDS.test(v) ? v : null;
+const councilIds = v => Array.isArray(v)&&v.every(x=>councilId(x)) ? v.slice(0,8) : null;
+const numOrNull = v => typeof v==='number'&&Number.isFinite(v) ? v : null;
+export function normalizeCouncil(list) {
+  if(!Array.isArray(list))return [];
+  return list.filter(r=>isRecord(r)&&threadName(r.thread)).slice(0,12).map(r=>{
+    const decision=isRecord(r.decision)&&councilId(r.decision.chosen)?{chosen:r.decision.chosen,override:text(r.decision.override).slice(0,600)||null,withPanel:r.decision.withPanel===true,by:text(r.decision.by).slice(0,40)||null}:null;
+    return {
+      thread:threadName(r.thread),reviewThread:threadName(r.reviewThread)||null,
+      state:['reviewing','ready','decided'].includes(r.state)?r.state:'reviewing',
+      candidates:records(r.candidates,8).filter(c=>councilId(c.id)).map(c=>({id:c.id,author:decision?text(c.author).slice(0,40)||null:null,text:text(c.text).slice(0,6000)})),
+      reviews:records(r.reviews,12).map(v=>({reviewer:text(v.reviewer).slice(0,40)||'unknown',state:['parsed','unparsed','missing'].includes(v.state)?v.state:'missing',
+        parsed:councilIds(v.parsed),error:text(v.error).slice(0,200)||null,raw:text(v.raw).slice(0,6000)||null,
+        claims:records(v.claims,40).filter(c=>councilId(c.id)&&(c.status==='HOLDS'||c.status==='FALSE')).map(c=>({id:c.id,status:c.status,text:text(c.text).slice(0,300)})),
+        selfRank:decision&&Number.isSafeInteger(v.selfRank)?v.selfRank:null})),
+      aggregate:records(r.aggregate,8).filter(a=>councilId(a.id)).map(a=>({id:a.id,meanRank:numOrNull(a.meanRank),votes:count(a.votes)??0,falseClaims:count(a.falseClaims)??0,holdsClaims:count(a.holdsClaims)??0})),
+      quorum:count(r.quorum),quorumMet:r.quorumMet===true,leaders:councilIds(r.leaders)||[],decision,
+    };
+  });
+}
+function renderCouncil(list, ui) {
+  if(!list.length)return '';
+  return list.map(r=>{
+    const key='council:'+r.thread,tab=COUNCIL_TABS.includes(ui.councilTab?.get(r.thread))?ui.councilTab.get(r.thread):r.state==='decided'?'decision':'reviews';
+    const who=id=>{const c=r.candidates.find(x=>x.id===id);return c&&c.author?` <span class="sb-caption">@${esc(c.author)}</span>`:'';};
+    const readable=r.reviews.filter(v=>v.state==='parsed').length;
+    const stateText=r.state==='decided'?`Decided: ${r.decision.chosen}${r.decision.override?' (override)':''}`:r.state==='ready'?'Ready for the lead':'Reviewing';
+    const tabs=`<div class="sb-council-tabs" role="tablist" aria-label="Blind review of #${esc(r.thread)}">${COUNCIL_TABS.map(t=>`<button type="button" class="sb-pill-btn" role="tab" aria-selected="${t===tab}" data-action="council-tab" data-thread="${esc(r.thread)}" data-tab="${t}" data-focus="council:${esc(r.thread)}:${t}">${COUNCIL_TAB_LABELS[t]}</button>`).join('')}</div>`;
+    let body='';
+    if(tab==='candidates'){
+      body=`<ul class="sb-council-list">${r.candidates.map(c=>{const k=`${key}:cand:${c.id}`,long=isLong(c.text),open=ui.open.has(k);return `<li><strong>${c.id}</strong>${who(c.id)}<p class="sb-msg-body${clampClass(long,open)}">${richText(c.text)}</p>${long?moreToggle(k,open):''}</li>`;}).join('')}</ul>${r.state==='decided'?'':'<p class="sb-caption">Authors are hidden until the lead records a decision.</p>'}`;
+    } else if(tab==='reviews'){
+      body=r.reviews.length?`<ul class="sb-council-list">${r.reviews.map(v=>{
+        const k=`${key}:rev:${v.reviewer}`,raw=v.raw||'',long=isLong(raw),open=ui.open.has(k);
+        const parsed=v.state==='parsed'?`<p class="sb-council-parsed">Parsed as: ${v.parsed.map((id,i)=>`${i+1}. ${id}`).join('  ')}</p>`:v.state==='unparsed'?`<p class="sb-council-parsed" data-bad="true">UNPARSED (does not count): ${esc(v.error||'unreadable ranking')}</p>`:'<p class="sb-caption">No reply yet.</p>';
+        const chips=v.claims.length?`<p class="sb-council-claims">${v.claims.map(c=>`<span class="sb-council-claim" data-status="${c.status}" title="${esc(c.text)}">${c.id} ${c.status}</span>`).join('')}</p>`:'';
+        const self=v.selfRank?` <span class="sb-caption">ranked own candidate #${v.selfRank}</span>`:'';
+        return `<li><strong>@${esc(v.reviewer)}</strong>${self}${parsed}${chips}${raw?`<p class="sb-msg-body${clampClass(long,open)}">${richText(raw)}</p>${long?moreToggle(k,open):''}`:''}</li>`;
+      }).join('')}</ul>`:'<p class="sb-caption">No reviewers.</p>';
+    } else {
+      const rows=r.aggregate.map(a=>`<tr${r.decision&&r.decision.chosen===a.id?' data-chosen="true"':''}><th scope="row">${a.id}${who(a.id)}</th><td>${a.meanRank===null?'—':a.meanRank}</td><td>${a.votes}</td><td>${a.falseClaims}</td><td>${a.holdsClaims}</td></tr>`).join('');
+      const d=r.decision?`<p class="sb-council-decision">CHOSEN ${r.decision.chosen}${r.decision.by?` by @${esc(r.decision.by)}`:''} · ${r.decision.override?`OVERRIDE: ${esc(r.decision.override)}`:'with the panel'}</p>`:`<p class="sb-caption">No decision yet${r.leaders.length?` · panel leads: ${r.leaders.join(', ')}`:''}.</p>`;
+      body=`<table class="sb-council-table"><thead><tr><th scope="col">Candidate</th><th scope="col">Mean rank</th><th scope="col">Votes</th><th scope="col">FALSE</th><th scope="col">HOLDS</th></tr></thead><tbody>${rows}</tbody></table>${d}`;
+    }
+    return `<section class="sb-council" data-state="${r.state}" aria-label="Blind review of #${esc(r.thread)}"><div class="sb-council-head"><strong>Blind review · #${esc(r.thread)}</strong> <span class="sb-caption">${stateText} · ${readable}/${r.reviews.length} readable${r.quorum!==null?` · quorum ${r.quorum}${r.quorumMet?' met':''}`:''}</span></div>${tabs}<div class="sb-council-body" role="tabpanel">${body}</div></section>`;
+  }).join('');
 }
 
 /** This presentation model is ours, not the hcom JSON schema. No inferred completion. */
@@ -280,7 +363,7 @@ export function normalizeModel(input) {
   // generation: which record of the room this model was read from. A host whose record can be reset
   // (message ids then start over) passes a whole number that goes up with every reset; null means not
   // told. A number that went down, or one missing on either side, says only that the record is not confirmed.
-  return { title:text(input?.title)||'Swarm',demo:input?.demo===true,generation:Number.isInteger(input?.generation)?input.generation:null,agents,room:normalizeRoom(input?.room),ams:normalizeAms(input?.ams),who:normalizeWho(input?.who) };
+  return { title:text(input?.title)||'Swarm',demo:input?.demo===true,generation:Number.isInteger(input?.generation)?input.generation:null,agents,room:normalizeRoom(input?.room),ams:normalizeAms(input?.ams),who:normalizeWho(input?.who),council:normalizeCouncil(input?.council) };
 }
 
 // M1: whom to ask, from what birds did (bridge: adapter/findings.mjs whoKnows). Read by type; a
@@ -631,7 +714,7 @@ export function renderSwarmMarkup(model, ui, capabilities={}) {
   const badges=BADGE_ORDER.filter(s=>counts[s]).map(s=>`<span class="sb-badge" data-state="${s}"><span class="sb-dot" aria-hidden="true"></span>${STATE_LABELS[s]} ${counts[s]}</span>`).join('');
   const empty=model.agents.length?'<div class="sb-empty">No agents match this filter.</div>':'<div class="sb-empty">No outer agents reported.</div>';
   const agentsBody=`<div class="sb-columns">${birds}<section class="sb-roster" id="${id}-roster" aria-label="Outer agents" data-open="${rosterOpen}">${filterBar}<div class="sb-list">${roster||empty}</div></section><div>${detail}</div></div>`;
-  const roomBody=(model.ams?renderAms(model.ams):'')+(model.room?renderRoom(model.room,ui):'')+renderWho(model.who||[],ui)||'<p class="sb-empty">No room brief or AMS health reported.</p>';
+  const roomBody=(model.ams?renderAms(model.ams):'')+renderCouncil(model.council||[],ui)+(model.room?renderRoom(model.room,ui):'')+renderWho(model.who||[],ui)||'<p class="sb-empty">No room brief or AMS health reported.</p>';
   // Every panel is in the markup; CSS shows the one named by data-view. Room comes first in source
   // order only so that nothing drawn (a bird avatar) precedes the room text; tabs name the visual order.
   const panel=(name,body)=>`<div class="sb-panel" data-panel="${name}" role="tabpanel" id="${id}-panel-${name}" aria-labelledby="${id}-tab-${name}"${name===view?'':' hidden'}>${body}</div>`;
@@ -646,7 +729,7 @@ export function mountSwarm(root, initialModel, handlers={}) {
   const noFocus=()=>({thread:null,key:null,prevKey:null,view:null,prevView:null});
   const ui={ selectedKey:model.agents[0]?agentKey(model.agents[0]):null,expanded:new Set(),drafts:new Map(),pending:new Set(),feedback:new Map(),theme:media?.matches?'dark':'light',inputId:uid,
     stateFilter:'all',search:'',threadFilter:null,roomOpen:false,roomSections:new Set(),meta:new Map(),notice:new Map(),broadcasting:new Set(),focus:null,focusOwned:noFocus(),
-    view:'agents',rosterOpen:false,open:new Set(),feedLimit:FEED_PAGE,kidsSeen:new Set(),roomSeen:false };
+    view:'agents',rosterOpen:false,open:new Set(),feedLimit:FEED_PAGE,kidsSeen:new Set(),roomSeen:false,councilTab:new Map() };
   // Undo only what card focus itself selected; a filter, agent or view the user picked since then stays.
   const releaseFocus=()=>{
     const o=ui.focusOwned;
@@ -762,6 +845,7 @@ export function mountSwarm(root, initialModel, handlers={}) {
     if(action==='toggle-roster'){ui.rosterOpen=!ui.rosterOpen;paint();return;}
     if(action==='more'){const k=button.dataset.key;if(k){ui.open.has(k)?ui.open.delete(k):ui.open.add(k);paint();}return;}
     if(action==='feed-older'){ui.feedLimit+=FEED_PAGE;paint();return;}
+    if(action==='council-tab'){if(COUNCIL_TABS.includes(button.dataset.tab)){ui.councilTab.set(button.dataset.thread,button.dataset.tab);paint();}return;}
     if(action==='children'){ui.expanded.has(ui.selectedKey)?ui.expanded.delete(ui.selectedKey):ui.expanded.add(ui.selectedKey);paint();return;}
     if(action==='state-filter'){ui.stateFilter=FILTER_STATES.includes(button.dataset.state)?button.dataset.state:'all';ui.rosterOpen=true;paint();return;}
     if(action==='thread-filter'){ui.threadFilter=button.dataset.thread||null;paint();return;}

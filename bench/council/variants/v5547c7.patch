@@ -1,0 +1,229 @@
+diff --git a/adapter/ams.mjs b/adapter/ams.mjs
+index 6dc68ecd5396854ca5acb307d55e7cfee7d25910..8c8478b301b76ce056ba054cb9f57cd5fa9b270b 100644
+--- a/adapter/ams.mjs
++++ b/adapter/ams.mjs
+@@ -46,7 +46,9 @@ function readVerdict(body) {
+   const namedAcceptance = verdict === 'ACCEPT' && namedWork.test(detail);
+   if (!reason && (!/^\s/.test(tail) || (!boldHead && !namedAcceptance))) return null;
+   const clause = detail.split(/(?<=[.!?])\s+/, 1)[0];
+-  if (/\?$|<[^>]*>/.test(clause) || verdictOption.test(clause)) return null;
++  // "<reason>" is an unfilled template; a quoted or code literal ('<X>/.worktrees/<h>') is not.
++  const unquoted = clause.replace(/(`+).*?\1|"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)/g, ' ');
++  if (/\?$/.test(clause) || /<[^>]*>/.test(clause) || verdictOption.test(clause)) return null;
+   const condition = contingent.exec(clause);
+   if (condition) {
+     // Canonical reasons can describe tested behavior ("the parser handles empty input when cold").
+diff --git a/adapter/outside-recipients.test.mjs b/adapter/outside-recipients.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..78e5a223e09801ec8af26fc8de270c6841ec69cf
+--- /dev/null
++++ b/adapter/outside-recipients.test.mjs
+@@ -0,0 +1,93 @@
++// Lead #10883 (item 15, trust): lana's request #9886 went to @guru, a bird of another swarm, but
++// the queue board showed it as kazu's, "Waiting for @movu's verdict": an unrelated local exchange
++// on the same thread (#9977/#10007) took over the ownerless card. A card asked of outside birds
++// names them, keeps them, and is closed by a verdict that answers it.
++// Run: node adapter/outside-recipients.test.mjs
++import assert from 'node:assert/strict';
++import { parseAmsSignal } from './ams.mjs';
++import { distillBoardCards } from './visual-beats.mjs';
++
++const ids = new Map(['claudelead', 'kazu', 'movu', 'lana'].map(h => [h, `q/${h}`]));
++const m = (id, from, to, text, extra = {}) => ({ id, type: 'message', instance: from, ts: `2026-12-05T03:${String(id % 60).padStart(2, '0')}:00Z`,
++  data: { from, delivered_to: to, mentions: to, text, thread: 'queue-contract', intent: 'inform', ...extra } });
++const board = events => distillBoardCards({ events, idByHandle: ids, room: { work: [] }, maxCards: 30 });
++const card = (cards, seq) => cards.find(c => c.id === `post-${seq}` || c.id.startsWith(`post-${seq}.`));
++
++const ask = m(9886, 'lana', ['guru'], 'lana (git-native swarm): In bridge/multi-swarm.mjs partition an untagged row founds a new swarm. '
++  + 'Ask: map roster directories through ownerCheckout() exported from git/flight.mjs. Reply yes/no.', { intent: 'request' });
++const yes = m(9892, 'guru', ['lana'], "Yes. I'll map roster directories through ownerCheckout().", { intent: 'ack', reply_to: '9886' });
++const stop = m(9977, 'movu', ['kazu'], 'Please notify me when Stop endpoint is integrated and where its isolated verification is.', { intent: 'request' });
++const ok = m(10007, 'kazu', ['movu'], 'Confirmed. I will send the isolated Stop verification and commit once the mount is in.', { intent: 'ack', reply_to: '9977' });
++const done = m(10757, 'guru', ['lana'], 'Done in 6b07bd5. bridge/multi-swarm.mjs Pass 1 and Pass 2 map roster directories.', { reply_to: '9886' });
++const accept = m(10877, 'claudelead', ['guru', 'lana'], "VERDICT: ACCEPT — guru implemented the ownerCheckout mapping in 6b07bd5 "
++  + "(bridge/multi-swarm.mjs maps '<X>/.worktrees/<h>' roster dirs to '<X>'); lead ran bridge/worktree-partition.test.mjs: pass.",
++{ reply_to: '9886', reply_to_local: 9886 });
++
++// 1. The card names the outside bird it waits on; it borrows no local owner or reviewer.
++{
++  const c = card(board([ask, yes]), 9886);
++  assert.deepEqual(c.outsideTo, ['guru']);
++  assert.equal(c.requestedBy, 'q/lana');
++  assert.equal(c.ownerId, null);
++  assert.equal(c.lane, 'todo');
++  assert.equal(c.next, 'Waiting for @guru (outside this swarm)');
++}
++
++// 2. The live failure: a local request and its ack on the same thread keep their own card.
++{
++  const cards = board([ask, yes, stop, ok, done]);
++  const c = card(cards, 9886);
++  assert.equal(c.ownerId, null, 'not kazu');
++  assert.equal(c.reviewerId, null, 'not movu');
++  assert.equal(c.next, 'Waiting for @guru (outside this swarm)');
++  const own = card(cards, 9977);
++  assert.ok(own, 'movu\'s request to kazu is its own card');
++  assert.equal(own.ownerId, 'q/kazu');
++}
++
++// 3. The verdict that answers the request closes it, verified by its author, who does not
++//    become its implementer. Its quoted '<X>' is a literal, not an unfilled template.
++{
++  const c = card(board([ask, yes, stop, ok, done, accept]), 9886);
++  assert.equal(c.lane, 'done');
++  assert.equal(c.verifiedBy, 'q/claudelead');
++  assert.equal(c.ownerId, null);
++  assert.equal(c.next, 'Done · verified by @claudelead');
++  // Control: an ACCEPT on the thread that does not answer this request leaves it open.
++  const stray = m(10880, 'movu', ['kazu'], 'VERDICT: ACCEPT — the Stop verification passes.', { reply_to: '10007' });
++  assert.equal(card(board([ask, yes, stop, ok, stray]), 9886).lane, 'todo');
++  // Nor does a verdict from the requester that answers nothing: it cannot say whose work it judged,
++  // and it never makes the requester the implementer.
++  const unlinked = m(10890, 'lana', ['claudelead'], 'VERDICT: ACCEPT — the worktree mapping works for my swarm.');
++  const left = card(board([ask, yes, unlinked]), 9886);
++  assert.equal(left.lane, 'todo');
++  assert.equal(left.ownerId, null);
++  assert.equal(left.next, 'Waiting for @guru (outside this swarm)');
++}
++
++// 4. Control: a request to a bird of this swarm is unchanged (that bird owns it).
++{
++  const local = m(9886, 'lana', ['kazu'], 'Ask: map roster directories in bridge/multi-swarm.mjs. Reply yes/no.', { intent: 'request' });
++  const c = card(board([local]), 9886);
++  assert.equal(c.outsideTo, undefined);
++  assert.equal(c.ownerId, 'q/kazu');
++}
++
++// 4b. A judge request to an outside judge waits on that judge by name.
++{
++  const judge = m(9526, 'claudelead', ['filmjudge'], '[phase: judge] INDEPENDENT JUDGE REVIEW\n[artifact: adapter/phantom-cards.test.mjs]\nRe-run it cold.',
++    { intent: 'request', thread: 'session-end-phantom' });
++  const c = card(board([judge]), 9526);
++  assert.equal(c.lane, 'review');
++  assert.deepEqual(c.outsideTo, ['filmjudge']);
++  assert.equal(c.next, "Waiting for @filmjudge's verdict (outside this swarm)");
++}
++
++// 5. Verdict parsing: quoted or code literals with angle brackets are text; a bare "<reason>"
++//    is still an unfilled template, not a verdict.
++assert.equal(parseAmsSignal(accept.data.text).verdict, 'ACCEPT');
++assert.equal(parseAmsSignal('VERDICT: ACCEPT — maps `<X>/.worktrees/<h>` to `<X>`.').verdict, 'ACCEPT');
++assert.equal(parseAmsSignal('VERDICT: ACCEPT — <one-line reason>').verdict, null);
++assert.equal(parseAmsSignal('VERDICT: REJECT — maps <X> to it.').verdict, null);
++
++console.log('OUTSIDE_RECIPIENTS_OK');
+diff --git a/adapter/visual-beats.mjs b/adapter/visual-beats.mjs
+index b75f59e67c4dfa55bc99e16b64ab661649eb3165..0dc772425b92a00f02cbc600c2af576338dcc369 100644
+--- a/adapter/visual-beats.mjs
++++ b/adapter/visual-beats.mjs
+@@ -213,7 +213,11 @@ function resolvedRecord(message, kind, resolve, parentSeq) {
+   if (!fromId && (message.senderKind !== 'external' || !toIds.length)) return null;
+   const route = JSON.stringify([message.displayThread, actor, [...toIds].sort()]);
+   const beat = { seq: message.id, fromId, toIds, beatKind: kind, label: labels[kind], route };
+-  return { message, beat, actor, parentSeq };
++  // Recipients who are not birds of this swarm (a request to a bird of another swarm). They are
++  // kept, so the card names who it really waits on instead of borrowing a local bird.
++  const outsideTo = [...new Set(message.deliveredTo.filter(name => name.toLowerCase() !== actor.toLowerCase() && !resolve(name))
++    .map(name => name.toLowerCase()))];
++  return { message, beat, actor, parentSeq, outsideTo };
+ }
+ 
+ function replayJournal(events, idByHandle) {
+@@ -737,6 +741,14 @@ function unique(list) {
+   return list.length === 1 ? list[0] : null;
+ }
+ 
++// A card that waits only on birds outside this swarm, and a beat that involves neither its
++// requester nor (being unresolvable) those outside birds.
++function strangerTo(slot, beat) {
++  const card = slot.card;
++  if (!card.outsideTo?.length || card.ownerId) return false;
++  return !card.requestedBy || (beat.fromId !== card.requestedBy && !beat.toIds.includes(card.requestedBy));
++}
++
+ function findBoardCard(slots, record, subject, parent) {
+   const { message, beat, parentKind } = record;
+   const posted = slots.find(slot => slot.origin === beat.seq);
+@@ -808,7 +820,9 @@ function findBoardCard(slots, record, subject, parent) {
+     if (named.length || newTask) return unique(named);
+   }
+   if (!message.displayThread) return null;
+-  const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread));
++  // A thread alone never hands a card that waits on an outside bird to local birds who
++  // neither asked for it nor were asked (lead #10883: lana's request to @guru became kazu's).
++  const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread && !strangerTo(slot, beat)));
+   if (beat.beatKind === 'help') return null;
+   if (topic && !topic.sharedThread && message.ams && (message.judgeRequest || message.ams.candidate || message.ams.counterfactual
+     || message.ams.objection || message.ams.verdict)) return topic;
+@@ -956,6 +970,17 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
+     card.updatedSeq = beat.seq;
+     return card.lane;
+   }
++  // Work asked of birds outside this swarm is done there, out of this journal. A VERDICT: ACCEPT
++  // that answers the request itself closes the card, verified by its author; it never makes
++  // that judge the card's implementer (lead #10883).
++  if (kind === 'verified' && card.outsideTo?.length && !card.ownerId) {
++    // A verdict that does not answer the request cannot say whose delivery it judged.
++    if (message.ams?.verdict !== 'ACCEPT' || !beat.fromId || parentSeq !== slot.origin) return null;
++    Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
++      reviewerId: beat.fromId, verifiedBy: beat.fromId, judgedBy: beat.fromId, updatedSeq: beat.seq });
++    card.progress = cardProgress(card);
++    return 'done';
++  }
+   // A standalone invitation has no known implementer. Its addressed reviewers
+   // can report a verdict without turning its requester or reviewer into an owner.
+   const peerReport = Boolean(beat.fromId && beat.fromId !== card.ownerId && (card.ownerId || invited?.includes(beat.fromId)));
+@@ -1112,10 +1137,13 @@ function matchOrPost(slots, record, subject, parent) {
+       : message.displayThread && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq));
+   const newPost = kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
+     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
+-      && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq))));
++      && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
+   if (!newPost) return null;
+   const description = subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
+-  const slot = boardSlot(makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null));
++  const card = makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null);
++  // A request that only went to birds outside this swarm: the card waits on them, by name.
++  if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
++  const slot = boardSlot(card);
+   slots.push(slot);
+   return slot;
+ }
+@@ -1129,6 +1157,8 @@ function initialSlot(source) {
+   const hasDeliverable = replay?.initialHasDeliverable ?? (!posted && (source.hasDeliverable ?? id.includes('.')));
+   const card = { id, title, thread, tag, lane: 'todo', ownerId: ownerId || null, reviewerId: null, badge: null,
+     waitingOn: null, awaitingId: null, reworkCount: 0, hasDeliverable, verifiedBy: null, updatedSeq: 0 };
++  // Who an outside request went to is part of the card's definition, set when it was posted.
++  if (posted && Array.isArray(source.outsideTo) && source.outsideTo.length) Object.assign(card, { outsideTo: [...source.outsideTo], requestedBy: source.requestedBy || null });
+   card.progress = cardProgress(card);
+   if (replay) card.replay = replay;
+   return boardSlot(card, { historical: true });
+@@ -1551,11 +1581,14 @@ function cardNext(card, row, labelOf) {
+     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
+     const reviewer = card.reviewerId || card.awaitingId;
+     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
++    if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')}'s verdict (outside this swarm)`;
+     const proposals = rows(card.candidates).length;
+     if (proposals) return `${proposals} proposal${proposals === 1 ? '' : 's'} · waiting for a judge`;
+     return 'Delivered · waiting for an independent verdict';
+   }
+   if (card.lane === 'doing') return `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}`;
++  // Asked of birds in another swarm: name them, never a local stand-in (lead #10883).
++  if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')} (outside this swarm)`;
+   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
+ }
+ 
+diff --git a/starling b/starling
+index 0720ac9965f5f1a543c71266c26708d2caaa9f7a..2f8985840fa56ccb733381852966ff781fd682dd 100755
+--- a/starling
++++ b/starling
+@@ -1516,6 +1516,9 @@ async function cmdVerify(args) {
+     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
+       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
+       : []),
++    ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
++      ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
++      : []),
+     ...(existsSync(join(ROOT, 'adapter', 'card-text.test.mjs'))
+       ? [['adapter/card-text.test.mjs', join(ROOT, 'adapter', 'card-text.test.mjs')]]
+       : []),

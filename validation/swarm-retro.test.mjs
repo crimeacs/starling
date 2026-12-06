@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
+import { isCodexQuotaExhausted, journalIndex, runClaude, runCodex, runSwarmRetro } from '../bridge/swarm-retro.mjs';
 
 const swarmId = 'retro-fixture';
 const goal = { full: 'Review the queue latency', startedAt: '2026-12-04T00:00:00Z' };
@@ -69,6 +69,18 @@ test('retro reads the full bounded goal, rejects failed review, and commits a pr
       assert.equal(rows[0].id, 2);
       assert.equal(rows.at(-1).id, 2503);
       assert.ok(rows.every(row => row.instance === `${swarmId}-worker`));
+      // The pre-parsed index: one line per record, in journal order, next to the journal.
+      const summary = join(dirname(path), 'summary.txt');
+      assert.equal(/index of all 2502 records is pre-parsed at ([^\n;]+summary\.txt);/.exec(prompt)?.[1], summary);
+      assert.doesNotMatch(prompt, /Parse the journal locally/, 'a reviewer without a shell cannot parse the journal itself');
+      assert.equal(statSync(summary).mode & 0o777, 0o600);
+      const index = readFileSync(summary, 'utf8');
+      assert.ok(index.endsWith('\n'));
+      const lines = index.slice(0, -1).split('\n');
+      assert.equal(lines.length, 2502);
+      lines.forEach((line, i) => assert.ok(line.startsWith(`#${i + 2} 2026-12-04T00:01:00Z ${swarmId}-worker status tool:fixture `), line));
+      assert.equal(lines[0], `#2 2026-12-04T00:01:00Z ${swarmId}-worker status tool:fixture active`);
+      assert.match(lines.at(-1), /^#2503 /);
       writeFileSync(output, '## Change proposed\n\nCheck the first event at #2 and the final event at #2503.\n');
     },
   });
@@ -245,4 +257,198 @@ test('the reviewer launcher enforces its deadline against a stubborn subprocess 
   // the launcher returned after DEADLINE_MS + GRACE_MS, so waiting CHILD_ALIVE_MS more covers it.
   await delay(CHILD_ALIVE_MS + Math.max(150, START_MS));
   assert.equal(existsSync(survived), false, 'SIGKILL must reach the child as well as the reviewer');
+});
+
+test('a Codex quota failure falls back to a read-only Claude review; any other Codex failure does not', {
+  skip: process.platform === 'win32', timeout: 30000,
+}, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-quota-'));
+  const binDir = join(root, 'fixture-bin');
+  mkdirSync(binDir);
+  const previousPath = process.env.PATH;
+  process.env.PATH = binDir + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Starling Fixture');
+  git('config', 'user.email', 'fixture@starling.local');
+  writeFileSync(join(root, '.gitignore'), '/runtime/\n/.worktrees/\n/fixture-bin/\n');
+  const room = join(root, 'PROJECT_ROOM.md');
+  writeFileSync(room, `# Fixture\n\n## Goal\n${goal.full}\n`);
+  git('add', '--', '.gitignore', 'PROJECT_ROOM.md');
+  git('commit', '-m', 'Fixture baseline');
+  const baseline = git('rev-parse', 'HEAD');
+  const runtimeDir = join(root, 'runtime');
+  mkdirSync(runtimeDir);
+  writeFileSync(join(runtimeDir, 'swarms.json'), JSON.stringify({ defaultSwarmId: 'starling', swarms: { [swarmId]: {
+    id: swarmId, goal: goal.full, directory: root, roomFile: room, handles: ['worker'],
+  } } }));
+  writeFileSync(join(runtimeDir, 'journal-stream.jsonl'), [1, 2, 3].map(id => JSON.stringify({
+    id, type: 'status', instance: `${swarmId}-worker`, ts: '2026-12-04T00:01:00Z', data: { status: 'active', context: 'tool:fixture' },
+  })).join('\n') + '\n');
+  const params = {
+    root, runtimeDir, swarmId, goal, through: 3, model: 'fixture-model', sessions: {},
+    roster: [{ name: `${swarmId}-worker`, base_name: 'worker', tag: swarmId, directory: root, tool: 'claude', status: 'active' }],
+  };
+
+  // The mock Codex always fails; what it prints on stderr comes from a file the test rewrites.
+  const codexError = join(root, 'codex-error.txt');
+  const codexCalls = join(root, 'codex-calls');
+  writeFileSync(join(binDir, 'codex'), `#!/usr/bin/env node
+  const { appendFileSync, readFileSync } = require('node:fs');
+  appendFileSync(${JSON.stringify(codexCalls)}, 'x');
+  process.stderr.write(readFileSync(${JSON.stringify(codexError)}, 'utf8') + '\\n', () => process.exit(1));
+  `, { mode: 0o755 });
+  // The mock Claude records how it was started, and prints the proposal only after stdin reports end.
+  const claudeCall = join(root, 'claude-call.json');
+  writeFileSync(join(binDir, 'claude'), `#!/usr/bin/env node
+  const { writeFileSync } = require('node:fs');
+  process.stdin.on('data', () => process.exit(9));
+  process.stdin.on('end', () => {
+    writeFileSync(${JSON.stringify(claudeCall)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(),
+      leaked: Object.keys(process.env).filter(key => /^(?:CLAUDE|HCOM_|STARLING_PORT)/.test(key)) }));
+    process.stdout.write('## Claude fallback proposal\\n\\nReview events #1 through #3.\\n');
+  });
+  process.stdin.resume();
+  `, { mode: 0o755 });
+
+  // Counterfactual: a Codex failure that is not a quota failure must not reach Claude.
+  writeFileSync(codexError, 'ERROR: sandbox failure');
+  await assert.rejects(runSwarmRetro(params), err => {
+    assert.match(err.message, /Codex retrospective failed \(exit 1\)/);
+    assert.match(err.message, /sandbox failure/);
+    return true;
+  });
+  assert.equal(readFileSync(codexCalls, 'utf8'), 'x');
+  assert.equal(existsSync(claudeCall), false, 'Claude must not be started for a non-quota Codex failure');
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+
+  // Counterfactual: the quota wording appears only in journal text that Codex echoed, in plain and JSON
+  // form, and the error Codex stopped on is something else. That must not reach Claude either.
+  writeFileSync(codexError, [
+    'worker said: ERROR: You’ve hit your usage limit.',
+    '{"id":7,"type":"message","data":{"text":"ERROR: You’ve hit your usage limit. usage_limit_exceeded"}}',
+    'You’ve hit your usage limit.',
+    'ERROR: sandbox failure',
+  ].join('\n'));
+  await assert.rejects(runSwarmRetro(params), /sandbox failure/);
+  assert.equal(readFileSync(codexCalls, 'utf8'), 'xx');
+  assert.equal(existsSync(claudeCall), false, 'echoed journal text must not start the Claude fallback');
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+
+  // Quota exhausted: the same call now completes through Claude.
+  writeFileSync(codexError, 'ERROR: You’ve hit your usage limit. Upgrade to Pro or try again later.');
+  const result = await runSwarmRetro(params);
+  assert.equal(readFileSync(codexCalls, 'utf8'), 'xxx', 'Codex is tried first');
+  const call = JSON.parse(readFileSync(claudeCall, 'utf8'));
+  const arg = flag => call.argv[call.argv.indexOf(flag) + 1];
+  assert.equal(call.argv[0], '-p');
+  assert.equal(arg('--effort'), 'medium');
+  assert.match(call.argv.at(-1), new RegExp(`index of all 3 records is pre-parsed at ${arg('--add-dir')}/summary\\.txt;`));
+  assert.equal(readFileSync(join(arg('--add-dir'), 'summary.txt'), 'utf8').trim().split('\n').length, 3, 'the index is in the directory Claude may read');
+  assert.equal(arg('--tools'), 'Read,Grep,Glob');
+  assert.equal(arg('--allowedTools'), 'Read,Grep,Glob');
+  assert.equal(arg('--permission-prompts'), 'none');
+  assert.ok(call.argv.includes('--restricted'), 'user settings, hooks and reads outside the given directories are off');
+  assert.ok(call.argv.includes('--strict-mcp-config'), 'no MCP servers are loaded');
+  assert.ok(!call.argv.includes('--mcp-config'));
+  assert.ok(call.argv.includes('--add-dir'));
+  assert.equal(arg('--add-dir'), join(runtimeDir, 'retro', result.journal.split('/').at(-2)));
+  assert.equal(result.journal, join(arg('--add-dir'), 'goal.jsonl'), 'the journal sits in the directory Claude was given');
+  assert.ok(!call.argv.some(value => /Bash|Edit|Write|bypassPermissions|dangerously/.test(value) && !value.includes('\n')),
+    'the fallback reviewer gets no write or shell access');
+  assert.equal(call.argv.at(-2), '--');
+  assert.match(call.argv.at(-1), /Independently review the Starling goal/);
+  assert.match(call.cwd, /\.worktrees\/retro-/);
+  assert.deepEqual(call.leaked, [], 'session variables are not passed to the reviewer');
+  const tracked = git('show', '--name-only', '--format=', result.commit).split('\n');
+  assert.equal(tracked.length, 1);
+  assert.match(git('show', `${result.commit}:${tracked[0]}`), /Claude fallback proposal\n\nReview events #1 through #3\./);
+  const message = git('log', '-1', '--format=%B', result.commit);
+  assert.match(message, /^Co-Authored-By: Claude <noreply@anthropic\.com>$/m);
+  assert.doesNotMatch(message, /Codex/);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+
+  // Only the error Codex stopped on counts: an ERROR line, a codex_error_info line, or a JSON error record.
+  for (const text of [
+    'ERROR: You’ve hit your usage limit.',
+    "Codex retrospective failed (exit 1)\nERROR: You've hit your usage limit. Upgrade to Pro.",
+    'ERROR: insufficient_quota',
+    'ERROR: out of credits',
+    'codex_error_info: usage_limit_exceeded',
+    '{"type":"error","message":"You’ve hit your usage limit."}',
+    '{"error":{"code":"insufficient_quota","message":"quota"}}',
+    '{"codex_error_info":"usage_limit_exceeded"}',
+    'ERROR: sandbox warning\nERROR: You’ve hit your usage limit.',
+  ]) {
+    assert.equal(isCodexQuotaExhausted(new Error(text)), true, text);
+    assert.equal(isCodexQuotaExhausted(text), true, text);
+  }
+  for (const value of [
+    new Error('ERROR: sandbox failure'), new Error('exit 1'), 'rate limit', null, undefined,
+    'You’ve hit your usage limit.',
+    'worker said: ERROR: You’ve hit your usage limit.',
+    'usage_limit_exceeded',
+    '{"id":7,"type":"message","data":{"text":"ERROR: You’ve hit your usage limit."}}',
+    'ERROR: You’ve hit your usage limit.\nERROR: sandbox failure',
+  ]) {
+    assert.equal(isCodexQuotaExhausted(value), false, String(value));
+  }
+});
+
+test('the Claude reviewer is stopped when it prints more than 1 MiB', { skip: process.platform === 'win32', timeout: 20000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'starling-retro-cap-'));
+  const previousPath = process.env.PATH;
+  process.env.PATH = root + ':' + previousPath;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const size = join(root, 'size');
+  const survived = join(root, 'survived');
+  // Prints the requested number of bytes, then stays alive unless it is killed.
+  writeFileSync(join(root, 'claude'), `#!/usr/bin/env node
+  const { readFileSync, writeFileSync } = require('node:fs');
+  process.stdout.write('x'.repeat(Number(readFileSync(${JSON.stringify(size)}, 'utf8'))));
+  setTimeout(() => writeFileSync(${JSON.stringify(survived)}, 'alive'), 1500);
+  setTimeout(() => {}, 600);
+  `, { mode: 0o755 });
+  const output = join(root, 'proposal.md');
+  const review = () => runClaude({ worktree: root, runDir: root, prompt: 'Fixture review', output, timeoutMs: 15000 });
+
+  writeFileSync(size, String(1024 * 1024 + 1));
+  const startedAt = performance.now();
+  await assert.rejects(review(), /Claude retrospective printed more than 1048576 bytes/);
+  assert.ok(performance.now() - startedAt < 10000, 'the reviewer is stopped at the cap, not at its 15 s deadline');
+  assert.equal(existsSync(output), false, 'an oversized answer is not written as the proposal');
+  await delay(1700);
+  assert.equal(existsSync(survived), false, 'the oversized reviewer was killed');
+
+  // Exactly 1 MiB is still accepted, and written whole.
+  writeFileSync(size, String(1024 * 1024));
+  await review();
+  assert.equal(readFileSync(output, 'utf8').length, 1024 * 1024);
+});
+
+test('the journal index is one bounded line per event, whatever the event holds', () => {
+  const long = 'FINDING: the queue waits\n2 s per batch\t[evidence: bench/latency.log]\u0007 ' + 'x'.repeat(400);
+  const index = journalIndex([
+    { id: 7, ts: '2026-12-04 00:07:00', type: 'message', instance: 'worker',
+      data: { from: 'worker', delivered_to: ['lead', 'helper'], intent: 'inform', thread: 'latency', text: long } },
+    { id: 8, ts: '2026-12-04T00:08:00.123456+00:00', type: 'status', instance: 'helper', data: { status: 'active', context: 'tool:Bash', detail: 'node --test\nvalidation' } },
+    { id: 9, ts: '2026-12-04T00:09:00Z', type: 'life', instance: 'helper', data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { transcript_path: '/secret/path' } } },
+    { id: 10, type: 'status', instance: 'ghost' },
+  ]);
+  const lines = index.slice(0, -1).split('\n');
+  assert.equal(lines.length, 4, 'a newline inside an event never splits its line');
+  assert.match(lines[0], /^#7 2026-12-04T00:07:00Z worker message #latency inform to lead,helper: FINDING: the queue waits 2 s per batch \[evidence: bench\/latency\.log\] x+…$/);
+  assert.ok(lines[0].length <= '#7 2026-12-04T00:07:00Z worker message #latency '.length + 180);
+  assert.equal(lines[1], '#8 2026-12-04T00:08:00Z helper status tool:Bash node --test validation');
+  assert.equal(lines[2], '#9 2026-12-04T00:09:00Z helper life stopped killed');
+  assert.equal(lines[3], '#10 - ghost status - -');
+  assert.doesNotMatch(index, /secret/);
+  assert.equal(journalIndex([]), '');
 });

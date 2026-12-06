@@ -1,8 +1,9 @@
 import { mountSwarm, goalWorkedLabel } from '/ui/swarm-ui.mjs';
 import { renderStarlingSvg } from '/ui/starling.mjs';
 import { mountFlockStage } from '/ui/flock-stage.mjs';
+import { mountEndSummary } from '/ui/end-summary.mjs';
 
-const TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
+let TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
 // `./starling demo` serves this page over a recording: it says Replay, never Live.
 const LIVE_WORD = document.querySelector('meta[name="starling-demo"]')?.content === 'recorded' ? 'Replay' : 'Live';
 const PAGE_UI_VERSION = document.querySelector('meta[name="starling-ui-version"]')?.content || '';
@@ -50,6 +51,11 @@ stallStrip.className = 'hud-panel stage-stalls';
 stallStrip.setAttribute('aria-label', 'Stalled birds');
 stallStrip.hidden = true;
 document.body.append(stallStrip);
+const helpBoardEl = document.createElement('section');
+helpBoardEl.className = 'sb-help-board';
+helpBoardEl.setAttribute('aria-label', 'Help Board and AI Control');
+helpBoardEl.hidden = true;
+root?.before?.(helpBoardEl);
 const stopGoalBtn = document.createElement('button');
 stopGoalBtn.type = 'button';
 stopGoalBtn.className = 'chip-btn plain stop-goal';
@@ -85,6 +91,38 @@ let replayMode = false;
 let replayIdx = 0;
 let lastReplayTouchAt = 0;
 let isDraggingTrack = false;
+
+// ---- Speed telemetry: rolling window of the last 12 fast beats, surfaced only as a tooltip. ----
+const BEAT_WINDOW = 12;
+const fastBeats = [];          // [{ seq, ingestMs, deliveryMs }]
+let lastFastBeatInfo = null;   // { seq, ingestMs, deliveryMs }
+let lastCommStats = null;      // snap.commStats from the bridge, when present
+const finiteMs = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+const median = xs => {
+  const v = xs.filter(x => x !== null).sort((a, b) => a - b);
+  return v.length ? v[Math.floor((v.length - 1) / 2)] : null;
+};
+const fmtMs = v => (v === null ? '–' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
+function renderSpeedTooltip() {
+  const btn = document.getElementById('open-inspector');
+  if (!btn) return;
+  const parts = [];
+  const stallCount = Number(btn.dataset?.stalls || 0);
+  if (stallCount > 0) parts.push(`⚠️ ${stallCount} stalled item${stallCount === 1 ? '' : 's'} — click to inspect`);
+  if (fastBeats.length) {
+    parts.push(`⚡ beat ${fmtMs(median(fastBeats.map(b => b.deliveryMs)))}ms p50 · ingest ${fmtMs(median(fastBeats.map(b => b.ingestMs)))}ms (last ${fastBeats.length})`);
+  }
+  const cs = lastCommStats;
+  if (cs && typeof cs === 'object') {
+    const bits = [];
+    if (finiteMs(cs.avgIngestMs) !== null) bits.push(`avg ingest ${fmtMs(finiteMs(cs.avgIngestMs))}ms`);
+    if (Number.isFinite(cs.fastBeats)) bits.push(`${cs.fastBeats} fast`);
+    if (Number.isFinite(cs.waitersWoken)) bits.push(`${cs.waitersWoken} woken`);
+    if (typeof cs.rosterSource === 'string' && cs.rosterSource) bits.push(`roster ${cs.rosterSource}`);
+    if (bits.length) parts.push(bits.join(' · '));
+  }
+  btn.title = parts.length ? `Inspector\n${parts.join('\n')}` : 'Inspector';
+}
 
 const HARNESS_LEGEND_MAP = [
   ['Antigravity', 'cobalt'],
@@ -149,13 +187,36 @@ function updateLegendTooltips(snap) {
   }
 }
 
-async function apiPost(path, payload) {
-  const res = await fetch(path, {
+// The bridge makes a new token each time it starts, so a page left open across a restart holds an old
+// one. The bridge refuses such a request before acting on it; the page then reads the current token
+// from a fresh copy of itself (same origin only) and sends the request once more.
+async function refreshToken() {
+  try {
+    const res = await fetch(location.pathname || '/', { cache: 'no-store' });
+    const fresh = /<meta name="starling-token" content="([0-9a-f]+)">/.exec(await res.text())?.[1];
+    if (!fresh || fresh === TOKEN) return false;
+    TOKEN = fresh;
+    return true;
+  } catch { return false; }
+}
+
+async function postJson(path, payload) {
+  const send = () => fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
     body: JSON.stringify(payload || {}),
   });
-  const data = await res.json();
+  let res = await send();
+  let data = await res.json().catch(() => ({}));
+  if (!res.ok && /X-Starling-Token/.test(data.error || '') && await refreshToken()) {
+    res = await send();
+    data = await res.json().catch(() => ({}));
+  }
+  return { res, data };
+}
+
+async function apiPost(path, payload) {
+  const { res, data } = await postJson(path, payload);
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
 }
@@ -361,6 +422,7 @@ function renderTopHud(snap) {
   }
   renderGoalBanner(snap);
   renderStageStalls(snap);
+  renderHelpBoard(snap);
   updateLegendTooltips(snap);
   if (snap.verification) {
     verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
@@ -369,13 +431,28 @@ function renderTopHud(snap) {
 }
 
 function renderStageStalls(snap) {
-  const reported = !replayMode && snap?.stage?.lifecycle?.state !== 'ended' ? snap?.stage?.stalls : null;
+  const liveActive = !replayMode && snap?.stage?.lifecycle?.state !== 'ended';
+  const reported = liveActive ? snap?.stage?.stalls : null;
   const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
+  const openRiders = liveActive
+    ? (snap?.stage?.work?.requests || []).filter(r => r?.type === 'human' && r.state !== 'done').length : 0;
+  const controlAlerts = liveActive ? (snap?.stage?.control?.alerts || []).length : 0;
+  const badgeTotal = stalls.length + openRiders + controlAlerts;
   stallStrip.hidden = stalls.length === 0;
+  const inspectorBtn = document.getElementById('open-inspector');
+  if (inspectorBtn) {
+    const ds = inspectorBtn.dataset || (inspectorBtn.dataset = {});
+    if (badgeTotal > 0) ds.stalls = String(badgeTotal);
+    else delete ds.stalls;
+    renderSpeedTooltip();
+  }
   const html = stalls.map(stall => {
     const label = typeof stall.text === 'string' && stall.text
       ? stall.text : `${stall.name || stall.agentId} · Stalled`;
-    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}" title="${escHtml(label)}">${escHtml(label)}</button>`;
+    const parentAttr = stall.parentId ? ` data-stall-parent="${escHtml(stall.parentId)}"` : '';
+    const kindAttr = stall.kind ? ` data-stall-kind="${escHtml(stall.kind)}"` : '';
+    const threadAttr = stall.thread || stall.card?.thread ? ` data-stall-thread="${escHtml(stall.thread || stall.card?.thread)}"` : '';
+    return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}"${parentAttr}${kindAttr}${threadAttr} title="${escHtml(label)} · Click to inspect">${escHtml(label)}</button>`;
   }).join('');
   if (stallStrip.innerHTML !== html) {
     const focused = document.activeElement?.dataset?.stalledBird;
@@ -384,9 +461,75 @@ function renderStageStalls(snap) {
   }
 }
 
+function fmtLatency(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}s`;
+  return `${Math.round(ms / 60000)}m`;
+}
+
+function renderHelpBoard(snap) {
+  if (replayMode || !snap || snap?.stage?.lifecycle?.state === 'ended') {
+    helpBoardEl.hidden = true;
+    helpBoardEl.innerHTML = '';
+    return;
+  }
+  const reqs = Array.isArray(snap?.stage?.work?.requests) ? snap.stage.work.requests : [];
+  const hm = snap?.stage?.work?.helpMetrics || null;
+  const controlAlerts = Array.isArray(snap?.stage?.control?.alerts) ? snap.stage.control.alerts : [];
+  const openRiders = reqs.filter(r => r && r.type === 'human' && r.state !== 'done');
+  const activeHelps = reqs.filter(r => r && (r.type === 'help' || r.takeover || r.stall) && r.state !== 'done');
+  if (!openRiders.length && !activeHelps.length && !controlAlerts.length && !(hm && hm.resolvedHelp > 0)) {
+    helpBoardEl.hidden = true;
+    helpBoardEl.innerHTML = '';
+    return;
+  }
+  helpBoardEl.hidden = false;
+  const statBits = [];
+  if (hm) {
+    if (hm.resolvedHelp > 0) statBits.push(`${hm.resolvedHelp} resolved`);
+    if (hm.medianClaimMs !== null) statBits.push(`${fmtLatency(hm.medianClaimMs)} median claim`);
+    if (hm.whistleblows > 0) statBits.push(`${hm.whistleblows} whistleblow${hm.whistleblows === 1 ? '' : 's'}`);
+  }
+  const controlHtml = controlAlerts.map(a =>
+    `<div class="sb-hb-item sb-hb-alert"><strong>🚨 AI Control (${escHtml(a.kind)})</strong><span>${escHtml(a.summary || '')}</span></div>`
+  ).join('');
+  const riderHtml = openRiders.map(r => {
+    const tag = r.reason === 'impossible' ? '🚫 Impossible task'
+      : r.reason === 'integrity' ? '🚨 Whistleblow'
+      : 'Rider decision';
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'agent';
+    const th = r.thread ? ` · #${escHtml(r.thread)}` : '';
+    return `<div class="sb-hb-item sb-hb-rider" data-work-id="${escHtml(r.id)}">`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge" data-reason="${escHtml(r.reason || 'decision')}">${tag}</span>`
+      + `<span class="sb-hb-meta">${who}${th}</span>`
+      + `<div class="sb-hb-actions">`
+      + (r.requestedBy ? `<button type="button" class="sb-hb-btn" data-hb-inspect="${escHtml(r.requestedBy)}" data-hb-thread="${escHtml(r.thread || '')}">Inspect</button>` : '')
+      + `<button type="button" class="sb-hb-btn sb-hb-resolve" data-hb-done="${escHtml(r.id)}">Resolve &amp; close</button>`
+      + `</div></div>`
+      + `<p class="sb-hb-text">${escHtml(r.body || r.title || '')}</p></div>`;
+  }).join('');
+  const helpHtml = activeHelps.map(r => {
+    const label = r.takeover ? 'Capacity takeover' : r.stall ? 'Stall help' : 'Peer help';
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'peer';
+    const claim = r.assignedTo ? `claimed by @${escHtml(r.assignedTo)}` : 'waiting for free peer';
+    return `<div class="sb-hb-item" data-work-id="${escHtml(r.id)}">`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge">${label}</span>`
+      + `<span class="sb-hb-meta">${who} → ${claim}</span>`
+      + (r.state === 'claimed' ? `<div class="sb-hb-actions"><button type="button" class="sb-hb-btn" data-hb-reopen="${escHtml(r.id)}">Reopen</button></div>` : '')
+      + `</div>`
+      + `<p class="sb-hb-text">${escHtml(r.title || r.body || '')}</p></div>`;
+  }).join('');
+  const html = `<header class="sb-hb-head"><strong>Help Board</strong><span>${escHtml(statBits.join(' · ') || 'Sanctioned peer & rider channel')}</span></header>`
+    + controlHtml + riderHtml + helpHtml;
+  if (helpBoardEl.innerHTML !== html) helpBoardEl.innerHTML = html;
+}
+
 function renderTimelineScrubber(snap, activeIdx) {
   const stg = snap.stage || snap.model;
   const tl = stg.timeline || [];
+  // R6: an ended board shows its four-part summary; a scrubbed (historical) frame does not.
+  endSummaryView.update(stg, { replaying: replayMode && tl.length > 0, swarmId: snap.activeSwarmId || snap.defaultSwarmId || '' });
   const items = tl.slice(window.innerWidth < 620 ? -12 : -34);
   const offset = Math.max(0, tl.length - items.length);
 
@@ -479,6 +622,13 @@ function renderTimelineScrubber(snap, activeIdx) {
     };
     const agentsList = stg.agents || snap.model?.agents || [];
     const activeCount = agentsList.filter(a => a && (a.state === 'active' || a.state === 'launching')).length;
+    const util = stg.work?.utilization;
+    const idleWorkers = util && Number.isInteger(util.available) && util.available > 0 ? util.available : 0;
+    const totalWorkers = util && Number.isInteger(util.active) && Number.isInteger(util.available) && Number.isInteger(util.blocked)
+      ? util.active + util.available + util.blocked : 0;
+    const utilSummary = totalWorkers > 0
+      ? ` · workers ${util.active}/${totalWorkers} busy (${Math.round((100 * util.active) / totalWorkers)}%)${util.available > 0 ? `, ${util.available} idle` : ''}${util.blocked > 0 ? `, ${util.blocked} blocked` : ''}`
+      : '';
     let lastMs = parseUtcBeatMs(stg.lastBeatAt);
     for (let i = 0; i < tl.length; i++) {
       const tMs = parseUtcBeatMs(tl[i]?.ts ?? tl[i]?.timestamp);
@@ -498,8 +648,8 @@ function renderTimelineScrubber(snap, activeIdx) {
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
-          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active'
-          : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
+          ? '<span class="live-dot"></span>' + LIVE_WORD + ' · ' + activeCount + ' active' + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' idle' : '')
+          : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' free' : '') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
     timePill.dataset.live = String(!replaying);
     timePill.dataset.stalled = String(isStalled);
     const finalResult = num(shownTotal) > 0
@@ -510,8 +660,8 @@ function renderTimelineScrubber(snap, activeIdx) {
       : ended ? `Ended · ${finalResult}`
       : complete || awaitingIntegration ? completionHint
       : isStalled
-        ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'} — Click to inspect blockers`
-        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
+        ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'}${utilSummary} — Click to inspect blockers`
+        : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${utilSummary}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
     timePill.setAttribute('aria-label', replaying
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
       : ended ? `Ended · ${finalResult}`
@@ -643,17 +793,44 @@ const stage = mountFlockStage(canvas, {
       el.setAttribute('aria-pressed', focused);
     }
   },
-  onMurmuration(info) {
-    const btn = document.getElementById('trigger-murmuration');
-    if (!btn || !info?.figure) return;
-    btn.title = info.reason
-      ? `Murmuration (${info.figure}): ${info.reason} · Click or press M to preview`
-      : 'Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion';
-  },
+  onMurmurationSwitch: paintMurmurationSwitch,
 });
+const endSummaryView = mountEndSummary({ stage, canvas });
+
+// The murmuration button is the effect's on/off switch (the stage remembers the choice in the
+// browser). It shows its state and its title says what a click does; M does the same.
+function paintMurmurationSwitch(on) {
+  const btn = document.getElementById('trigger-murmuration');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(Boolean(on)));
+  btn.title = on ? 'Murmuration on. Click to turn off (M)' : 'Murmuration off. Click to turn on (M)';
+}
+function toggleMurmuration() {
+  if (!stage.murmuration) return;
+  paintMurmurationSwitch(stage.murmuration(!stage.murmuration()));
+}
+paintMurmurationSwitch(stage.murmuration?.() ?? true);
 stallStrip.addEventListener('click', event => {
-  const bird = event.target?.closest('button[data-stalled-bird]')?.dataset.stalledBird;
+  const btn = event.target?.closest('button[data-stalled-bird]');
+  if (!btn) return;
+  const bird = btn.dataset.stalledBird;
+  const parentId = btn.dataset.stallParent || '';
+  const kind = btn.dataset.stallKind || '';
+  const thread = btn.dataset.stallThread || '';
   if (bird) stage.revealStall?.(bird);
+  setInspectorOpen(true, true);
+  if (kind === 'fledgling' && parentId) {
+    selectedAgentId = parentId;
+    view?.select?.(parentId);
+    view?.expandChildren?.(parentId);
+    updatePeekCard();
+  } else if (bird && !bird.startsWith('handoff:') && !bird.startsWith('request:')) {
+    selectedAgentId = bird;
+    view?.select?.(bird, thread ? { clearFocus: true, thread } : undefined);
+    updatePeekCard();
+  } else if (thread) {
+    view?.focusCard?.({ cardId: bird, thread, card: { id: bird, title: btn.textContent || 'Stalled item', lane: kind === 'request' ? 'todo' : 'review' } });
+  }
 });
 
 flockBadges?.addEventListener?.('click', e => {
@@ -720,6 +897,7 @@ function stopReplayAndReturnLive() {
     replayIdx = Math.max(0, tl.length - 1);
     stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
     renderStageStalls(latestSnap);
+    renderHelpBoard(latestSnap);
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
   }
@@ -752,6 +930,7 @@ function stepReplayTo(index, resetFirst = false) {
     replay: true,
   });
   renderStageStalls(src);
+  renderHelpBoard(src);
   view?.update(inspectorModel(latestSnap?.model));
   renderTimelineScrubber(src, clamped);
   updatePeekCard();
@@ -970,12 +1149,7 @@ stopConfirm.addEventListener('click', async () => {
   stopClose.disabled = true;
   stopResult.textContent = 'Stopping worker sessions…';
   try {
-    const response = await fetch(`/api/swarms/${encodeURIComponent(id)}/stop`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-starling-token': TOKEN },
-      body: JSON.stringify({ confirm: true, goalStartedAt }),
-    });
-    const result = await response.json();
+    const { res: response, data: result } = await postJson(`/api/swarms/${encodeURIComponent(id)}/stop`, { confirm: true, goalStartedAt });
     const stopped = response.ok && result.ok === true && !result.remaining?.length;
     const details = [stopped ? `Goal stopped for ${id}.` : result.error || `Stop failed (HTTP ${response.status}).`];
     if (result.stopped?.length) details.push(`Stopped ${result.stopped.join(', ')}.`);
@@ -1057,15 +1231,11 @@ window.addEventListener('keydown', e => {
     togglePlayPause();
   } else if (!e.repeat && (e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
-    if (replayMode) stopReplayAndReturnLive();
-    stage.murmurate?.();
+    toggleMurmuration();
   }
 });
 
-document.getElementById('trigger-murmuration')?.addEventListener('click', () => {
-  if (replayMode) stopReplayAndReturnLive();
-  stage.murmurate?.();
-});
+document.getElementById('trigger-murmuration')?.addEventListener('click', toggleMurmuration);
 
 document.getElementById('peek-close').addEventListener('click', () => {
   selectedAgentId = null;
@@ -1602,35 +1772,82 @@ view = mountSwarm(root, firstScoped.model, {
   },
 });
 
-// ---- Speed telemetry: rolling window of the last 12 fast beats, surfaced only as a tooltip. ----
-const BEAT_WINDOW = 12;
-const fastBeats = [];          // [{ seq, ingestMs, deliveryMs }]
-let lastFastBeatInfo = null;   // { seq, ingestMs, deliveryMs }
-let lastCommStats = null;      // snap.commStats from the bridge, when present
-const finiteMs = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
-const median = xs => {
-  const v = xs.filter(x => x !== null).sort((a, b) => a - b);
-  return v.length ? v[Math.floor((v.length - 1) / 2)] : null;
-};
-const fmtMs = v => (v === null ? '–' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
-function renderSpeedTooltip() {
-  const btn = document.getElementById('open-inspector');
-  if (!btn) return;
-  const parts = [];
-  if (fastBeats.length) {
-    parts.push(`⚡ beat ${fmtMs(median(fastBeats.map(b => b.deliveryMs)))}ms p50 · ingest ${fmtMs(median(fastBeats.map(b => b.ingestMs)))}ms (last ${fastBeats.length})`);
+// Inline Source Proof viewer: clicking a card's provenance link in the Inspector fetches the
+// exact underlying record (/api/source) and renders it inline instead of opening raw JSON in a tab.
+root?.addEventListener?.('click', async ev => {
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button) return;
+  const link = ev.target?.closest?.('a.sb-card-source');
+  if (!link) return;
+  const href = link.getAttribute?.('href') || link.href || '';
+  if (!href.startsWith('/api/source?')) return;
+  ev.preventDefault?.();
+  const boxHost = link.closest?.('.sb-card-focus');
+  if (!boxHost) return;
+  const existing = boxHost.querySelector?.('.sb-source-proof');
+  if (existing && existing.dataset?.href === href) {
+    existing.remove();
+    return;
   }
-  const cs = lastCommStats;
-  if (cs && typeof cs === 'object') {
-    const bits = [];
-    if (finiteMs(cs.avgIngestMs) !== null) bits.push(`avg ingest ${fmtMs(finiteMs(cs.avgIngestMs))}ms`);
-    if (Number.isFinite(cs.fastBeats)) bits.push(`${cs.fastBeats} fast`);
-    if (Number.isFinite(cs.waitersWoken)) bits.push(`${cs.waitersWoken} woken`);
-    if (typeof cs.rosterSource === 'string' && cs.rosterSource) bits.push(`roster ${cs.rosterSource}`);
-    if (bits.length) parts.push(bits.join(' · '));
+  existing?.remove?.();
+  const box = document.createElement('div');
+  box.className = 'sb-source-proof';
+  box.dataset.href = href;
+  box.textContent = 'Loading raw source proof…';
+  link.closest('p')?.after(box);
+  try {
+    const res = await fetch(href);
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      box.textContent = `Source check failed: ${data?.error || res.status}`;
+      return;
+    }
+    if (data.kind === 'message') {
+      const head = [`Journal message #${data.id}`, data.from && `from @${String(data.from).replace(/^@/, '')}`, Array.isArray(data.to) && data.to.length && `→ ${data.to.join(', ')}`, data.thread && `#${data.thread}`, data.at].filter(Boolean).join(' · ');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(data.text || '')}</pre>`;
+    } else if (data.kind === 'work-row') {
+      const head = [`${data.path || 'PROJECT_ROOM.md'}${data.line ? `:${data.line}` : ''}`, `row ${data.id}`, data.editedAt && `edited ${data.editedAt}`].filter(Boolean).join(' · ');
+      const body = [`Task:     ${data.task || '—'}`, `Owner:    ${data.owner || '—'}`, `State:    ${data.state || '—'}`, data.artifact && `Artifact: ${data.artifact}`].filter(Boolean).join('\n');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(body)}</pre>`;
+    } else if (data.kind === 'work-item') {
+      const head = [`swarm-work.json · ${data.id}`, `state=${data.state}`, data.requestedBy && `by @${data.requestedBy}`, data.assignedTo && `assigned @${data.assignedTo}`, data.claimedAt || data.createdAt].filter(Boolean).join(' · ');
+      box.innerHTML = `<div class="sb-sp-head">${escHtml(head)}</div><pre class="sb-sp-body">${escHtml(data.body || data.title || '')}</pre>`;
+    } else {
+      box.innerHTML = `<pre class="sb-sp-body">${escHtml(JSON.stringify(data, null, 2))}</pre>`;
+    }
+  } catch (err) {
+    box.textContent = `Could not load source proof: ${err?.message || err}`;
   }
-  btn.title = parts.length ? `Inspector\n${parts.join('\n')}` : 'Inspector';
-}
+});
+
+helpBoardEl.addEventListener('click', async ev => {
+  const inspectBtn = ev.target?.closest?.('[data-hb-inspect]');
+  if (inspectBtn) {
+    const handle = inspectBtn.dataset.hbInspect;
+    const thread = inspectBtn.dataset.hbThread || '';
+    const agents = latestSnap?.model?.agents || [];
+    const match = agents.find(a => String(a.id).split('/').pop().toLowerCase() === String(handle).toLowerCase());
+    if (match) {
+      selectedAgentId = match.id;
+      view?.select?.(match.id, { clearFocus: true, ...(thread ? { thread } : {}), focusComposer: true });
+      updatePeekCard();
+    }
+    return;
+  }
+  const doneId = ev.target?.closest?.('[data-hb-done]')?.dataset?.hbDone;
+  const reopenId = ev.target?.closest?.('[data-hb-reopen]')?.dataset?.hbReopen;
+  const action = doneId ? 'done' : reopenId ? 'reopen' : '';
+  const id = doneId || reopenId;
+  if (!action || !id) return;
+  const btn = ev.target.closest('button');
+  const swarmId = activeSwarmId || latestSnap?.activeSwarmId || latestRawSnap?.defaultSwarmId || 'starling';
+  btn.disabled = true;
+  try {
+    await apiPost(`/api/swarms/${encodeURIComponent(swarmId)}/work`, { action, id, sender: 'operator' });
+  } catch (err) {
+    btn.title = err?.message || 'Action failed';
+    btn.disabled = false;
+  }
+});
 
 // Malformed frames are dropped, never thrown: one bad frame must not kill the live stream handler.
 const parseFrame = data => { try { return JSON.parse(data); } catch { return null; } };

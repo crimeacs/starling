@@ -695,14 +695,18 @@ export function settleBoard(cards = []) {
     if (card.lane === 'closed') return { ...card, settled: true };
     if (card.lane === 'done' || card.lane === 'cancelled') return { ...card, settled: true };
     const closedFrom = ['todo', 'doing', 'review'].includes(card.lane) ? card.lane : 'todo';
+    const closedAs = closedFrom === 'todo' ? 'not-started' : 'unverified';
     return {
       ...card,
       lane: 'closed',
-      closedAs: closedFrom === 'todo' ? 'not-started' : 'unverified',
+      closedAs,
       closedFrom,
       settled: true,
       waitingOn: null,
       awaitingId: null,
+      next: closedAs === 'not-started'
+        ? 'Closed when the swarm ended · never started'
+        : 'Closed when the swarm ended · not verified',
     };
   });
 }
@@ -713,14 +717,22 @@ function fingerprint(value) {
   return hash.toString(36);
 }
 
+function deliverableName(files = [], raw = '') {
+  const names = [...new Set(rows(files).map(f => String(f || '').trim().split('/').pop()).filter(Boolean))];
+  if (names.length) return names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
+  const text = plain(raw).replace(/^\[?(?:artifact|deliverable)\s*:\s*/i, '').replace(/\]$/, '').trim();
+  if (!text || text.length > 48 || /[\r\n]/.test(text)) return null;
+  return text.split('/').pop() || null;
+}
+
 function makeCard(key, task, files, thread, ownerId) {
   // The artifact keys allow a JSON-round-tripped board to match exact paths without
-  // carrying filenames or private lookup tables in the presentation model.
+  // carrying full directory paths or private lookup tables in the presentation model.
   const pathKeys = [...new Set(files.map(fingerprint))].sort();
   return {
     id: [key, ...pathKeys].join('.'), title: boardTitle(task, files, thread), detail: plain(task).slice(0, 180), lane: 'todo', ownerId,
     reviewerId: null, badge: null, thread, waitingOn: null, awaitingId: null,
-    reworkCount: 0, hasDeliverable: Boolean(files.length), verifiedBy: null, updatedSeq: 0,
+    reworkCount: 0, hasDeliverable: Boolean(files.length), deliverable: deliverableName(files), verifiedBy: null, updatedSeq: 0,
     progress: cardProgress({ lane: 'todo', ownerId }),
     replay: { initialOwnerId: ownerId, initialHasDeliverable: Boolean(files.length && !key.startsWith('post-')), checkpoints: [] },
   };
@@ -1079,6 +1091,10 @@ function applyBoardMove(slot, { message, beat, parentSeq, reviewOnlyClaim, paren
   card.judgedBy = card.verifiedBy;
   if (lane === 'done' || lane === 'cancelled') card.ideaBasinRisk = false;
   card.hasDeliverable ||= Boolean(subject.files.length || (kind === 'handoff' && /\b(?:artifact|deliverable)\s*:\s*[^\]\s]/i.test(subject.text)));
+  if (!card.deliverable) {
+    const tagged = kind === 'handoff' ? /\b(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)/i.exec(subject.text)?.[1] : '';
+    card.deliverable = deliverableName(subject.files, tagged);
+  }
   card.updatedSeq = beat.seq;
   card.progress = cardProgress(card, kind === 'fix');
   return lane;
@@ -1156,6 +1172,8 @@ function matchOrPost(slots, record, subject, parent) {
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
       && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
+  // Starling's own work messages already have their card (workCards): never a second one from the message.
+  if (/(^|\/)starling-work$/.test(String(beat.fromId || ''))) return null;
   const description = subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
   const card = makeCard('post-' + beat.seq, description, subject.files, message.displayThread, null);
   // A request that only went to birds outside this swarm: the card waits on them, by name.
@@ -1495,9 +1513,11 @@ const sentenceCase = text => text ? text[0].toUpperCase() + text.slice(1) : text
 function plainLine(raw) {
   const kept = [];
   for (let line of String(raw || '').split(/\r?\n/)) {
-    line = line.replace(/\[(?:phase|artifact|task|thread|files?)\s*:[^\]]*\]/gi, ' ')
-      .replace(/\((?:AMS|#)[^)]*\)/g, ' ')
+    line = line.replace(/\[(?:phase|artifact|deliverable|task|thread|files?)\s*:[^\]]*\]/gi, ' ')
+      .replace(/<your\b[^>]*>/gi, ' ')
+      .replace(/\((?:AMS|#|plus\s+\d+\s+distinct\s+fallback)[^)]*\)/gi, ' ')
       .replace(/^\s*(?:[-*>]\s*)?(?:open help request|handoff|candidate|committed candidate|task|request|fyi|note)\s*:\s*/i, '')
+      .replace(/\b(?:round[- ]\d+\s+)?(?:[\w.-]+\s+){0,2}(?:v\d+\s+)?candidate\s+ready\s+for\s+(?:outside\s+)?(?:judge\s+)?(?:re-?)?(?:audit|review)\b[:.,\s-]*/gi, ' ')
       .replace(/\s+/g, ' ').trim();
     if (!line || boilerplate.test(line) || !/[a-z]/i.test(line)) continue;
     // A shouted header ("INDEPENDENT JUDGE REVIEW") says the protocol, not the work.
@@ -1577,6 +1597,16 @@ function cardWhat(slot, records, row) {
   return clipWords(sentenceCase(task || plainLine(message.text) || humanThread(message.displayThread)), 140);
 }
 
+/**
+ * A To do card whose owner is seen working on it: the card moves to Doing, and its status line moves
+ * with it. (The line was written while the card was still To do and said "Not started".)
+ */
+export function startedCard(card) {
+  const progress = Math.max(Number.isFinite(Number(card.progress)) ? Number(card.progress) : 0, 35);
+  const next = /^Not started\b/.test(card.next || '') ? `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}` : card.next;
+  return { ...card, lane: 'doing', progress, ...(next === undefined ? {} : { next }) };
+}
+
 function cardNext(card, row, labelOf) {
   const state = plain(row?.state);
   const waiting = card.awaitingId ? who(card.awaitingId) : '';
@@ -1626,6 +1656,17 @@ function cardProvenance(card, row, origin) {
   return { kind: 'unknown', id: null, label: 'Source unknown' };
 }
 
+function candidateSummary(card, what, label) {
+  const raw = rows(card.candidates).at(-1)?.summary;
+  if (!plain(raw)) return '';
+  const cleaned = plainLine(raw);
+  if (cleaned.split(/\s+/).filter(Boolean).length < 3 || cleaned.length < 18) return '';
+  const norm = s => words(String(s || '').replace(/^(?:explore|proposal|independent review of|help needed)\s*:?\s*/i, '')).map(fold).join(' ');
+  const nw = norm(cleaned);
+  if (!nw || nw === norm(what) || nw === norm(label)) return '';
+  return cleaned;
+}
+
 function describeCards(slots, records, rowRefs) {
   const bySeq = new Map(records.map(record => [record.beat.seq, record]));
   for (const slot of slots) {
@@ -1641,6 +1682,9 @@ function describeCards(slots, records, rowRefs) {
     slot.card.what = what;
     slot.card.label = row ? rowLabel(row.task)
       : rowLabel(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, ''), { colon: false }) || slot.card.title;
+    const summary = candidateSummary(slot.card, what, slot.card.label);
+    if (summary) slot.card.summary = summary;
+    else delete slot.card.summary;
     // The hover text of every card (round closure, the only reader of a row's detail, ran already).
     slot.card.detail = what;
   }
@@ -1765,6 +1809,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
       }
       card.replay.checkpoints.push(checkpoint);
       card.thread ||= thread;
+      card.deliverable ||= deliverableName(files, summary.artifact);
       seeds.set(card.id, card);
     }
   }

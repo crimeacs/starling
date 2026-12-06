@@ -6,7 +6,7 @@ import { optionOnlyHelp } from './project-hcom.mjs';
 import { parseAmsSignal } from './ams.mjs';
 import { parseProjectRoom, summarizeCollaboration } from './room-brief.mjs';
 
-const ids = new Map(['lead', 'hone', 'riko', 'judge', 'kiri', 'titan', 'sora'].map(h => [h, `film/${h}`]));
+const ids = new Map(['lead', 'hone', 'riko', 'judge', 'kiri', 'titan', 'sora', 'starling-work'].map(h => [h, `film/${h}`]));
 function message(id, from, text, to, fields = {}) {
   return { id, type: 'message', instance: from,
     data: { from, text, thread: 'film', intent: 'inform', delivered_to: Array.isArray(to) ? to : [to], ...fields } };
@@ -370,3 +370,15 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
 }
 
 console.log('PHANTOM_CARDS_OK');
+
+// Starling's own help request (sender starling-work) already has its work card; the message is not a second
+// card showing '[starling-work:<id>] Help request ...' (founder report, orchard 2026-12-06).
+{
+  const text = '[starling-work:6c67ec54-4ddb-49ff-808b-3adf3f4a3587] Help request Requested by @hone in swarm film. @hone shows Working but has sent nothing for 20 min. Open help request: check on @hone.';
+  const cards = board([message(23661, 'starling-work', text, 'judge', { intent: 'request', thread: 'work-6c67ec54' })]);
+  assert.deepEqual(open(cards), [], 'no card from a starling-work control message');
+  // Control: the same help request from a bird is a card.
+  const fromBird = board([message(23662, 'lead', 'Open help request: check on @hone, who has sent nothing for 20 min.', 'judge', { intent: 'request', thread: 'work-6c67ec54' })]);
+  assert.equal(open(fromBird).length, 1, 'a bird\'s help request still gets its card');
+}
+console.log('phantom-cards: starling-work control message ok');

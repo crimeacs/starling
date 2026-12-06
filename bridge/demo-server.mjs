@@ -27,13 +27,15 @@ import {
   distillBoardCards,
   distillFastBeat,
   distillVisualBeats,
-  summarizeBoardProgress,
+  settleBoard,
+  summarizeBoardProgress, startedCard,
 } from '../adapter/visual-beats.mjs';
 import { summarizeAmsHealth } from '../adapter/ams.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { agentSteps } from './agent-steps.mjs';
 import { findStalls } from './stalls.mjs';
+import { birdSummary, boardFacts, mechanicalSummary, parseEvidence } from './end-summary.mjs';
 import { whoKnows } from '../adapter/findings.mjs';
 import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
 
@@ -99,6 +101,7 @@ const STATIC = new Map([
   ['/ui/cockpit-client.mjs', ['ui/cockpit-client.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', ['ui/starling.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', ['ui/flock-stage.mjs', 'application/javascript; charset=utf-8']],
+  ['/ui/end-summary.mjs', ['ui/end-summary.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.mjs', ['ui/swarm-ui.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.css', ['ui/swarm-ui.css', 'text/css; charset=utf-8']],
 ]);
@@ -169,7 +172,7 @@ export function compileFixture(fx, startMs, speed = 1) {
     name: r.name, base_name: r.name, tool: r.tool, status: 'listening', status_context: '', status_detail: '',
     created_at: born, session_id: session(r.name), parent_name: null, directory: '/demo/offline-notes',
   }));
-  return { fx, startMs, speed, wall, timeline, baseRoster, memo: { base: [], work: [] },
+  return { fx, startMs, speed, wall, timeline, baseRoster, refs, memo: { base: [], work: [] },
     end: Math.max(fx.duration || 0, ...timeline.map(e => e.at)) };
 }
 
@@ -260,7 +263,8 @@ const headline = goal => {
 };
 
 /** One snapshot in the shape of GET /api/snapshot on the live bridge. */
-export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {}) {
+export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo', ended = false } = {}) {
+  if (ended) return endedDemoSnapshot(compiled, buildDemoSnapshot(compiled, compiled.end, { gen, version }));
   const k = playedAt(compiled, t);
   const base = baseSnapshot(compiled, k);
   const { items, stalls, workers, entry } = workAfter(compiled, k);
@@ -271,6 +275,41 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
   const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0
     || items.some(item => item.type === 'human' && item.state !== 'done') };
   return { ...base, uiVersion: version, gen, swarms: [swarm], stage };
+}
+
+/**
+ * `--ended`: the recording's last frame after its lead ran `./starling end`. The board is settled
+ * as the bridge settles it, and the end summary is built by the code the CLI uses
+ * (bridge/end-summary.mjs): the fixture supplies the four parts and what they cite (`{#ref}` names
+ * a message of the script), and each citation is checked against the recording's own journal.
+ */
+export function endedDemoSnapshot(compiled, snap) {
+  const { fx } = compiled;
+  const { events, roster } = stateAfter(compiled, compiled.timeline.length);
+  const board = settleBoard(snap.stage.board.filter(card => !card.workType));
+  const endedAt = new Date(compiled.wall(compiled.end)).toISOString();
+  const facts = boardFacts({ board, goal: snap.goal?.full || '' });
+  const written = fx.endSummary;
+  const cite = raw => parseEvidence(String(raw).replace(/\{#([\w-]+)\}/g, (_, ref) => {
+    if (!compiled.refs.has(ref)) throw new Error(`demo: the end summary cites unknown ref ${ref}`);
+    return `#${compiled.refs.get(ref)}`;
+  }));
+  const endSummary = written
+    ? birdSummary({
+      author: written.author || fx.lead, parts: written, evidence: (written.evidence || []).map(cite), facts,
+      ctx: { board, events, goalStartedAt: snap.goal?.startedAt, members: new Set(roster.map(row => row.base_name)), git: { commit: () => null } },
+      swarm: fx.swarm.id, endedAt, now: () => endedAt,
+    })
+    : mechanicalSummary(facts, { swarm: fx.swarm.id, endedAt, now: () => endedAt });
+  const ams = summarizeAmsHealth({ events, roster, board, ended: true }) || snap.ams;
+  const stage = {
+    ...snap.stage, board, summary: summarizeBoardProgress(board), stalls: [], endSummary, ...(ams ? { ams } : {}),
+    lifecycle: { state: 'ended', endedAt, endedBy: fx.lead, reason: written?.reason || 'Goal met', source: 'operator', eventId: null, goalGen: 0, stillRunning: [] },
+  };
+  // A recording has no /api/source to open: a chip shows its card instead.
+  endSummary.evidence = endSummary.evidence.map(({ href, ...item }) => item);
+  const swarm = { ...snap.swarms[0], stage, ended: true, ams: ams || null, activeCount: 0, hasAttention: false };
+  return { ...snap, ams: swarm.ams, swarms: [swarm], stage };
 }
 
 // ---- The help board (H1), as the bridge runs it, on an in-memory work store. ----
@@ -395,7 +434,7 @@ function baseSnapshot(compiled, k) {
     if (c.lane !== 'todo' || !c.ownerId || c.waitingOn || c.badge === '?' || !executing.has(c.ownerId)
       || busy.has(c.ownerId) || activeCardByAgent.has(c.ownerId)) return c;
     activeCardByAgent.set(c.ownerId, c.id);
-    return { ...c, lane: 'doing', progress: Math.max(Number.isFinite(Number(c.progress)) ? Number(c.progress) : 0, 35) };
+    return startedCard(c);
   });
   const summary = summarizeBoardProgress(board);
   const startedAt = new Date(startMs).toISOString();
@@ -475,7 +514,7 @@ export function beatFor(event, snapshot, gen) {
  * Serve the board and play the recording. `speed` scales time (2 = twice as fast); `loop` replays
  * after the hold. Resolves once listening, with { url, port, close }.
  */
-export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, fixture = DEFAULT_FIXTURE, strictPort = false, livePort = demoPorts().live, log = () => {} } = {}) {
+export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, ended = false, fixture = DEFAULT_FIXTURE, strictPort = false, livePort = demoPorts().live, log = () => {} } = {}) {
   if (!(speed > 0 && speed <= 50)) throw new Error('--speed must be a number between 0 and 50 (1 = real time)');
   if (Number(port) === Number(livePort)) throw new Error(`port ${livePort} belongs to the live bridge (STARLING_PORT); the demo will not take it. Pick another --port.`);
   const fx = loadFixture(fixture);
@@ -485,6 +524,7 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, f
   let gen = 0;
   let compiled = compileFixture(fx, Date.now(), speed);
   let shown = 0; // timeline entries already played
+  let endShown = false; // --ended: the ended board has been served
   let snap = buildDemoSnapshot(compiled, 0, { gen, version });
   const send = (res, name, payload) => {
     if (res.writableEnded || res.destroyed || res.writableLength > 512 * 1024) { clients.delete(res); return; }
@@ -495,7 +535,15 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, f
   const clock = () => ((Date.now() - compiled.startMs) / 1000) * speed;
   const tick = () => {
     const t = clock();
-    if (loop && t > compiled.end + (fx.hold ?? 8)) {
+    // --ended: shortly after the last line the lead ends the swarm, and the board stays there.
+    if (ended && !endShown && shown === compiled.timeline.length && t > compiled.end + 1.5) {
+      endShown = true;
+      snap = buildDemoSnapshot(compiled, compiled.end, { gen, version, ended: true });
+      broadcast('snapshot', snap);
+      log('demo: the swarm has ended; the board shows its end summary');
+      return;
+    }
+    if (loop && !ended && t > compiled.end + (fx.hold ?? 8)) {
       gen += 1;
       compiled = compileFixture(fx, Date.now(), speed);
       shown = 0;
@@ -548,7 +596,7 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, f
       return json(200, snap);
     }
     if (url.pathname === '/api/models') return json(200, { demo: true, catalog: null });
-    if (url.pathname === '/api/swarm-tabs') return json(200, { ok: true, swarmTabs: snap.swarmTabs, swarms: [{ id: snap.defaultSwarmId, label: fx.swarm.label, ended: false }] });
+    if (url.pathname === '/api/swarm-tabs') return json(200, { ok: true, swarmTabs: snap.swarmTabs, swarms: [{ id: snap.defaultSwarmId, label: fx.swarm.label, ended: snap.swarms[0].ended === true }] });
     if (url.pathname === '/api/stream') {
       req.setTimeout(0);
       req.socket?.setNoDelay?.(true);
@@ -608,10 +656,10 @@ function openBrowser(url) {
   }
 }
 
-export const DEMO_USAGE = 'Usage: ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]\n'
+export const DEMO_USAGE = 'Usage: ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once] [--ended]\n'
   + '  Port: --port, else STARLING_DEMO_PORT, else STARLING_PORT - 2 (default 4397); never the bridge\'s STARLING_PORT.';
 
-/** `./starling demo [--port N] [--speed X] [--no-open] [--once]` */
+/** `./starling demo [--port N] [--speed X] [--no-open] [--once] [--ended]` */
 export async function runDemoCli(args = [], env = process.env) {
   const ports = demoPorts(env);
   let port = ports.port;
@@ -619,6 +667,7 @@ export async function runDemoCli(args = [], env = process.env) {
   let speed = 1;
   let open = true;
   let loop = true;
+  let ended = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const value = () => {
@@ -628,6 +677,7 @@ export async function runDemoCli(args = [], env = process.env) {
     };
     if (a === '--no-open') open = false;
     else if (a === '--once') loop = false;
+    else if (a === '--ended') ended = true;
     else if (a === '--port' || a.startsWith('--port=')) {
       port = Number(value());
       strictPort = true;
@@ -636,9 +686,9 @@ export async function runDemoCli(args = [], env = process.env) {
     else if (a === '-h' || a === '--help') { console.log(DEMO_USAGE); return; }
     else throw new Error(`Unknown demo option ${a}. ${DEMO_USAGE}`);
   }
-  const demo = await startDemo({ port, speed, loop, strictPort, livePort: ports.live, log: m => console.log(m) });
+  const demo = await startDemo({ port, speed, loop, ended, strictPort, livePort: ports.live, log: m => console.log(m) });
   console.log(`Starling demo: ${demo.url}${demo.port !== port ? ` (port ${port} was busy)` : ''}`);
-  console.log(`A scripted demo replay (synthetic swarm, ~${Math.round(loadFixture().duration / speed)} s${loop ? ', loops' : ''}). Nothing runs and nothing is sent. Ctrl-C to stop.`);
+  console.log(`A scripted demo replay (synthetic swarm, ~${Math.round(loadFixture().duration / speed)} s${ended ? ', then the swarm ends and shows its summary' : loop ? ', loops' : ''}). Nothing runs and nothing is sent. Ctrl-C to stop.`);
   if (open) openBrowser(demo.url);
   const stop = () => demo.close().then(() => process.exit(0));
   process.once('SIGINT', stop);

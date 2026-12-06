@@ -89,6 +89,53 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.equal(stalls[1].task, 'Reported the verification results');
 }
 
+// 4. Stale sidecar room items (unacknowledged handoffs + open/claimed help requests >= 30m)
+//    surface on the stage too, strip [starling-work:...] prefixes, and dedupe bird-covered threads.
+{
+  const agents = [
+    bird('orion', 'listening', { name: 'Antigravity', task: '[starling-work:9d2d603c-1234] Clean task label' }),
+    bird('sora', 'blocked', { name: 'Codex', task: '[starling-work:abcd-9999] Blocked slice' }),
+  ];
+  const board = [
+    { id: 'b1', lane: 'doing', ownerId: 'q/sora', label: '[starling-work:abcd-9999] Covered card', thread: 'covered-thread' },
+  ];
+  const room = {
+    openRequests: [
+      { eventId: 10, from: 'orion', status: 'open', thread: 'help-me', ts: ago(45), body: '[starling-work:1111] Need API schema check' },
+      { eventId: 11, from: 'orion', status: 'open', thread: 'fresh-help', ts: ago(12), body: 'Fresh question' },
+      { eventId: 12, from: 'orion', status: 'answered', thread: 'done-help', ts: ago(90), body: 'Already answered' },
+      { eventId: 13, from: 'sora', status: 'open', thread: 'covered-thread', ts: ago(50), body: 'Already covered by bird stall' },
+    ],
+    handoffs: [
+      { eventId: 20, from: 'Codex', to: ['Claude Code', 'Antigravity'], acknowledgedBy: ['Claude Code'], thread: 'ams-kernel', ts: ago(9 * 60), nextAction: '[starling-work:2222] Audit goal-epoch diff' },
+      { eventId: 21, from: 'Codex', to: ['Antigravity'], acknowledgedBy: ['Antigravity'], thread: 'acked', ts: ago(8 * 60), nextAction: 'Fully acked' },
+      { eventId: 22, from: 'Codex', to: ['Antigravity'], awaitingReply: false, thread: 'closed-h', ts: ago(7 * 60), nextAction: 'Explicitly not awaiting' },
+      { eventId: 23, from: 'Codex', to: ['Antigravity'], acknowledgedBy: [], thread: 'fresh-h', ts: ago(15), nextAction: 'Recent handoff' },
+      { eventId: 24, from: 'sora', to: ['orion'], acknowledgedBy: [], thread: 'covered-thread', ts: ago(60), nextAction: 'Same thread as bird stall' },
+    ],
+  };
+  const stalls = findStalls({
+    agents,
+    board,
+    room,
+    now: NOW,
+    lastStatusAt: id => ({ orion: ago(5), sora: ago(54) }[key(id)] ?? null),
+    lastActiveAt: id => ({ orion: ago(5), sora: ago(54) }[key(id)] ?? null),
+  });
+  assert.deepEqual(
+    stalls.map(s => [s.kind, s.reason, s.agentId, s.task]),
+    [
+      ['handoff', 'stale-handoff', 'q/orion', 'Audit goal-epoch diff'],
+      ['bird', 'stuck', 'q/sora', 'Covered card'],
+      ['request', 'stale-request', 'q/orion', 'Need API schema check'],
+    ],
+    'oldest-first across handoff (9h), stuck bird (54m), and open request (45m); fresh/acked/covered omitted'
+  );
+  assert.equal(stalls[0].text, 'Handoff from Codex → Antigravity (#ams-kernel) is unacknowledged for 9h');
+  assert.equal(stalls[1].card?.title, 'Covered card', '[starling-work:...] stripped from held card title too');
+  assert.equal(stalls[2].text, 'Help request from @orion (#help-me) has waited 45m');
+}
+
 assert.equal(STALL_AFTER_MS, 30 * 60000, 'the Inspector calls an item stale after 30 minutes');
 assert.equal(ageText(16 * 3600000), '16h');
 assert.equal(ageText(3 * 86400000), '3d');

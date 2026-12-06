@@ -29,22 +29,35 @@ export function ageText(delta) {
   return h < 48 ? `${h}h${m % 60 ? ` ${m % 60}m` : ''}` : `${Math.floor(h / 24)}d`;
 }
 
+const cleanTask = raw => String(raw || '').replace(/^\[starling-work:[^\]]+\]\s*/i, '').replace(/\s+/g, ' ').trim();
+
+function handoffAwaiting(h) {
+  if (!h || typeof h !== 'object') return false;
+  if (typeof h.awaitingReply === 'boolean') return h.awaitingReply;
+  const to = new Set(Array.isArray(h.to) ? h.to.filter(Boolean) : []);
+  if (!to.size) return true;
+  const acked = new Set((Array.isArray(h.acknowledgedBy) ? h.acknowledgedBy : []).filter(a => to.has(a)));
+  return acked.size < to.size;
+}
+
 /**
  * @param agents  stage.agents (id, name, state, task, children[])
  * @param board   stage.board cards (lane, ownerId, awaitingId, label|title)
+ * @param room    optional model.room (openRequests[], handoffs[]) so stale sidecar items show on stage too
  * @param lastStatusAt  agent id -> time of its last hcom status event (ms or ISO), or null
  * @param lastActiveAt  agent id -> time it last reported working (status active), or null
  * @param workingSince  agent id -> start of its current Working period, or null
  * @param workDeliveryAt  agent id -> time of its latest live Starling work delivery, or null
  * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
-export function findStalls({ agents = [], board = [], lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
+export function findStalls({ agents = [], board = [], room = null, lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
   workDeliveryAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS } = {}) {
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
-  const cardName = c => c.label || c.title || c.id;
-  for (const agent of Array.isArray(agents) ? agents : []) {
+  const cardName = c => cleanTask(c.label || c.title || c.id);
+  const agentList = Array.isArray(agents) ? agents : [];
+  for (const agent of agentList) {
     if (!agent?.id) continue;
     const last = ms(lastStatusAt(agent.id));
     const quiet = Number.isFinite(last) ? now - last : NaN;
@@ -53,7 +66,7 @@ export function findStalls({ agents = [], board = [], lastStatusAt = () => null,
     const working = agent.state === 'active' || agent.state === 'launching';
     const held = (Array.isArray(board) ? board : []).filter(c => c && OPEN.has(c.lane)
       && (c.awaitingId === agent.id || (c.ownerId === agent.id && c.lane !== 'review')));
-    const task = held.length ? cardName(held[0]) : String(agent.task || '').slice(0, 120);
+    const task = held.length ? cardName(held[0]) : cleanTask(agent.task).slice(0, 120);
     const who = '@' + name(agent);
     let reason = null;
     let since = last;
@@ -85,8 +98,56 @@ export function findStalls({ agents = [], board = [], lastStatusAt = () => null,
       if (!child || !RUNNING_CHILD.has(child.state) || !Number.isFinite(at) || now - at < stallAfterMs) continue;
       const childName = child.name || child.id || 'a fledgling';
       out.push({ agentId: child.id || `${agent.id}#${childName}`, name: childName, parentId: agent.id, kind: 'fledgling',
-        reason: 'fledgling', since: new Date(at).toISOString(), task: String(child.summary || child.task || '').slice(0, 120),
+        reason: 'fledgling', since: new Date(at).toISOString(), task: cleanTask(child.summary || child.task).slice(0, 120),
         text: `${who}'s fledgling "${childName}" is still listed as ${child.state} but quiet for ${ageText(now - at)}` });
+    }
+  }
+  if (room && typeof room === 'object') {
+    const matchAgentId = label => {
+      const target = String(label || '').trim().replace(/^@/, '').toLowerCase();
+      if (!target) return null;
+      const found = agentList.find(a => name(a).toLowerCase() === target || String(a?.name || '').toLowerCase() === target);
+      return found?.id || null;
+    };
+    const fmtWho = w => {
+      const s = String(w || '').trim().replace(/^@/, '');
+      return !s ? 'a bird' : /^[a-z0-9_-]+$/.test(s) ? `@${s}` : s;
+    };
+    const coveredThreads = new Set(out.map(s => s.card?.thread).filter(Boolean));
+    for (const req of Array.isArray(room.openRequests) ? room.openRequests : []) {
+      if (!req || (req.status !== 'open' && req.status !== 'claimed')) continue;
+      const at = ms(req.ts);
+      if (!Number.isFinite(at) || now - at < stallAfterMs) continue;
+      const thread = String(req.thread || '').replace(/^#/, '').trim();
+      if (thread && coveredThreads.has(thread)) continue;
+      const sender = String(req.from || 'a bird').replace(/^@/, '');
+      const agentId = matchAgentId(req.claimedBy || req.from) || `request:${req.eventId ?? sender}`;
+      const threadNote = thread ? ` (#${thread})` : '';
+      const claimNote = req.status === 'claimed' && req.claimedBy ? ` · claimed by ${fmtWho(req.claimedBy)}` : '';
+      out.push({
+        agentId, name: sender, parentId: null, kind: 'request', reason: 'stale-request', thread,
+        since: new Date(at).toISOString(), task: cleanTask(req.body).slice(0, 120),
+        text: `Help request from ${fmtWho(sender)}${threadNote}${claimNote} has waited ${ageText(now - at)}`,
+      });
+    }
+    for (const h of Array.isArray(room.handoffs) ? room.handoffs : []) {
+      if (!handoffAwaiting(h)) continue;
+      const at = ms(h.ts);
+      if (!Number.isFinite(at) || now - at < stallAfterMs) continue;
+      const thread = String(h.thread || '').replace(/^#/, '').trim();
+      if (thread && coveredThreads.has(thread)) continue;
+      const acked = new Set(Array.isArray(h.acknowledgedBy) ? h.acknowledgedBy : []);
+      const waitingTo = (Array.isArray(h.to) ? h.to : []).filter(Boolean);
+      const unacked = waitingTo.filter(t => !acked.has(t));
+      const recipients = (unacked.length ? unacked : waitingTo).map(fmtWho).join(', ') || 'peers';
+      const sender = String(h.from || 'a bird').replace(/^@/, '');
+      const agentId = matchAgentId(unacked[0] || waitingTo[0] || h.from) || `handoff:${h.eventId ?? sender}`;
+      const threadNote = thread ? ` (#${thread})` : '';
+      out.push({
+        agentId, name: sender, parentId: null, kind: 'handoff', reason: 'stale-handoff', thread,
+        since: new Date(at).toISOString(), task: cleanTask(h.nextAction || h.artifact).slice(0, 120),
+        text: `Handoff from ${fmtWho(sender)} → ${recipients}${threadNote} is unacknowledged for ${ageText(now - at)}`,
+      });
     }
   }
   return out.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));

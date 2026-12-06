@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { renderStarlingSvg } from '../ui/starling.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -21,7 +22,8 @@ function fixture(t) {
   const hcom = join(bin, 'hcom');
   const paths = [
     'starling', 'install.sh', 'install/hcom-release.sh', 'install/hcom-starling.patch',
-    '.agents/skills/starling-swarm/SKILL.md', 'templates/PROJECT_ROOM.md',
+    '.agents/skills/starling-swarm/SKILL.md', '.agents/skills/starling-swarm/agents/openai.yaml',
+    '.agents/skills/starling-swarm/assets/starling.svg', 'templates/PROJECT_ROOM.md',
     'bridge/doctor.mjs', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs',
   ];
   if (existsSync(join(source, 'bridge/agy-ls.mjs'))) paths.push('bridge/agy-ls.mjs');
@@ -80,6 +82,33 @@ test('the installed command resolves its checkout when called from another direc
   assert.equal(existsSync(runtime), true);
   assert.equal(existsSync(join(f.project, 'runtime')), false);
   assert.equal(existsSync(join(dirname(f.cli), 'runtime')), false);
+});
+
+test('the installed skill carries its bird icon for Antigravity and Codex', t => {
+  const f = fixture(t);
+  f.install();
+  const [, codex, antigravity] = f.skills;
+
+  // Antigravity reads metadata.logo from the SKILL.md frontmatter: a path inside the skill folder, never absolute.
+  const frontmatter = readFileSync(join(antigravity, 'SKILL.md'), 'utf8').match(/^---\n([\s\S]*?)\n---\n/)[1];
+  const logo = frontmatter.match(/^metadata:\n(?:  .*\n)*?  logo: (\S+)$/m)?.[1];
+  assert.equal(logo, 'assets/starling.svg');
+  assert.deepEqual(frontmatter.match(/^[a-z_-]+(?=:)/gm), ['name', 'description', 'metadata'], 'only metadata is added to the frontmatter');
+
+  // Codex reads interface.icon_small and icon_large from agents/openai.yaml: relative paths under assets/.
+  const openai = readFileSync(join(codex, 'agents/openai.yaml'), 'utf8');
+  assert.match(openai, /^interface:\n/);
+  for (const field of ['icon_small', 'icon_large']) {
+    const icon = openai.match(new RegExp(`^  ${field}: "\\./(assets/[^"]+)"$`, 'm'))?.[1];
+    assert.equal(icon, logo, `${field} is the same file Antigravity draws`);
+  }
+
+  // The file is linked with the folder, so every harness finds it, and it is the bird as the UI draws it now.
+  const bird = renderStarlingSvg({ variant: 'cobalt', size: 128, detail: 'mini', theme: 'dark', label: 'Starling', idPrefix: 'skill-' }) + '\n';
+  for (const skill of f.skills) {
+    assert.equal(readFileSync(join(skill, logo), 'utf8'), bird, 'the skill icon is stale: run node ui/export-characters.mjs');
+  }
+  assert.equal(/<defs|Gradient|<script|href=/.test(bird), false, 'the icon is flat, self-contained art that survives 14 pixels');
 });
 
 test('up from another project infers its room while explicit flags keep precedence', async t => {

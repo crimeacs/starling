@@ -33,7 +33,8 @@ const verdictOption = /\b(?:or|otherwise)\s+(?:VERDICT\s*:\s*)?(?:ACCEPT|REJECT)
 
 function readVerdict(body) {
   const line = body.replace(listMarker, '');
-  const boldHead = /^\*\*VERDICT\s*:\s*(ACCEPT|REJECT)\*\*/i.exec(line);
+  // '**VERDICT: REJECT.** <reason>' is how a judge often closes the bold (council bench, 2026-12-05): it was dropped.
+  const boldHead = /^\*\*VERDICT\s*:\s*(ACCEPT|REJECT)[.!]?\*\*/i.exec(line);
   const statement = boldHead ? line : line.replace(/^\*\*([^*]+)\*\*$/, '$1');
   const head = boldHead || /^VERDICT\s*:\s*(ACCEPT|REJECT)\b/i.exec(statement);
   if (!head) return null;

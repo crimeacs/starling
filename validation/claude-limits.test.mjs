@@ -218,6 +218,33 @@ test('label: 5-hour window, "as of" when older than 6 h, API-key text', () => {
   assert.equal(label({ state: 'unknown', weeklyRemainingPct: null }), 'Weekly limit unreported by Claude Code', 'no file: today\'s text');
 });
 
+test('R1 label: a bird that is out of capacity says so first, then when it resets', () => {
+  const at = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const now = Date.parse('2026-12-06T14:46:00Z');
+  // @kira, 2026-12-06: the board said "Stalled · No step for 11m · Weekly limit unreported by Codex".
+  const kira = { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(2026, 11, 10, 3, 28).toISOString(),
+    observedAt: '2026-12-06T14:35:32.899Z', source: 'Codex usage limit error' };
+  const label = weeklyCapacityLabel({ capacity: kira, provider: 'Codex' }, now);
+  assert.equal(label, `Out of Codex capacity · resets ${at(kira.resetsAt)} · From Codex usage limit error · 10m ago`);
+  assert.match(label, /^Out of Codex capacity · resets Thu 3:28\sAM · /, 'in the viewer\'s own clock, no zone suffix');
+  assert.equal(weeklyCapacityLabel({ capacity: { ...kira, resetsAt: null }, variant: 'jade' }, now),
+    'Out of Codex capacity · From Codex usage limit error · 10m ago', 'no reset known: none invented; harness from the plumage');
+  assert.equal(weeklyCapacityLabel({ capacity: kira, provider: 'Codex' }, Date.parse(kira.resetsAt) + 1),
+    'Out of Codex capacity · From Codex usage limit error · 3d ago', 'a reset that has passed is not shown as coming');
+  // A reset a week or more away needs its date: a weekday alone would read as this week.
+  const far = new Date(2026, 11, 16, 14, 0).toISOString();
+  assert.match(weeklyCapacityLabel({ capacity: { state: 'exhausted', weeklyRemainingPct: 0, resetsAt: far, source: 'Antigravity quota' }, provider: 'Antigravity' }, now),
+    /^Out of Antigravity capacity · resets Wed, Dec 16, 2:00\sPM · Weekly limit reached · From Antigravity quota$/);
+  // A Claude bird stopped by its 5-hour window still shows what is left of the week.
+  const fiveFull = claudeLimitsCapacity({ five_hour: { used_percentage: 100, resets_at: inHours(2) }, seven_day: { used_percentage: 31, resets_at: inHours(90) }, at: new Date(NOW).toISOString() }, NOW);
+  assert.equal(weeklyCapacityLabel({ capacity: fiveFull, provider: 'Claude Code' }, NOW + 60_000),
+    `Out of Claude Code capacity · resets ${at(fiveFull.resetsAt)} · 5-hour limit reached · 69% of weekly limit left · From Claude Code status line · 1m ago`);
+  assert.equal(weeklyCapacityLabel({ capacity: { state: 'exhausted', weeklyRemainingPct: null, source: 'Harness quota error' } }, now),
+    'Out of capacity · From Harness quota error');
+  // A bird with capacity reads as before.
+  assert.equal(weeklyCapacityLabel({ capacity: { state: 'unknown', weeklyRemainingPct: null }, provider: 'Codex' }, now), 'Weekly limit unreported by Codex');
+});
+
 test('launch: one --settings JSON whose status line is this script, shell-quoted', () => {
   const settings = JSON.parse(claudeStatusLineSettings("/srv/it's here", '/usr/bin/node'));
   assert.deepEqual(Object.keys(settings), ['statusLine']);
@@ -272,4 +299,98 @@ test('scale-up: the server launches board-added Claude birds through scaleClaude
   assert.match(claudeBranch, /execFileAsync\(\s*HCOM_ENV,\s*scaleClaudeArgv\(\{ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra \}\)/,
     'the /api/scale Claude launch passes scaleClaudeArgv(...) as its argv');
   assert.doesNotMatch(claudeBranch, /'hcom', '1', 'claude'/, 'no second, hand-built Claude argv that could miss the status line');
+});
+
+test('a Claude lead Starling did not launch shows its own account\'s limits, never another account\'s', t => {
+  const runtimeDir = tmp(t);
+  mkdirSync(join(runtimeDir, 'claude-limits'));
+  const mine = 'a'.repeat(64);
+  const other = 'b'.repeat(64);
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const week = used => ({ used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 86400 });
+  writeFileSync(join(runtimeDir, 'claude-limits', 'bird-mine.json'), JSON.stringify({ seven_day: week(36), five_hour: null, spend_limit: null, at, account: mine }));
+  writeFileSync(join(runtimeDir, 'claude-limits', 'bird-other.json'), JSON.stringify({ seven_day: week(90), five_hour: null, spend_limit: null, at: new Date().toISOString(), account: other }));
+  const reader = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
+  assert.equal(reader.forAccount(mine).weeklyRemainingPct, 64);
+  assert.equal(reader.forAccount('c'.repeat(64)).state, 'unknown', 'an account with no record stays unknown');
+  assert.equal(reader.forAccount('not-a-key').state, 'unknown');
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {},
+    dispatch: async () => ({ event_id: 1, delivered_to: [] }),
+  });
+  const swarm = 'lead-fixture';
+  const entry = () => ({
+    id: swarm, goal: { startedAt: new Date().toISOString() }, model: { agents: [{ id: `${swarm}/claudelead` }] },
+    stage: { agents: [{ id: `${swarm}/claudelead`, sessionId: '', provider: 'Claude Code', state: 'listening' }] },
+  });
+  const descriptor = { id: swarm, events: [], sessions: {}, roster: [{ tag: swarm, base_name: 'claudelead', name: 'claudelead', tool: 'adhoc', session_id: '', status: 'listening' }] };
+  const before = entry();
+  orch.project([before], [descriptor], () => true);
+  assert.equal(before.stage.agents[0].capacity.state, 'unknown', 'no recorded account: unknown, as before');
+  writeFileSync(join(runtimeDir, 'claude-lead-accounts.json'), JSON.stringify({ claudelead: { account: mine, at } }));
+  const after = entry();
+  orch.project([after], [descriptor], () => true);
+  const capacity = after.stage.agents[0].capacity;
+  assert.equal(capacity.weeklyRemainingPct, 64, `the lead shows its own account's limit: ${JSON.stringify(capacity)}`);
+  assert.equal(capacity.source, 'Claude Code status line (another session)');
+});
+
+test('an Antigravity bird shows the account\'s live quota over an old quota error in its history', t => {
+  const runtimeDir = tmp(t);
+  const swarm = 'agy-quota-fixture';
+  const resetTime = new Date(Date.now() + 3 * 3600_000).toISOString();
+  let accountQuota = { remainingFraction: 0.5, resetTime, at: Date.now() };
+  const orch = createOrchestration({
+    runtimeDir, getRegistry: () => ({ swarms: {} }), refresh: () => {},
+    getNativeStatus: () => ({
+      trajectoryCapacity: { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(Date.now() + 2 * 86400_000).toISOString(), source: 'Antigravity quota error' },
+      accountQuota,
+    }),
+    dispatch: async () => ({ event_id: 1, delivered_to: [] }),
+  });
+  const project = () => {
+    const entry = {
+      id: swarm, goal: { startedAt: new Date().toISOString() }, model: { agents: [{ id: `${swarm}/agy1` }] },
+      stage: { agents: [{ id: `${swarm}/agy1`, sessionId: 'conv-1', provider: 'Antigravity', state: 'listening' }] },
+    };
+    orch.project([entry], [{ id: swarm, events: [], roster: [], sessions: { agy1: { conversationId: 'conv-1', swarm } } }], () => true);
+    return entry.stage.agents[0];
+  };
+  const live = project();
+  assert.equal(live.capacity.state, 'available', JSON.stringify(live.capacity));
+  assert.equal(live.capacity.weeklyRemainingPct, 50);
+  assert.equal(live.capacity.resetsAt, resetTime);
+  assert.notEqual(live.state, 'blocked', 'not grounded by an old error');
+  accountQuota = { remainingFraction: 0, resetTime, at: Date.now() };
+  const empty = project();
+  assert.equal(empty.capacity.state, 'exhausted');
+  assert.equal(empty.state, 'blocked');
+});
+
+test('a Claude bird with no record of its own shows the account\'s limits only when one account is on record', t => {
+  const runtimeDir = tmp(t);
+  const dir = join(runtimeDir, 'claude-limits');
+  mkdirSync(dir);
+  const mine = 'a'.repeat(64);
+  const week = used => ({ used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 86400 });
+  const rec = (account, used, at = new Date().toISOString()) => JSON.stringify({ seven_day: week(used), five_hour: null, spend_limit: null, at, account });
+  writeFileSync(join(dir, 'peer-1.json'), rec(mine, 48));
+  let reader = createClaudeCapacityReader(dir);
+  assert.equal(reader('old-bird').state, 'unknown', 'the bird has no record of its own');
+  assert.equal(reader.soleAccount(), mine);
+  assert.equal(reader.forAccount(reader.soleAccount()).weeklyRemainingPct, 52);
+  // A second account on record: nobody can say which one the bird is on.
+  writeFileSync(join(dir, 'peer-2.json'), rec('b'.repeat(64), 10));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
+  // A record with no key could be anyone's.
+  rmSync(join(dir, 'peer-2.json'));
+  writeFileSync(join(dir, 'peer-3.json'), JSON.stringify({ seven_day: week(10), five_hour: null, spend_limit: null, at: new Date().toISOString() }));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
+  // Records older than a day do not vouch for today.
+  rmSync(join(dir, 'peer-3.json'));
+  writeFileSync(join(dir, 'peer-1.json'), rec(mine, 48, new Date(Date.now() - 25 * 3600 * 1000).toISOString()));
+  reader = createClaudeCapacityReader(dir);
+  assert.equal(reader.soleAccount(), null);
 });

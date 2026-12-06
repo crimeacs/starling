@@ -1,0 +1,55 @@
+diff --git a/ui/flock-stage.mjs b/ui/flock-stage.mjs
+index 6a2ece96c66c7ee15542236f614510ebcaa81b34..7f67d1db10e3aa62e8c38a7f16707dce31788a3d 100644
+--- a/ui/flock-stage.mjs
++++ b/ui/flock-stage.mjs
+@@ -65,6 +65,7 @@ const FONT_EMOJI = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", s
+ const CUE = { asking: '💬', reviewing: '👀', attention: '⚠️' };
+ const TICK_LIFETIME_MS = 6000;
+ const FIRST_LIFETIME_MS = 3000;
++const FIRST_DELIVERY_WINDOW_MS = 15000;
+ const JOIN_MS = 900;
+ 
+ function readActivity(records) {
+@@ -2061,6 +2062,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
+ 
+   const onClick = e => {
+     const hit = hitTest(e.clientX, e.clientY);
++    if (e.pointerType === 'touch') {
++      hoveredId = hit.agentId;
++      hoveredChildKey = hit.childKey;
++      hoveredCardId = hit.cardId;
++      hoveredBadgeId = hit.badge ? hit.agentId : null;
++      hoveredZone = hit.zone || null;
++    }
+     if (hit.zone) {
+       if (hit.zone.startsWith('cell:')) {
+         const cid = hit.zone.slice(5);
+@@ -4327,12 +4335,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
+           || 'Listening on the live Starling bus for swarm dispatches.';
+         const kidsCount = Array.isArray(a.children) ? a.children.filter(c => c && c.state !== 'disconnected').length : 0;
+         const activeLaneLabel = refCard ? (LANES.find(l => l.id === refCard.lane)?.label || refCard.lane) : '';
+-        const modelStr = plainText(a.modelBadge) || plainText(a.model);
+         const tallyStr = (doneOwned > 0 || doneJudged > 0)
+           ? [doneOwned ? `${doneOwned} delivered` : '', doneJudged ? `${doneJudged} judged` : ''].filter(Boolean).join(' · ')
+           : '';
+         const metaParts = [
+-          modelStr ? `Model: ${modelStr}` : '',
+           kidsCount > 0 ? `${kidsCount} ${kidsCount === 1 ? 'subagent' : 'subagents'}` : '',
+           refCard ? `Card: ${refCard.tag} (${activeLaneLabel})` : (tallyStr || (openReq?.thread ? `#${openReq.thread}` : '')),
+         ].filter(Boolean);
+@@ -4355,8 +4361,13 @@ export function mountFlockStage(canvas, callbacks = {}) {
+           hintTone: isBlocked || (needsRework && !isRunning) ? 'amber' : 'muted',
+         };
+       }
+-      if (isHovered && !hoveredCardId && hoverTooltip && !replayHold) {
+-        hoverTooltip.extra = weeklyCapacityLabel(a);
++      if (isHovered && !hoveredCardId && hoverTooltip) {
++        const model = plainText(a.model) || plainText(a.modelBadge);
++        if (model) {
++          hoverTooltip.meta = [`Model: ${model}`, hoverTooltip.meta].filter(Boolean).join(' · ');
++          hoverTooltip.metaLines = Math.max(hoverTooltip.metaLines || 0, 3);
++        }
++        if (!replayHold) hoverTooltip.extra = weeklyCapacityLabel(a);
+       }
+     }
+ 

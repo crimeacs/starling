@@ -433,9 +433,24 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.match(lowTip, /7% of weekly limit left · From Session rate limits/);
   const emptyTip = s.hoverAt(empty.x, empty.y).join(' ');
   assert.match(emptyTip, /Grounded/);
-  assert.match(emptyTip, /Quota reached · weekly limit unreported/);
+  assert.match(emptyTip, /Out of Antigravity capacity · From Harness quota error/);
   assert.doesNotMatch(emptyTip, /0% of weekly limit left/);
   s.stage.destroy();
+
+  // R1: a Codex bird whose turn ended on the usage limit. The harness still reports Working and the bridge
+  // may still list it as silent: the hover says Grounded and why, never Stalled, and keeps the task in view.
+  const kira = { id: 'kira', name: 'Codex', provider: 'Codex', state: 'blocked', stateDetail: 'Out of Codex capacity', variant: 'jade',
+    task: 'Empirical transcript audit',
+    capacity: { state: 'exhausted', weeklyRemainingPct: null, resetsAt: new Date(Date.now() + 3 * 86400_000).toISOString(),
+      observedAt: new Date(Date.now() - 11 * 60_000).toISOString(), source: 'Codex usage limit error' } };
+  const out = mount({ agents: [kira], board: [], stalls: [{ agentId: 'kira', kind: 'bird', reason: 'silent', since: new Date(Date.now() - 11 * 60_000).toISOString() }] });
+  const bird = out.drawn.birds.at(-1);
+  const kiraTip = out.hoverAt(bird.x, bird.y).join(' ');
+  assert.match(kiraTip, /Grounded/);
+  assert.doesNotMatch(kiraTip, /Stalled/);
+  assert.match(kiraTip, /Empirical transcript audit/);
+  assert.match(kiraTip, /Out of Codex capacity · resets \w{3} \d{1,2}:\d\d\s?[AP]M · From Codex usage limit error · 11m ago/);
+  out.stage.destroy();
 }
 
 // A ring keeps pointer priority when another bird overlaps it.
@@ -685,6 +700,157 @@ const board = (...cards) => ({ agents: [], board: cards });
   }
 }
 
+// 8. The murmuration switch (R2): off means no figure starts, a figure in flight ends at once, no reminder
+//    timer stays armed and the sky is drawn without its flock; the choice is kept in localStorage, so a stage
+//    mounted later (a reload, another tab, another swarm) starts with it. Default on.
+{
+  const saved = {
+    match: globalThis.matchMedia, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, perfNow: performance.now,
+    storage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+    add: globalThis.addEventListener, remove: globalThis.removeEventListener,
+  };
+  let fakeNow = 500_000;
+  performance.now = () => fakeNow;
+  const activeTimers = new Map();
+  let timerSeq = 1;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.setTimeout = (fn, ms) => { const id = timerSeq++; activeTimers.set(id, { fn, ms }); return id; };
+  globalThis.clearTimeout = id => { activeTimers.delete(id); };
+  const windowListeners = new Map();
+  globalThis.addEventListener = (type, fn) => { windowListeners.set(type, fn); };
+  globalThis.removeEventListener = (type, fn) => { if (windowListeners.get(type) === fn) windowListeners.delete(type); };
+  const store = new Map();
+  const useStorage = value => Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...value });
+  useStorage({ value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, String(v)); }, removeItem: k => { store.delete(k); } } });
+  const KEY = 'starling:murmuration';
+  try {
+    // The sky's flock is three batched paths of wing marks (one moveTo each) in hairline widths; nothing
+    // else on the stage puts twenty marks in one path. skyMarks() is how many were stroked in a frame.
+    let marksInPath = 0, flockMarks = 0;
+    const ctx = new Proxy({
+      measureText: text => ({ width: String(text).length * 6 }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+      beginPath: () => { marksInPath = 0; },
+      moveTo: () => { marksInPath++; },
+      stroke: () => { if (marksInPath >= 20 && ctx.lineWidth < 2.2) flockMarks += marksInPath; marksInPath = 0; },
+    }, { get: (own, key) => own[key] ?? (() => {}) });
+    const canvas = {
+      style: {},
+      getContext: () => ctx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 860 }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const skyMarks = () => {
+      flockMarks = 0;
+      assert.ok(nextFrame, 'a frame is due');
+      const f = nextFrame; nextFrame = null; f(fakeNow);
+      return flockMarks;
+    };
+    const longTimers = () => [...activeTimers.values()].filter(t => t.ms >= 10_000).length;
+    const agents = (...blocked) => ['lead', 'c1', 'c2', 'c3', 'c4'].map((id, i) => ({
+      id, name: id, variant: ['cobalt', 'jade', 'copper'][i % 3], isLead: i === 0, state: blocked.includes(id) ? 'blocked' : 'active',
+    }));
+    const snap = (...blocked) => ({
+      agents: agents(...blocked),
+      board: [{ id: 't1', title: 'Slice A', lane: 'doing', ownerId: 'c1', progress: 40 }],
+      room: { goal: 'Ship the switch' },
+    });
+    const events = [], switches = [];
+    const mountStage = () => mountFlockStage(canvas, { onMurmuration: info => events.push(info), onMurmurationSwitch: on => switches.push(on) });
+
+    // 8a. Nothing stored: on. The resting flock (170 marks) is in the sky and a new blocker flies a star.
+    let stage = mountStage();
+    assert.equal(stage.murmuration(), true, 'default is on');
+    assert.equal(store.has(KEY), false, 'reading the switch stores nothing');
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 170, 'on: the resting flock is drawn');
+    fakeNow += 60_000;
+    stage.update(snap('c2'));
+    assert.deepEqual(events.map(e => e.figure), ['star'], 'on: a new blocker flies a figure');
+    assert.equal(longTimers(), 1, 'on: the 3-minute reminder is armed while input is open');
+    fakeNow += 2_000;
+    assert.ok(skyMarks() > 170, 'in flight the reserve joins the flock');
+
+    // 8b. Off mid-flight: the figure ends in the same frame, the sky is plain, the reminder is gone.
+    assert.equal(stage.murmuration(false), false);
+    assert.equal(store.get(KEY), 'off', 'off is stored');
+    assert.deepEqual(switches, [false], 'the host hears the change once');
+    assert.equal(skyMarks(), 0, 'off: no flock marks at all, and the figure in flight is gone');
+    assert.equal(longTimers(), 0, 'off: no reminder timer stays armed');
+    stage.murmuration(false);
+    assert.deepEqual(switches, [false], 'turning off twice is not a change');
+    // The figure was dropped, not hidden: switched straight back on, only the resting flock is there.
+    stage.murmuration(true);
+    assert.equal(skyMarks(), 170, 'the figure that was in flight does not resume');
+    stage.murmuration(false);
+    assert.equal(skyMarks(), 0);
+    assert.equal(longTimers(), 0);
+    switches.length = 0;
+
+    // 8c. Off: neither a new transition nor an explicit call starts a figure.
+    fakeNow += 60_000;
+    stage.update(snap('c2', 'c3'));
+    assert.equal(stage.murmurate('star'), false, 'off: murmurate starts nothing');
+    assert.equal(events.length, 1, 'off: no figure for a new blocker');
+    assert.equal(longTimers(), 0, 'off: an update does not re-arm the reminder');
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+
+    // 8d. A new stage (reload, another tab or swarm) starts off, because the choice is in localStorage.
+    stage = mountStage();
+    assert.equal(stage.murmuration(), false, 'the setting survives a new stage');
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 0, 'a new stage draws no flock either');
+    fakeNow += 60_000;
+    stage.update(snap('c4'));
+    assert.equal(stage.murmurate(), false);
+    assert.equal(events.length, 1, 'a new stage flies nothing while off');
+    assert.equal(longTimers(), 0);
+
+    // 8e. On again: the flock is back and the reminder is armed, with no figure for what happened while off.
+    assert.equal(stage.murmuration(true), true);
+    assert.equal(store.get(KEY), 'on');
+    assert.deepEqual(switches, [true]);
+    assert.equal(events.length, 1, 'turning on does not fly a figure by itself');
+    assert.equal(longTimers(), 1, 'on again: the reminder for the open blocker is armed');
+    assert.equal(skyMarks(), 170, 'on again: the resting flock is back');
+    fakeNow += 60_000;
+    stage.update(snap('c4', 'c1'));
+    assert.deepEqual(events.map(e => e.figure), ['star', 'star'], 'on again: the next new blocker flies a figure');
+
+    // 8f. Another tab turns it off: this stage follows the storage event and tells its host.
+    store.set(KEY, 'off');
+    windowListeners.get('storage')({ key: 'unrelated' });
+    assert.equal(stage.murmuration(), true, 'another key changes nothing');
+    windowListeners.get('storage')({ key: KEY, newValue: 'off' });
+    assert.equal(stage.murmuration(), false, 'follows another tab');
+    assert.deepEqual(switches, [true, false]);
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+    assert.equal(windowListeners.has('storage'), false, 'destroy removes the storage listener');
+
+    // 8g. Storage that throws (blocked by the browser): on by default, and the switch still works for the page.
+    useStorage({ get() { throw new Error('storage is blocked'); } });
+    stage = mountStage();
+    assert.equal(stage.murmuration(), true);
+    assert.equal(stage.murmuration(false), false);
+    stage.update(snap(), { resetEdges: true });
+    assert.equal(skyMarks(), 0);
+    stage.destroy();
+  } finally {
+    performance.now = saved.perfNow;
+    globalThis.matchMedia = saved.match;
+    globalThis.setTimeout = saved.setTimeout;
+    globalThis.clearTimeout = saved.clearTimeout;
+    globalThis.addEventListener = saved.add;
+    globalThis.removeEventListener = saved.remove;
+    if (saved.storage) Object.defineProperty(globalThis, 'localStorage', saved.storage);
+    else delete globalThis.localStorage;
+  }
+}
+
 // Closing changes the visible outcome, while replay keeps its historical board and phase.
 {
   const model = {
@@ -847,6 +1013,84 @@ const board = (...cards) => ({ agents: [], board: cards });
   const leadTip = s.hoverAt(lead.x, lead.y);
   assert.ok(leadTip.includes('👑 @lead'), `lead title: ${leadTip.join(' | ')}`);
   assert.ok(leadTip.includes('Lead · Claude Code · claude-opus-5-5'), `lead subtitle: ${leadTip.join(' | ')}`);
+  s.stage.destroy();
+}
+
+// Card hover tooltip names the real deliverable, strips protocol chatter, and shows substantive candidate summaries.
+{
+  const legacyGoal = card({
+    id: 'post-500.abc',
+    title: 'Goal5',
+    tag: 'Goal5',
+    lane: 'review',
+    thread: 'goal-epoch-scoping',
+    hasDeliverable: true,
+    detail: 'Round-2 goal-epoch-scoping v31 candidate ready for outside Judge re-audit [artifact: bridge/goal-epoch.mjs]',
+    candidates: [{ by: 'room/owner', summary: 'Scopes stage cards to current goalStartedAt and retires idle subagents', seq: 2 }],
+  });
+  const s = mount(board(legacyGoal));
+  const tip = s.hover('Goal5').join(' | ');
+  assert.ok(tip.includes('Goal epoch scoping'), `numbered tag falls back to readable thread title: ${tip}`);
+  assert.ok(tip.includes('Deliverable: goal-epoch.mjs'), `names exact deliverable basename: ${tip}`);
+  assert.ok(!/(?:^|\|\s*|\u00b7\s*)Deliverable(?:\s*\||$|\s*\u00b7)/.test(tip), `never renders bare valueless Deliverable: ${tip}`);
+  assert.ok(!/Round-2|\[artifact:/i.test(tip), `strips protocol and status-only re-audit chatter: ${tip}`);
+  assert.ok(tip.includes('Scopes stage cards to current goalStartedAt'), `surfaces substantive candidate summary when task repeats title: ${tip}`);
+  s.leave();
+
+  // Counterfactual: a card with hasDeliverable=true and no filename omits bare "Deliverable" rather than printing an empty label.
+  s.update(board(card({ id: 'post-501.def', title: 'Parser', tag: 'Parser', lane: 'review', hasDeliverable: true })));
+  const bareTip = s.hover('Parser').join(' | ');
+  assert.ok(!bareTip.includes('Deliverable'), `bare valueless Deliverable is omitted: ${bareTip}`);
+  s.stage.destroy();
+}
+
+// Real-time card proof (#fable-realtime-card-proof-v54): hover subtitle distinguishes genuinely Live
+// running work from Idle and Stale cards, and flags missing vs verified disk deliverables.
+{
+  const nowIso = new Date(Date.now() - 15_000).toISOString();
+  const staleIso = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const agents = [
+    { id: 'room/owner', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'active', liveActivity: 'editing bridge/stalls.mjs' },
+    { id: 'room/reviewer', name: 'Codex', provider: 'Codex', variant: 'jade', state: 'listening' },
+  ];
+  const liveCard = card({
+    id: 'live-c', title: 'Live Slice', tag: 'LiveSlice', lane: 'doing', ownerId: 'room/owner',
+    deliverable: 'stalls.mjs',
+    provenance: { kind: 'message', id: 28708, label: 'Message #28708 from @owner', href: '/api/source?swarm=starling&event=28708' },
+    freshness: { lastEventId: 28708, lastEventAt: nowIso, live: true },
+    artifactCheck: { path: 'bridge/stalls.mjs', exists: true, modifiedAt: nowIso },
+  });
+  const idleCard = card({
+    id: 'idle-c', title: 'Idle Slice', tag: 'IdleSlice', lane: 'doing', ownerId: 'room/reviewer',
+    provenance: { kind: 'work-row', id: 4, label: 'Work row 4 · PROJECT_ROOM.md', href: '/api/source?swarm=starling&row=4' },
+    freshness: { lastEventId: 28700, lastEventAt: nowIso, live: false },
+  });
+  const staleMissingCard = card({
+    id: 'stale-c', title: 'Stale Slice', tag: 'StaleSlice', lane: 'review', ownerId: 'room/owner', reviewerId: 'room/reviewer',
+    deliverable: 'ghost.md', hasDeliverable: true,
+    provenance: { kind: 'message', id: 28100, label: 'Message #28100 from @owner', href: '/api/source?swarm=starling&event=28100' },
+    freshness: { lastEventId: 28100, lastEventAt: staleIso, live: false },
+    artifactCheck: { path: 'work/ghost.md', exists: false, modifiedAt: null },
+  });
+
+  const s = mount({ agents, board: [liveCard, idleCard, staleMissingCard] });
+
+  const liveTip = s.hover('LiveSlice').join(' | ');
+  assert.match(liveTip, /🟢 Live now \(@owner · editing code\)/, `live running card shows real-time actor + tool: ${liveTip}`);
+  assert.match(liveTip, /Message #28708 from @owner/, `live card names exact source: ${liveTip}`);
+  assert.match(liveTip, /Disk ✓/, `verified file on disk shows Disk ✓: ${liveTip}`);
+  s.leave();
+
+  const idleTip = s.hover('IdleSlice').join(' | ');
+  assert.match(idleTip, /⏸ Idle now \(no agent active\)/, `doing card with non-active bird explicitly says Idle now: ${idleTip}`);
+  assert.doesNotMatch(idleTip, /🟢 Live now/, `counterfactual: listening bird never claims Live now: ${idleTip}`);
+  s.leave();
+
+  const staleTip = s.hover('StaleSlice').join(' | ');
+  assert.match(staleTip, /⚠️ Stale \(2h idle · no agent active\)/, `2h untouched open card flags Stale: ${staleTip}`);
+  assert.match(staleTip, /Missing on disk!/, `missing explicit deliverable path is flagged on hover: ${staleTip}`);
+  s.leave();
+
   s.stage.destroy();
 }
 

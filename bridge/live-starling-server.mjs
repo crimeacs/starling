@@ -48,6 +48,7 @@ import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -90,12 +91,13 @@ import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
 import { findStalls } from './stalls.mjs';
-import { readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
+import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
-import { loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
+import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
+import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
 import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
@@ -164,7 +166,75 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-meaningful-murmuration-v49';
+const UI_VERSION = 'fable-end-summary-v62';
+
+// Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
+// so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
+const sqliteEventMetaCache = new Map();
+function lookupEventMeta(gen, eventId, ramById) {
+  if (!Number.isSafeInteger(eventId) || eventId <= 0) return null;
+  const inRam = ramById?.get(eventId);
+  if (inRam) {
+    const ms = parseUtcMs(inRam.ts || inRam.timestamp);
+    return {
+      ts: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+      from: inRam.data?.from || inRam.instance || null,
+      text: typeof inRam.data?.text === 'string' ? inRam.data.text : '',
+    };
+  }
+  const cacheKey = `${gen}:${eventId}`;
+  if (sqliteEventMetaCache.has(cacheKey)) return sqliteEventMetaCache.get(cacheKey) || null;
+  let found = null;
+  try {
+    const dbPath = join(HCOM_STATE_DIR, 'hcom.db');
+    const ev = existsSync(dbPath) ? readSqliteEventsFromPathSync(dbPath, eventId - 1, 1)?.events?.find(e => e?.id === eventId) : null;
+    if (ev) {
+      const ms = parseUtcMs(ev.ts || ev.timestamp);
+      found = {
+        ts: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+        from: ev.data?.from || ev.instance || null,
+        text: typeof ev.data?.text === 'string' ? ev.data.text : '',
+      };
+    }
+  } catch {}
+  if (sqliteEventMetaCache.size >= 4096) sqliteEventMetaCache.delete(sqliteEventMetaCache.keys().next().value);
+  sqliteEventMetaCache.set(cacheKey, found || false);
+  return found;
+}
+
+function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
+  const first = String(rawArtifact || '')
+    .replace(/^[`'"\s]+|[`'"\]\s]+$/g, '')
+    .split(/\s*(?:[,;|]|\s+\+)\s*/)[0]
+    .trim();
+  if (!first || /^https?:\/\//i.test(first) || /[*?<>|]/.test(first)) return null;
+  if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
+  const bases = [...new Set([swarmDir, ROOT, ...extraDirs].filter(Boolean).map(p => resolve(p)))];
+  const within = (cand, base) => cand === base || cand.startsWith(`${base}/`);
+  let hasAllowedCandidate = false;
+  for (const base of bases) {
+    const abs = resolve(base, first);
+    if (!within(abs, base) && !within(abs, ROOT)) continue;
+    hasAllowedCandidate = true;
+    try {
+      const st = statSync(abs);
+      if (st.isFile() || st.isDirectory()) {
+        const rel = relative(base, abs) || basename(abs);
+        return {
+          path: rel.startsWith('..') ? (relative(ROOT, abs) || basename(abs)) : rel,
+          exists: true,
+          modifiedAt: st.mtime.toISOString(),
+          sizeBytes: st.isFile() ? st.size : null,
+        };
+      }
+    } catch {}
+  }
+  // Only flag missing when an explicit relative path (`dir/file.ext`) was claimed and not found.
+  if (hasAllowedCandidate && /[\\/]/.test(first)) {
+    return { path: first, exists: false, modifiedAt: null, sizeBytes: null };
+  }
+  return null;
+}
 
 let cachedEarliestJournalTs = null;
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
@@ -530,19 +600,42 @@ if (existsSync(JOURNAL_FILE)) {
     if (line.trim()) acc.ingestLine(line);
   }
 }
-// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers
+// R7: delivery to Antigravity peers (retries, the undelivered records the board reads): bridge/agy-relay.mjs.
+const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
+const agyRelay = createAgyRelay({
+  file: join(RUNTIME_DIR, 'agy-undelivered.json'),
+  credentials: force => getLsCredentials(force),
+  binding: recipient => loadAgySessions()[recipient] || null,
+  delivered: { has: key => relayedKeys.has(key), add: key => { relayedKeys.add(key); saveRelayedKeys(); } },
+  // Do not ask a language server the reader is already backing off from any sooner than the reader will.
+  holdOffMs: convId => {
+    const entry = agyConvCache.get(convId);
+    if (!entry?.unavailable || !entry.failures) return 0;
+    return Math.max(0, entry.checkedAt + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) - Date.now());
+  },
+  // After a send that got no answer: is its header in the conversation? Read-only, and it runs after the wait above.
+  confirm: (job, creds) => findRelayedMessage(job.conversationId, creds, job.marker),
+  onFailure: (convId, text) => orchestration.observeQuotaFailure(convId, text),
+  onChange: () => scheduleBroadcast(true),
+  delays: relayDelays.length ? relayDelays : RELAY_RETRY_DELAYS_MS,
+  ...(Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) > 0 ? { attemptTimeoutMs: Number(process.env.STARLING_AGY_RELAY_ATTEMPT_MS) } : {}),
+});
+// Seed pre-existing message events as already relayed so bridge restarts never double-prompt peers.
+// The exception is a message that was still being retried when the bridge stopped: it never arrived, or
+// (`unsure`) its last attempt got no answer and its conversation is read before anything is sent again.
+const relayResume = agyRelay.pendingAfterRestart(acc.events);
+const relayUnsure = new Set(relayResume.filter(item => item.unsure).map(item => item.key));
+const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
 for (const ev of acc.events) {
   if (ev?.type === 'message' && typeof ev.id === 'number') {
-    relayedKeys.add(String(ev.id));
+    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
     for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
-      relayedKeys.add(`${ev.id}:${r}`);
+      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
     }
   }
 }
 saveRelayedKeys();
 
-// Serialize agentapi calls per conversationId to avoid concurrent message races
-const agySendQueues = new Map();
 function canonicalReplyToken(ev) {
   const r = ev?.data?._relay;
   if (r && Number.isInteger(r.id) && typeof r.short === 'string' && /^[A-Z0-9]{4}$/.test(r.short)) {
@@ -560,12 +653,6 @@ async function relayToOfficialAntigravity(ev) {
   const delivered = Array.isArray(d.delivered_to) ? d.delivered_to : [];
   if (!delivered.length) return;
   const sessions = loadAgySessions();
-  const { agentApi, lsAddress, csrfToken } = getLsCredentials();
-  // `send-message` is a subcommand of the agentapi mode: the ~/.gemini wrapper adds it, the raw
-  // language_server binary (what ANTIGRAVITY_AGENTAPI_EXE names inside Antigravity) does not, and
-  // agentapi reads the LS address/token from the environment, not from flags.
-  const agentApiPrefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
-  const agentApiEnv = { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' };
   for (const recipient of delivered) {
     const dedupKey = `${ev.id}:${recipient}`;
     if (relayedKeys.has(dedupKey)) continue;
@@ -576,28 +663,12 @@ async function relayToOfficialAntigravity(ev) {
     const header = `[hcom #${replyToken || ev.id}${d.thread ? ` thread:${d.thread}` : ''}${d.intent ? ` intent:${d.intent}` : ''}] from ${d.from || ev.instance}:`;
     const replyFlag = replyToken ? ` --reply-to ${replyToken}` : '';
     const prompt = `${header}\n${d.text || ''}\n\n(Reply in the shared room via: ${HCOM_ENV} hcom send --name ${recipient} --json${d.thread ? ` --thread ${d.thread}` : ''}${replyFlag} --intent inform @${d.from || 'orion'} -- "<your reply>")`;
-    const convId = binding.conversationId;
-    const expectedInc = binding.incarnation;
-    const prev = agySendQueues.get(convId) || Promise.resolve();
-    const next = prev.then(async () => {
-      try {
-        // Re-verify binding still maps to the same conversationId and incarnation before sending
-        const latest = loadAgySessions()[recipient];
-        if (!latest || latest.conversationId !== convId || latest.relayIncoming === false) return;
-        if (expectedInc !== undefined && latest.incarnation !== undefined && latest.incarnation !== expectedInc) return;
-        await execFileAsync(
-          agentApi,
-          [...agentApiPrefix, 'send-message', `--title=hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, '--', convId, prompt],
-          { timeout: 10000, env: agentApiEnv },
-        );
-        relayedKeys.add(dedupKey);
-        saveRelayedKeys();
-      } catch (err) {
-        orchestration.observeQuotaFailure(convId, [err.stderr, err.stdout, err.message].filter(Boolean).join('\n'));
-        console.error(`[agy-relay] failed for ${recipient} (#${ev.id}):`, err.message);
-      }
+    // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
+    void agyRelay.deliver({
+      key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
+      conversationId: binding.conversationId, incarnation: binding.incarnation,
+      title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt, marker: header, unsure: relayUnsure.delete(dedupKey),
     });
-    agySendQueues.set(convId, next.catch(() => {}));
   }
 }
 
@@ -801,6 +872,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
       commStats.recentIngestMs.push(ingestMs);
       if (commStats.recentIngestMs.length > 40) commStats.recentIngestMs.shift();
     }
+    agyRelay.noteMessage(rec);
     void relayToOfficialAntigravity(rec);
     if (rec.type === 'life' || rec.type === 'status') cachedRosterAt = 0;
     if (rec.type === 'message') emitFastBeatSse(rec, ingestMs ?? 0);
@@ -979,6 +1051,41 @@ async function callConversationService(method, body) {
   }
 }
 
+// The Antigravity account's live model quota (GetUserStatus), read at most once a minute. Starling's
+// birds run Gemini models, which share one pool: the lowest remaining fraction among them is the bird's.
+const AGY_ACCOUNT_QUOTA_MS = 60000;
+let agyAccountQuota = null;
+let agyAccountQuotaAt = 0;
+let agyAccountQuotaBusy = false;
+function geminiQuota(userStatus) {
+  const configs = userStatus?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
+  if (!Array.isArray(configs)) return null;
+  let best = null;
+  for (const c of configs) {
+    const q = c?.quotaInfo;
+    if (!/^(gemini|orchestrator)\b/i.test(String(c?.label || '')) || !Number.isFinite(q?.remainingFraction)) continue;
+    if (!best || q.remainingFraction < best.remainingFraction) best = { remainingFraction: q.remainingFraction, resetTime: q.resetTime || null };
+  }
+  return best;
+}
+function refreshAgyAccountQuota() {
+  if (agyAccountQuotaBusy || Date.now() - agyAccountQuotaAt < AGY_ACCOUNT_QUOTA_MS) return agyAccountQuota;
+  const { lsAddress, csrfToken } = getLsCredentials();
+  if (!lsAddress || !csrfToken) return agyAccountQuota;
+  agyAccountQuotaBusy = true;
+  agyAccountQuotaAt = Date.now();
+  fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+    method: 'POST', body: '{}', signal: AbortSignal.timeout(4000),
+    headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': csrfToken },
+  }).then(res => (res.ok ? res.json() : null)).then(json => {
+    const quota = geminiQuota(json);
+    const changed = JSON.stringify(quota) !== JSON.stringify(agyAccountQuota && { remainingFraction: agyAccountQuota.remainingFraction, resetTime: agyAccountQuota.resetTime });
+    agyAccountQuota = quota ? { ...quota, at: Date.now() } : agyAccountQuota;
+    if (changed && quota) { lastBuiltSnapshot = null; scheduleBroadcast(false); }
+  }).catch(() => {}).finally(() => { agyAccountQuotaBusy = false; });
+  return agyAccountQuota;
+}
+
 function mapRunState(runState) {
   if (runState === 'RUN_STATE_RUNNING') return 'active';
   if (runState === 'RUN_STATE_IDLE') return 'listening';
@@ -989,7 +1096,13 @@ function mapRunState(runState) {
 const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
 const AGY_CONV_BURST_MS = 450;
-const AGY_TRAJECTORY_QUOTA_FRESH_MS = 15000;
+const AGY_TRAJECTORY_QUOTA_FRESH_MS = Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) > 0 ? Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) : 15000;
+const AGY_TRAJECTORY_QUOTA_MAX_MS = 600000;
+// A conversation the LS cannot return (an old session it must load from disk, or one that is gone) is
+// asked about less and less often, up to once a minute. Each abandoned request keeps the LS working
+// after we stop waiting: at a 3.5 s cadence six stale sessions cost it ~350 connections a minute.
+const AGY_CONV_BACKOFF_MAX_MS = 60000;
+const AGY_KIDS_BACKOFF_MAX_MS = 600000;
 
 function freshAgyStatus(entry) {
   return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
@@ -1001,28 +1114,43 @@ async function refreshAgyConv(convId, entry) {
   const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
   const previousQuota = entry.trajectoryCapacity;
   const now = Date.now();
+  // The trajectory read makes the LS serialize the whole conversation (MBs, sometimes > 8 s). Read it as
+  // soon as a conversation stops running, then less and less often while it stays stopped (15 s doubling
+  // to 10 min); running again resets the count.
+  const quotaInterval = Math.min(AGY_TRAJECTORY_QUOTA_FRESH_MS * 2 ** (entry.quotaProbes || 0), AGY_TRAJECTORY_QUOTA_MAX_MS);
   const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
-    && now - (entry.trajectoryAt ?? 0) >= AGY_TRAJECTORY_QUOTA_FRESH_MS;
+    && now - (entry.trajectoryAt ?? 0) >= quotaInterval;
   const quotaResult = probeQuota
     ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
     : null;
-  const [conv, kidsResp, quota] = await Promise.all([
+  // Listing a conversation's children can take the LS > 5 s (it times out for every session on a busy
+  // LS). After a failure, ask again 3.5 s doubling to 10 min later and keep the last answer meanwhile.
+  const askKids = now >= (entry.kidsRetryAt || 0);
+  const [conv, kidsAnswer, quota] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
-    callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }),
+    askKids ? callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }) : undefined,
     quotaResult,
   ]).catch(() => [null, null, null]);
   if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  if (askKids) {
+    entry.kidsFailures = kidsAnswer ? 0 : (entry.kidsFailures || 0) + 1;
+    entry.kidsRetryAt = kidsAnswer ? 0 : Date.now() + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.kidsFailures - 1), AGY_KIDS_BACKOFF_MAX_MS);
+  }
+  const kidsResp = askKids ? kidsAnswer : entry.kidsResp;
 
   entry.checkedAt = Date.now();
   entry.refreshing = false;
   entry.unavailable = conv?.id !== convId;
+  entry.failures = entry.unavailable ? (entry.failures || 0) + 1 : 0;
   if (!entry.unavailable) Object.assign(entry, { conv, kidsResp, at: entry.checkedAt });
   if (!entry.unavailable && conv.state?.runState === 'RUN_STATE_RUNNING') {
     entry.trajectoryCapacity = null;
     entry.trajectoryAt = 0;
+    entry.quotaProbes = 0;
   } else if (probeQuota) {
     entry.trajectoryCapacity = quota ?? previousQuota;
     entry.trajectoryAt = now;
+    entry.quotaProbes = (entry.quotaProbes || 0) + 1;
   }
   const state = entry.unavailable ? null : conv.state?.runState;
   const children = entry.unavailable ? null : kidsResp?.conversations?.length;
@@ -1037,7 +1165,9 @@ function getAgyConvCached(convId, force = false) {
     entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
     agyConvCache.set(convId, entry);
   }
-  const interval = force && !entry.unavailable ? AGY_CONV_BURST_MS : AGY_CONV_FRESH_MS;
+  // An explicit refresh asks at the normal cadence; background refreshes back off while it keeps failing.
+  const backoff = entry.failures ? Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) : 0;
+  const interval = force ? (entry.unavailable ? AGY_CONV_FRESH_MS : AGY_CONV_BURST_MS) : Math.max(AGY_CONV_FRESH_MS, backoff);
   if (!entry.refreshing && Date.now() - entry.checkedAt >= interval) {
     entry.refreshing = true;
     setImmediate(() => { void refreshAgyConv(convId, entry); });
@@ -1180,6 +1310,17 @@ async function getRoomBriefMod() {
 }
 
 let amsMod = null;
+let councilMod;
+async function getCouncilMod() {
+  if (councilMod !== undefined) return councilMod;
+  try {
+    councilMod = await import('../adapter/council-cli.mjs');
+  } catch {
+    councilMod = null;
+  }
+  return councilMod;
+}
+
 async function getAmsMod() {
   if (amsMod) return amsMod;
   try {
@@ -1730,11 +1871,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
         promotedOwnerIds.add(c.ownerId);
         activeCardByAgent.set(c.ownerId, c.id);
         promotedAny = true;
-        return {
-          ...c,
-          lane: 'doing',
-          progress: Math.max(Number.isFinite(Number(c.progress)) ? Number(c.progress) : 0, 35),
-        };
+        return visualBeatsMod.startedCard(c);
       }
       return c;
     });
@@ -1977,6 +2114,17 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
+    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    try {
+      stage.endSummary = lifeRes.record?.endSummary
+        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
+          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
+          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
+        });
+    } catch (err) {
+      console.error('[end-summary] warning:', err?.message || err);
+    }
   }
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.
@@ -1997,9 +2145,31 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         ended: swarmEnded,
       }) || (swarmEnded ? { phase: 'ended', topology: 'phased', couplingRatio: 0, groupthinkRisk: false, candidateCount: 0, objectionCount: 0, counterfactualCount: 0, independentJudges: 0, ideaBasinCards: [], redelegations: [] } : null)
     : null;
+  // Judge panels (`./starling ams judge --panel`): each judge's raw text beside the verdict parsed from it.
+  if (ams) {
+    try {
+      const panels = (await import('../adapter/judge-panel.mjs')).panelViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (panels.length) ams.panels = panels;
+    } catch (err) {
+      console.error('[judge-panel] warning:', err?.message || err);
+    }
+  }
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
+  }
+  // Blind reviews of this swarm (`./starling ams review`): Candidates / Reviews / Decision in the Inspector.
+  const councilLib = await getCouncilMod();
+  if (councilLib?.councilViews) {
+    try {
+      const council = councilLib.councilViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (council.length) {
+        stage.council = council;
+        model.council = council;
+      }
+    } catch (err) {
+      console.error('[council] warning:', err?.message || err);
+    }
   }
   const stageById = new Map(stage.agents.map(a => [a.id, a]));
   model.agents = model.agents.map(a => {
@@ -2041,8 +2211,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     finishedMeans: Array.isArray(model.room?.finishedMeans) ? model.room.finishedMeans : [],
     startedAt: epoch.startedAt || resolveSwarmStartedAt(desc.events, desc.id),
   };
-  // Item 15: every card links to its exact source (/api/source) and says whether a bird on it
-  // is working right now; a Work row with no journal event dates from its room file's last edit.
+  // Item 15: every card links to its exact source (/api/source), says whether a bird on it
+  // is working right now, resolves SQLite timestamps past the RAM window, and checks claimed
+  // deliverable paths on disk.
   if (Array.isArray(stage.board)) {
     const roomRel = desc.roomFile ? relative(ROOT, desc.roomFile) : null;
     let roomEditedAt = null;
@@ -2051,24 +2222,64 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const q = encodeURIComponent(desc.id);
     const eventById = new Map();
     for (const ev of acc.events) if (ev && Number.isSafeInteger(ev.id)) eventById.set(ev.id, ev);
+    const roomRows = Array.isArray((withRoom.room || model.room)?.work) ? (withRoom.room || model.room).work : [];
+    const workerDirs = [
+      ...(desc.roster || []).map(r => r?.directory).filter(Boolean),
+      ...stage.agents.map(a => join(desc.directory || ROOT, '.worktrees', String(a.id).split('/').pop())),
+    ];
+    const normMatch = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     stage.board = stage.board.map(card => {
-      const p = card?.provenance;
+      let p = card?.provenance || null;
+      const lastId = Number.isSafeInteger(card?.freshness?.lastEventId)
+        ? card.freshness.lastEventId
+        : (Number.isSafeInteger(card?.updatedSeq) && card.updatedSeq > 0 ? card.updatedSeq : null);
+      const evMeta = lastId ? lookupEventMeta(genSnap, lastId, eventById) : null;
+      let matchedRow = p?.kind === 'work-row' && Number.isSafeInteger(p.id) ? roomRows[p.id - 1] || null : null;
+      if ((!p || p.kind === 'unknown') && roomRows.length) {
+        const cLabel = normMatch(card?.label);
+        const cTitle = normMatch(card?.title);
+        const idx = roomRows.findIndex(r => {
+          const rt = normMatch(r?.task);
+          return rt && ((cLabel && (rt === cLabel || rt.startsWith(cLabel) || cLabel.startsWith(rt))) || (cTitle && rt === cTitle));
+        });
+        if (idx >= 0) {
+          matchedRow = roomRows[idx];
+          p = { kind: 'work-row', id: idx + 1, label: `Work row ${idx + 1}` };
+        }
+      }
+      if ((!p || p.kind === 'unknown') && lastId && evMeta) {
+        const who = evMeta.from ? ` from @${String(evMeta.from).replace(/^@/, '')}` : '';
+        p = { kind: 'message', id: lastId, label: `Message #${lastId}${who}` };
+      }
       if (!p) return card;
       const href = p.kind === 'message' ? `/api/source?swarm=${q}&event=${p.id}`
-        : p.kind === 'work-row' ? `/api/source?swarm=${q}&row=${p.id}` : null;
+        : p.kind === 'work-row' ? `/api/source?swarm=${q}&row=${p.id}`
+        : p.kind === 'work-item' && p.id ? `/api/source?swarm=${q}&work=${encodeURIComponent(p.id)}`
+        : null;
       // Idempotent: a frozen or re-projected board may pass through here again.
-      const base = String(p.label || '').split(' · ')[0];
+      const base = p.kind === 'work-item' ? String(p.label || '') : String(p.label || '').split(' · ')[0];
       const label = p.kind === 'work-row' && roomRel ? `${base} · ${roomRel}` : base;
       const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null];
-      const live = ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
-      const freshness = { ...card.freshness, live };
+      const live = !swarmEnded && ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
+      const freshness = { ...card.freshness, ...(lastId && !card.freshness?.lastEventId ? { lastEventId: lastId } : {}), live };
       if (!freshness.lastEventAt && freshness.lastEventId) {
-        const ev = eventById.get(freshness.lastEventId);
-        const ms = ev ? Date.parse(String(ev.ts || ev.timestamp || '').replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')) : NaN;
-        if (Number.isFinite(ms)) freshness.lastEventAt = new Date(ms).toISOString();
+        const meta = freshness.lastEventId === lastId ? evMeta : lookupEventMeta(genSnap, freshness.lastEventId, eventById);
+        if (meta?.ts) freshness.lastEventAt = meta.ts;
       }
-      if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
-      return { ...card, provenance: { ...p, label, ...(href ? { href } : {}) }, freshness };
+      if (!freshness.lastEventAt && !freshness.lastEventId && p.kind === 'work-row' && roomEditedAt) {
+        Object.assign(freshness, { lastEventAt: roomEditedAt, basis: 'room-edit' });
+      }
+      const explicitArtifact = card.artifact
+        || matchedRow?.artifact
+        || /\[(?:artifact|deliverable)\s*:\s*([^\]\r\n]+)\]/i.exec(`${card.detail || ''}\n${evMeta?.text || ''}`)?.[1]
+        || (card.deliverable && /[\\/]/.test(card.deliverable) ? card.deliverable : '');
+      const artifactCheck = explicitArtifact ? checkCardArtifactOnDisk(explicitArtifact, desc.directory, workerDirs) : null;
+      return {
+        ...card,
+        provenance: { ...p, label, ...(href ? { href } : {}) },
+        freshness,
+        ...(artifactCheck ? { artifactCheck } : {}),
+      };
     });
   }
   // Item 14: stalled birds and fledglings are listed on the stage itself, not only in the
@@ -2102,7 +2313,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const latest = (...times) => Math.max(-Infinity, ...times.filter(Number.isFinite));
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
     stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
-      agents: stage.agents, board: stage.board,
+      agents: stage.agents, board: stage.board, room: model?.room || null,
       workingSince: id => {
         const raw = rawNameById.get(id);
         return replayed.has(raw) ? workingSinceInWindow.get(raw) : history?.workingSince(raw);
@@ -2223,7 +2434,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       ended: swarmEnded ? { endedAt: stage.lifecycle.endedAt, source: stage.lifecycle.source } : null,
       subagentCount,
       activeCount,
-      hasAttention,
+      hasAttention: !swarmEnded && (hasAttention || Boolean(stage?.stalls?.length)),
     },
     nextMemo,
     nextLookup,
@@ -2567,7 +2778,14 @@ async function runSerializedBroadcast() {
           s.stage?.lifecycle?.endedAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
+          s.stage?.control,
           s.stage?.integrator,
+          s.stage?.stalls,
+          (s.stage?.board || []).map(c => [
+            c.id, c.lane, c.badge, c.progress, c.ownerId, c.reviewerId, c.label,
+            c.freshness?.live, c.freshness?.lastEventId, c.freshness?.lastEventAt,
+            c.artifactCheck?.exists, c.artifactCheck?.modifiedAt,
+          ]),
           (s.stage?.agents || []).map(x => [x.id, x.state, x.liveActivity, x.activeCardId, x.capacity, x.modelTier]),
         ]),
       });
@@ -2599,22 +2817,36 @@ function scheduleBroadcast(force = false) {
   }, delay);
 }
 
-// Rebind the room watcher when the registry changes, including when a running bridge sees a move.
-let watchedHomeRoom = null;
-let homeRoomWatcher = null;
-function watchHomeRoom() {
-  const next = getHomeRoomFile();
-  if (next === watchedHomeRoom) return;
-  homeRoomWatcher?.close();
-  if (watchedHomeRoom) unwatchFile(watchedHomeRoom);
-  watchedHomeRoom = next;
-  try { homeRoomWatcher = watch(next, () => scheduleBroadcast(true)).on('error', () => {}); } catch {}
-  watchFile(next, { interval: 2000 }, () => scheduleBroadcast(true));
+// Rebind room watchers across home + all registered secondary swarms when swarms.json changes.
+const roomWatchers = new Map();
+function syncRoomWatchers() {
+  const wanted = new Set([getHomeRoomFile()].filter(Boolean));
+  try {
+    const reg = loadSwarmsRegistry(RUNTIME_DIR)?.swarms || {};
+    for (const sw of Object.values(reg)) {
+      const rf = sw?.roomFile || (sw?.directory ? join(sw.directory, 'PROJECT_ROOM.md') : null);
+      if (rf) wanted.add(resolve(rf));
+    }
+  } catch {}
+  for (const [file, handle] of roomWatchers) {
+    if (!wanted.has(file)) {
+      handle?.close?.();
+      unwatchFile(file);
+      roomWatchers.delete(file);
+    }
+  }
+  for (const file of wanted) {
+    if (roomWatchers.has(file)) continue;
+    let w = null;
+    try { w = watch(file, () => scheduleBroadcast(true)).on('error', () => {}); } catch {}
+    watchFile(file, { interval: 2000 }, () => scheduleBroadcast(true));
+    roomWatchers.set(file, w);
+  }
 }
-watchHomeRoom();
+syncRoomWatchers();
 try {
   watch(RUNTIME_DIR, (_evt, fname) => {
-    if (fname === 'swarms.json') watchHomeRoom();
+    if (fname === 'swarms.json') syncRoomWatchers();
     if (['swarms.json', 'antigravity-sessions.json', 'swarm-lead.json'].includes(fname)) scheduleBroadcast(true);
   }).on('error', () => {});
 } catch {}
@@ -2622,6 +2854,19 @@ watchFile(AGY_SESSIONS_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 watchFile(SWARM_LEAD_FILE, { interval: 2000 }, () => scheduleBroadcast(true));
 
 // Periodic lightweight check for external ConversationService / Codex rollout updates when SSE clients exist
+// Tidy the tab strip for the rider (Arc-style): stale swarm tabs go to Archived, and come back when active.
+async function tidySwarmTabs() {
+  if (shuttingDown) return;
+  try {
+    const snap = await buildSnapshot(false);
+    if (autoArchiveSwarmTabs(SWARM_TABS_FILE, snap.swarms || [])) { swarmTabPreferences(); scheduleBroadcast(true); }
+  } catch (err) { console.error(`[bridge] tab tidy: ${err.message}`); }
+}
+const tidyFirst = setTimeout(tidySwarmTabs, 30000);
+const tidyInterval = setInterval(tidySwarmTabs, 5 * 60 * 1000);
+tidyFirst.unref?.();
+tidyInterval.unref?.();
+
 const pollInterval = setInterval(() => {
   if (sseClients.size > 0 || orchestration.hasPendingWork()) scheduleBroadcast(false);
 }, 2500);
@@ -2802,6 +3047,9 @@ const CLIENT_HTML = `<!doctype html>
   .hud-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
   .hud-btn:disabled { opacity: .5; cursor: progress; }
   .hud-btn[data-ok="true"] { color: var(--ink); }
+  .hud-btn .ico-strike { display: none; }
+  .hud-btn[aria-pressed="false"] { color: var(--ink3); }
+  .hud-btn[aria-pressed="false"] .ico-strike { display: inline; }
   .hud-btn[data-ok="false"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
 
   /* Bottom dock: transport, progress over time, and where "now" is. */
@@ -2904,7 +3152,7 @@ const CLIENT_HTML = `<!doctype html>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">
-      <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" title="Preview murmuration (M) — auto-flies only on human input, supervision alerts, phase shifts, or goal completion" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/></svg></button>
+      <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" aria-pressed="true" title="Murmuration on. Click to turn off (M)" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/><path class="ico-strike" d="M2.6 13.4 13.4 2.6"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="run-verify" title="Run verification suites" aria-label="Run verification suites"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7 13 3.6v3.8c0 3.1-2 5.4-5 6.9-3-1.5-5-3.8-5-6.9V3.6Z"/><path d="m5.7 7.9 1.7 1.7 3-3.3"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="open-inspector" title="Inspector" aria-label="Open inspector"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4"/><path d="M10 2.6v10.8"/></svg></button>
     </div>
@@ -2987,6 +3235,7 @@ const STATIC_FILES = new Map([
   ['/ui/cockpit-client.mjs', [join(ROOT, 'ui', 'cockpit-client.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', [join(ROOT, 'ui', 'starling.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', [join(ROOT, 'ui', 'flock-stage.mjs'), 'application/javascript; charset=utf-8']],
+  ['/ui/end-summary.mjs', [join(ROOT, 'ui', 'end-summary.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.mjs', [join(ROOT, 'ui', 'swarm-ui.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.css', [join(ROOT, 'ui', 'swarm-ui.css'), 'text/css; charset=utf-8']],
 ]);
@@ -3008,9 +3257,13 @@ const orchestration = createOrchestration({
   getNativeStatus: conversationId => {
     const entry = agyConvCache.get(conversationId);
     // Quota evidence can remain valid while the conversation state is unverified.
-    return freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+    const status = freshAgyStatus(entry) || (entry?.trajectoryCapacity ? { trajectoryCapacity: entry.trajectoryCapacity } : null);
+    const accountQuota = refreshAgyAccountQuota();
+    return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
+  deliveries: () => agyRelay.list(),
+  claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),
   dispatch: async message => {
     const worker = message.worker;
@@ -3030,7 +3283,7 @@ const orchestration = createOrchestration({
   kill: async worker => {
     const rows = await getRoster(true);
     const current = rows.find(row => row.name === worker.target);
-    if (current?.session_id !== worker.sessionId || current.process_bound !== true || current.parent_name) {
+    if ((current?.session_id || null) !== (worker.sessionId || null) || !current || current.process_bound !== true || current.parent_name) {
       return { stopped: false, error: 'Worker session changed before termination' };
     }
     const { stdout } = await execHcomFastAsync(['kill', worker.target, '--json'], { timeout: 8000 });
@@ -3049,10 +3302,34 @@ const orchestration = createOrchestration({
     return { stopped: false, error: 'Harness process still present after termination signal' };
   },
   report: async ({ entry, lead, events, summary, leadHandle }) => {
+    // An Antigravity lead does not read its hcom inbox (relayIncoming: false keeps peers from
+    // injecting into the human's conversation), so an hcom-only report reached `orion` on paper and
+    // never appeared in the thread that started the swarm. The board operator explicitly asked for
+    // this report, so it also goes into that conversation through the official agentapi.
+    const binding = leadHandle ? loadAgySessions()[leadHandle] : null;
+    let native = null;
+    if (binding?.conversationId) {
+      try {
+        const { agentApi, lsAddress, csrfToken } = getLsCredentials();
+        // Same invocation as relayToOfficialAntigravity: the app may name language_server itself.
+        const prefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
+        await execFileAsync(agentApi, [
+          ...prefix, 'send-message', `--title=Starling: swarm ${entry.label || entry.id} stopped`, '--', binding.conversationId,
+          `[Starling stop report]\n${summary}\n\n(Sent because the swarm was stopped from the Starling board.)`,
+        ], { timeout: 10000, env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' } });
+        native = { delivered: true, channel: 'antigravity', conversationId: binding.conversationId };
+      } catch (err) {
+        native = { delivered: false, channel: 'antigravity', error: String(err?.message || err).split('\n')[0] };
+      }
+    }
     const origin = stopReportOrigin(entry, lead, events, leadHandle);
-    if (!origin) return { delivered: false, error: 'Calling inbox could not be verified. The stop report was saved locally.' };
+    if (!origin) {
+      return native?.delivered ? native : { delivered: false, error: native?.error || 'Calling inbox could not be verified. The stop report was saved locally.' };
+    }
     const receipt = await sendOrchestrationMessage({ ...origin, sender: 'starling-stop', intent: 'inform', body: summary });
     const delivered = Boolean(receipt.event_id && receipt.delivered_to?.some(target => target === origin.target || target.endsWith(`-${origin.target}`)));
+    // For an Antigravity lead only the native delivery proves the human's thread got it.
+    if (native) return native.delivered ? { ...native, ...(delivered ? { eventId: receipt.event_id } : {}) } : native;
     return delivered ? { delivered, eventId: receipt.event_id } : { delivered, error: 'Calling inbox delivery could not be verified' };
   },
 });
@@ -3170,10 +3447,25 @@ const server = createServer(async (req, res) => {
       if (!chosen) return reply(404, { ok: false, error: `Unknown swarm id: ${swarmId}` });
       const eventId = Number(url.searchParams.get('event'));
       const rowNumber = Number(url.searchParams.get('row'));
-      const kind = Number.isSafeInteger(eventId) && eventId > 0 ? 'message' : Number.isSafeInteger(rowNumber) && rowNumber > 0 ? 'work-row' : null;
-      const id = kind === 'message' ? eventId : rowNumber;
+      const workId = (url.searchParams.get('work') || '').trim();
+      const kind = Number.isSafeInteger(eventId) && eventId > 0 ? 'message'
+        : Number.isSafeInteger(rowNumber) && rowNumber > 0 ? 'work-row'
+        : workId ? 'work-item' : null;
+      const id = kind === 'message' ? eventId : kind === 'work-row' ? rowNumber : workId;
       const card = (chosen.stage?.board || []).find(c => c?.provenance?.kind === kind && c.provenance.id === id);
       if (!kind || !card) return reply(404, { ok: false, error: 'No card on this board comes from that source' });
+      if (kind === 'work-item') {
+        let items = [];
+        try { items = JSON.parse(readFileSync(join(RUNTIME_DIR, 'swarm-work.json'), 'utf-8')) || []; } catch {}
+        const item = Array.isArray(items) ? items.find(r => r?.id === workId && r?.swarm === chosen.id) : null;
+        if (!item) return reply(404, { ok: false, error: `Work item ${workId} is not in swarm-work.json` });
+        return reply(200, {
+          ok: true, kind, card: card.id, id: workId, swarm: item.swarm, type: item.type || 'work',
+          state: item.state || 'open', requestedBy: item.requestedBy || null, assignedTo: item.assignedTo || null,
+          thread: item.thread || null, createdAt: item.createdAt || null, claimedAt: item.claimedAt || null,
+          title: item.title || '', body: item.body || '',
+        });
+      }
       if (kind === 'message') {
         let ev = acc.events.find(e => e?.id === eventId);
         if (!ev) ev = readSqliteEventsFromPathSync(join(HCOM_STATE_DIR, 'hcom.db'), eventId - 1, 1).events.find(e => e.id === eventId);
@@ -4216,6 +4508,9 @@ try {
 }
 
 startFollower();
+// Once per event, not once per record: relayToOfficialAntigravity goes over every recipient itself, so a message
+// to two Antigravity birds that was in flight would otherwise be queued twice for each of them.
+for (const event of new Set(relayResume.map(item => item.event))) void relayToOfficialAntigravity(event);
 const { lsAddress } = getLsCredentials();
 console.log(JSON.stringify({
   listening: `http://127.0.0.1:${PORT}`,
@@ -4230,7 +4525,14 @@ function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(pollInterval);
+  clearInterval(tidyInterval);
+  clearTimeout(tidyFirst);
   clearInterval(pingInterval);
+  for (const [f, h] of roomWatchers) {
+    try { h?.close?.(); } catch {}
+    try { unwatchFile(f); } catch {}
+  }
+  roomWatchers.clear();
   if (walWatcher) {
     try { walWatcher.close(); } catch {}
   }

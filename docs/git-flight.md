@@ -1,11 +1,9 @@
 # Git-native flight: how birds work in git
 
-Every bird in a Starling swarm works on its own branch, in its own folder, and commits there. Nothing reaches
-`main` unless someone other than that bird has reviewed the exact commit and approved it. The root checkout
-stays on `main`, and the bridge and stage run from it, so the board always shows merged code.
-
-In the sled picture: each bird pulls on its own trace (branch) and the gangline (`main`) only takes the load
-the rider (the lead or a judge) lets onto it.
+A bird spawned with `--worktree` works on its own branch, in its own folder, and commits there.
+`./starling git merge` takes its work to `main` only after someone other than that bird approves the exact
+commit. The root checkout stays on `main` and the bridge and stage run from it, so the board always shows
+merged code.
 
 ## The shape
 
@@ -27,72 +25,62 @@ the rider (the lead or a judge) lets onto it.
 | Merge | judge or lead | `./starling git merge @nova --approved-by @judge --sha <reviewed sha>` |
 | Retire | lead | `./starling git drop @nova` |
 
-`./starling git ...` is a thin wrapper over `node git/flight.mjs ...`. Both work from the repo root.
+`./starling git ...` wraps `node git/flight.mjs ...`. Both work from the repo root.
 
-## Rules the code enforces
+## What the merge refuses
 
-Every refusal names its fix. Tests: `node git/flight.test.mjs` (part of `./starling verify`).
+Each refusal names its fix. The tests are in `node git/flight.test.mjs`, which `./starling verify` runs.
 
-1. **The root stays on main.** Starting or merging a bird is refused if the root checkout is on another
-   branch, because the stage and bridge would then run unmerged code.
-2. **No self-approval.** `--approved-by` is required and cannot be the bird itself.
-3. **Approval pins bytes.** `--sha` must equal the branch head at merge time. If the bird commits again after
-   review, the merge is refused and the new head has to be reviewed. This is the git form of the AMS
-   generator/evaluator split: the judge approves a commit, not a description of one.
-4. **Conflicts never land on main.** `git merge-tree` checks the merge without touching any working tree.
-   A conflicting bird runs `git merge main` inside its own tree, resolves, commits, and asks for review again.
-   A refused merge leaves `main` and the root tree byte-for-byte unchanged (tested).
-5. **No uncommitted work is merged or lost.** A bird with uncommitted changes cannot be merged; a bird with
-   uncommitted or unmerged work cannot be dropped without `--force`.
-6. **Root edits are protected.** If someone edited a file in the root checkout that the merge would change,
-   the merge is refused before git touches anything. Unrelated root edits are left alone.
-7. **Merges are serial.** A lock file in the git dir allows one merge at a time (a stale lock older than
-   10 minutes is cleared).
-8. **The history says who did what.** Merges are `--no-ff` with trailers:
-   `Bird: @nova`, `Approved-by: @judge`, `Reviewed-sha: <sha>`. `git log --merges` is the swarm's audit trail.
-9. **Git never waits for a person.** Every call runs with `GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`,
-   `GIT_MERGE_AUTOEDIT=no` and a 20-second timeout.
+1. Starting or merging a bird while the root checkout is off `main`, where the stage would run unmerged code.
+2. A merge without `--approved-by`, or one the bird approves itself.
+3. A `--sha` that is not the branch head. If the bird commits after review, the new head needs review. The
+   judge approves a commit, not a description of one.
+4. A merge that conflicts. `git merge-tree` checks without touching any working tree, and a refused merge
+   leaves `main` and the root tree byte-for-byte unchanged (tested). The bird runs `git merge main` in its own
+   tree, resolves, commits and asks for review again.
+5. A bird with uncommitted changes. Dropping a bird with uncommitted or unmerged work also needs `--force`.
+6. A merge that would change a file someone edited in the root checkout, checked before git touches anything.
+   Unrelated root edits are left alone.
+7. A second merge at the same time. A lock file in the git dir allows one; a lock older than 10 minutes is
+   cleared as stale.
+
+Every merge is `--no-ff` with the trailers `Bird: @nova`, `Approved-by: @judge` and `Reviewed-sha: <sha>`, so
+`git log --merges` is the swarm's audit trail. Git never waits for a person: every call runs with
+`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, `GIT_MERGE_AUTOEDIT=no` and a 20-second timeout.
 
 ## Sandboxed birds (Codex)
 
-Codex's `workspace-write` sandbox keeps `.git` read-only, even in the bird's own worktree (the worktree's
-index and the shared object store both live under `<repo>/.git`). A sandboxed Codex bird therefore cannot run
-`git commit`. It does not need to:
+Codex's `workspace-write` sandbox keeps `.git` read-only, even in the bird's own worktree, because the index and
+the object store live under `<repo>/.git`. So a sandboxed Codex bird edits files in `.worktrees/<handle>` and
+queues its commit:
 
-1. The bird edits files in `.worktrees/<handle>` (its cwd, which the sandbox lets it write).
-2. It queues a commit: `node git/flight.mjs request-commit --paths ui/a.js,ui/b.css -m "item 18: legend at bottom"`.
-   This writes only `.worktrees/<handle>/.flight/requests/<id>.json`, which the sandbox allows.
-3. A steward outside any sandbox runs `./starling git apply`. It commits exactly the requested paths
-   (`git commit --only`) with the bird as author (`nova (Codex Sol) <nova@starling.local>`), writes a receipt
-   to `.flight/receipts/<id>.json` with the sha or the reason it refused, and removes the request.
-4. The bird reads its receipt, then asks for review as usual.
+```bash
+node git/flight.mjs request-commit --paths ui/a.js,ui/b.css -m "item 18: legend at bottom"
+```
 
-The steward refuses requests whose paths are absolute, contain `..`, `.git` or `.flight`, or have no changes,
-and requests that sit in a different bird's tree from the one they name. `.flight/` is excluded through the
-shared `info/exclude`, so it never shows up as a change in any tree.
+That writes only `.worktrees/<handle>/.flight/requests/<id>.json`, which the sandbox allows. The lead, outside
+any sandbox, runs `./starling git apply` by hand or on its turn loop. It commits exactly the requested paths
+(`git commit --only`) with the bird as author (`nova (Codex Sol) <nova@starling.local>`), writes the sha or the
+reason it refused to `.flight/receipts/<id>.json`, and removes the request. The bird reads its receipt and
+asks for review as usual.
 
-Who runs `apply`: the lead, by hand or on its turn loop, until the bridge does it on a timer. A Codex bird
-spawned with `--yolo` (no sandbox, only when the person running the swarm allows it) can commit directly like a Claude Code bird.
+`apply` refuses paths that are absolute, contain `..`, `.git` or `.flight`, or have no changes, and requests
+that sit in a different bird's tree from the one they name. `.flight/` is listed in the shared `info/exclude`,
+so it never shows up as a change. A Codex bird spawned with `--yolo` has no sandbox and commits directly; use
+that only when the person running the swarm allows it.
 
-## Swarm membership
+## Swarm membership and names
 
-hcom files a bird under the directory it was started in. A bird started in `<repo>/.worktrees/nova` must still
-count as a member of the swarm whose directory is `<repo>`. `ownerCheckout(dir)` in `git/flight.mjs` maps
-`<X>/.worktrees/<h>[/...]` back to `<X>`. The swarm partition (`bridge/multi-swarm.mjs`) applies the
-same rule to roster directories in both passes (6b07bd5). It keeps its own copy so the bridge does not import
-`git/`, and `bridge/worktree-partition.test.mjs` fails verify if the two copies ever disagree. Tagged birds keep
-their tag.
+A bird in `<repo>/.worktrees/nova` belongs to the swarm at `<repo>`, though hcom files it under the worktree.
+`ownerCheckout(dir)` in `git/flight.mjs` maps `<X>/.worktrees/<h>[/...]` back to `<X>`. `bridge/multi-swarm.mjs`
+keeps its own copy of that rule, and `bridge/worktree-partition.test.mjs` fails verify if the two disagree.
 
-## Bird names and worktree names
+hcom names a bird after its working directory is fixed, so the worktree takes its name from `--name`, or
+`<swarm>-<4 hex>` without it. The spawn output prints both (`worktree.handle`, `result`). Pass `--name` if you
+want them to match.
 
-hcom picks a bird's name at spawn, after the working directory has been fixed, so the worktree is named from
-`--name` (or `<swarm>-<4 hex>`). The spawn output prints both (`worktree.handle`, `result`), and `git status`
-lists each tree with its last commit subject. Pass `--name` when you want the tree to match the bird.
+## Not automatic yet
 
-## What is not automatic (yet)
-
-- **Merging is a human or judge decision.** Nothing merges on its own. The retro bird (item 13) proposes fixes
-  on its own `bird/retro-*` branch, which go through the same review and merge.
-- **No remote.** Nothing here pushes. Publishing is a human decision.
-- **Stage display.** A per-bird git badge (branch, ahead count, conflict) on the board is a Workstream B item;
-  the data is `node git/flight.mjs status --json`.
+Nothing merges on its own: a person or a judge decides. Retro birds propose fixes on their own
+`bird/retro-*` branches, through the same review. Nothing here pushes to a remote; publishing is a person's
+decision. The board has no per-bird git badge yet; the data for one is `node git/flight.mjs status --json`.

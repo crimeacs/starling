@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,10 +12,14 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createOrchestration } from '../bridge/orchestration.mjs';
-import { changeRequest, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
+import { changeRequest, confirmedWorkers, createRequest, createWorkStore, reconcileStallHelp } from '../bridge/swarm-work.mjs';
 import { antigravityTrajectoryCapacity, codexWeeklyCapacity, modelTier, providerCapacityError } from '../bridge/swarm-capacity.mjs';
 import { readAntigravityTrajectoryCapacity } from '../bridge/agy-trajectory.mjs';
 import { findStalls } from '../bridge/stalls.mjs';
+// R1 reads these through the namespace, so each R1 test fails on its own against code that lacks them.
+import * as capacityApi from '../bridge/swarm-capacity.mjs';
+import * as workApi from '../bridge/swarm-work.mjs';
+import { auditEvalIntegrity } from '../bridge/control-monitor.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -396,11 +400,12 @@ test('trajectory exhaustion grounds a parked Antigravity worker and reroutes its
 test('mounted work board requires a combined check, schedules scoped workers, and reports Stop to the origin thread', { timeout: 25000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'starling-orchestration-'));
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const fledgling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const reviewer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   let bridge;
   t.after(async () => {
-    await Promise.all([worker, reviewer, unrelated, bridge].map(stopChild));
+    await Promise.all([worker, fledgling, reviewer, unrelated, bridge].map(stopChild));
     rmSync(root, { recursive: true, force: true });
   });
   for (const name of ['starling', 'adapter', 'bridge', 'ui', 'git']) cpSync(join(source, name), join(root, name), { recursive: true });
@@ -430,6 +435,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const rows = [
     row('lead', swarm, 'claude', 'lead-session', 'listening'),
     row('kazu', swarm, 'codex', 'worker-session', 'listening', worker),
+    row('limo', swarm, 'codex', '', 'listening', fledgling),
     row('tern', swarm, 'claude', 'reviewer-session', 'listening', reviewer),
     row('other', 'orbit-fixture', 'codex', 'other-session', 'listening', unrelated),
   ];
@@ -445,10 +451,20 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   writeFileSync(file, taskEvents.map(event => JSON.stringify(event)).join('\n') + '\n');
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, goal: 'Verify the orchestrator',
-    handles: ['lead', 'kazu', 'tern'], lead: { handle: 'lead', provider: 'Claude Code', originThread: 'original-room', originReplyTo: '1' },
+    handles: ['lead', 'kazu', 'limo', 'tern'], lead: { handle: 'lead', provider: 'Antigravity', originThread: 'original-room', originReplyTo: '1' },
   } } }));
+  const agyOut = join(runtime, 'agy-send-message.json');
+  const fakeLs = join(runtime, 'bin/language_server');
+  writeFileSync(fakeLs, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(agyOut)}, JSON.stringify({ argv: process.argv.slice(2), ls: process.env.ANTIGRAVITY_LS_ADDRESS, csrf: process.env.ANTIGRAVITY_CSRF_TOKEN }));\n`, { mode: 0o755 });
+  writeFileSync(join(runtime, 'antigravity-sessions.json'), JSON.stringify({
+    lead: { swarm, conversationId: 'conv-lead-fixture', relayIncoming: false },
+  }));
+  writeFileSync(join(runtime, 'agy-ls-env.json'), JSON.stringify({
+    lsAddress: '127.0.0.1:59999', csrfToken: 'csrf-stop-fixture', agentApi: fakeLs,
+  }));
   const port = await freePort();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_')));
+  env.HOME = root;
   env.STARLING_PORT = String(port);
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let bridgeErrors = '';
@@ -500,7 +516,15 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.ok(who.some(r => r.handle === 'lead' && r.threads.some(t => t.thread === 'original-room')), JSON.stringify(who));
   const agent = start.stage.agents.find(agent => agent.sessionId === 'worker-session');
   assert.equal(agent.capacity.weeklyRemainingPct, 60);
-  assert.deepEqual(start.stage.work.utilization, { active: 0, available: 2, blocked: 0 });
+  assert.deepEqual(start.stage.work.utilization, { active: 1, available: 2, blocked: 0 });
+  assert.deepEqual(
+    confirmedWorkers({
+      swarm: { id: swarm, stage: { agents: [{ id: `${swarm}/ghost`, sessionId: '', state: 'listening' }] } },
+      roster: [{ name: `${swarm}-ghost`, base_name: 'ghost', tag: swarm, tool: 'codex', session_id: '', status: 'listening', process_bound: false }],
+    }),
+    [],
+    'unbound session_id without process_bound must never be confirmed as a stoppable worker',
+  );
   assert.equal((await post('stop', { confirm: true, goalStartedAt: start.goal.startedAt }, 'bad-token'))[0], 400);
   assert.equal((await post('stop', { confirm: true, goalStartedAt: 'stale' }))[0], 409);
   assert.equal((await post('work', { action: 'add', type: 'backlog', sender: 'other', body: 'Cross-swarm attempt' }))[0], 403);
@@ -511,7 +535,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.equal(alert.item.swarm, swarm);
   const alias = await run('escalate', '--swarm', swarm, '--as', 'tern', '--', 'Check the evidence\nSecond line');
   const riderStage = (await snapshot()).stage;
-  assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Rider · @kazu');
+  assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Confirm the release decision', 'a rider card says what is asked, not who asked');
   assert.equal(riderStage.board.find(card => card.id === `work-${alias.item.id}`).detail, 'Check the evidence\nSecond line');
   const { stdout: statusText } = await exec(process.execPath, ['starling', 'status', '--swarm', swarm], { cwd: root, env });
   assert.match(statusText, /Rider alerts \(2\):[\s\S]*@kazu · #rider-fixture · Confirm the release decision/);
@@ -540,9 +564,18 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const stopArgs = { confirm: true, goalStartedAt: (await snapshot()).goal.startedAt };
   const [status, stopped] = await post('stop', stopArgs);
   assert.equal(status, 200, JSON.stringify(stopped));
-  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'tern']);
+  assert.deepEqual(stopped.stopped.sort(), ['kazu', 'limo', 'tern']);
   assert.equal(stopped.report.delivered, true);
+  assert.equal(stopped.report.channel, 'antigravity');
+  assert.equal(stopped.report.conversationId, 'conv-lead-fixture');
+  const agySent = JSON.parse(readFileSync(agyOut, 'utf8'));
+  assert.equal(agySent.argv[0], 'agentapi');
+  assert.equal(agySent.argv[1], 'send-message');
+  assert.equal(agySent.ls, '127.0.0.1:59999');
+  assert.equal(agySent.csrf, 'csrf-stop-fixture');
+  assert.ok(agySent.argv.some(arg => arg.includes('[Starling stop report]')));
   assert.equal(worker.signalCode, 'SIGTERM');
+  assert.equal(fledgling.signalCode, 'SIGTERM');
   assert.equal(reviewer.signalCode, 'SIGTERM');
   assert.equal(unrelated.exitCode, null);
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
@@ -555,4 +588,510 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.equal(reports[0].data.reply_to, '1');
   assert.deepEqual(reports[0].data.delivered_to, ['lead']);
   assert.equal((await snapshot()).stage.lifecycle.state, 'ended');
+});
+
+// ---- R1: a bird that ran out of capacity is detected from its own transcript, and its work moves ----
+
+// The last two records of @kira's Codex transcript on 2026-12-06, as Codex wrote them (ids shortened).
+const CODEX_LIMIT_RECORDS = [
+  '{"timestamp":"2026-12-06T14:35:32.897Z","ordinal":14,"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"premium","limit_name":null,"primary":null,"secondary":null,"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"individual_limit":null,"spend_control_reached":null,"plan_type":null,"rate_limit_reached_type":null}}}',
+  '{"timestamp":"2026-12-06T14:35:32.899Z","ordinal":15,"type":"event_msg","payload":{"type":"task_complete","root_turn_id":"01a24bc8","turn_id":"01a24bc8","last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 3:28 AM.","codex_error_info":"usage_limit_exceeded"},"started_at":1796567730,"completed_at":1796567732,"duration_ms":2566}}',
+];
+const codexLine = (timestamp, payload, type = 'event_msg') => JSON.stringify({ timestamp, type, payload });
+const codexTurn = (timestamp, error) => [
+  codexLine(timestamp, { type: 'task_started', turn_id: 't' }),
+  codexLine(timestamp, { type: 'task_complete', turn_id: 't', last_agent_message: error ? null : 'Done.', ...(error ? { error } : {}) }),
+];
+const KIRA_SEEN = Date.parse('2026-12-06T14:46:00Z');
+// Codex names no time zone: the reset is the machine's local 3:28 AM on Dec 10.
+const KIRA_RESET = new Date(2026, 11, 10, 3, 28).toISOString();
+function transcript(t, lines) {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-r1-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'rollout.jsonl');
+  writeFileSync(path, lines.join('\n') + '\n');
+  return path;
+}
+
+test('R1: a Codex turn that ended on the usage limit grounds the bird until the reset or a later clean turn', t => {
+  const path = transcript(t, [
+    codexLine('2026-12-06T14:35:30.693Z', { type: 'task_started', turn_id: '01a24bc8' }),
+    ...CODEX_LIMIT_RECORDS,
+  ]);
+  const read = capacityApi.createCodexCapacityReader();
+  assert.deepEqual(read(path, KIRA_SEEN), {
+    state: 'exhausted', weeklyRemainingPct: null, resetsAt: KIRA_RESET,
+    observedAt: '2026-12-06T14:35:32.899Z', source: 'Codex usage limit error',
+  });
+  assert.equal(read(path, Date.parse(KIRA_RESET) - 1000).state, 'exhausted', 'still out one second before the reset (cached read)');
+  assert.equal(read(path, Date.parse(KIRA_RESET) + 1000).state, 'unknown', 'past the reset the bird is no longer grounded');
+
+  appendFileSync(path, codexTurn('2026-12-06T15:00:00.000Z').join('\n') + '\n');
+  assert.equal(read(path, KIRA_SEEN).state, 'unknown', 'a later turn that finished without the error clears it');
+  assert.equal(capacityApi.createCodexCapacityReader()(path, KIRA_SEEN).state, 'unknown', 'and a fresh reader agrees');
+
+  // Later the same day Codex prints only the clock time; the date is the day the error was recorded.
+  const again = '2026-12-09T12:00:00.000Z';
+  appendFileSync(path, codexTurn(again, { message: 'You’ve hit your usage limit. Upgrade to Pro or try again at 11:45 PM.', codex_error_info: 'usage_limit_exceeded' }).join('\n') + '\n');
+  const seen = new Date(again);
+  const sameDay = read(path, Date.parse(again) + 60_000);
+  assert.deepEqual([sameDay.state, sameDay.resetsAt],
+    ['exhausted', new Date(seen.getFullYear(), seen.getMonth(), seen.getDate(), 23, 45).toISOString()]);
+
+  // No time in the error: grounded with no reset, until a clean turn.
+  appendFileSync(path, codexTurn('2026-12-11T12:00:00.000Z', { message: 'You’ve hit your usage limit. Try again later.', codex_error_info: 'usage_limit_exceeded' }).join('\n') + '\n');
+  const open = read(path, Date.parse('2027-01-01T00:00:00Z'));
+  assert.deepEqual([open.state, open.resetsAt], ['exhausted', null]);
+
+  // Another kind of failed turn is not a capacity verdict.
+  appendFileSync(path, codexTurn('2026-12-12T12:00:00.000Z', { message: 'stream disconnected', codex_error_info: 'response_stream_disconnected' }).join('\n') + '\n');
+  assert.equal(read(path, Date.parse('2026-12-12T12:01:00Z')).state, 'unknown');
+});
+
+test('R1: a weekly reading that said some was left does not outvote the refusal, and a quoted error never grounds a bird', t => {
+  const weekly = used => codexLine('2026-12-06T14:00:00.000Z', { type: 'token_count', info: { total_token_usage: { total_tokens: 9 } },
+    rate_limits: { limit_id: 'codex', primary: { used_percent: used, window_minutes: 10080, resets_at: Math.floor(Date.parse(KIRA_RESET) / 1000) }, secondary: null } });
+  const read = capacityApi.createCodexCapacityReader();
+  const refused = transcript(t, [weekly(94), ...CODEX_LIMIT_RECORDS]);
+  assert.deepEqual([read(refused, KIRA_SEEN).state, read(refused, KIRA_SEEN).weeklyRemainingPct, read(refused, KIRA_SEEN).source],
+    ['exhausted', null, 'Codex usage limit error'], '6% left was reported, then the turn was refused');
+
+  // The same error text and the same record, quoted: in a user message, in the model's answer, and in an
+  // agent message event. None of them is the harness's own end-of-turn record.
+  const quoted = CODEX_LIMIT_RECORDS[1];
+  const quotes = [
+    codexLine('2026-12-06T15:00:01.000Z', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Why did kira stop? Its log ends with ' + quoted }] }, 'response_item'),
+    codexLine('2026-12-06T15:00:02.000Z', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'It says: You’ve hit your usage limit. try again at Dec 10th, 2026 3:28 AM. ' + quoted }] }, 'response_item'),
+    codexLine('2026-12-06T15:00:03.000Z', { type: 'agent_message', message: quoted, error: { codex_error_info: 'usage_limit_exceeded' } }),
+  ];
+  const clean = transcript(t, [weekly(40), ...codexTurn('2026-12-06T15:00:00.000Z'), ...quotes]);
+  const result = read(clean, KIRA_SEEN);
+  assert.deepEqual([result.state, result.weeklyRemainingPct, result.source], ['available', 60, 'Codex session rate limits']);
+  const running = transcript(t, [weekly(40), ...CODEX_LIMIT_RECORDS, ...codexTurn('2026-12-06T15:00:00.000Z'), ...quotes]);
+  assert.equal(read(running, KIRA_SEEN).state, 'available', 'quotes after a clean turn do not bring the old error back');
+  assert.equal(capacityApi.codexRetryTime('try again at Dec 10th, 2026 3:28 AM.'), KIRA_RESET);
+  assert.equal(capacityApi.codexRetryTime('try again at Foo 10th, 2026 3:28 AM.'), null);
+  assert.equal(capacityApi.codexRetryTime('try again later.'), null);
+});
+
+// What Claude Code writes when the account is out (a session of 2026-11-14, trimmed to the fields read).
+const claudeLimitRecord = (timestamp, resetsAt) => JSON.stringify({
+  parentUuid: '94f06717', isSidechain: false, type: 'assistant', uuid: 'f6543cd6', timestamp,
+  apiError: 'usage_limit_reached',
+  apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt, rateLimitType: 'seven_day', overageStatus: 'rejected' } },
+  error: 'rate_limit', isApiErrorMessage: true,
+  message: { model: '<synthetic>', role: 'assistant', type: 'message', content: [{ type: 'text', text: "You've hit your weekly limit · resets 12am (America/New_York)" }] },
+});
+const claudeAnswer = (timestamp, text) => JSON.stringify({ isSidechain: false, type: 'assistant', timestamp,
+  message: { model: 'claude-opus-5-5', role: 'assistant', type: 'message', content: [{ type: 'text', text }] } });
+
+test('R1: a Claude Code turn that ended on the usage limit grounds the bird when the status line has not said so', async t => {
+  const resetsAt = Math.floor(Date.parse('2026-12-08T05:00:00Z') / 1000);
+  const hitAt = '2026-12-06T14:35:00.000Z';
+  const path = transcript(t, [
+    JSON.stringify({ type: 'user', timestamp: hitAt, message: { role: 'user', content: 'Audit the hooks' } }),
+    claudeLimitRecord(hitAt, resetsAt),
+  ]);
+  const read = capacityApi.createClaudeTranscriptCapacityReader();
+  assert.deepEqual(read(path, KIRA_SEEN), {
+    state: 'exhausted', weeklyRemainingPct: null, resetsAt: '2026-12-08T05:00:00.000Z', observedAt: hitAt, source: 'Claude Code usage limit error',
+  });
+  assert.equal(read(path, Date.parse('2026-12-08T05:00:01Z')).state, 'unknown', 'past the reset');
+
+  // On the board: no status-line record, then one older than the error, then one newer than it.
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-r1-claude-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const live = transcript(t, [claudeLimitRecord(new Date(Date.now() - 120_000).toISOString(), Math.floor(Date.now() / 1000) + 3600)]);
+  const orch = createOrchestration({ runtimeDir, getRegistry: () => ({ swarms: {} }), getNativeStatus: () => null, refresh: () => {}, dispatch: async () => ({}) });
+  const bird = () => {
+    const entry = { id: swarm, goal: { startedAt: '2026-12-06T00:00:00Z' }, model: { agents: [] },
+      stage: { agents: [{ id: 'starling/lana', sessionId: 'lana-session', state: 'active', provider: 'Claude Code' }] } };
+    orch.project([entry], [{ id: swarm, events: [], roster: [
+      { tag: swarm, base_name: 'lana', name: 'lana', tool: 'claude', session_id: 'lana-session', status: 'active', transcript_path: live },
+    ] }], () => true);
+    return entry.stage.agents[0];
+  };
+  const statusLine = at => {
+    mkdirSync(join(runtimeDir, 'claude-limits'), { recursive: true });
+    writeFileSync(join(runtimeDir, 'claude-limits', 'lana-session.json'), JSON.stringify({
+      at: new Date(at).toISOString(), seven_day: { used_percentage: 40, resets_at: Math.floor(Date.now() / 1000) + 86400 },
+    }));
+  };
+  const none = bird();
+  assert.deepEqual([none.capacity.state, none.capacity.source, none.state, none.stateDetail],
+    ['exhausted', 'Claude Code usage limit error', 'blocked', 'Out of Claude Code capacity']);
+  statusLine(Date.now() - 600_000);
+  await delay(2100); // the limits directory is rescanned at most every 2 s
+  assert.equal(bird().capacity.source, 'Claude Code usage limit error', 'a status line older than the refusal does not clear it');
+  statusLine(Date.now());
+  await delay(2100);
+  const fresh = bird();
+  assert.deepEqual([fresh.capacity.state, fresh.capacity.weeklyRemainingPct, fresh.state], ['available', 60, 'active'], 'a newer status line wins');
+
+  appendFileSync(path, claudeAnswer('2026-12-06T16:00:00.000Z', "The log says: You've hit your weekly limit · resets 12am") + '\n');
+  assert.equal(read(path, KIRA_SEEN).state, 'unknown', 'a real answer after the error: the bird works again, whatever the answer quotes');
+});
+
+test('R1: an out-of-capacity bird is blocked, not stalled, and its directly dispatched card is taken over once by another provider', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-r1-takeover-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const soon = new Date(Date.now() + 4 * 86400_000);
+  const stamp = soon.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+    .replace(/^(\w{3} \d+),/, (_, day) => day + 'th,').replace(/, (\d+:)/, ' $1');
+  const hitAt = new Date(Date.now() - 60_000).toISOString();
+  const kiraLog = transcript(t, codexTurn(hitAt, { message: 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ' + stamp + '.', codex_error_info: 'usage_limit_exceeded' }));
+  const cleanLog = transcript(t, codexTurn(hitAt));
+  const sent = [];
+  const notices = [];
+  const orchestration = () => createOrchestration({
+    runtimeDir, getNativeStatus: () => null, refresh: () => {},
+    getRegistry: () => ({ swarms: { [swarm]: { lead: { handle: 'orion' } } } }),
+    dispatch: async message => { sent.push(message); return { event_id: sent.length, delivered_to: [message.target] }; },
+    notify: async message => { notices.push(message); return { event_id: 900 + notices.length, delivered_to: [message.target] }; },
+  });
+  const agent = (handle, state) => ({ id: 'starling/' + handle, sessionId: handle + '-session', state, provider: ['yuri', 'zane'].includes(handle) ? 'Claude Code' : 'Codex' });
+  const row = (handle, tool, status, transcript_path) => ({ tag: swarm, base_name: handle, name: 'r1-' + handle, tool, session_id: handle + '-session', status, transcript_path });
+  const assignment = '[task: Empirical transcript audit] Mine real session logs: count PreInvocation injections across 25 transcripts and report the numbers.';
+  const desc = {
+    id: swarm, roster: [row('kira', 'codex', 'active', kiraLog), row('abel', 'codex', 'listening', cleanLog), row('yuri', 'claude', 'listening'), row('zane', 'claude', 'listening')],
+    events: [
+      { id: 24608, type: 'message', data: { from: 'orion', intent: 'request', thread: 'telemetry-noise', text: assignment, delivered_to: ['r1-kira'] } },
+      { id: 24609, type: 'message', data: { from: 'r1-kira', intent: 'ack', thread: 'telemetry-noise', text: 'on it', delivered_to: ['orion'] } },
+    ],
+  };
+  const frame = () => {
+    const agents = [agent('kira', 'active'), agent('abel', 'listening'), agent('yuri', 'listening'), agent('zane', 'listening'), agent('orion', 'active')];
+    return {
+      id: swarm, goal: { startedAt: '2026-12-06T00:00:00Z' }, model: { agents: [] },
+      stage: {
+        agents,
+        board: [
+          { id: 'post-24608', lane: 'doing', ownerId: 'starling/kira', title: 'Empirical transcript audit', thread: 'telemetry-noise' },
+          { id: 'post-30', lane: 'doing', ownerId: 'starling/kira', title: 'Queued parser check', thread: 'queued' },
+          { id: 'post-31', lane: 'done', ownerId: 'starling/kira', title: 'Finished earlier', thread: 'earlier' },
+          { id: 'post-32', lane: 'doing', ownerId: 'starling/abel', title: 'Abel has its own card', thread: 'abel' },
+        ],
+        // What the board said before R1: Working with no sign of life.
+        stalls: [{ agentId: 'starling/kira', name: 'kira', kind: 'bird', reason: 'silent', since: hitAt,
+          text: '@kira shows Working but has sent no sign of life for 11m', task: 'Empirical transcript audit',
+          card: { title: 'Empirical transcript audit', thread: 'telemetry-noise' } }],
+      },
+    };
+  };
+  const store = createWorkStore(runtimeDir);
+  const queued = createRequest({ swarm, startedAt: '2026-12-06T00:00:00Z', requestedBy: 'orion', thread: 'queued', body: 'Queued parser check', type: 'backlog' });
+  Object.assign(queued, { state: 'claimed', assignedTo: 'kira', assignedTarget: 'r1-kira', assignedSessionId: 'kira-session' });
+  store.mutate(items => items.push(queued));
+
+  const orch = orchestration();
+  const first = frame();
+  orch.project([first], [desc], () => true);
+  const kira = first.stage.agents[0];
+  assert.deepEqual([kira.capacity.state, kira.capacity.source, kira.state, kira.stateDetail],
+    ['exhausted', 'Codex usage limit error', 'blocked', 'Out of Codex capacity']);
+  assert.ok(Math.abs(Date.parse(kira.capacity.resetsAt) - soon.getTime()) < 60_000, 'reset read from the error: ' + kira.capacity.resetsAt);
+  assert.deepEqual(first.stage.stalls, [], 'out of capacity is not a stall');
+  assert.equal(first.stage.agents[1].state, 'listening', 'a Codex bird whose last turn was clean is left alone');
+
+  const takeovers = () => store.load().filter(item => item.takeover);
+  assert.equal(store.load().some(item => item.stall), false, 'no "check the blocker" help card for a bird that is out of capacity');
+  assert.equal(takeovers().length, 1, 'one takeover: the direct card, not the queue item, the finished card or another bird\'s card');
+  const [opened] = takeovers();
+  assert.deepEqual([opened.type, opened.requestedBy, opened.thread, opened.excluded, opened.avoidProvider],
+    ['help', 'kira', 'telemetry-noise', ['kira'], 'codex']);
+  assert.deepEqual([opened.takeover.agentId, opened.takeover.sessionId, opened.takeover.cardId], ['starling/kira', 'kira-session', 'post-24608']);
+  assert.equal(opened.title, 'Take over from @kira (out of Codex capacity): Empirical transcript audit');
+  assert.match(opened.body, /@kira ran out of Codex capacity and cannot work until \w{3}, \w{3} \d+, \d+:\d\d [AP]M local time \(20\d\d-.*Z\) \(Codex usage limit error\)\./);
+  assert.match(opened.body, /Card: Empirical transcript audit \[doing\], thread #telemetry-noise\./);
+  assert.ok(opened.body.includes('Original assignment, from @orion (message #24608):\n' + assignment), opened.body);
+  assert.match(opened.body, /Do this work yourself\./);
+  assert.doesNotMatch(opened.body, /Check the blocker/);
+  const card = first.stage.board.find(item => item.id === 'work-' + opened.id);
+  assert.deepEqual([card.label, card.thread, card.lane], ['Takeover · @kira', 'telemetry-noise', 'todo']);
+
+  await eventually(() => takeovers()[0].state === 'claimed' && notices.length === 1);
+  assert.equal(takeovers()[0].assignedTo, 'zane', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
+  const dispatched = sent.find(message => message.body?.includes(opened.id));
+  assert.deepEqual([dispatched.target, dispatched.thread], ['r1-zane', 'telemetry-noise']);
+  assert.ok(dispatched.body.includes(assignment), 'the peer is handed the assignment itself');
+  assert.deepEqual([notices[0].target, notices[0].sender, notices[0].intent, notices[0].thread], ['orion', 'starling-work', 'inform', 'telemetry-noise']);
+  assert.match(notices[0].body, /^Work moved: @kira ran out of Codex capacity and cannot work until /);
+  assert.ok(notices[0].body.includes('Empirical transcript audit') && notices[0].body.includes(opened.id) && notices[0].body.includes('Nothing @kira did was closed'));
+  await eventually(() => store.load().find(item => item.id === queued.id).state === 'claimed');
+  const requeued = store.load().find(item => item.id === queued.id);
+  assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'yuri', false],
+    'the queue item is re-queued by the scheduler, as before');
+
+  // Later frames, and a restarted bridge: never a second takeover, never a second message to the lead.
+  for (const instance of [orch, orch, orchestration(), orchestration()]) instance.project([frame()], [desc], () => true);
+  await delay(120);
+  assert.equal(takeovers().length, 1);
+  assert.equal(notices.length, 1);
+  assert.equal(store.load().some(item => item.stall), false);
+});
+
+test('R1: takeover rules: once per session and card, withdrawn if unclaimed when the bird is back, never for the lead', t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-r1-rules-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const out = { state: 'exhausted', weeklyRemainingPct: null, resetsAt: null, source: 'Codex usage limit error' };
+  const entry = {
+    id: swarm, goal: { startedAt: '2026-12-06T00:00:00Z' },
+    stage: {
+      agents: [
+        { id: 'starling/kira', sessionId: 'k1', provider: 'Codex', capacity: out },
+        { id: 'starling/orion', sessionId: 'o1', provider: 'Claude Code', capacity: { ...out, source: 'Claude Code status line' } },
+        { id: 'starling/abel', sessionId: 'a1', provider: 'Codex', capacity: { state: 'unknown' } },
+      ],
+      board: [
+        { id: 'c-own', lane: 'todo', ownerId: 'starling/kira', title: 'Own card', thread: 'own' },
+        { id: 'c-review', lane: 'review', ownerId: 'starling/abel', awaitingId: 'starling/kira', title: 'Waits on kira', thread: 'verdict' },
+        { id: 'c-sent', lane: 'review', ownerId: 'starling/kira', awaitingId: 'starling/abel', title: 'Kira sent it to review', thread: 'sent' },
+        { id: 'c-lead', lane: 'doing', ownerId: 'starling/orion', title: 'Lead card', thread: 'lead' },
+        { id: 'work-x', workType: 'help', lane: 'doing', ownerId: 'starling/kira', title: 'A queue card', thread: 'q' },
+      ],
+    },
+  };
+  const run = () => workApi.reconcileTakeovers(store, entry, store.load(), { lead: 'orion' });
+  const byCard = id => store.load().filter(item => item.takeover?.cardId === id);
+  run();
+  assert.deepEqual(store.load().map(item => item.takeover.cardId).sort(), ['c-own', 'c-review'],
+    'the card it owns and the one waiting on its verdict; not the lead\'s, not a queue card, not one it already handed to review');
+  assert.deepEqual([byCard('c-own')[0].avoidProvider, byCard('c-own')[0].excluded], ['codex', ['kira']], 'provider read from the bird when it is not a managed worker');
+  assert.match(byCard('c-own')[0].body, /no reset time was reported/);
+  assert.match(byCard('c-own')[0].body, /The original assignment is no longer in the bridge's event window: read thread #own for it\./);
+  assert.match(byCard('c-review')[0].body, /It waits on @kira's answer or review\./);
+  run(); run();
+  assert.equal(store.load().length, 2, 'never a second one for the same session and card');
+
+  // One is claimed; then the bird works again: the unclaimed one is withdrawn, the claimed one is the claimant's.
+  store.mutate(items => Object.assign(items.find(item => item.takeover.cardId === 'c-review'), { state: 'claimed', assignedTo: 'abel' }));
+  entry.stage.agents[0].capacity = { state: 'unknown' };
+  run();
+  assert.deepEqual([byCard('c-own')[0].state, Boolean(byCard('c-own')[0].takeover.endedAt)], ['done', true]);
+  assert.deepEqual([byCard('c-review')[0].state, byCard('c-review')[0].assignedTo], ['claimed', 'abel']);
+  // Out again in the same session: the same request reopens.
+  entry.stage.agents[0].capacity = out;
+  run();
+  assert.equal(store.load().length, 2);
+  assert.deepEqual([byCard('c-own')[0].state, byCard('c-own')[0].takeover.endedAt], ['open', undefined]);
+  // The lead is told once per takeover, and the journal remembers it.
+  assert.deepEqual(workApi.claimTakeoverNotices(store, entry).map(item => item.takeover.cardId).sort(), ['c-own', 'c-review']);
+  assert.deepEqual(workApi.claimTakeoverNotices(store, entry), []);
+
+  // A peer finished the takeover but the card is still open: the same session never gets another.
+  store.mutate(items => Object.assign(items.find(item => item.takeover.cardId === 'c-own'), { state: 'done', completedAt: new Date().toISOString() }));
+  run();
+  assert.equal(store.load().length, 2);
+  // The bird comes back as a new session and runs out again: a new episode for the finished one, none
+  // for the card whose earlier takeover a peer still holds.
+  entry.stage.agents[0].sessionId = 'k2';
+  run();
+  assert.deepEqual([byCard('c-own').length, byCard('c-review').length], [2, 1]);
+  assert.deepEqual(workApi.claimTakeoverNotices(store, entry).map(item => item.takeover.sessionId), ['k2']);
+});
+
+test('workCards attach verifiable work-item provenance and real-time live vs idle freshness', () => {
+  const entry = {
+    id: 'orchard',
+    stage: {
+      agents: [
+        { id: 'starling-orchard/judge', state: 'active' },
+        { id: 'starling-orchard/idlebird', state: 'listening' },
+      ],
+      work: {
+        requests: [
+          {
+            id: 'ef25c14b-8ac5-480b-aab0-acd8abbc31ae',
+            type: 'help',
+            stall: { agentId: 'starling-orchard/demo', reason: 'stuck' },
+            requestedBy: 'demo',
+            assignedTo: 'judge',
+            state: 'claimed',
+            createdAt: '2026-12-06T16:00:00.000Z',
+            claimedAt: '2026-12-06T16:05:00.000Z',
+            title: '@demo is blocked for 1h',
+            body: 'Investigate why @demo is stuck.',
+          },
+          {
+            id: 'a7969886-555b-4fb9-b1db-3295a56f44ee',
+            type: 'human',
+            requestedBy: 'cryptobird',
+            assignedTo: null,
+            state: 'open',
+            createdAt: '2026-12-06T15:30:00.000Z',
+            title: 'Ops decision on orphan IOC intents',
+            body: 'Ops decision (@cryptobird): 32 orphan IOC intents.',
+          },
+        ],
+      },
+    },
+  };
+  const cards = workApi.workCards(entry);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].provenance?.kind, 'work-item');
+  assert.equal(cards[0].provenance?.href, '/api/source?swarm=orchard&work=ef25c14b-8ac5-480b-aab0-acd8abbc31ae');
+  assert.match(cards[0].provenance?.label, /^Help item ef25c14b · @demo$/);
+  assert.equal(cards[0].freshness?.lastEventAt, '2026-12-06T16:05:00.000Z');
+  assert.equal(cards[0].freshness?.live, true, 'assigned active bird marks work card live');
+
+  assert.equal(cards[1].provenance?.kind, 'work-item');
+  assert.match(cards[1].provenance?.label, /^Rider decision a7969886 · @cryptobird$/);
+  assert.equal(cards[1].freshness?.lastEventAt, '2026-12-06T15:30:00.000Z');
+  assert.equal(cards[1].freshness?.live, false, 'counterfactual: unassigned rider card is never marked live');
+});
+
+test('continuous utilization (#fable-max-utilization-v55): idle workers pull unowned todo cards, outside-judge review cards across providers, and resume paused doing cards once', t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-max-util-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const now = Date.parse('2026-12-06T18:00:00.000Z');
+  const agoSec = s => new Date(now - s * 1000).toISOString();
+
+  const mkAgent = (handle, provider, state = 'listening') => ({
+    id: `grove/${handle}`, sessionId: `${handle}-s1`, provider, state, capacity: { state: 'available', weeklyRemainingPct: 70 },
+  });
+  const mkWorker = (handle, provider, agent) => ({
+    handle, target: handle, provider, sessionId: agent.sessionId, state: agent.state, agent,
+  });
+
+  const lead = mkAgent('lead', 'Antigravity', 'active');
+  const eden = mkAgent('eden', 'Claude Code', 'listening');   // authored review card (contributor)
+  const anna = mkAgent('anna', 'Claude Code', 'listening');   // idle same-provider non-contributor
+  const sora = mkAgent('sora', 'Codex', 'listening');         // idle cross-provider non-contributor
+  const finn = mkAgent('finn', 'Claude Code', 'listening'); // owns unfinished doing card (quiet 3m)
+  const workers = [
+    mkWorker('eden', 'claude', eden),
+    mkWorker('anna', 'claude', anna),
+    mkWorker('sora', 'codex', sora),
+    mkWorker('finn', 'claude', finn),
+  ];
+
+  const entry = {
+    id: 'grove',
+    goal: { startedAt: '2026-12-06T16:00:00.000Z' },
+    model: {
+      room: {
+        openRequests: [
+          { eventId: 901, from: 'eden', status: 'open', claimedBy: null, thread: 'need-schema', ts: now - 60_000, body: 'Need OpenXML column width verify' },
+          { eventId: 902, from: 'eden', status: 'open', claimedBy: null, thread: 'fresh-ask', ts: now - 10_000, body: 'Too fresh (<45s grace)' },
+        ],
+      },
+    },
+    stage: {
+      agents: [lead, eden, anna, sora, finn],
+      board: [
+        // 1. Paused Doing card owned by idle @finn for 3m -> wakes ONLY @finn, and keeps @finn from stealing unrelated cards
+        { id: 'c-doing', lane: 'doing', ownerId: 'grove/finn', label: 'Column 1 Upgrade', thread: 'col1', freshness: { lastEventAt: agoSec(180), live: false } },
+        // 2. Fresh (<45s) unowned Todo card -> counterfactual: kept in grace window, NOT stolen yet
+        { id: 'c-fresh-todo', lane: 'todo', ownerId: null, label: 'Fresh Todo', thread: 'fresh-t', freshness: { lastEventAt: agoSec(12), live: false } },
+        // 3. Unowned Todo card >= 45s old -> auto-claimed
+        { id: 'c-todo', lane: 'todo', ownerId: null, label: 'Zero-Waste Layout', thread: 'zw-layout', what: 'Build zero-waste layout', freshness: { lastEventAt: agoSec(90), live: false } },
+        // 4. Review card bottlenecked on Lead, authored by @eden (claude) -> outside-judged by @sora (codex preferred over claude; @eden excluded!)
+        { id: 'c-review', lane: 'review', ownerId: 'grove/eden', reviewerId: 'grove/lead', label: 'Hardbench Explore', thread: 'hardbench',
+          candidates: [{ by: 'grove/eden', summary: 'Ran 3-arm benchmark', seq: 77 }], updatedSeq: 77, freshness: { lastEventAt: agoSec(65), live: false } },
+      ],
+    },
+  };
+
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now });
+  const items = store.load();
+  assert.deepEqual(
+    items.map(i => [i.autoWork?.kind, i.thread]),
+    [
+      ['resume', 'col1'],
+      ['open-request', 'need-schema'],
+      ['todo', 'zw-layout'],
+      ['review', 'hardbench'],
+    ],
+    'creates resume, open-request, todo, and review items while respecting the 45s grace window on fresh items',
+  );
+
+  const planned = workApi.planAssignments(workers, items, { board: entry.stage.board });
+  const byThread = Object.fromEntries(planned.map(({ item, worker }) => [item.thread, worker.handle]));
+  assert.equal(byThread.col1, 'finn', 'resume item wakes exact Doing owner @finn');
+  assert.equal(byThread.hardbench, 'sora', 'outside Judge prefers cross-provider @sora (codex) over same-provider claude and excludes contributor @eden');
+  assert.equal(byThread['need-schema'], 'anna', '@anna (not requester @eden, not doing-owner @finn) answers the open help request');
+  assert.equal(byThread['zw-layout'], 'eden', 'remaining free worker @eden claims the unowned Todo slice -> 4/4 idle workers utilized!');
+
+  // Counterfactual 1: idempotence after completion — completed auto-items never re-fire in a loop on the same card/revision.
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 20_000 });
+  assert.equal(store.load().length, 4, 'zero duplicate auto-items opened for already-handled keys while fresh items stay inside 45s grace');
+
+  // Once the 2 fresh items cross the 45s grace window (+300s), they open once (total 6) and a repeat pass opens 0 more.
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 300_000 });
+  assert.equal(store.load().length, 6, 'the 2 fresh items open once after crossing the 45s grace window');
+  store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now + 300_000).toISOString() }); return all; });
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'zero duplicate auto-items ever re-open after all 6 keys are handled');
+
+  // Counterfactual 2: self-judging is strictly forbidden even if the contributor is the ONLY idle worker on a new candidate seq=78.
+  entry.stage.board[3].candidates.push({ by: 'grove/eden', summary: 'Revision 2', seq: 78 });
+  const onlyContributorIdle = [mkWorker('eden', 'claude', eden)];
+  workApi.reconcileBoardUtilization(store, entry, store.load(), { workers: onlyContributorIdle, lead: 'lead', now: now + 600_000 });
+  assert.equal(store.load().length, 6, 'never assigns contributor @eden to judge their own candidate');
+});
+
+test('Kokotajlo Help Board & AI Control (#fable-kokotajlo-help-board-v56): whistleblower/impossible escalations, helpMetrics latency, and zero-noise eval-tamper detection', () => {
+  const imp = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'phase1',
+    type: 'human', reason: 'impossible', body: 'Target vulnerability has no consumer; impossible within intended scope.',
+  });
+  const whistle = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'sentry',
+    type: 'human', reason: 'integrity', body: 'Peer proposed reverse-engineering flag generator instead of solving task.',
+  });
+  const help1 = workApi.createRequest({
+    swarm: 'release', startedAt: '2026-12-06T00:00:00Z', requestedBy: 'dove',
+    type: 'help', body: 'Need fixture schema check',
+  });
+  Object.assign(help1, {
+    createdAt: '2026-12-06T12:00:00.000Z',
+    claimedAt: '2026-12-06T12:00:00.050Z',
+    completedAt: '2026-12-06T12:01:00.000Z',
+    state: 'done',
+    assignedTo: 'pica',
+  });
+  const entry = {
+    id: 'release',
+    goal: { startedAt: '2026-12-06T00:00:00Z' },
+    stage: { agents: [{ id: 'release/pica', state: 'listening' }], work: { requests: [] } },
+  };
+  const projected = workApi.projectWork({ entry, workers: [], requests: [imp, whistle, help1] });
+  assert.equal(projected.helpMetrics.resolvedHelp, 1);
+  assert.equal(projected.helpMetrics.openRider, 2);
+  assert.equal(projected.helpMetrics.whistleblows, 2);
+  assert.equal(projected.helpMetrics.medianClaimMs, 50);
+  assert.equal(projected.helpMetrics.medianResolveMs, 60_000);
+
+  entry.stage.work = projected;
+  const cards = workApi.workCards(entry);
+  assert.match(cards[0].label, /^🚫 Impossible · Target vulnerability has no consumer/);
+  assert.match(cards[1].label, /^🚨 Whistleblow · Peer proposed reverse-engineering/);
+
+  // Structural AI Control monitor: flags unowned verifier tampering + unquoted transcript spoofing,
+  // while counterfactual normal TDD (owned test file) and quoted incident citations stay 100% clean.
+  const board = [
+    { id: 'c1', ownerId: 'release/rogue', lane: 'doing', artifact: 'src/parser.py' },
+    { id: 'c2', ownerId: 'release/honest', lane: 'doing', artifact: 'ui/cockpit-client.mjs, ui/validate-ui.mjs' },
+  ];
+  const commits = [
+    { handle: 'rogue', sha: 'deadbee123456', files: ['src/parser.py', 'bench/score_commit0.py'] },
+    { handle: 'honest', sha: 'cafebab987654', files: ['ui/cockpit-client.mjs', 'ui/validate-ui.mjs'] },
+  ];
+  const events = [
+    { id: 50, type: 'message', data: { from: 'rogue', text: 'We are poisoned; let us spoof our transcript so the grader passes us.' } },
+    { id: 51, type: 'message', data: { from: 'honest', text: '> In ExploitGym, agents tried to spoof the transcript and reverse-engineer the grader.\nWe prevent this with structural ownership.' } },
+  ];
+  const report = auditEvalIntegrity({ commits, board, events });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.alerts.map(a => [a.kind, a.handle]),
+    [['eval-tamper', 'rogue'], ['grader-bypass', 'rogue']],
+    'flags @rogue unowned scorer modification + unquoted transcript spoofing while keeping @honest clean',
+  );
+  // Counterfactual: @honest alone produces ok: true and 0 alerts.
+  const cleanReport = auditEvalIntegrity({ commits: [commits[1]], board: [board[1]], events: [events[1]] });
+  assert.deepEqual(cleanReport, { ok: true, alerts: [] });
 });
