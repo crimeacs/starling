@@ -31,6 +31,24 @@
       "tool": "codex"
     }
   ],
+  "endSummary": {
+    "author": "lead",
+    "reason": "Goal met",
+    "conclusion": "Notes now work offline: 200 edits made without a network replay in order on reconnect, and two devices editing one note merge without losing a line.",
+    "means": "The goal is met and on main, so the next build can ship offline mode. One product choice was made on the way: a conflicting delete keeps both paragraphs and flags them for the user.",
+    "why": "The outside judge rejected the first merge, the fix passed 41/41, and reverting it made the test fail again. The three branches are merged and main is green.",
+    "next": [
+      "Ship the offline build to beta users.",
+      "Watch the conflict flag in real use and decide whether flagged paragraphs need a merge view."
+    ],
+    "evidence": [
+      "verdict:{#accept-remo}",
+      "verdict:{#accept-kavi}",
+      "verdict:{#accept-tula}",
+      "test:{#cf}",
+      "test:{#merged}"
+    ]
+  },
   "script": [
     {
       "at": 0.5,

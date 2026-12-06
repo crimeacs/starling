@@ -77,6 +77,11 @@ optional, `ams judge` has a `--force` override, and shell commands can bypass th
 [Riding a swarm](docs/riding-a-swarm.md) walks through a whole run, and [Git flight](docs/git-flight.md) explains
 the merge.
 
+Two optional steps hide who wrote the work: `./starling ams review` has reviewers rank the explore candidates
+without names, and `./starling ams judge --panel @d @e` asks several judges separately and accepts only if all
+of them do. Both work and are tested, but they are not measured: we do not claim they catch more mistakes than
+one judge. See [Blind review and judge panels](docs/blind-review.md).
+
 ## Other commands
 
 `./starling --help` lists every command and flag. A few more:

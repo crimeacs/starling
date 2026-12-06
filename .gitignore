@@ -25,3 +25,6 @@ research/top100-traders/
 /10
 # Bird worktrees (git/flight.mjs, docs/git-flight.md)
 /.worktrees/
+
+# Council bench arm output (judge transcripts; never committed)
+/bench/council/runs/

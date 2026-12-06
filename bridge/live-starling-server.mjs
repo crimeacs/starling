@@ -48,6 +48,7 @@ import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { boardFacts, mechanicalSummary } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -165,7 +166,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-help-ladder-v58';
+const UI_VERSION = 'fable-help-ladder-v63';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -1309,6 +1310,17 @@ async function getRoomBriefMod() {
 }
 
 let amsMod = null;
+let councilMod;
+async function getCouncilMod() {
+  if (councilMod !== undefined) return councilMod;
+  try {
+    councilMod = await import('../adapter/council-cli.mjs');
+  } catch {
+    councilMod = null;
+  }
+  return councilMod;
+}
+
 async function getAmsMod() {
   if (amsMod) return amsMod;
   try {
@@ -2102,6 +2114,17 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
+    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    try {
+      stage.endSummary = lifeRes.record?.endSummary
+        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
+          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
+          note: 'No bird was running when the swarm ended; Starling wrote this from the board.',
+        });
+    } catch (err) {
+      console.error('[end-summary] warning:', err?.message || err);
+    }
   }
   stage.lifecycle = lifeRes?.lifecycle || { state: 'live', endedAt: null, endedBy: null, reason: '', source: null, eventId: null, goalGen: null, stillRunning: [] };
   // Completion is an offer, never an action: the swarm stays live and its birds keep running.
@@ -2122,9 +2145,31 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         ended: swarmEnded,
       }) || (swarmEnded ? { phase: 'ended', topology: 'phased', couplingRatio: 0, groupthinkRisk: false, candidateCount: 0, objectionCount: 0, counterfactualCount: 0, independentJudges: 0, ideaBasinCards: [], redelegations: [] } : null)
     : null;
+  // Judge panels (`./starling ams judge --panel`): each judge's raw text beside the verdict parsed from it.
+  if (ams) {
+    try {
+      const panels = (await import('../adapter/judge-panel.mjs')).panelViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (panels.length) ams.panels = panels;
+    } catch (err) {
+      console.error('[judge-panel] warning:', err?.message || err);
+    }
+  }
   if (ams) {
     stage.ams = ams;
     model.ams = ams;
+  }
+  // Blind reviews of this swarm (`./starling ams review`): Candidates / Reviews / Decision in the Inspector.
+  const councilLib = await getCouncilMod();
+  if (councilLib?.councilViews) {
+    try {
+      const council = councilLib.councilViews(RUNTIME_DIR, desc.id, epochEvents);
+      if (council.length) {
+        stage.council = council;
+        model.council = council;
+      }
+    } catch (err) {
+      console.error('[council] warning:', err?.message || err);
+    }
   }
   const stageById = new Map(stage.agents.map(a => [a.id, a]));
   model.agents = model.agents.map(a => {
@@ -3190,6 +3235,7 @@ const STATIC_FILES = new Map([
   ['/ui/cockpit-client.mjs', [join(ROOT, 'ui', 'cockpit-client.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', [join(ROOT, 'ui', 'starling.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', [join(ROOT, 'ui', 'flock-stage.mjs'), 'application/javascript; charset=utf-8']],
+  ['/ui/end-summary.mjs', [join(ROOT, 'ui', 'end-summary.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.mjs', [join(ROOT, 'ui', 'swarm-ui.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/swarm-ui.css', [join(ROOT, 'ui', 'swarm-ui.css'), 'text/css; charset=utf-8']],
 ]);

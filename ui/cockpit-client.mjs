@@ -1,6 +1,7 @@
 import { mountSwarm, goalWorkedLabel } from '/ui/swarm-ui.mjs';
 import { renderStarlingSvg } from '/ui/starling.mjs';
 import { mountFlockStage } from '/ui/flock-stage.mjs';
+import { mountEndSummary } from '/ui/end-summary.mjs';
 
 let TOKEN = document.querySelector('meta[name="starling-token"]')?.content || '';
 // `./starling demo` serves this page over a recording: it says Replay, never Live.
@@ -527,6 +528,8 @@ function renderHelpBoard(snap) {
 function renderTimelineScrubber(snap, activeIdx) {
   const stg = snap.stage || snap.model;
   const tl = stg.timeline || [];
+  // R6: an ended board shows its four-part summary; a scrubbed (historical) frame does not.
+  endSummaryView.update(stg, { replaying: replayMode && tl.length > 0, swarmId: snap.activeSwarmId || snap.defaultSwarmId || '' });
   const items = tl.slice(window.innerWidth < 620 ? -12 : -34);
   const offset = Math.max(0, tl.length - items.length);
 
@@ -792,6 +795,7 @@ const stage = mountFlockStage(canvas, {
   },
   onMurmurationSwitch: paintMurmurationSwitch,
 });
+const endSummaryView = mountEndSummary({ stage, canvas });
 
 // The murmuration button is the effect's on/off switch (the stage remembers the choice in the
 // browser). It shows its state and its title says what a click does; M does the same.
