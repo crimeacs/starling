@@ -1,9 +1,12 @@
-// R12 fixture: a slice of a live swarm's journal on 2026-12-06 (events #22641..#34182, 52 messages), in shapes only.
+// R12 fixture: a slice of a live swarm's journal on 2026-12-06 (events #22641..#34182, 53 messages), in shapes only.
 // Kept from the journal: event ids, UTC times, handles, threads, intents and reply links. Every text is
 // written for this file: Starling's own judge template and markers (VERDICT:, Progress:, [submit: …]) with
 // neutral words around them. No path, branch, number or sentence of the other swarm's work is in here.
-// work/release/evidence/R12/fixture-vs-journal.mjs checks, read-only, that every message here is read
-// (kind, card) the way its original is on the real journal.
+// work/release/evidence/R12/fixture-vs-journal.mjs checks, read-only, that every message here has its original's
+// sender, recipients, thread, intent and reply link and is read as the same kind, and that every card of the
+// slice ends in the lane, with the owner and reviewer, that it has on the real journal at 21:17:27Z. One card
+// differs, as the checker prints: post-29263 has no owner here (its author's own message to the judge is not
+// in the slice).
 
 export const swarm = 'mmofstrat';
 export const handles = ['claudelead', 'btjudge', 'btwx', 'btecon', 'btquake', 'btcrypto'];
@@ -34,7 +37,9 @@ export const events = [
   // Older reviews: the lead asks the judge, the judge accepts. These are the Done cards that held nine seats.
   m(22641, '06:25:47', 'claudelead', ['btjudge'], 'bt-wx', 'request', 0, judge('bt-wx', 'docs/area-d/price/RESULT.md', 'branch at 9c1d2e3; the replay of one week',
     '@btwx Price study: one table, no change proposed. Reply VERDICT.')),
-  m(24266, '14:25:38', 'btjudge', ['claudelead'], 'bt-wx', 'ack', 22641, accept('price study at 9c1d2e3')),
+  m(23963, '14:07:51', 'claudelead', ['btjudge'], 'bt-wx', 'request', 0, judge('bt-wx', 'docs/area-d/price/RESULT.md', 'branch at 9c1d2e3, second pass; the replay of one week',
+    '@btwx Price study, second pass: the table with the corrected week. Reply VERDICT.')),
+  m(24266, '14:25:38', 'btjudge', ['claudelead'], 'bt-wx', 'ack', 23963, accept('price study at 9c1d2e3')),
   m(27401, '16:26:21', 'claudelead', ['btjudge'], 'bt-quake', 'request', 0, judge('bt-quake', 'tools/watch/executor.py', 'branch at 73c7b04; replay of the host log',
     '@btquake Executor fixes: the day maximum is restored after a restart. Reply VERDICT.')),
   m(27709, '16:44:58', 'btjudge', ['claudelead'], 'bt-quake', 'ack', 27401, accept('executor fixes at 73c7b04')),
