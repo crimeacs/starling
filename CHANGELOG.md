@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0 (draft)
+## v0.1.0 (2026-12-06)
 
 First public alpha.
 
