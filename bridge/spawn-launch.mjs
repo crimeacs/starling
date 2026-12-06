@@ -16,6 +16,46 @@ import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } fro
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+/**
+ * R15: what every new bird starts with. The numbered lines under "## How a bird works" in
+ * templates/COLLABORATOR_BRIEF.md, read at launch so the template is the only copy. '' when the template or the
+ * section is missing: a bird then starts as it did before, and the launch is never stopped for it.
+ */
+export function birdNotes(root, { read = readFileSync } = {}) {
+  let text = '';
+  try { text = String(read(join(root, 'templates', 'COLLABORATOR_BRIEF.md'), 'utf-8')); } catch { return ''; }
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex(line => /^## How a bird works\s*$/.test(line));
+  if (start < 0) return '';
+  const body = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^## /.test(line)) break;
+    if (/^\d+\. /.test(line)) body.push(line);
+  }
+  return body.length ? `How a bird works in a Starling swarm:\n${body.join('\n')}` : '';
+}
+
+/**
+ * The environment of an hcom launch. hcom appends HCOM_NOTES once to the context a new Claude Code or Codex
+ * session starts with (its documented per-launch form); notes the caller already set are kept, ours go after.
+ */
+export function launchEnv(root, env = process.env) {
+  const notes = [env.HCOM_NOTES, birdNotes(root)].filter(Boolean).join('\n\n');
+  return notes ? { ...env, HCOM_NOTES: notes } : { ...env };
+}
+
+/** The first prompt of an Antigravity bird: who it is, where the room is, how to send, and how a bird works. */
+export function antigravityBootstrapPrompt({ name, root, hcomEnv }) {
+  return [
+    `You are '${name}', an official Google Antigravity collaborator in workspace ${root}.`,
+    `Read ${root}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`,
+    `When you receive a room message, reply or send requests to peers using:`,
+    `${hcomEnv} hcom send --name ${name} --json --thread <thread> --reply-to <event_id> --intent <request|inform|ack> @<peer> -- "<message>"`,
+    `Never wrap Antigravity in third-party harnesses and never run 'hcom listen' on another peer's inbox; use your native Antigravity tools and invoke_subagent freely.`,
+    ...[birdNotes(root)].filter(Boolean),
+  ].join('\n');
+}
+
 /** Claude Code's trust question (old and new wording) and Codex's. */
 export const TRUST_PROMPT_RE = /Do you trust the (?:files|contents) (?:in|of) this (?:folder|directory)|trust this folder and its repository|Yes, I trust this folder/i;
 
