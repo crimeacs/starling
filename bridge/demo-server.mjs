@@ -36,6 +36,7 @@ import { agentSteps } from './agent-steps.mjs';
 import { findStalls } from './stalls.mjs';
 import { whoKnows } from '../adapter/findings.mjs';
 import { changeRequest, createRequest, planAssignments, projectWork, reconcileStallHelp, workCards } from './swarm-work.mjs';
+import { projectReviews } from './swarm-review.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_FIXTURE = join(ROOT, 'bridge', 'demo-fixture.json');
@@ -268,6 +269,11 @@ export function buildDemoSnapshot(compiled, t, { gen = 0, version = 'demo' } = {
   // and stall help and rider alerts lead the board.
   const stage = { ...base.stage, stalls, work: projectWork({ entry, workers, requests: items }) };
   stage.board = [...workCards({ stage }), ...base.stage.board];
+  // As orchestration.mjs does (R4): each waiting card says where its review stands, and the queue is
+  // counted. The recording names its own judges, so nothing here is invited by Starling.
+  const reviews = projectReviews({ ...entry, stage }, items);
+  stage.board = reviews.board;
+  stage.reviews = reviews.queue;
   const swarm = { ...base.swarms[0], stage, hasAttention: base.swarms[0].hasAttention || stalls.length > 0
     || items.some(item => item.type === 'human' && item.state !== 'done') };
   return { ...base, uiVersion: version, gen, swarms: [swarm], stage };

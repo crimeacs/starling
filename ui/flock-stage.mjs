@@ -4402,8 +4402,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
         const decisions = riderCards.slice(0, 2).map(c => {
           const review = c.source?.review;
           if (review?.state === 'stuck') return [plainText(review.text), plainText(review.decide)].filter(Boolean).join(' ');
+          // The question itself, whole: this is the one text the rider has to read.
           const from = plainText(c.source?.requestedBy);
-          return `${from ? `@${from} asks you: ` : ''}${cardSentenceTitle(c)}`;
+          const asked = plainText(c.source?.detail || c.source?.title || '').replace(/\s+/g, ' ').trim() || cardSentenceTitle(c);
+          return `${from ? `@${from} asks you: ` : ''}${asked.length > 260 ? `${asked.slice(0, 259).trimEnd()}…` : asked}`;
         });
         if (riderCards.length > 2) decisions.push(`+${riderCards.length - 2} more`);
         hoverTooltip = {
@@ -4415,7 +4417,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
           pill: `${riderCards.length} for you`,
           pillTone: 'amber',
           body: decisions.join(' · '),
-          bodyLines: 5,
+          bodyLines: 7,
           hint: inForce ? 'Showing only these cards · Click to clear filter' : 'Click to filter board to these cards',
           hintTone: 'amber',
         };

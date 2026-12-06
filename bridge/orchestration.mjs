@@ -276,6 +276,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const reviews = projectReviews(entry, requests);
       entry.stage.board = reviews.board;
       entry.stage.reviews = reviews.queue;
+      if (reviews.queue.stuck.length) entry.hasAttention = true;   // the swarm's tab calls the rider too
       if (!runnable) continue;
       if (notify && reviewNoticesDue(entry, requests)) {
         queueMicrotask(() => {

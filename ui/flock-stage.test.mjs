@@ -364,7 +364,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   const riders = mount({
     agents: flockModel.agents,
     board: [
-      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', label: 'Publish now or after the film?', requestedBy: 'wick', lane: 'todo', badge: '?', ownerId: null },
+      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', detail: 'Publish the launch post now, or hold it until the film is cut and link the film from it?', label: 'Publish now or after the film?', requestedBy: 'wick', lane: 'todo', badge: '?', ownerId: null },
       { id: 's1', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy',
         review: { state: 'stuck', reason: 'capacity', text: 'Every bird that could judge "Drop rider alert issue" is out of capacity until Thu 03:28 (@sable, @vire).', decide: 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.' } },
       { id: 'q1', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'rev-bird' },
@@ -375,7 +375,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.deepEqual([queueCount.text, riderCount.text], ['1', '2'], 'one card with a bird, two for the rider');
   const riderTip = riders.hoverAt(warn.x, warn.y).join(' ');
   assert.ok(riderTip.includes('⚠️ Your decision') && riderTip.includes('2 for you'), riderTip);
-  assert.ok(riderTip.includes('@wick asks you: Publish now or after the film?'), riderTip);
+  assert.ok(riderTip.includes('@wick asks you: Publish the launch post now, or hold it until the film is cut and link the film from it?'), `the question is shown whole: ${riderTip}`);
   assert.ok(riderTip.includes('is out of capacity until Thu 03:28 (@sable, @vire). Wait for the reset, add a bird on another provider or ask @lead for the verdict.'), riderTip);
   assert.ok(!riderTip.includes('Needs Attention'), riderTip);
   riders.clickAt(warn.x, warn.y);
