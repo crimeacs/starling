@@ -102,10 +102,12 @@ export function claudeLimitsCapacity(record, now = Date.now(), { otherSession = 
 }
 
 /**
- * Reads runtime/claude-limits/. A bird's own session file comes first. The weekly limit is per account,
- * so a fresher file from another session (one more than 10 minutes newer) is used instead, and the
- * source says so. A session with no file of its own shows the freshest file. The directory is scanned at
- * most every 2 s.
+ * Reads runtime/claude-limits/. A bird's own session file comes first. The limits are per account, so a
+ * fresher file from another session of the SAME account (same `account` key, more than 10 minutes newer)
+ * is used instead, and the source says so. Only a keyed record of the bird's own can borrow, and only a
+ * keyed record lends: two logins on one machine must never read each other's limits, because an
+ * 'exhausted' bird is routed around (swarm-work planAssignments, avoidProvider) and asked to hand off.
+ * A bird with no file of its own yet is unknown. The directory is scanned at most every 2 s.
  */
 export function createClaudeCapacityReader(dir) {
   let scannedAt = -Infinity;
@@ -134,14 +136,18 @@ export function createClaudeCapacityReader(dir) {
   return (sessionId, now = Date.now()) => {
     scan(now);
     const own = sessionId ? records.get(String(sessionId)) : null;
+    if (!own) return UNKNOWN;
+    const ownCapacity = claudeLimitsCapacity(own.record, now);
+    if (ownCapacity.reason) return ownCapacity; // an API-key session has no subscription limit to borrow
+    const account = typeof own.record?.account === 'string' && own.record.account ? own.record.account : null;
+    if (!account) return ownCapacity; // no key: no way to tell this account's records from another's
     let freshest = null;
     for (const entry of records.values()) {
+      if (entry === own || entry.record?.account !== account) continue;
       if (!entry.record?.seven_day && !entry.record?.five_hour) continue;
       if (!freshest || entry.at > freshest.at) freshest = entry;
     }
-    const ownCapacity = own ? claudeLimitsCapacity(own.record, now) : UNKNOWN;
-    if (ownCapacity.reason) return ownCapacity; // an API-key session has no subscription limit to borrow
-    const useOther = freshest && freshest !== own
+    const useOther = freshest
       && (ownCapacity.weeklyRemainingPct == null || freshest.at - own.at > 10 * 60 * 1000);
     if (!useOther) return ownCapacity;
     const other = claudeLimitsCapacity(freshest.record, now, { otherSession: true });

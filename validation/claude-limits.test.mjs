@@ -1,13 +1,14 @@
 // C1: Claude Code birds' weekly and 5-hour limits, from the status-line command Starling gives them.
 // Run: node --test validation/claude-limits.test.mjs
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { limitsRecord, runChained, userStatusLineCommand, writeLimits } from '../bridge/claude-statusline.mjs';
+import { accountKey, limitsRecord, ownStatusLineCommand, runChained, userStatusLineCommand, writeLimits } from '../bridge/claude-statusline.mjs';
 import { CLAUDE_NO_SUBSCRIPTION, claudeLimitsCapacity, createClaudeCapacityReader } from '../bridge/swarm-capacity.mjs';
 import { claudeStatusLineSettings, scaleClaudeArgv } from '../bridge/spawn-launch.mjs';
 import { createOrchestration } from '../bridge/orchestration.mjs';
@@ -15,6 +16,8 @@ import { weeklyCapacityLabel } from '../ui/swarm-ui.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../bridge/claude-statusline.mjs', import.meta.url));
 const NOW = Date.parse('2026-12-06T12:00:00Z');
+const KEY_A = 'a'.repeat(64);
+const KEY_B = 'b'.repeat(64);
 const inHours = h => Math.floor((NOW + h * 3600_000) / 1000);
 const tmp = t => { const dir = mkdtempSync(join(tmpdir(), 'starling-claude-limits-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const statusInput = (over = {}) => ({
@@ -75,6 +78,16 @@ test('chain: the user\'s status line gets the same input; a hung one is killed a
   const out = await runChained('echo early; sleep 30 & sleep 30', '{}', { timeoutMs: 400 });
   assert.equal(out, 'early\n');
   assert.ok(Date.now() - started < 1500, `deadline is wall-clock, background children included (${Date.now() - started} ms)`);
+  // The shell has already exited in both of these; only its background child holds the pipe open.
+  const orphans = () => { try { return execFileSync('pgrep', ['-f', 'sleep 37.5'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean); } catch { return []; } };
+  assert.deepEqual(orphans(), [], 'no stray sleep 37.5 before the probe');
+  for (const command of ['echo early; sleep 37.5 &', '(sleep 37.5 &)']) {
+    await runChained(command, '{}', { timeoutMs: 300 });
+    await new Promise(done => setTimeout(done, 150));
+    const left = orphans();
+    for (const pid of left) try { process.kill(Number(pid), 'SIGKILL'); } catch {}
+    assert.deepEqual(left, [], `no orphan after ${JSON.stringify(command)}: the process group is killed even though the shell exited`);
+  }
 
   const home = tmp(t);
   writeFileSync(join(home, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'my-line --fancy' } }));
@@ -82,6 +95,29 @@ test('chain: the user\'s status line gets the same input; a hung one is killed a
   writeFileSync(join(home, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: "node '/x/bridge/claude-statusline.mjs'" } }));
   assert.equal(userStatusLineCommand(join(home, 'settings.json')), '', 'never chains to itself');
   assert.equal(userStatusLineCommand(join(home, 'missing.json')), '');
+});
+
+test('chain: a trusted project\'s local, then shared, status line comes before the user\'s; an untrusted one never runs', t => {
+  const root = realpathSync(tmp(t));
+  const config = join(root, 'config');
+  const project = join(root, 'project');
+  mkdirSync(config);
+  mkdirSync(join(project, '.claude'), { recursive: true });
+  const line = (file, command) => writeFileSync(file, JSON.stringify({ statusLine: { type: 'command', command } }));
+  line(join(config, 'settings.json'), 'user-line');
+  line(join(project, '.claude', 'settings.json'), 'project-line');
+  line(join(project, '.claude', 'settings.local.json'), 'local-line');
+  const env = { CLAUDE_CONFIG_DIR: config };
+  const trust = trusted => writeFileSync(join(config, '.claude.json'), JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: trusted } } }));
+  trust(true);
+  assert.equal(ownStatusLineCommand(project, { env }), 'local-line');
+  rmSync(join(project, '.claude', 'settings.local.json'));
+  assert.equal(ownStatusLineCommand(project, { env }), 'project-line');
+  trust(false);
+  assert.equal(ownStatusLineCommand(project, { env }), 'user-line', 'an untrusted folder\'s settings are not Claude\'s, so not chained');
+  rmSync(join(config, '.claude.json'));
+  assert.equal(ownStatusLineCommand(project, { env }), 'user-line', 'no trust record at all: the user\'s line');
+  assert.equal(ownStatusLineCommand(undefined, { env }), 'user-line');
 });
 
 test('script: records the file, prints the user\'s own line, never writes stderr', async t => {
@@ -95,6 +131,10 @@ test('script: records the file, prints the user\'s own line, never writes stderr
   assert.deepEqual([chained.code, chained.out, chained.err], [0, 'mine', '']);
   const saved = JSON.parse(readFileSync(join(limits, 'a1b2c3d4-0000-4000-8000-000000000001.json'), 'utf8'));
   assert.equal(saved.seven_day.used_percentage, 31);
+  assert.equal(saved.account, createHash('sha256').update(realpathSync(config)).digest('hex'), 'the account key is the sha256 of the config folder');
+  assert.equal(saved.account, accountKey({ CLAUDE_CONFIG_DIR: config }));
+  assert.ok(!JSON.stringify(saved).includes(config) && !JSON.stringify(saved).includes(root), 'the path itself is never written');
+  assert.notEqual(accountKey({ CLAUDE_CONFIG_DIR: join(root, 'other') }), saved.account, 'another config folder is another account');
 
   rmSync(join(config, 'settings.json'));
   const plain = await runScript(statusInput(), env);
@@ -127,7 +167,7 @@ test('reader: own session first; a fresher session of the account wins the weekl
   const dir = tmp(t);
   const write = (id, used, minutesAgo) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({
     five_hour: null, seven_day: { used_percentage: used, resets_at: inHours(90) }, spend_limit: null,
-    at: new Date(NOW - minutesAgo * 60_000).toISOString(),
+    at: new Date(NOW - minutesAgo * 60_000).toISOString(), account: KEY_A,
   }));
   write('own', 30, 5);
   write('other', 33, 1);
@@ -137,10 +177,33 @@ test('reader: own session first; a fresher session of the account wins the weekl
   write('own', 30, 120);
   const later = createClaudeCapacityReader(dir)('own', NOW);
   assert.deepEqual([later.weeklyRemainingPct, later.source], [55, 'Claude Code status line (another session)']);
-  assert.equal(createClaudeCapacityReader(dir)('no-file-yet', NOW).weeklyRemainingPct, 55, 'a bird with no file yet shows the account\'s freshest');
+  assert.equal(createClaudeCapacityReader(dir)('no-file-yet', NOW).state, 'unknown', 'a bird with no file yet has no account key, so it borrows nothing');
   writeFileSync(join(dir, 'apikey.json'), JSON.stringify({ five_hour: null, seven_day: null, spend_limit: null, at: new Date(NOW).toISOString() }));
   assert.equal(createClaudeCapacityReader(dir)('apikey', NOW).reason, CLAUDE_NO_SUBSCRIPTION, 'an API-key session does not borrow a subscription number');
   assert.equal(createClaudeCapacityReader(join(dir, 'missing'))('own', NOW).state, 'unknown');
+});
+
+test('reader: two accounts never lend to each other; keyless records never lend (wren #19888)', t => {
+  const dir = tmp(t);
+  const put = (id, record) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ five_hour: null, seven_day: null, spend_limit: null, ...record }));
+  // wren's probe: account A's bird a1 last rendered 20 min ago with 70% of the week left; account B's bird b1
+  // rendered just now with its 5-hour window full.
+  put('a1', { seven_day: { used_percentage: 30, resets_at: inHours(90) }, at: new Date(NOW - 20 * 60_000).toISOString(), account: KEY_A });
+  put('b1', { five_hour: { used_percentage: 100, resets_at: inHours(2) }, seven_day: { used_percentage: 80, resets_at: inHours(90) }, at: new Date(NOW).toISOString(), account: KEY_B });
+  const a1 = createClaudeCapacityReader(dir)('a1', NOW);
+  assert.deepEqual([a1.state, a1.weeklyRemainingPct, a1.source], ['available', 70, 'Claude Code status line'],
+    `account A must not read account B's exhausted 5-hour window: ${JSON.stringify(a1)}`);
+  assert.equal(createClaudeCapacityReader(dir)('b1', NOW).state, 'exhausted', 'B itself is exhausted');
+  // The same account still lends, as before.
+  put('a2', { seven_day: { used_percentage: 50, resets_at: inHours(90) }, at: new Date(NOW).toISOString(), account: KEY_A });
+  const borrowed = createClaudeCapacityReader(dir)('a1', NOW);
+  assert.deepEqual([borrowed.weeklyRemainingPct, borrowed.source], [50, 'Claude Code status line (another session)']);
+  // A keyless record (written before this change, or by anything else) neither lends nor borrows.
+  put('old', { seven_day: { used_percentage: 99, resets_at: inHours(90) }, at: new Date(NOW + 60_000).toISOString() });
+  assert.equal(createClaudeCapacityReader(dir)('a1', NOW).weeklyRemainingPct, 50, 'a keyless record never lends');
+  put('k0', { seven_day: { used_percentage: 10, resets_at: inHours(90) }, at: new Date(NOW - 60 * 60_000).toISOString() });
+  const keyless = createClaudeCapacityReader(dir)('k0', NOW);
+  assert.deepEqual([keyless.weeklyRemainingPct, keyless.source], [90, 'Claude Code status line'], 'a keyless bird reads only its own file');
 });
 
 test('label: 5-hour window, "as of" when older than 6 h, API-key text', () => {
