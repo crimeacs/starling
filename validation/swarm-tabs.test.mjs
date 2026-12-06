@@ -29,7 +29,10 @@ function hcomFixture() {
   const [command, ...args] = process.argv.slice(2);
   const read = name => JSON.parse(readFileSync(join(process.env.HCOM_DIR, name), 'utf8'));
   if (command === 'list') console.log(JSON.stringify(read('roster.json')));
-  if (command === 'events' && args.includes('--follow')) setInterval(() => {}, 1000);
+  if (command === 'events' && args.includes('--follow')) {
+    const owner = process.ppid;
+    setInterval(() => { if (owner === 1 || process.ppid !== owner) process.exit(0); }, 1000);
+  }
   if (command === 'kill') {
     const row = read('roster.json').find(agent => agent.name === args[0]);
     if (!row?.fixturePid) process.exit(2);
@@ -125,7 +128,8 @@ async function setup(t) {
   const cli = async (...args) => JSON.parse((await exec(process.execPath, ['starling', 'swarm', ...args], {
     cwd: root, env, timeout: 8500,
   })).stdout);
-  return { root, runtime, worker, base, get, post, cli, restart: async () => { await stopChild(bridge); await start(); } };
+  const duplicate = () => exec(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, env, timeout: 8500 });
+  return { root, runtime, worker, base, get, post, cli, duplicate, restart: async () => { await stopChild(bridge); await start(); } };
 }
 
 test('tab preferences are durable, move past hidden tabs, and allow restoration of absent archived ids', t => {
@@ -160,6 +164,27 @@ test('tab API and CLI keep archived goals alive and persist across a bridge rest
   assert.deepEqual((await fixture.cli('list')).swarmTabs.hidden, ['qa-end']);
   assert.deepEqual((await fixture.cli('show', 'qa-end')).swarmTabs.hidden, []);
   assert.equal((await fixture.get('/api/snapshot')).swarms.find(sw => sw.id === 'qa-other').stage.lifecycle.state, 'live');
+});
+
+test('a duplicate bind preserves the running bridge token and CLI access', { timeout: 20000 }, async t => {
+  const fixture = await setup(t);
+  const readToken = () => readFileSync(join(fixture.runtime, 'bridge-ipc.token'), 'utf8');
+  const readPid = () => readFileSync(join(fixture.runtime, 'live-starling-bridge.pid'), 'utf8');
+  const token = readToken();
+  const pidRecord = readPid();
+  const { pid } = await fixture.get('/api/health');
+  let error;
+  await assert.rejects(fixture.duplicate(), err => {
+    error = err;
+    return err.code === 1;
+  });
+
+  assert.equal(readPid(), pidRecord);
+  assert.ok(readToken() === token, 'the duplicate bind changed the running bridge token');
+  assert.equal((await fixture.get('/api/health')).pid, pid);
+  assert.deepEqual((await fixture.cli('hide', 'qa-end')).swarmTabs.hidden, ['qa-end']);
+  assert.equal(error.stdout, '');
+  assert.equal(error.stderr, `Port ${new URL(fixture.base).port} already serves a Starling bridge (pid ${pid}). Use ./starling down or set STARLING_PORT.\n`);
 });
 
 test('Chrome tab management and counterfactual capture', { skip: !process.env.STARLING_PLAYWRIGHT_MODULE, timeout: 45000 }, async t => {
