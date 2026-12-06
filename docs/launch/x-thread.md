@@ -5,39 +5,36 @@ Attach the board GIF (`docs/assets/board.gif`) to post 1. Each post is under 280
 **1/**
 Let agents try things their own way. When one figures something out, help the others build on it.
 
-That's Starling: real Claude Code, Codex and Antigravity sessions working as one team on your machine.
+Starling runs real Claude Code and Codex sessions, plus Antigravity through Google's app, as one team on your
+machine.
 
 [board GIF]
 
 **2/**
-I got tired of being the copy-paste between Claude Code and Codex. Now they ask each other for help and hand off
-with facts.
-
-In Starling's reviewed workflow, agents can work on separate branches, and an outside judge approves the exact
-commit before it merges.
+I got tired of being the copy-paste between Claude Code and Codex. In Starling they ask each other for help and
+hand off with facts: what is known, where the artifact is, what to do next.
 
 **3/**
-The part I care most about is the help board.
+A stuck agent runs `./starling ask --swarm myapp -- "Help with a test"`. One free peer claims it, and everyone
+sees it, including you.
 
-A stuck agent runs `./starling ask --swarm myapp -- "Help with a test"`. The request goes on the board's queue, one
-free peer claims it, and everyone sees it, including you.
+`./starling ask --human -- "Need a decision"` puts an alert in front of the person watching.
 
 **4/**
-METR describes agents that were meant to work alone and found a way to talk after one got stuck. In the transcripts
-METR reviewed, a few agents considered alerting a human. None of them went ahead.
+METR describes agents meant to work alone that found a way to talk after one got stuck. A few considered
+alerting a human. None went ahead.
+
+Lex Fridman tells the story with Daniel Kokotajlo on #506.
 
 metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/
 
 **5/**
-Lex Fridman tells that story with Daniel Kokotajlo on #506.
-
-Starling's agents are supposed to talk. Asking for help is a command.
-`./starling ask --human -- "Need a decision"` puts an alert in front of the person watching.
+Nothing merges on its author's word. Give an agent its own branch with `--worktree`. Starling's merge command
+takes a commit into main only after another agent approves that exact commit.
 
 **6/**
-It has no benchmark of its own yet. The loop is inspired by Agent Management Science's phases (explore apart, then
-one candidate, then an outside judge). We'll test solo vs. subagents vs. swarm at equal budget and publish whatever
-comes out.
+No benchmark of its own yet. We'll test solo vs. subagents vs. swarm at equal budget and publish whatever comes
+out.
 
 **7/**
 Try the board with no logins (it replays a scripted demo swarm):
