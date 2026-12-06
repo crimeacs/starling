@@ -19,7 +19,7 @@
 // the bird asked at the end writes the real one, and the request it gets carries the four
 // questions with a good and a bad example.
 import { execFileSync } from 'node:child_process';
-import { parseAmsSignal } from '../adapter/ams.mjs';
+import { parseAmsSignal, verdictLine } from '../adapter/ams.mjs';
 import { parseUtcMs } from './goal-epoch.mjs';
 
 export const SUMMARY_PARTS = Object.freeze([
@@ -153,11 +153,12 @@ export function boardFacts({ board = [], merges = [], unmerged = [], check = nul
 
 /** The line only Starling writes: what the board does not show as verified. Null when nothing is open. */
 export function notVerifiedLine(facts) {
+  const { unverified, notStarted } = leftOpen(facts);
   const parts = [];
-  if (facts.unverified.length) parts.push(`${listLabels(facts.unverified)} (closed unverified)`);
-  if (facts.notStarted.length) parts.push(`${listLabels(facts.notStarted)} (never started)`);
+  if (unverified.length) parts.push(`${listLabels(unverified)} (closed unverified)`);
+  if (notStarted.length) parts.push(`${listLabels(notStarted)} (never started)`);
   if (!parts.length) return null;
-  const open = facts.unverified.length + facts.notStarted.length;
+  const open = unverified.length + notStarted.length;
   // The delivery was accepted after all of it: older work, said as such and never as a doubt about the file.
   if (isFinished(facts)) return `Earlier work not verified, ${plural(open, 'card')} from before the accepted version: ${parts.join('; ')}.`;
   return `Not verified, ${open} of ${plural(facts.cards.total, 'card')}: ${parts.join('; ')}.`;
@@ -171,6 +172,17 @@ export function notVerifiedLine(facts) {
 export function isFinished(facts) {
   const d = facts?.delivery;
   return Boolean(d?.file && d.verdict?.accept && !(d.later > 0));
+}
+
+// The cards the board left without a verdict, less the card of the delivered version itself. The
+// board files a verdict under the card its thread matched, which is often another one; the journal
+// ties the verdict to the candidate, and that candidate's card (`delivery.covered`) was judged by it.
+// `accepted: true` leaves out only a card the verdict accepted: a rejected one is judged, not verified.
+function leftOpen(facts, { accepted = true } = {}) {
+  const d = facts?.delivery;
+  const covered = new Set(d?.verdict && (d.verdict.accept || !accepted) ? rows(d.covered).map(String) : []);
+  const keep = card => !covered.has(String(card.id));
+  return { unverified: rows(facts?.unverified).filter(keep), notStarted: rows(facts?.notStarted).filter(keep) };
 }
 
 // ---------- R11: Starling's own four lines ----------
@@ -258,11 +270,13 @@ export const goalFile = goal => goalObject(goal)?.path || pathsIn(goal)[0] || ''
  * that names a file of the same kind (.pptx for a goal that asks for one). A goal that names no
  * file has no file Starling can call the delivery: a note posted on the way would read as the
  * answer. Its state is the last verdict on it: from another bird, later than it, on its thread or
- * in reply to it, and, when both give a sha256, with one in common.
+ * in reply to it, and, when both give a sha256, with one in common. A verdict whose own line names
+ * another version ("ACCEPT: v1 is fine, I have not opened v2") is about that one, unless it gives
+ * this one's hash.
  *
  * { file, version, candidate: { eventId, by }, verdict: { eventId, by, accept } | null,
  *   earlier: versions of it posted before, later: cards worked on after its verdict and never verified,
- *   accepts: { count, judges, branches } }
+ *   covered: ids of the cards that verdict judged (the candidate's own card), accepts: { count, judges, branches } }
  * `accepts` is every other thing the journal shows accepted (a branch, a version), for a goal that
  * was not delivered as one file. `file` is '' when the journal holds no candidate; null when it
  * holds neither a candidate nor an accept. `events` is the goal's journal.
@@ -289,7 +303,7 @@ export function deliveryOf({ events = [], goal = '', board = [], goalStartedAt =
       replyTo: Number(ev.data?.reply_to) || 0, shas: (text.match(SHA256) || []).map(sha => sha.toLowerCase()) };
     if (signal.candidate) posted.push({ ...row, files: postedPaths(text), version: VERSION.exec(signal.candidate)?.[1] || '' });
     if (signal.verdict === 'ACCEPT' || signal.verdict === 'REJECT') {
-      verdicts.push({ ...row, accept: signal.verdict === 'ACCEPT' });
+      verdicts.push({ ...row, accept: signal.verdict === 'ACCEPT', version: (VERSION.exec(verdictLine(text))?.[1] || '').toLowerCase() });
       // What was accepted, once each: a bird's branch when the verdict names one, else the version, the hash, the message.
       const branch = /\bbird\/([a-z0-9][a-z0-9_-]*)/i.exec(text)?.[1]?.toLowerCase();
       if (signal.verdict === 'ACCEPT' && row.by && row.by !== branch) accepted.set(branch ? 'bird/' + branch : row.shas[0] || String(row.id), { by: row.by, branch: Boolean(branch) });
@@ -301,18 +315,24 @@ export function deliveryOf({ events = [], goal = '', board = [], goalStartedAt =
   const candidates = named.length ? named : kind ? pick(file => extOf(file) === kind) : [];
   const last = candidates.at(-1);
   if (!last) return accepts.count ? { file: '', version: '', candidate: null, verdict: null, earlier: 0, later: 0, accepts } : null;
+  const sameBytes = verdict => verdict.shas.some(sha => last.shas.includes(sha));
   const about = verdict => verdict.id > last.id && verdict.by && verdict.by !== last.by
     && ((last.thread && verdict.thread === last.thread) || verdict.replyTo === last.id)
-    && (!last.shas.length || !verdict.shas.length || verdict.shas.some(sha => last.shas.includes(sha)));
+    && (!last.shas.length || !verdict.shas.length || sameBytes(verdict))
+    && (sameBytes(verdict) || !last.version || !verdict.version || verdict.version === last.version.toLowerCase());
   const verdict = verdicts.filter(about).at(-1) || null;
   const key = c => c.version || c.shas[0] || String(c.id);
   const earlier = new Set(candidates.slice(0, -1).map(key));
   earlier.delete(key(last));
   const settledAt = verdict?.id ?? last.id;
-  const later = rows(board).filter(card => card && !card.workType && card.lane !== 'done' && card.lane !== 'cancelled' && card.closedAs !== 'not-started'
-    && Number(card.freshness?.lastEventId ?? card.updatedSeq) > settledAt).length;
+  const lastSeq = card => Number(card.freshness?.lastEventId ?? card.updatedSeq);
+  const cards = rows(board).filter(card => card && !card.workType);
+  const later = cards.filter(card => card.lane !== 'done' && card.lane !== 'cancelled' && card.closedAs !== 'not-started' && lastSeq(card) > settledAt).length;
+  // The card of the judged version: its last event is that candidate, or lies on the candidate's thread up to the verdict.
+  const covered = verdict ? cards.filter(card => card.id != null && (lastSeq(card) === last.id
+    || (last.thread && clean(card.thread).toLowerCase() === last.thread && lastSeq(card) >= last.id && lastSeq(card) <= verdict.id))).map(card => String(card.id)) : [];
   return { file: last.file, version: last.version, candidate: { eventId: last.id, by: last.by },
-    verdict: verdict ? { eventId: verdict.id, by: verdict.by, accept: verdict.accept } : null, earlier: earlier.size, later, accepts };
+    verdict: verdict ? { eventId: verdict.id, by: verdict.by, accept: verdict.accept } : null, earlier: earlier.size, later, covered, accepts };
 }
 
 // ---------- R11: Starling's own four lines, the answer first ----------
@@ -361,6 +381,9 @@ function conclusionLine(facts, thing) {
   const forms = thing?.path ? fileNames(thing.object, thing.path) : thing ? objectForms(thing.object) : [];
   if (d?.file) {
     const names = fileNames(thing?.object, baseName(d.file), d.version);
+    // Accepted, and then worked on: the accept is a fact, "finished" is not (isFinished).
+    if (d.verdict?.accept && d.later > 0) return firstFit(names.map(name => 'Accepted by @' + d.verdict.by + ': ' + name + '; later work on it was not judged.'),
+      'Accepted by @' + d.verdict.by + ': the last judged version; later work on it was not judged.');
     if (d.verdict?.accept) return firstFit(names.map(name => 'Finished: ' + name + ', accepted by @' + d.verdict.by + '.'), 'Finished: the last version was accepted by @' + d.verdict.by + '.');
     if (d.verdict) return firstFit(names.map(name => 'Not finished: @' + d.verdict.by + ' rejected ' + name + ', and no later version followed.'),
       names.map(name => 'Not finished: @' + d.verdict.by + ' rejected ' + name + '.'), 'Not finished: @' + d.verdict.by + ' rejected the last version.');
@@ -410,7 +433,7 @@ function meansLine(facts) {
   if (d?.file) {
     if (!d.verdict) return 'Treat it as a draft: no other bird has checked the last version.';
     if (!d.verdict.accept) return 'Do not use it as it is: the last word on it is a reject.';
-    if (d.later > 0) return 'Usable, with one caveat: work went on after that verdict and nobody judged it.';
+    if (d.later > 0) return 'Check it before use: work went on after the accept, so the file may not be the accepted one.';
     // Cards left open from before the verdict change nothing the rider does: they are under "More".
     return 'Ready to use.';
   }
@@ -435,7 +458,10 @@ function whyLine(facts, made) {
     bits.push(d.verdict ? '@' + d.verdict.by + (d.verdict.accept ? ' accepted ' : ' rejected ') + it + ' (#' + d.verdict.eventId + ')'
       : '@' + (d.candidate.by || 'a bird') + ' posted ' + it + ' (#' + d.candidate.eventId + ') and no verdict followed');
     if (d.earlier) bits.push(plural(d.earlier, 'earlier version') + (d.earlier === 1 ? ' was' : ' were') + ' superseded');
-    if (open > 0) bits.push(plural(open, 'card') + ' never got a verdict');
+    // The card of the judged version got this verdict, whatever the board filed it under.
+    const unjudged = leftOpen(facts, { accepted: false });
+    const left = unjudged.unverified.length + unjudged.notStarted.length;
+    if (left > 0) bits.push(plural(left, 'card') + ' never got a verdict');
     else if (facts.check) bits.push('@' + (facts.check.by || 'the integrator') + ' checked the whole goal');
   } else {
     const judged = facts.verified.filter(v => v.judge && v.eventId);
@@ -871,7 +897,7 @@ function finalize(summary, facts, { deliverable = null } = {}) {
     deliverable,
     finished: isFinished(facts),
     notVerified: notVerifiedLine(facts),
-    facts: { cards: facts.cards, merges: facts.merges.length, unmerged: facts.unmerged.length, check: Boolean(facts.check), activeMs: facts.activeMs, tokens: facts.tokens },
+    facts: { cards: facts.cards, open: (left => left.unverified.length + left.notStarted.length)(leftOpen(facts)), merges: facts.merges.length, unmerged: facts.unmerged.length, check: Boolean(facts.check), activeMs: facts.activeMs, tokens: facts.tokens },
   };
   out.status = statusOf(out);
   out.statusLabel = out.status === 'checked' ? `Checked by @${out.check.by}`
@@ -886,15 +912,33 @@ function finalize(summary, facts, { deliverable = null } = {}) {
 const CUT_OFF = /…|\.{3}/;
 const LEFT_OUT = /\band \d+ (?:more|others?)\b/i;
 const ID_OR_HASH = /\b(?:work|post|card|task)-[a-z0-9][a-z0-9.!-]{5,}|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|#\d{2,}/i;
-// A count of cards as the answer: "8 of 10 cards", "All 10 cards", "every card".
-const CARD_COUNT = /\b(?:\d+|all|none|no|every|each|both)\s+(?:of\s+(?:the\s+)?\d+\s+)?(?:the\s+)?(?:\d+\s+)?cards?\b/i;
+// A count as the answer. Of cards, in words: "8 of 10 cards", "All 10 cards", "every card", "most of the cards".
+const CARD_COUNT = /\b(?:\d+|all|none|no|every|each|both|most|some|half|many|few|several|majority|rest)\s+(?:of\s+)?(?:the\s+)?(?:\d+\s+)?cards?\b/i;
+// Of the board, in figures: a ratio or a percent in a clause about what is verified or done
+// ("8/10 verified", "80% of the board is verified"), and the board's own count wherever it stands.
+const TALLY = /\b(?:verified|unverified|done|complete|completed|accepted|closed|finished|cards?|board|tasks?|items?)\b|\bof the work\b/i;
+function countAsAnswer(value, facts) {
+  const cards = CARD_COUNT.exec(value)?.[0];
+  if (cards) return 'of cards ("' + cards + '")';
+  const c = facts?.cards;
+  // A path is not a ratio ("reports/2026/12/q4.pdf").
+  for (const clause of String(value || '').replace(PATH, ' ').split(/[,;:.!?()\u2014\u2013]+(?:\s|$)/)) {
+    const figures = [...clause.matchAll(RATIO), ...clause.matchAll(PERCENT)];
+    if (!figures.length) continue;
+    if (TALLY.test(clause)) return '("' + clause.trim() + '")';
+    const own = figures.find(m => m[2] !== undefined && c?.total > 0 && Number(m[2]) === c.total && Number(m[1]) === c.verified);
+    if (own) return '("' + own[0] + '", the board\'s own)';
+  }
+  return '';
+}
 /**
  * Line one answers the goal: what was delivered, its state, where it is. '' when it does. The file
  * to name is the one the journal shows delivered, or the one the goal names; a goal that names no
  * file and a journal with no candidate leave nothing Starling can hold the line to.
  */
 function answerProblem(value, facts) {
-  if (CARD_COUNT.test(value)) return `"Conclusion" is a count of cards ("${CARD_COUNT.exec(value)[0]}"). Line one answers the goal: what was delivered, its state, where it is. Counts belong in "Why it holds".`;
+  const count = countAsAnswer(value, facts);
+  if (count) return `"Conclusion" is a count ${count}. Line one answers the goal: what was delivered, its state, where it is. Counts belong in "Why it holds".`;
   const files = [facts?.delivery?.path, facts?.delivery?.file, goalFile(facts?.goal)].filter(Boolean).map(file => baseName(file));
   if (files.length && !files.some(file => value.toLowerCase().includes(file.toLowerCase()))) {
     return `"Conclusion" does not name what was delivered. Line one answers the goal: name ${files[0]}, say its state (finished, accepted by whom, or what is missing) and where it is.`;

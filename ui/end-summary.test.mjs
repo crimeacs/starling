@@ -211,6 +211,13 @@ test('R11: a finished summary does not argue with itself: the open count and the
   assert.match(head(doubt), /<span class="es-open" title="[^"]*">.*?2 of 10 not verified<\/span>/);
   assert.equal(count(doubt, 'class="es-chip"'), 3);
   assert.ok(!renderEndSummary({ ...done, finished: false }, { expanded: true }).includes('Earlier work not verified: 2 cards'));
+  // The count is the summary's own (`facts.open`): a card the accept of the delivery covers is not in it.
+  const covered = renderEndSummary({ ...done, facts: { ...done.facts, open: 1 }, notVerified: 'Earlier work not verified, 1 card from before the accepted version: B (never started).' }, { expanded: true });
+  assert.ok(covered.includes('Earlier work not verified: 1 card</span>') && !covered.includes('2 cards'));
+  assert.ok(!renderEndSummary({ ...done, facts: { ...done.facts, open: 0 }, notVerified: null }, { expanded: true }).includes('es-open'), 'nothing left open: no amber at all');
+  assert.ok(head(renderEndSummary({ ...done, finished: false, facts: { ...done.facts, open: 1 } })).includes('1 of 10 not verified'));
+  // COUNTERFACTUAL: a summary stored before the field has the board's count.
+  assert.ok(renderEndSummary(done, { expanded: true }).includes('Earlier work not verified: 2 cards'));
   // COUNTERFACTUAL: finished with nothing left open has no such chip at all.
   assert.ok(!renderEndSummary({ ...done, facts: { cards: { total: 10, verified: 10 } }, notVerified: null }, { expanded: true }).includes('es-open'));
 });

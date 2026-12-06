@@ -552,14 +552,21 @@ test('R11: the ended card answers the goal first: the delivered file, its accept
   assert.equal(own.parts.means, 'Ready to use.');
   // Accepted and nothing worked on after: the board is headed "Finished", and the open cards are earlier work.
   assert.equal(own.finished, true);
-  assert.match(own.notVerified, /^Earlier work not verified, \d+ cards from before the accepted version: /);
-  assert.match(own.parts.why, /^@rook accepted version 3 \(#8\); 1 earlier version was superseded; \d+ cards never got a verdict\.$/);
+  assert.match(own.notVerified, /^Earlier work not verified, \d+ cards? from before the accepted version: /);
+  assert.match(own.parts.why, /^@rook accepted version 3 \(#8\); 1 earlier version was superseded; \d+ cards? never got a verdict\.$/);
   assert.deepEqual(own.parts.next, ['Nothing: it is done.']);
   // The path the rider opens is the file found in the swarm's folder, with the verdict behind it.
   assert.deepEqual(own.deliverable, { path: onDisk, eventId: 8 });
   // It is frozen on the end record, and the ended board and `status` show the same.
   const record = fx.ends().swarms[fx.swarm];
-  assert.deepEqual({ ...record.endFacts.delivery, accepts: undefined }, { file: 'report-final.pdf', version: '3', candidate: { eventId: 7, by: 'moth' }, verdict: { eventId: 8, by: 'rook', accept: true }, earlier: 1, later: 0, accepts: undefined, path: onDisk });
+  assert.deepEqual({ ...record.endFacts.delivery, accepts: undefined, covered: undefined }, { file: 'report-final.pdf', version: '3', candidate: { eventId: 7, by: 'moth' }, verdict: { eventId: 8, by: 'rook', accept: true }, earlier: 1, later: 0, covered: undefined, accepts: undefined, path: onDisk });
+  // The candidate's own card (closed with no verdict of its own on the board) is the one that accept judged:
+  // the summary does not list the accepted version among the unverified, and the board's count is not rewritten.
+  const judged = record.board.find(c => c.thread === 'report');
+  assert.deepEqual([judged.lane, record.endFacts.delivery.covered], ['closed', [judged.id]]);
+  assert.deepEqual([own.facts.cards.total - own.facts.cards.verified, own.facts.open], [8, 7]);
+  assert.match(own.notVerified, /^Earlier work not verified, 7 cards from before the accepted version: /);
+  assert.match(own.parts.why, /; 7 cards never got a verdict\.$/);
   const board = (await fx.snapshot()).stage.endSummary;
   assert.deepEqual(board.parts, own.parts);
   assert.deepEqual(board.deliverable, own.deliverable);

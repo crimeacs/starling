@@ -21,13 +21,21 @@ times ends with ten cards, and "8 of 10 verified" does not say whether there is 
 
 - The delivery is the last `CANDIDATE:` message that names the goal's file. If none names it, Starling takes the
   last one that names a file of the same kind (a `.pptx` for a goal that asks for one).
-- Its state is the last `VERDICT:` on it from another bird, sent on the same thread or as a reply to the
-  candidate. When both messages give a sha256, they must share one.
+- Its state is the last `VERDICT:` on it from another bird, sent after it, on the same thread or as a reply to
+  the candidate. When both messages give a sha256, they must share one.
+- A verdict whose own line names another version ("ACCEPT: v1 is fine") is about that version, unless it gives
+  the hash of this one.
+- The card of the judged version is judged by that verdict, whichever card the board filed it under. The
+  summary does not count it as unverified. The count in the board's head is the board's own and does not change.
 - A goal that names no file has no file on the card. Starling then says what the board shows.
 
 The board is headed "Finished" when that file was accepted and no card was worked on after the verdict. Cards
 left open from before the verdict are listed under "More" as earlier work. In every other case the board is
 headed "Ended", and the number of cards that were not verified stays at the top of the summary.
+
+When a card was worked on after the accept, line one does not say "Finished". It reads "Accepted by @judge: the
+intro slide (IntroSlide.pptx, version 9b); later work on it was not judged.", and line two tells you to check
+the file before you use it, because it may no longer be the accepted one.
 
 ## Who writes it
 
@@ -46,7 +54,8 @@ cites its evidence with `--evidence verdict:#<event>`, `test:#<event>`, `commit:
 
 Starling checks every citation against the journal and git. It refuses a summary when:
 
-- line one is a count of cards ("8 of 10 cards were verified"),
+- line one is a count, in any form: "8 of 10 cards were verified", "most of the cards", "8/10 verified",
+  "80% of the board is verified". A figure about the thing itself ("30% smaller") is not a count,
 - line one does not name the delivered file, when the journal or the goal names one,
 - line one names a card id, a hash or an event number in place of the thing,
 - a sentence is cut off, runs past 140 characters, or says "and 7 more".
@@ -66,5 +75,9 @@ It may write the summary. It cannot be the outside check of it, because it worke
 - A card with no thread ties nobody, so work handed over without a card thread is not counted.
 - A tied bird's merge into main inside the goal's window is counted even if it was made for its own swarm.
 - For a goal that names no file, only a bird-written summary can name what was delivered.
+- A verdict line that names no version and gives no hash counts for the last version posted before it on the
+  thread. Starling cannot tell which version the judge opened.
+- A verdict line that mentions an earlier version before the one it judges ("unlike v9, v9b opens") is read as
+  being about the earlier one when it gives no hash. The card then says nobody judged the last version.
 - The path under line one is where Starling found the file, in the swarm's folder or the checkout. A file that
   is moved later is not followed.

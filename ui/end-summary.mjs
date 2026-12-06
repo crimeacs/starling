@@ -133,7 +133,8 @@ export function renderEndSummary(summary, { view = 'summary', expanded = false, 
   const p = summary.parts;
   const tone = summary.status === 'checked' ? 'strong' : summary.status === 'cited' ? 'ok'
     : summary.status === 'unverified' || summary.status === 'rejected' ? 'warn' : 'plain';
-  const open = summary.facts?.cards ? summary.facts.cards.total - summary.facts.cards.verified : 0;
+  // `facts.open` leaves out a card the accept of the delivery covers; a summary stored before it has the board's count.
+  const open = Number.isInteger(summary.facts?.open) ? summary.facts.open : summary.facts?.cards ? summary.facts.cards.total - summary.facts.cards.verified : 0;
   const flags = rows(summary.flags).map(f => `<span class="es-chip" data-ok="false" title="A count in the text that Starling cannot stand behind">${ICON.warn}<span>says “${esc(f.claim)}” · ${esc(f.note || `board: ${f.board}`)}</span></span>`);
   const finished = summary.finished === true;
   const evidence = [...rows(summary.evidence).filter(e => !e.ok), ...rows(summary.evidence).filter(e => e.ok)];
