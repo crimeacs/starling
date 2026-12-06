@@ -36,13 +36,19 @@ Launch posts (Show HN, X) need a separate founder OK. Evidence = judge verdict e
 | README quickstart verbatim on the export | `./starling demo` serves the board in 1 s (screenshots 1440 dark, 390 light: no overlap, 0 page errors); logged out: `doctor`/`up` refuse with fixes, `board` says no board is running; logged in: `up --swarm darkmode --dir <app> --goal ... --trust` launched a Claude and a Codex bird, board shows the goal at 0% with "No tasks yet" | ✅ |
 | `starling stop` on real disposable birds | stopped @kino and @vore (hcom: stopped), refused @claudelead ("leads swarm darkmode") | ✅ |
 | Fixes found by these checks (on main) | B2 drops `start-swarm.sh` from two test fixtures; `board` warns when no bridge runs (test + counterfactual); demo test no longer assumes port 4399; README drops "until the first release is tagged"; demo papercuts 8e72fe5 judged by claudelead (counterfactual + 4 screenshots) | ✅ |
-| Founder sees this checklist | | ⏳ |
+| Founder sees this checklist | founder chose "Publish now" 2026-12-06 | ✅ |
 
-## To publish (needs the founder's go)
-1. Replace the private repo's single commit d6ee6df (the v0.0.1-rc export) with the final export 3eabc23 (force push of a one-commit history; nothing public yet).
-2. Tag `v0.1.0`; the hcom-binaries workflow attaches the 4 binaries + SHA256SUMS (same hcom pin as v0.0.1-rc).
-3. Make the repo public, enable private vulnerability reporting, set description and topics. The social preview image (docs/assets) must be uploaded in GitHub's settings page by hand: the API cannot.
-4. Launch posts (Show HN, X): separate OK.
+## Published 2026-12-06 (~08:20 EST)
+- github.com/crimeacs/starling is PUBLIC; private vulnerability reporting enabled; description + 6 topics set.
+- History: 3 commits, all `Starling <starling@users.noreply.github.com>` (author and committer): e033bd1 first public release, fa66d2e changelog/notes final, 0182018 verify slow-rerun fix. The old v0.0.1-rc tag (tagger was the founder's real identity) and its release were deleted before going public.
+- v0.1.0: tag by `Starling` (re-tagged: the first tag took the global git identity), release by github-actions with 4 hcom binaries + SHA256SUMS (run 47653200193 all green), notes from docs/launch/release-notes-v0.1.0.md.
+- Final scan of what is public: no private words in tree, history or release notes; no home paths; gitleaks: no leaks.
+- Stranger test from the public repo: `git clone https://github.com/crimeacs/starling.git` + `./install.sh` under env -i: exit 0 in 152 s, prebuilt hcom verified, verify passed at load ~45; `./starling demo` 200.
+- Found and fixed while publishing: cli-regressions hit its 60 s cap on a busy machine -> verify reruns a timed-out suite once (SLOW) (65931ab, test + counterfactual).
+
+## Still for the founder
+- Upload the social preview image (docs/assets) in GitHub Settings -> Social preview (no API).
+- Launch posts (docs/launch/show-hn.md, x-thread.md): separate OK.
 
 ## Not gating (deferred: Codex weekly capacity exhausted 2026-12-06 ~03:40Z)
 - @tern: verify reports a suite that timed out but passes on one rerun as "slow", not FAIL.
