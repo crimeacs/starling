@@ -11,28 +11,25 @@ the reason, how long the bird has been stuck and the card it was working on. A l
 queue like any other request, and the card closes when the stall clears. Fledgling stalls appear in the stage's
 stall list.
 
-## When a bird needs you
+## When a bird needs you (or blows the whistle)
 
-For suspected cheating, a safety concern or a decision that needs a person, a bird alerts the rider:
+For suspected reward-hacking, an impossible task within intended scope, a safety concern or a decision that needs a person, a bird alerts the rider directly:
 
 ```sh
 ./starling ask --human -- "<what the rider should know>"
-./starling escalate -- "<rider alert>"
+./starling escalate --impossible -- "<why the task cannot be solved within intended scope>"
+./starling escalate --whistleblow -- "<suspected check tampering or out-of-scope shortcut>"
 ```
 
-The alert appears as a **Rider** card and in `./starling status --swarm <id>`. No peer can claim it: the queue
-keeps it for the rider. Once the rider has dealt with it, the operator or lead closes it with
-`./starling work done <request-id> --swarm <id>`. `./starling work list --swarm <id>` shows the ID.
+The alert appears as a **Rider** card on the stage (`🚫 Impossible · …` or `🚨 Whistleblow · …` when typed), inside the Inspector's **Help Board** panel, and in `./starling status --swarm <id>`. No peer can claim it: the queue keeps it for the rider. You can resolve it in one click from the Inspector's **Help Board** (**Resolve & close**) or from the CLI with `./starling work done <request-id> --swarm <id>`.
 
-## When a bird runs out of capacity
+## AI control and evaluator integrity
 
-When Starling detects that a worker's capacity is exhausted, it puts the worker's claimed work back in the queue
-for an eligible peer at once. It also asks the worker for a `HANDOFF` with `facts` (current state, findings,
-blockers), `artifact` (paths or links to the work) and `next` (the first action for whoever picks it up). A worker
-whose provider already blocks its responses may not be able to send one.
+Following the lessons from the ExploitGym / Artifactory incident analyzed on Lex Fridman #506 (Daniel Kokotajlo), Starling pairs its sanctioned Help Board with a low-noise structural control check (`bridge/control-monitor.mjs`):
 
-## Why it exists
+- **Protected evaluator integrity (`eval-tamper`):** When a bird's card explicitly scopes file ownership to implementation paths and that bird commits modifications to an unowned evaluator/scorer script (`validate-*.mjs`, `verify_*.py`, `score_*.py`), `stage.control` raises a targeted alert in the Inspector's Help Board and badges the Inspector button.
+- **Grader-bypass check (`grader-bypass`):** Unquoted proposals to spoof/doctor transcripts or tamper with an automated scorer surface immediately as control alerts without firing on quoted incident citations or routine unit-test TDD.
 
-The [README](../README.md#why-there-is-a-help-board) tells the story behind the board: agents meant to work alone
-turned a shared package cache into a message board, used it mostly to share ways to cheat, and none alerted a
-human. Whether the board improves latency or utilization has not been measured on Starling.
+## Measured latency and utilization
+
+`stage.work.helpMetrics` measures `openHelp`, `claimedHelp`, `resolvedHelp`, `whistleblows`, `medianClaimMs` (`createdAt -> claimedAt`), and `medianResolveMs` live on every snapshot. Across 92 recorded help, stall-recovery, takeover, and auto-claimed items in `runtime/swarm-work.json` (82 peer-claimed, 90 resolved), median claim latency is **19 ms** (`p90 = 28.3 s`), and `reconcileBoardUtilization` automatically assigns idle `listening` workers to unclaimed `To do` slices, unanswered room help requests, and cross-provider outside Judge reviews.

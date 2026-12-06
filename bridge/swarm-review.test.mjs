@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
 import { parseAmsSignal } from '../adapter/ams.mjs';
-import { changeRequest, createRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork, reconcileTakeovers } from './swarm-work.mjs';
+import { changeRequest, createRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork, reconcileBoardUtilization, reconcileTakeovers } from './swarm-work.mjs';
 import { createOrchestration } from './orchestration.mjs';
 import { buildDemoSnapshot, compileFixture, loadFixture } from './demo-server.mjs';
 import { callsRider, cardTitle, claimReviewNotices, createMergeReceipts, needsReviewer, projectReviews, reconcileReviews, reviewInvitation, reviewKey, reviewNoticesDue } from './swarm-review.mjs';
@@ -638,6 +638,43 @@ rule('a card whose assignment is not in the window gets no automated review', as
   assert.deepEqual(s.frame().reviews.map(item => item.review.card), [`post-${asked}`]);
   // A card that folded a known assignment in keeps its "post-" id first and is still judged.
   assert.equal(needsReviewer({ ...card, id: `post-77.${card.id}` }, { agents: new Map(), lead: 'lead' }), true);
+});
+
+// Lead #30409: main's utilization pass (reconcileBoardUtilization) also hands waiting Review cards to
+// idle birds, as "Backlog assignment … [phase: judge]" work items; on 2026-12-06 one commit got three
+// of them. In the bridge the review queue owns every automated message about a review: the
+// utilization pass is run with `reviews: false` and leaves waiting cards alone.
+rule('one owner of review invitations: the utilization pass leaves waiting cards to the review queue', async s => {
+  const { asked } = deliver(s);
+  s.frame();
+  const later = Date.parse(s.events.at(-1).ts) + 10 * 60_000;                  // well past both of its grace periods
+  for (const card of s.entry.stage.board) card.freshness = { lastEventAt: s.events.at(-1).ts };
+  const pass = options => reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', now: later, ...options });
+  const reviewsOf = requests => requests.filter(item => item.state !== 'done' && (item.review || item.autoWork?.kind === 'review' || /judge review/i.test(item.body)));
+  // As the bridge runs it: one open item for the card, the review queue's own.
+  assert.deepEqual(reviewsOf(pass({ reviews: false })).map(item => [item.type, item.review?.card, Boolean(item.autoWork)]), [['review', `post-${asked}`, false]]);
+  await s.dispatch();
+  assert.deepEqual(s.sent.map(message => /Review request/.test(message.body)), [true], 'one invitation, in the review queue\'s words');
+  assert.ok(!s.sent.some(message => /INDEPENDENT JUDGE REVIEW|Complete independent Judge review/.test(message.body)));
+  // A judge the queue invited and that sits idle is not sent a second, "resume" message either.
+  for (const worker of s.workers) worker.state = 'listening';
+  s.frame();
+  for (const card of s.entry.stage.board) card.freshness = { lastEventAt: s.events.at(-1).ts };
+  assert.deepEqual(pass({ reviews: false, now: later + 60 * 60_000 }).filter(item => item.autoWork).map(item => item.autoWork.kind), []);
+  // An item the pass opened before (the bridge that ran without the review queue) is withdrawn, not dispatched.
+  const stale = createRequest({ swarm: s.entry.id, startedAt: STARTED, requestedBy: 'wick', thread: 'edit-E', type: 'backlog', body: '[phase: judge] INDEPENDENT JUDGE REVIEW for "Drop rider alert issue".' });
+  stale.autoWork = { kind: 'review', key: `review:post-${asked}:1`, cardId: s.card(asked).id };
+  s.store.mutate(all => { all.push(stale); return true; });
+  assert.deepEqual(pass({ reviews: false }).filter(item => item.id === stale.id).map(item => [item.state, Boolean(item.autoWork.endedAt)]), [['done', true]]);
+  // Called without the option (its own tests, a swarm without the review queue) it still dispatches a judge by itself.
+  const alone = swarm();
+  try {
+    deliver(alone);
+    alone.entry.stage.board = distillBoardCards({ room: null, agents: alone.agents, events: alone.events, idByHandle: new Map(alone.agents.map(agent => [agent.name, agent.id])), maxCards: 40 });
+    for (const card of alone.entry.stage.board) card.freshness = { lastEventAt: alone.events.at(-1).ts };
+    const own = reconcileBoardUtilization(alone.store, alone.entry, alone.store.load(), { workers: alone.workers, events: alone.events, lead: 'lead', now: later });
+    assert.deepEqual(own.filter(item => item.autoWork).map(item => item.autoWork.kind), ['review']);
+  } finally { alone.close(); }
 });
 
 rule("the swarm tab's dot agrees with the header through the whole demo: lit for the rider only", async () => {
