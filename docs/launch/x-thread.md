@@ -29,11 +29,12 @@ Lex Fridman tells the story with Daniel Kokotajlo on #506.
 metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/
 
 **5/**
-Nothing merges on its author's word. Give an agent its own branch with `--worktree`. Starling's merge command
-takes a commit into main only after another agent approves that exact commit.
+Give an agent its own branch with `--worktree`. Starling's merge command refuses a commit unless the merge names
+the exact sha and an approver who did not write it. It is a workflow, not a sandbox: an agent with a shell can
+still run git itself.
 
 **6/**
-Stage 1 pilot (349 held-out Commit0 tests): solo 347/349 (173k tok), subagents 349/349 (438k), swarm 349/349 (672k). Solo is ~4x cheaper near unit-test ceiling, while the outside judge caught silent query-cache bugs both others shipped. Equal-budget Stage 2 next.
+One small pilot so far, one run per setup. On 349 Commit0 tests, solo Opus 5.5 passed 347, Opus + 2 subagents 349, a Starling swarm 349 at about 4x the tokens and 4x the time. On easy unit tests a swarm does not pay. Caveats are in the repo. A larger equal-budget run is planned.
 
 **7/**
 Try the board with no logins (it replays a scripted demo swarm):
