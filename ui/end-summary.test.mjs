@@ -3,7 +3,7 @@
 // Run: node --test ui/end-summary.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { END_SUMMARY_CSS, renderEndSummary } from './end-summary.mjs';
+import { END_SUMMARY_CSS, mountEndSummary, renderEndSummary } from './end-summary.mjs';
 import { boardFacts, mechanicalSummary } from '../bridge/end-summary.mjs';
 import { buildDemoSnapshot, compileFixture, loadFixture } from '../bridge/demo-server.mjs';
 
@@ -150,14 +150,69 @@ test('a board where most cards closed unverified reads as such', () => {
   const html = renderEndSummary(mechanicalSummary(boardFacts({ board, goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }), { expanded: true });
   assert.match(html, /data-tone="plain"[^>]*>From the board · no bird wrote this</);
   assert.match(html, />8 of 10 not verified</);
-  assert.match(html, />Partly verified: the release, with 2 of 10 cards verified\.</);
-  assert.match(html, />8 cards are still open: 7 delivered but not verified, 1 never started\.</);
+  assert.match(html, />Not finished: the release is only partly verified\.</);
+  assert.match(html, />Do not rely on it yet: 7 cards delivered without a verdict, 1 card never started\.</);
   // Eight names do not fit one line: Starling's own list of them is in the foot.
   assert.match(html, /<footer class="es-foot"><p>Not verified, 8 of 10 cards: Card 3, Card 4, Card 5, Card 6, Card 7, Card 8, Card 9 \(closed unverified\); Card 10 \(never started\)\.<\/p>/);
   // COUNTERFACTUAL: the same board fully judged says so and raises no amber.
   const all = renderEndSummary(mechanicalSummary(boardFacts({ board: board.map(c => ({ ...c, lane: 'done', judgedBy: 'r/jori', closedAs: undefined })), goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }));
   assert.match(all, />Shipped, pending the combined check: the release\.</);
   assert.ok(!all.includes('es-open') && !all.includes('never started'));
+});
+
+test('R11: the delivered file is on the card under line one, as a path a click copies', () => {
+  const path = '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
+  const html = renderEndSummary(base({ deliverable: { path, eventId: 31989 } }));
+  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span>${path}</span><i>Copy path</i></button></dd>`));
+  assert.match(renderEndSummary(base({ deliverable: { path } }), { copied: true }), /<i>Copied<\/i>/);
+  // The path is Starling's, never markup: what a bird posted is escaped.
+  assert.match(renderEndSummary(base({ deliverable: { path: 'a"><img src=x>.md' } })), /data-es-copy="a&quot;&gt;&lt;img src=x&gt;\.md"/);
+  // COUNTERFACTUAL: a summary with no delivered file has no such button.
+  for (const deliverable of [null, undefined, {}, { path: '  ' }]) assert.ok(!renderEndSummary(base({ deliverable })).includes('es-file'), JSON.stringify(deliverable));
+  // The click copies the path and says so; nothing else on the panel changes.
+  const copied = [];
+  const listeners = {};
+  const host = { hidden: true, innerHTML: '', firstElementChild: null, addEventListener: (name, fn) => { listeners[name] = fn; } };
+  const doc = { createElement: tag => (tag === 'style' ? { textContent: '' } : host), head: { appendChild() {} }, body: { appendChild() {} } };
+  const win = { addEventListener() {}, navigator: { clipboard: { writeText: text => { copied.push(text); return Promise.resolve(); } } }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame() {}, cancelAnimationFrame() {} };
+  const panel = mountEndSummary({ stage: {}, canvas: {}, doc, win });
+  panel.update({ lifecycle: { state: 'ended' }, endSummary: base({ deliverable: { path } }), summary: { total: 4 } }, { swarmId: 's' });
+  assert.match(host.innerHTML, /<i>Copy path<\/i>/);
+  listeners.click({ target: { closest: () => ({ dataset: { esCopy: path } }) } });
+  return Promise.resolve().then(() => Promise.resolve()).then(() => {
+    assert.deepEqual(copied, [path]);
+    assert.match(host.innerHTML, /<i>Copied<\/i>/);
+    assert.deepEqual(panel.state(), { view: 'summary', expanded: false, visible: true });
+  });
+});
+
+test('R11: a finished summary does not argue with itself: the open count and the other citations are under "More"', () => {
+  const evidence = [
+    { kind: 'verdict', ref: 31989, ok: true, delivery: true, text: '@judge accepted version 9b' },
+    { kind: 'verdict', ref: 30007, ok: true, text: '@judge accepted Candidate v7', card: 'v7' },
+    { kind: 'receipt', ref: 28638, ok: true, text: 'Journey map · signed off without a judge', card: 'r3' },
+  ];
+  const done = base({ finished: true, evidence, facts: { cards: { total: 10, verified: 8 } }, notVerified: 'Earlier work not verified, 2 cards from before the accepted version: A (closed unverified); B (never started).' });
+  const head = html => html.slice(0, html.indexOf('<dl class="es-parts">'));
+  const count = (html, text) => html.split(text).length - 1;
+  const closed = renderEndSummary(done);
+  // In the head: no amber count. By default one chip: the accept of the delivered file.
+  assert.ok(!head(closed).includes('es-open'));
+  assert.equal(count(closed, 'class="es-chip"'), 1);
+  assert.match(closed, /<div class="es-chips"><span class="es-chip" data-ok="true"[^>]*>.*?<span>@judge accepted version 9b<\/span><i>#31989<\/i><\/span><\/div>/);
+  // Under "More": the count as earlier work, the names, and every citation, the delivery's first.
+  const open = renderEndSummary(done, { expanded: true });
+  assert.ok(!head(open).includes('es-open'));
+  assert.match(open, /<footer class="es-foot"><p><span class="es-open" title="[^"]*">.*?Earlier work not verified: 2 cards<\/span><\/p><p>Earlier work not verified, 2 cards from before the accepted version: /);
+  assert.equal(count(open, 'class="es-chip"'), 3);
+  assert.ok(open.indexOf('accepted version 9b') < open.indexOf('accepted Candidate v7'));
+  // COUNTERFACTUAL: the same summary not finished (no accept, or work after it) keeps the amber count in the head and shows every chip.
+  const doubt = renderEndSummary({ ...done, finished: false, evidence: evidence.map(({ delivery, ...row }) => row) });
+  assert.match(head(doubt), /<span class="es-open" title="[^"]*">.*?2 of 10 not verified<\/span>/);
+  assert.equal(count(doubt, 'class="es-chip"'), 3);
+  assert.ok(!renderEndSummary({ ...done, finished: false }, { expanded: true }).includes('Earlier work not verified: 2 cards'));
+  // COUNTERFACTUAL: finished with nothing left open has no such chip at all.
+  assert.ok(!renderEndSummary({ ...done, facts: { cards: { total: 10, verified: 10 } }, notVerified: null }, { expanded: true }).includes('es-open'));
 });
 
 test('./starling demo --ended ends on a summary whose citations resolve in the recording', () => {

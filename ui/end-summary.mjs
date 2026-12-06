@@ -4,10 +4,15 @@
 //
 // The summary itself is built and checked by bridge/end-summary.mjs; this file only draws what it
 // is given. The chips are Starling's reading of each citation: ink when it resolved, amber when it
-// did not. What was not verified is always on the top line, never behind "More".
+// did not. What was not verified is on the top line, never behind "More"; with one exception: a
+// summary Starling marks `finished` (the goal's file was accepted and nothing was worked on after
+// that verdict) shows it under "More" as earlier work, so the card does not argue with itself.
+// The accept of the delivered file is the one chip shown by default; the other citations are under "More".
 // R11: a line is never cut. The four parts are whole sentences and are shown whole; when the well
 // is too small for them the chips go first (they are under "More"), then the labels run in, and
 // last the well scrolls. No ellipsis is ever put into a sentence here.
+// The delivered file is on the card, under line one: its path, which a click copies (a page served
+// over http cannot open a local file, and the bridge serves none).
 // The styles live here (END_SUMMARY_CSS) so the live page and the demo share one source.
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +24,7 @@ const ICON = {
   warn: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6l6 10.6H2z"/><path d="M8 6.6v3.2M8 11.6v.2"/></svg>',
   plain: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7"/></svg>',
   chevron: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>',
+  file: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>',
 };
 
 export const END_SUMMARY_CSS = `
@@ -52,6 +58,11 @@ export const END_SUMMARY_CSS = `
 .es-text{overflow-wrap:anywhere}
 .es-lead .es-text{font-weight:650;font-size:13.5px;letter-spacing:-.005em}
 .es[data-status=unverified] .es-text,.es[data-status=rejected] .es-text{color:var(--ink2);font-weight:500}
+.es-file{display:inline-flex;align-items:flex-start;gap:5px;max-width:100%;margin-top:2px;padding:1px 7px 1px 5px;border:1px solid var(--edge);border-radius:6px;background:var(--surface);color:var(--ink);font:500 11.5px/17px var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);text-align:left;overflow-wrap:anywhere}
+.es-file svg{width:13px;height:13px;flex:none;margin-top:2px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.es-file i{font:650 11px/17px var(--font-ui);font-style:normal;color:var(--ink2);white-space:nowrap;margin-left:3px;padding-left:8px;border-left:1px solid var(--edge)}
+.es-file:hover{border-color:var(--ink2)}
+.es-file:hover i{color:var(--ink)}
 .es-next{display:inline;margin:0;padding:0;list-style:none;counter-reset:es}
 .es-next li{display:inline;counter-increment:es}
 .es-next li::before{content:counter(es);display:inline-block;min-width:15px;height:15px;margin-right:5px;border-radius:50%;background:var(--track);color:var(--ink2);font:700 10.5px/15px var(--font-num);text-align:center;vertical-align:1px}
@@ -68,6 +79,7 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es-foot{display:none;color:var(--ink2);font-size:12px;border-top:1px solid var(--edge);padding-top:7px;margin-top:2px}
 .es-foot p{margin:0}
 .es-foot p+p{margin-top:3px}
+.es-foot .es-open{margin-bottom:2px}
 .es[data-expanded=true] .es-chips{flex-wrap:wrap}
 .es[data-expanded=true] .es-chip{white-space:normal;height:auto;min-height:21px;padding-top:1px;padding-bottom:1px}
 .es[data-expanded=true] .es-next{display:block}
@@ -116,16 +128,25 @@ const duration = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m}
 const compact = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 /** The summary as HTML. Pure: the same input gives the same string, in Node or a browser. */
-export function renderEndSummary(summary, { view = 'summary', expanded = false, cards = null } = {}) {
+export function renderEndSummary(summary, { view = 'summary', expanded = false, cards = null, copied = false } = {}) {
   if (!summary?.parts) return '';
   const p = summary.parts;
   const tone = summary.status === 'checked' ? 'strong' : summary.status === 'cited' ? 'ok'
     : summary.status === 'unverified' || summary.status === 'rejected' ? 'warn' : 'plain';
   const open = summary.facts?.cards ? summary.facts.cards.total - summary.facts.cards.verified : 0;
   const flags = rows(summary.flags).map(f => `<span class="es-chip" data-ok="false" title="A count in the text that Starling cannot stand behind">${ICON.warn}<span>says “${esc(f.claim)}” · ${esc(f.note || `board: ${f.board}`)}</span></span>`);
-  const chips = [...rows(summary.evidence).filter(e => !e.ok), ...rows(summary.evidence).filter(e => e.ok)].map(chip);
+  const finished = summary.finished === true;
+  const evidence = [...rows(summary.evidence).filter(e => !e.ok), ...rows(summary.evidence).filter(e => e.ok)];
+  // The verdict on the delivered file stands alone until "More" is opened.
+  const lead = evidence.find(e => e.delivery === true);
+  const chips = (lead && expanded !== true ? [lead] : lead ? [lead, ...evidence.filter(e => e !== lead)] : evidence).map(chip);
+  const earlier = finished && open > 0 ? `<p><span class="es-open" title="${esc(summary.notVerified || '')}">${ICON.warn}Earlier work not verified: ${open} card${open === 1 ? '' : 's'}</span></p>` : '';
   const next = rows(p.next);
+  // The file the rider opens, as Starling found it (never the author's wording).
+  const path = typeof summary.deliverable?.path === 'string' ? summary.deliverable.path.trim() : '';
+  const file = path ? `<button type="button" class="es-file" data-es-copy="${esc(path)}" title="Copy the path of the delivered file">${ICON.file}<span>${esc(path)}</span><i>${copied ? 'Copied' : 'Copy path'}</i></button>` : '';
   const foot = [
+    earlier,
     summary.notVerified ? `<p>${esc(summary.notVerified)}</p>` : '',
     summary.check?.reason ? `<p>@${esc(summary.check.by)}: ${esc(summary.check.reason)}</p>` : '',
     summary.note ? `<p>${esc(summary.note)}</p>` : '',
@@ -142,7 +163,7 @@ export function renderEndSummary(summary, { view = 'summary', expanded = false, 
     + '<header class="es-top">'
     + `<span class="es-badge" data-tone="${tone}" title="${esc(summary.statusLabel)}">${tone === 'warn' ? ICON.warn : tone === 'plain' ? '' : ICON.ok}${esc(summary.statusLabel)}</span>`
     + (summary.author ? `<span class="es-by">written by @${esc(summary.author)}</span>` : '')
-    + (open > 0 ? `<span class="es-open" title="${esc(summary.notVerified || '')}">${ICON.warn}${open} of ${summary.facts.cards.total} not verified</span>` : '')
+    + (open > 0 && !finished ? `<span class="es-open" title="${esc(summary.notVerified || '')}">${ICON.warn}${open} of ${summary.facts.cards.total} not verified</span>` : '')
     + '<span class="es-gap"></span>'
     + `<button type="button" class="es-more" data-es-more aria-expanded="${expanded === true}" aria-label="${expanded ? 'Show less of the summary' : 'Show the whole summary'}"><span>${expanded ? 'Less' : 'More'}</span>${ICON.chevron}</button>`
     + '<div class="es-switch" role="group" aria-label="What the ended board shows">'
@@ -150,7 +171,7 @@ export function renderEndSummary(summary, { view = 'summary', expanded = false, 
     + `<button type="button" data-es-view="cards" aria-pressed="${view === 'cards'}">Cards${Number.isFinite(cards) ? ` ${cards}` : ''}</button>`
     + '</div></header>'
     + '<dl class="es-parts">'
-    + part('es-lead', 'Conclusion', esc(p.conclusion))
+    + part('es-lead', 'Conclusion', esc(p.conclusion), file)
     + part('es-rest', 'What it means', esc(p.means))
     + part('es-rest', 'Why it holds', esc(p.why), chips.length || flags.length ? `<div class="es-chips">${flags.join('')}${chips.join('')}</div>` : '')
     + part('es-rest', 'Do next', `<ol class="es-next${next.length === 1 ? ' is-one' : ''}">${next.map(a => `<li>${esc(a)}</li>`).join('')}</ol>`)
@@ -170,7 +191,8 @@ export function mountEndSummary({ stage, canvas, doc = globalThis.document, win 
   const host = doc.createElement('div');
   host.hidden = true;
   doc.body.appendChild(host);
-  const state = { key: '', view: 'summary', expanded: false, shown: '', summary: null, cards: null };
+  const state = { key: '', view: 'summary', expanded: false, shown: '', summary: null, cards: null, copied: false };
+  let copyTimer = 0;
 
   const place = () => {
     const el = host.firstElementChild;
@@ -209,8 +231,18 @@ export function mountEndSummary({ stage, canvas, doc = globalThis.document, win 
     place();
   };
   host.addEventListener('click', event => {
-    const target = event.target.closest?.('[data-es-view],[data-es-more],[data-es-card]');
+    const target = event.target.closest?.('[data-es-view],[data-es-more],[data-es-card],[data-es-copy]');
     if (!target) return;
+    if (target.dataset.esCopy) {
+      // Best effort: a page without clipboard access still shows the path, which can be selected.
+      Promise.resolve(win.navigator?.clipboard?.writeText?.(target.dataset.esCopy)).then(() => {
+        state.copied = true;
+        draw();
+        win.clearTimeout(copyTimer);
+        copyTimer = win.setTimeout(() => { state.copied = false; draw(); }, 1600);
+      }).catch(() => {});
+      return;
+    }
     if (target.dataset.esView) {
       state.view = target.dataset.esView === 'cards' ? 'cards' : 'summary';
       state.expanded = false;
@@ -235,7 +267,7 @@ export function mountEndSummary({ stage, canvas, doc = globalThis.document, win 
     update(stageModel, { replaying = false, swarmId = '' } = {}) {
       const summary = !replaying && stageModel?.lifecycle?.state === 'ended' && stageModel.endSummary?.parts ? stageModel.endSummary : null;
       const key = summary ? `${swarmId}|${summary.endedAt || ''}` : '';
-      if (key !== state.key) Object.assign(state, { key, view: 'summary', expanded: false });
+      if (key !== state.key) Object.assign(state, { key, view: 'summary', expanded: false, copied: false });
       state.summary = summary;
       state.cards = Number.isFinite(Number(stageModel?.summary?.total)) ? Number(stageModel.summary.total) : null;
       draw();

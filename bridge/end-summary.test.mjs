@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, factsOfRecord, gitReader, goalObject, mechanicalSummary, MAX_LINE_CHARS,
+  birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, deliveryOf, factsOfRecord, gitReader, goalFile, goalObject, isFinished, mechanicalSummary, MAX_LINE_CHARS, thingNoun,
   birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, pickWorkingAuthor, testOutcome, recordOutsideCheck, sentenceCount, sentencesOf,
   summaryCheckRequest, summaryLines, summaryOfRecord, summaryRequest,
 } from './end-summary.mjs';
@@ -57,16 +57,18 @@ test('the board summary states the verified share and names what was not verifie
   assert.equal(s.source, 'board');
   assert.equal(s.status, 'board');
   assert.match(s.statusLabel, /no bird wrote this/);
-  assert.equal(s.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Public release: easy install".');
-  assert.equal(s.parts.means, '8 cards are still open: 7 delivered but not verified, 1 never started.');
-  assert.equal(s.parts.why, '@kite accepted 1 card (#120); 8 have no verdict; 1 closed on a room receipt.');
+  // Line one is the answer, never a count of cards; the counts are in the "so what" and the support.
+  assert.equal(s.parts.conclusion, 'Not finished, and only partly verified: "Public release: easy install".');
+  assert.equal(s.parts.means, 'Do not rely on it yet: 7 cards delivered without a verdict, 1 card never started.');
+  assert.equal(s.parts.why, '@kite accepted 1 card (#120); 8 cards have no verdict; 1 was signed off without a judge.');
   // Eight names do not fit one line, so Starling's own list of them stays, below the four lines: every name, never "and 4 more".
   assert.equal(s.notVerified, 'Not verified, 8 of 10 cards: Help board, README pass, Demo film, Changelog, License audit, Security note, Launch post (closed unverified); Windows installer (never started).');
   // COUNTERFACTUAL: past eight names in one group the list is a count that says where the names are.
   const many = Array.from({ length: 12 }, (_, i) => card(`m${i}`, 'done', { label: `Slice ${i}`, closedBy: { handle: 'lead' } }));
   assert.equal(mechanicalSummary(boardFacts({ board: many, goal: 'Public release: easy install' }), { swarm: 'release' }).notVerified, 'Not verified, 12 of 12 cards: 12 cards, listed under Cards (closed unverified).');
-  assert.equal(s.parts.next[0], 'Get a verdict on Help board, README pass, Demo film, Changelog, License audit, Security note and Launch post.');
-  assert.equal(s.parts.next[1], 'Restart or drop Windows installer.');
+  // What to do is a decision with the option Starling recommends, not a chore named after a card.
+  assert.equal(s.parts.next[0], 'Decide whether the 7 unjudged cards matter for your use; recommended: get a verdict before you rely on them.');
+  assert.equal(s.parts.next[1], 'Decide whether the 1 card that never started is still wanted; recommended: drop it unless the goal needs it.');
   assert.ok(s.parts.next.length <= 3);
   // Its evidence is what the board holds: the judge's verdict and the room receipt.
   assert.deepEqual(s.evidence.map(e => [e.kind, e.ref]), [['verdict', 120], ['receipt', 131]]);
@@ -74,11 +76,11 @@ test('the board summary states the verified share and names what was not verifie
   // COUNTERFACTUAL: the same swarm with every card verified says so and has no "Not verified" line.
   const all = boardFacts({ board: settleBoard(board.map(c => ({ ...c, lane: 'done', closedAs: undefined, verifiedBy: 'room', updatedSeq: 131 }))) });
   const done = mechanicalSummary(all, { swarm: 'release' });
-  assert.equal(done.parts.conclusion, 'Every card is verified; the combined check of the goal is still to run.');
-  assert.equal(done.parts.means, 'Every card is verified, but nobody recorded a combined check of the whole goal.');
+  assert.equal(done.parts.conclusion, 'Every part is verified; the combined check of the goal is still to run.');
+  assert.equal(done.parts.means, 'Every part is verified, but nobody recorded a combined check of the whole goal.');
   assert.equal(done.notVerified, null);
   assert.equal(notVerifiedLine(all), null);
-  assert.equal(done.parts.next[0], 'Run the combined check against the goal before relying on the result.');
+  assert.equal(done.parts.next[0], 'Decide whether to run the combined check against the goal; recommended: yes, before you rely on the whole.');
 });
 
 test('a board with nothing on it claims nothing', () => {
@@ -91,10 +93,10 @@ test('a board with nothing on it claims nothing', () => {
 test('unmerged bird branches and a recorded combined check change what to do next', () => {
   const board = settleBoard([card('c1', 'Parser', 'done', { verifiedBy: 'room', updatedSeq: 5 })]);
   const open = mechanicalSummary(boardFacts({ board, unmerged: [{ bird: 'lark', ahead: 3 }] }));
-  assert.equal(open.parts.next[0], 'Review and merge bird/lark (3 commits).');
+  assert.equal(open.parts.next[0], 'Decide whether to merge bird/lark (3 commits); recommended: review first.');
   const closed = mechanicalSummary(boardFacts({ board, check: { by: 'kite', evidence: 'ran the suite: 40/40' }, merges: [{ sha: 'a'.repeat(40), bird: 'lark', approvedBy: 'kite', commits: 2 }] }));
-  assert.equal(closed.parts.why, '@kite recorded the combined check; 1 closed on a room receipt; 1 merge into main.');
-  assert.equal(closed.parts.next[0], 'Nothing on the board is waiting; use the result.');
+  assert.equal(closed.parts.why, '@kite checked the whole goal; 1 was signed off without a judge; 1 merge into main.');
+  assert.equal(closed.parts.next[0], 'Nothing: it is done.');
   assert.match(closed.evidence.at(-1).text, /bird\/lark merged · approved by @kite/);
 });
 
@@ -126,10 +128,12 @@ const fourLines = s => [s.parts.conclusion, s.parts.means, s.parts.why, ...s.par
 test('R11: Starling\'s own summary names what was made and where it is, not a tally of cards', () => {
   const s = mechanicalSummary(blogFacts(), { swarm: 'blog' });
   assert.equal(s.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
-  assert.equal(s.parts.means, '5 more files were made, among them docs/benchmark-results.md, work/hardbench/audit.md and work/hardbench/STAGE2-REPORT.md.');
+  assert.equal(s.parts.means, 'Ready to use; every part was verified and the whole was checked against the goal.');
   // "it" is the card that holds the file the goal names; the event is the one that verified it.
-  assert.equal(s.parts.why, '@lead accepted it (#32828), one of 4 cards it accepted; @lead recorded the combined check; 6 closed on a room receipt.');
-  assert.deepEqual(s.parts.next, ['Open docs/blog/swarm-riding-for-dummies.md; nothing on the board is waiting.']);
+  assert.equal(s.parts.why, '@lead accepted it (#32828), one of 4 cards it accepted; @lead checked the whole goal; 6 were signed off without a judge.');
+  assert.deepEqual(s.parts.next, ['Nothing: it is done.']);
+  // The file is on the card as a path of its own, with the event that verified it.
+  assert.deepEqual(s.deliverable, { path: 'docs/blog/swarm-riding-for-dummies.md', eventId: 32828 });
   // What the founder was shown: a count of cards, a card id and a hash as the conclusion, "and 7 more".
   assert.doesNotMatch(s.parts.conclusion, /\bcards?\b|367e5e38|\d+ more/);
   assert.equal(s.notVerified, null);
@@ -140,35 +144,185 @@ test('R11: Starling\'s own summary names what was made and where it is, not a ta
   // and names no file, because no card holds the thing the goal names.
   const bare = mechanicalSummary(blogFacts({ goal: 'Swarm riding, explained' }), { swarm: 'blog' });
   assert.equal(bare.parts.conclusion, 'The goal is met on the board: "Swarm riding, explained".');
-  assert.equal(bare.parts.next[0], 'Nothing on the board is waiting; use the result.');
+  assert.equal(bare.parts.next[0], 'Nothing: it is done.');
+  assert.equal(bare.deliverable, null);
   // COUNTERFACTUAL: with no combined check on record, nothing is called finished.
   const unchecked = mechanicalSummary(blogFacts({ check: null }), { swarm: 'blog' });
   assert.equal(unchecked.parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
-  assert.equal(unchecked.parts.next[0], 'Run the combined check against the goal before relying on the result.');
+  assert.equal(unchecked.parts.next[0], 'Decide whether to run the combined check against the goal; recommended: yes, before you rely on the whole.');
 });
 
-test('R11: a board that is not all verified says what is open by name, and never says the thing is made', () => {
-  // The shape of swarm `bainintro`: eight verified, the last rebuild delivered but not judged, one candidate never started.
-  const goal = 'Research vault profile, align creative concept via /grill-me, and craft a standout Bain New Hire_IntroSlide.pptx';
-  const board = settleBoard([
+// The shape of swarm `bainintro` (names invented): one slide rebuilt nine times, a card per version.
+// The board ends at eight of ten; the journal holds the last file and the verdict on it.
+const SLIDE_GOAL = 'Research the profile, align the creative concept, and craft a standout Acme New Hire_IntroSlide.pptx';
+const SLIDE = '/work/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
+const sha = n => String(n).repeat(64).slice(0, 64);
+function slideBoard() {
+  return settleBoard([
     ...[6, 7, 8].map(v => card(`v${v}`, `Candidate v${v}`, 'done', { judgedBy: 'starling-bain/judge', verifiedBy: 'starling-bain/judge', ownerId: 'starling-bain/carto', updatedSeq: 30000 + v })),
     ...['Slide v9', 'Design alignment', 'PPTX geometry', 'Journey map', 'Vault bio'].map((label, i) => card(`r${i}`, label, 'done', { verifiedBy: 'room', updatedSeq: 28638 })),
     card('v9b', 'Rebuild v9b Unclipped Flat-FF5A00', 'review', { what: 'Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark', ownerId: 'starling-bain/carto' }),
-    card('v4', 'Candidate v4 Zero-Waste Column 1', 'todo', { what: 'Candidate v4: Zero-Waste Column 1 + Stanford & Stripe Official Vector Logos + Drop T-Shirt Labels' }),
+    card('v4', 'Candidate v4 Zero-Waste Column 1', 'todo', { what: 'Candidate v4: Zero-Waste Column 1 + Official Vector Logos + Drop T-Shirt Labels' }),
   ]);
-  const s = mechanicalSummary(boardFacts({ board, goal }), { swarm: 'bain' });
-  // Three asks in the goal; the one that names a file is the thing that was to be made.
-  assert.equal(s.parts.conclusion, 'Partly verified: a standout Bain New Hire_IntroSlide.pptx, with 8 of 10 cards verified.');
-  // A card is called by its title up to its first break, never by a title cut at four words.
-  assert.equal(s.parts.means, 'Still open: Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark (not verified) and Candidate v4 (never started).');
-  assert.equal(s.parts.why, '@judge accepted 3 cards (#30006, #30007, #30008); 2 have no verdict; 5 closed on a room receipt.');
-  assert.deepEqual(s.parts.next, ['Get a verdict on Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark.', 'Restart or drop Candidate v4.']);
-  // The four lines name both open cards, so Starling's separate "Not verified" line is not repeated.
-  assert.equal(s.notVerified, null);
-  // COUNTERFACTUAL: with nothing verified, the head word changes and no judge is named.
-  const none = mechanicalSummary(boardFacts({ board: settleBoard(board.map(c => (c.lane === 'done' ? { ...c, lane: 'review', judgedBy: null, verifiedBy: null } : c))), goal }), { swarm: 'bain' });
-  assert.equal(none.parts.conclusion, 'Not verified: a standout Bain New Hire_IntroSlide.pptx, with none of 10 cards verified.');
+}
+const slideMessage = (id, from, thread, text, extra = {}) => ({ ...message(id, from, text, { thread, ...extra }), ts: '2026-12-06T12:00:00.000Z' });
+function slideJournal() {
+  return [
+    slideMessage(28100, 'bain-carto', 'slide-build', `CANDIDATE: journey map delivered. /work/acme/journey_map.png [artifact-sha256: ${sha(1)}]`),
+    ...[6, 7, 8, 9].map(v => slideMessage(30000 + v * 100, 'bain-carto', `slide-v${v}`, `CANDIDATE: v${v} built. ${SLIDE} [artifact-sha256: ${sha(v)}]`)),
+    slideMessage(31546, 'bain-carto', 'slide-v9', `CANDIDATE: v9b built from the unclipped wordmark. ${SLIDE} [artifact-sha256: ${sha('b')}]`),
+    slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}: opens in PowerPoint and LibreOffice.`),
+    // An older version accepted afterwards, on its own thread: it closes that card, not the delivery.
+    slideMessage(32284, 'bain-judge', 'slide-v8', `VERDICT: ACCEPT — candidate v8, sha256 ${sha(8)}. This closes the review card only.`),
+  ];
+}
+const slideFacts = (events = slideJournal(), extra = {}) => {
+  const board = slideBoard();
+  const delivery = deliveryOf({ events, goal: SLIDE_GOAL, board, goalStartedAt: START, endedAt: '2026-12-06T20:00:00.000Z', swarm: 'bain' });
+  return { ...boardFacts({ board, goal: SLIDE_GOAL }), delivery, ...extra };
+};
+
+test('R11: line one answers the goal from the journal: the file, its accepted version, by whom; never a count of cards', () => {
+  assert.equal(goalFile(SLIDE_GOAL), 'Hire_IntroSlide.pptx');
+  const facts = slideFacts();
+  assert.deepEqual(facts.delivery, { file: SLIDE, version: '9b', candidate: { eventId: 31546, by: 'carto' }, verdict: { eventId: 31989, by: 'judge', accept: true },
+    earlier: 4, later: 0, accepts: { count: 2, judges: ['judge'], branches: false } });
+  const s = mechanicalSummary(facts, { swarm: 'bain' });
+  // THE RULE: the .pptx and its accepted version are in line one, and no "of 10 cards".
+  assert.equal(s.parts.conclusion, 'Finished: the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b), accepted by @judge.');
+  assert.doesNotMatch(s.parts.conclusion, /\bcards?\b|\bof 10\b/);
+  // So what, with the one caveat; the support in three findings; a decision or "Nothing".
+  // The thing is called by its noun and its file, never by the goal's adjectives glued to a file name.
+  assert.doesNotMatch(s.parts.conclusion, /standout|Acme/);
+  assert.equal(s.parts.means, 'Ready to use.');
+  // Accepted, and nothing was worked on after: the summary is marked finished, and what was left open is earlier work.
+  assert.equal(s.finished, true);
+  assert.equal(s.notVerified, 'Earlier work not verified, 2 cards from before the accepted version: Rebuild v9b Unclipped Flat-FF5A00 (closed unverified); Candidate v4 Zero-Waste Column 1 (never started).');
+  assert.equal(s.evidence[0].delivery, true);
+  assert.ok(s.evidence.slice(1).every(row => row.delivery !== true));
+  assert.equal(s.parts.why, '@judge accepted version 9b (#31989); 4 earlier versions were superseded; 2 cards never got a verdict.');
+  assert.deepEqual(s.parts.next, ['Nothing: it is done.']);
+  // The file the rider opens, as posted (the CLI and the bridge put the path found on disk here).
+  assert.deepEqual(s.deliverable, { path: SLIDE, eventId: 31989 });
+  assert.deepEqual(mechanicalSummary({ ...facts, delivery: { ...facts.delivery, path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } }).deliverable, { path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx', eventId: 31989 });
+  // The verdict on the delivered file is the first thing behind the text.
+  assert.deepEqual([s.evidence[0].kind, s.evidence[0].ref, s.evidence[0].ok, s.evidence[0].text], ['verdict', 31989, true, '@judge accepted version 9b']);
+  // No working names: no card title is a subject in the four lines.
+  for (const line of fourLines(s)) { assert.doesNotMatch(line, /Candidate v|Rebuild|Zero-Waste|room receipt|"/, line); assert.ok(line.split(/\s+/).length <= 20, line); }
+
+  // COUNTERFACTUAL (what the founder was shown): the same board with no journal read counts cards' parts and names no version.
+  const boardOnly = mechanicalSummary(boardFacts({ board: slideBoard(), goal: SLIDE_GOAL }), { swarm: 'bain' });
+  assert.equal(boardOnly.parts.conclusion, 'Not finished: the intro slide (Hire_IntroSlide.pptx) is only partly verified.');
+  assert.equal(boardOnly.parts.means, 'Do not rely on it yet: 1 card delivered without a verdict, 1 card never started.');
+  assert.equal(boardOnly.parts.why, '@judge accepted 3 cards (#30006, #30007, #30008); 2 cards have no verdict; 5 were signed off without a judge.');
+  assert.deepEqual(boardOnly.parts.next, ['Decide whether the 1 unjudged card matters for your use; recommended: get a verdict before you rely on it.',
+    'Decide whether the 1 card that never started is still wanted; recommended: drop it unless the goal needs it.']);
+  assert.equal(boardOnly.deliverable, null);
+  assert.equal(boardOnly.finished, false);
+  assert.equal(boardOnly.notVerified, 'Not verified, 2 of 10 cards: Rebuild v9b Unclipped Flat-FF5A00 (closed unverified); Candidate v4 Zero-Waste Column 1 (never started).');
+  // COUNTERFACTUAL: with nothing verified and nothing in the journal, no judge is named.
+  const none = mechanicalSummary(boardFacts({ board: settleBoard(slideBoard().map(c => (c.lane === 'done' ? { ...c, lane: 'review', judgedBy: null, verifiedBy: null } : c))), goal: SLIDE_GOAL }), { swarm: 'bain' });
+  assert.equal(none.parts.conclusion, 'Not finished: no part of the intro slide (Hire_IntroSlide.pptx) was verified.');
   assert.equal(none.parts.why, 'The journal and git hold no verdict or merge for this goal.');
+});
+
+test('R11: the state of the delivery is the last verdict on the last version, from another bird', () => {
+  const journal = slideJournal();
+  const lines = events => { const s = mechanicalSummary(slideFacts(events), { swarm: 'bain' }); return [s.parts.conclusion, s.parts.means, s.parts.next[0]]; };
+  // COUNTERFACTUAL: no verdict on the last version. The accept of v8 that came later is not one.
+  const unjudged = journal.filter(ev => ev.id !== 31989);
+  assert.equal(slideFacts(unjudged).delivery.verdict, null);
+  assert.deepEqual(lines(unjudged), ['Not finished: the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b) exists, but nobody judged it.',
+    'Treat it as a draft: no other bird has checked the last version.',
+    'Decide whether to use it unjudged; recommended: have another bird judge it first (a dispatch reopens the swarm).']);
+  // The author's own accept is no verdict; neither is one on the same thread about other bytes.
+  const self = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-carto', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}.`) : ev));
+  assert.equal(slideFacts(self).delivery.verdict, null);
+  const otherBytes = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9, sha256 ${sha(9)}.`) : ev));
+  assert.equal(slideFacts(otherBytes).delivery.verdict, null);
+  // An accept on some other thread that is not a reply to it says nothing about this file.
+  const elsewhere = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.') : ev));
+  assert.equal(slideFacts(elsewhere).delivery.verdict, null);
+  // A verdict in reply to the candidate counts on any thread.
+  const replied = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.', { reply_to: 31546 }) : ev));
+  assert.deepEqual(slideFacts(replied).delivery.verdict, { eventId: 31989, by: 'judge', accept: true });
+  // A reject is the answer, and the next step is a decision about it.
+  const rejected = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: the wordmark is clipped.`) : ev));
+  assert.deepEqual(lines(rejected), ['Not finished: @judge rejected the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b), and no later version followed.',
+    'Do not use it as it is: the last word on it is a reject.',
+    'Decide whether to fix it or stop; recommended: reopen the swarm with a dispatch that answers the reject (#31989).']);
+  assert.equal(mechanicalSummary(slideFacts(rejected)).evidence[0].ok, false);
+  // Neither an unjudged file nor a rejected one is finished: the amber count stays in the head.
+  for (const events of [unjudged, rejected]) {
+    assert.equal(isFinished(slideFacts(events)), false);
+    assert.match(mechanicalSummary(slideFacts(events)).notVerified, /^Not verified, 2 of 10 cards: /);
+  }
+  // A later reject after an accept is the last word.
+  const reversed = [...journal, slideMessage(32400, 'bain-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: it no longer opens.`)];
+  assert.equal(slideFacts(reversed).delivery.verdict.accept, false);
+  // Work that went on after the accept and was never judged is the one caveat.
+  const board = slideBoard().map(c => (c.id === 'v9b' ? { ...c, updatedSeq: 32390 } : c));
+  const after = mechanicalSummary({ ...slideFacts(), delivery: deliveryOf({ events: journal, goal: SLIDE_GOAL, board, goalStartedAt: START, swarm: 'bain' }) });
+  assert.equal(after.parts.conclusion, 'Finished: the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b), accepted by @judge.');
+  assert.equal(after.parts.means, 'Usable, with one caveat: work went on after that verdict and nobody judged it.');
+  assert.deepEqual(after.parts.next, ['Decide whether the later work replaces the accepted file; recommended: no, until a judge rules on it.']);
+  assert.equal(after.finished, false);
+  assert.match(after.notVerified, /^Not verified, 2 of 10 cards: /);
+  // A message from before the goal began is not part of it.
+  const old = journal.map(ev => (ev.id === 31546 || ev.id === 31989 ? { ...ev, ts: '2026-12-05T08:00:00.000Z' } : ev));
+  assert.equal(slideFacts(old).delivery.version, '9');
+});
+
+test('R11: the thing is named by its noun, from the goal or the file, never by an adjective', () => {
+  assert.equal(thingNoun('a standout Acme New Hire_IntroSlide.pptx', 'Jo_Doe_New_Hire_IntroSlide.pptx'), 'the intro slide');
+  assert.equal(thingNoun("the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md), plus a teaser", 'swarm-riding-for-dummies.md'), 'the blog post');
+  assert.equal(thingNoun('the research report report-final.pdf', 'report-final.pdf'), 'the research report');
+  assert.equal(thingNoun('a great new final quarterly deck q3.pptx', 'q3.pptx'), 'the deck');
+  assert.equal(thingNoun('the slide deck in deck/q3.pptx', 'q3.pptx'), 'the slide deck');
+  // A word inside a quoted title or a path is not the kind of thing; with nothing to go by there is no noun.
+  assert.equal(thingNoun("the 'Report of the Year' in out/x.bin", 'x.bin'), '');
+  assert.equal(thingNoun('a standout thing in out/x.bin', 'x.bin'), '');
+  const line = (goal, file) => mechanicalSummary({ ...boardFacts({ board: [], goal }), delivery: { file, version: '2', candidate: { eventId: 5, by: 'moth' }, verdict: { eventId: 6, by: 'rook', accept: true }, earlier: 0, later: 0 } }).parts.conclusion;
+  assert.equal(line("Write the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md), plus a teaser", 'docs/blog/swarm-riding-for-dummies.md'),
+    "Finished: the blog post 'Swarm Riding for Dummies' (swarm-riding-for-dummies.md, version 2), accepted by @rook.");
+  // COUNTERFACTUAL: no noun in the goal or the file: the file's name alone.
+  assert.equal(line('Produce a standout out/x.bin', 'out/x.bin'), 'Finished: x.bin, version 2, accepted by @rook.');
+});
+
+test('R11: a goal that names no file has no file delivery; what the journal shows accepted is said, and not called finished', () => {
+  // The shape of swarm `edit`: the board verified nothing, two outside judges accepted five branches.
+  const goal = 'Every public page reads as if a careful human editor wrote it';
+  const board = settleBoard([card('w', 'Wick follow-up', 'review', { ownerId: 'edit/wick' }), ...[1, 2, 3].map(i => card(`n${i}`, `Slice ${i}`, 'todo'))]);
+  const events = [
+    slideMessage(25031, 'vire', 'edit-judge', 'VERDICT: REJECT — bird/wick b7b4694 (slice E).'),
+    ...['tarn', 'quill', 'inka', 'wick', 'sable'].map((bird, i) => slideMessage(25076 + i, 'vire', 'edit-judge', `VERDICT: ACCEPT — bird/${bird} 2401d9${i} (a slice).`)),
+    ...['quill', 'inka'].map((bird, i) => slideMessage(26228 + i, 'merl', 'edit-judge2', `VERDICT: ACCEPT — bird/${bird} 2401d9${i} (second read).`)),
+    // A note posted on the way names a file; with no file in the goal it is not the answer.
+    slideMessage(26300, 'inka', 'edit-B', 'CANDIDATE: notes for slice B are in work/edit/notes-b.md'),
+    // A bird's accept of its own branch is not one.
+    slideMessage(26301, 'wick', 'edit-judge', 'VERDICT: ACCEPT — bird/wick 2eedef3 is fine by me.'),
+  ];
+  const delivery = deliveryOf({ events, goal, board, goalStartedAt: START, swarm: 'edit' });
+  assert.deepEqual(delivery, { file: '', version: '', candidate: null, verdict: null, earlier: 0, later: 0, accepts: { count: 5, judges: ['merl', 'vire'], branches: true } });
+  const s = mechanicalSummary({ ...boardFacts({ board, goal }), delivery }, { swarm: 'edit' });
+  assert.equal(s.parts.conclusion, 'Not confirmed: the board verified nothing, but 2 judges accepted 5 branches.');
+  assert.equal(s.parts.means, 'The accepted work may be all of it; the board cannot show whether it covers the whole goal.');
+  assert.equal(s.parts.why, '@merl and @vire accepted 5 branches in the journal; 4 cards have no verdict.');
+  assert.deepEqual(s.parts.next, ['Decide whether the accepted work meets the goal; recommended: have the lead write this summary, it knows what was asked.']);
+  assert.equal(s.deliverable, null);
+  // COUNTERFACTUAL: on a board that verified something, an accept the board already counted is not said twice.
+  const counted = mechanicalSummary({ ...boardFacts({ board: releaseBoard(), goal }), delivery: { ...delivery, accepts: { count: 1, judges: ['kite'], branches: false } } });
+  assert.equal(counted.parts.why, '@kite accepted 1 card (#120); 8 cards have no verdict; 1 was signed off without a judge.');
+  // COUNTERFACTUAL: the same board with no journal read (what the founder was shown for `edit`).
+  const blind = mechanicalSummary(boardFacts({ board, goal }), { swarm: 'edit' });
+  assert.equal(blind.parts.conclusion, 'Not finished, and nothing was verified: "Every public page reads as if a careful human editor wrote it".');
+  assert.equal(blind.parts.why, 'The journal and git hold no verdict or merge for this goal.');
+  // COUNTERFACTUAL: a journal with neither a candidate nor an accept gives null, and null is kept as "read, nothing there".
+  assert.equal(deliveryOf({ events: events.slice(0, 1), goal, board, goalStartedAt: START, swarm: 'edit' }), null);
+  // A goal that names a file takes the candidate that names it over a later one of the same kind.
+  const named = deliveryOf({ goal: 'Write the guide docs/guide.md', goalStartedAt: START, events: [
+    slideMessage(1, 'lark', 'guide', 'CANDIDATE: the guide is in docs/guide.md'), slideMessage(2, 'lark', 'guide', 'CANDIDATE: notes are in work/notes.md')] });
+  assert.equal(named.file, 'docs/guide.md');
 });
 
 test('R11: every line of Starling\'s own summary is one whole sentence of at most 140 characters', () => {
@@ -268,6 +422,30 @@ test('R11: a bird\'s text is refused when a person could not read it', () => {
   assert.equal(good.status, 'cited');
   // A word that only looks like a hash, a version and a plain number are not ids.
   for (const conclusion of ['The facade and the decade view are added.', 'Starling v0.1.1 is released with 1234567 downloads.', 'The install script works on a fresh machine.']) assert.equal(write({ conclusion })().status, 'cited', conclusion);
+});
+
+test('R11: a bird\'s line one is refused when it is a count of cards or does not name what was delivered', () => {
+  const facts = slideFacts();
+  const board = slideBoard();
+  const events = slideJournal();
+  const context = { swarm: 'bain', board, events, goalStartedAt: START, members: new Set(['carto', 'judge', 'lead']), git };
+  const write = parts => () => birdSummary({ author: 'lead', evidence: [parseEvidence('card:v8')], facts, ctx: context, swarm: 'bain',
+    parts: { means: 'Ready to send.', why: 'An outside judge accepted the last version.', next: ['Nothing: it is done.'], ...parts } });
+  for (const conclusion of ['8 of 10 cards were verified; the slide is in the folder.', 'All 10 cards are done.', 'Every card is verified and the slide is ready.', 'The slide is ready: 10 cards closed.']) {
+    assert.throws(write({ conclusion }), /"Conclusion" is a count of cards \(".*"\)\. Line one answers the goal: what was delivered, its state, where it is\. Counts belong in "Why it holds"\./, conclusion);
+  }
+  assert.throws(write({ conclusion: 'The intro slide is finished and accepted by an outside judge.' }),
+    /"Conclusion" does not name what was delivered\. Line one answers the goal: name Jo_Doe_New_Hire_IntroSlide\.pptx, say its state/);
+  // COUNTERFACTUAL: the same answer with the file in it is taken, under the file's own name or the goal's.
+  const good = write({ conclusion: 'The intro slide is finished: Jo_Doe_New_Hire_IntroSlide.pptx, version 9b, accepted by an outside judge.' })();
+  assert.equal(good.source, 'bird');
+  assert.deepEqual(good.deliverable, { path: SLIDE, eventId: 31989 });
+  assert.equal(write({ conclusion: 'Not finished: Hire_IntroSlide.pptx exists (version 9b), but the last rebuild was never judged.' })().source, 'bird');
+  // A count stays where the trust is argued, and a word that only contains "card" is not a count.
+  assert.equal(write({ conclusion: 'Jo_Doe_New_Hire_IntroSlide.pptx is finished, with a scorecard for all 3 layouts.', why: 'The judge accepted it; 8 of 10 cards are verified.' })().source, 'bird');
+  // COUNTERFACTUAL: with no file in the goal and none in the journal there is nothing to hold the line to.
+  const loose = boardFacts({ board: releaseBoard() });
+  assert.equal(birdSummary({ author: 'lark', parts: goodParts, evidence: [parseEvidence('verdict:#120')], facts: loose, ctx: ctx(releaseBoard()), swarm: 'release' }).deliverable, null);
 });
 
 test('R11: a sentence ends at its full stop, not at a point inside a number or after an abbreviation', () => {
@@ -381,11 +559,11 @@ test('a count that contradicts the board is flagged with the board\'s number', (
   assert.deepEqual(countFlags('The install suite passed 14/14 tests and 3 of 5 checks were verified by hand.', facts,
     { evidenceText: ['install suite: 14/14 passed', 'by hand: 3 of 5 checks hold'] }), []);
 
-  const rosy = birdSummary({ author: 'lark', parts: { ...goodParts, conclusion: 'The release is ready: 10/10 cards done.' },
+  const rosy = birdSummary({ author: 'lark', parts: { ...goodParts, means: 'The release is ready: 10/10 cards done.' },
     evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
   assert.equal(rosy.status, 'unverified');
   assert.match(summaryLines(rosy).join('\n'), /the text says "10\/10"; the board says 2 of 10 verified/);
-  const honest = birdSummary({ author: 'lark', parts: { ...goodParts, conclusion: 'Only 2 of 10 cards were verified: the install path.' },
+  const honest = birdSummary({ author: 'lark', parts: { ...goodParts, means: 'Only 2 of 10 cards were verified: the install path.' },
     evidence: [parseEvidence('verdict:#120')], facts, ctx: ctx(board), swarm: 'release' });
   assert.equal(honest.status, 'cited');
 });
@@ -823,10 +1001,18 @@ test('the request a bird receives carries the template and the board facts', () 
     merges: [{ sha: '5257b35a9ff692ffc2be5cc2cc4a0b5a274bbacc', bird: 'lark', approvedBy: 'kite', commits: 2 }] });
   const body = summaryRequest({ swarm: 'release', to: 'lark', facts });
   assert.match(body, /^End summary wanted: swarm "release" has ended\. The rider reads your four lines first/);
-  // R11: the four questions a person has, a good example and a bad one.
-  for (const question of ['What was made, and where is it?', 'What does the rider have now', 'Why can it be trusted?', 'What does the rider do now?']) assert.ok(body.includes(question), question);
-  assert.match(body, /\nGood:\n {2}--conclusion "The blog post \\"Swarm Riding for Dummies\\" is written and merged: docs\/blog\/swarm-riding-for-dummies\.md\."/);
-  assert.match(body, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, nothing to do\):\n {2}--conclusion "All 10 cards were verified: Work 367e5e38, Blog v5 bench and 7 more\."/);
+  // R11: the structure of the one page a client reads, a good example (done and not done) and a bad one.
+  for (const rule of ['The answer to the goal, in the rider\'s words: what was delivered, its state, where it is. Never a count of cards.',
+    'So what: what the rider can do with it now, and the one caveat that matters.', 'at most three findings that do not overlap',
+    'Decisions for the rider, each with the option you recommend and why', 'Or: "Nothing: it is done."', 'each under about 20 words', 'No working names']) assert.ok(body.includes(rule), rule);
+  assert.match(body, /\nGood:\n {2}--conclusion "The intro slide is finished: deck\/intro-slide\.pptx, version 9, accepted by an outside judge\."/);
+  assert.match(body, /\nAlso good, when it is not done:\n {2}--conclusion "Not finished: deck\/intro-slide\.pptx exists \(version 9\), but the last rebuild was never judged\."/);
+  assert.match(body, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, a chore named after a card\):\n {2}--conclusion "8 of 10 cards were verified/);
+  assert.match(body, /It refuses a conclusion that is a count of cards, that does not name the delivered file, or that names a card id or a hash/);
+  // What the journal shows delivered is handed to the author; with none read, the line is absent.
+  assert.doesNotMatch(body, /Delivered, as the journal shows it/);
+  const withDelivery = summaryRequest({ swarm: 'bain', to: 'lead', facts: { ...slideFacts(), delivery: { ...slideFacts().delivery, path: '/home/rider/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } } });
+  assert.match(withDelivery, /\nDelivered, as the journal shows it: \/work\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx, version 9b \(candidate #31546 by @carto\); accepted by @judge \(#31989\); 4 earlier versions before it\. On disk: \/home\/rider\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx\n/);
   assert.match(body, /Board facts for the goal "Public release":/);
   assert.match(body, /\.\/starling summary --swarm release --as lark/);
   for (const flag of ['--conclusion', '--means', '--why', '--next', '--evidence verdict:#<event>']) assert.ok(body.includes(flag), flag);

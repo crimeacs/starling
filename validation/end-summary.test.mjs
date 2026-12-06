@@ -107,7 +107,8 @@ async function stopBridge(child) {
 // row names no owner. `elsewhere`: birds running in another swarm (Starling knows them; they are not
 // members of this one). `outsideWork`: the parser card has a thread (its Work row names it), and birds
 // of the other swarm wrote in the goal's window: [{ from, to, thread, text }] become events 6, 7, ... of the journal.
-async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], elsewhere = [], branch = '', orphan = '', outsideWork = null, askMs = 20000, cliMs = 120000 } = {}) {
+// `goal`: the swarm's goal, for one that names a file.
+async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], elsewhere = [], branch = '', orphan = '', outsideWork = null, goal = 'Validate the research board', askMs = 20000, cliMs = 120000 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'starling-end-summary-'));
   const state = { bridge: null };
   t.after(async () => { await stopBridge(state.bridge); rmSync(root, { recursive: true, force: true }); });
@@ -122,10 +123,10 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node\n(${hcomFixture})();\n`, { mode: 0o755 });
   writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({ swarms: { [swarm]: {
     id: swarm, directory, roomFile: join(directory, 'PROJECT_ROOM.md'), label: 'Summary fixture',
-    goal: 'Validate the research board', handles: ['moth', 'rook', 'tern', ...outside], lead: { handle: 'tern', provider: 'Codex' },
+    goal, handles: ['moth', 'rook', 'tern', ...outside], lead: { handle: 'tern', provider: 'Codex' },
   } } }));
   writeFileSync(join(directory, 'PROJECT_ROOM.md'), [
-    '# Summary fixture', '## Goal', 'Validate the research board', '## Work',
+    '# Summary fixture', '## Goal', goal, '## Work',
     '| Task | Owner | State | Artifact |', '|---|---|---|---|',
     `| Parser slice | @moth | Verified #1${outsideWork ? ' #parser' : ''} | parser.mjs |`,
     '| Receipt slice | @rook | Verified #2 | receipts.mjs |',
@@ -179,7 +180,7 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   const env = { PATH: process.env.PATH, STARLING_PORT: port, STARLING_SWARM_ENDS_FILE: join(runtime, 'swarm-ends.json'), STARLING_SUMMARY_ASK_MS: String(askMs), STARLING_SUMMARY_GIT_MS: '20000' };
   const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: cliMs });
   return {
-    root, runtime, hcomDir, eventsFile, env, sha, state, swarm,
+    root, runtime, hcomDir, eventsFile, env, sha, state, swarm, directory,
     cli,
     run: async (...args) => JSON.parse((await cli(...args)).stdout),
     fails: async (...args) => { try { await cli(...args); } catch (err) { return String(err.stderr); } throw new Error(`expected ./starling ${args.join(' ')} to fail`); },
@@ -219,10 +220,14 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(own.statusLabel, 'From the board · @tern was asked to write it');
   // The 20%-verified case reads as such: nothing is rounded up or left out. The goal is short
   // enough to restate whole; a longer one is never quoted cut off (bridge/end-summary.test.mjs).
-  assert.equal(own.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Validate the research board".');
-  assert.equal(own.parts.means, '8 cards are still open: 6 delivered but not verified, 2 never started.');
-  assert.equal(own.parts.why, '2 closed on a room receipt; 8 have no verdict.');
-  assert.deepEqual(own.parts.next.map(line => line.replace(/ on .*| or drop .*/, '')), ['Get a verdict', 'Restart']);
+  // R11, the answer first: line one says the state of the goal, never a count of cards.
+  assert.equal(own.parts.conclusion, 'Not finished, and only partly verified: "Validate the research board".');
+  assert.equal(own.parts.means, 'Do not rely on it yet: 6 cards delivered without a verdict, 2 cards never started.');
+  assert.equal(own.parts.why, '2 were signed off without a judge; 8 cards have no verdict.');
+  assert.deepEqual(own.parts.next, ['Decide whether the 6 unjudged cards matter for your use; recommended: get a verdict before you rely on them.',
+    'Decide whether the 2 cards that never started are still wanted; recommended: drop them unless the goal needs them.']);
+  // The goal names no file and the journal holds no candidate: no file is put on the card.
+  assert.equal(own.deliverable, null);
   assert.match(own.notVerified, /^Not verified, 8 of 10 cards: .*\(closed unverified\); .*\(never started\)\.$/);
   // R11: whole sentences a person can read in one look: no line over 140 characters, none cut
   // off, nothing counted as left out, and no card id or hash in the conclusion.
@@ -246,8 +251,8 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(asked.data.intent, 'request');
   assert.match(asked.data.text, /^End summary wanted: swarm "fixture-sum" has ended\./);
   assert.match(asked.data.text, /2 of 10 cards verified \(20%\), 6 closed unverified, 2 never started/);
-  // R11: the request asks the four questions a person has, and shows a good answer and a bad one.
-  for (const question of [/--conclusion {2}What was made, and where is it\?/, /--means {7}What does the rider have now/, /--why {9}Why can it be trusted\?/, /--next {8}What does the rider do now\?/, /\nGood:\n/, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, nothing to do\):\n/]) assert.match(asked.data.text, question);
+  // R11: the request gives the structure (answer first, so what, support, decisions), a good answer and a bad one.
+  for (const rule of [/--conclusion {2}The answer to the goal, in the rider's words: what was delivered, its state, where it is\. Never a count of cards\./, /--means {7}So what: /, /--why {9}The support, at most three findings/, /--next {8}Decisions for the rider/, /\nGood:\n/, /\nBad \(a tally of cards, a cut-off quote of the goal, an inventory of evidence, a chore named after a card\):\n/]) assert.match(asked.data.text, rule);
   // The goal is given whole, for the bird to work from; the verified card's file is named.
   assert.match(asked.data.text, /Board facts for the goal "Validate the research board":/);
   assert.match(asked.data.text, /Parser slice \[card:[^\]]+\] #1 · parser\.mjs/);
@@ -257,10 +262,10 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.equal(ended.stage.lifecycle.state, 'ended');
   assert.deepEqual(ended.stage.endSummary.parts, own.parts);
   const human = (await fx.cli('status', '--swarm', fx.swarm)).stdout;
-  assert.match(human, /End summary \(From the board · @tern was asked to write it\)\n {2}Conclusion: {4}The goal is partly verified, with 2 of 10 cards verified/);
-  assert.match(human, /\n {2}What it means: 8 cards are still open: 6 delivered but not verified, 2 never started\./);
-  assert.match(human, /\n {2}Why it holds: {2}2 closed on a room receipt; 8 have no verdict\.\n/);
-  assert.match(human, /\n {2}Do next: {7}1\. Get a verdict on /);
+  assert.match(human, /End summary \(From the board · @tern was asked to write it\)\n {2}Conclusion: {4}Not finished, and only partly verified: "Validate the research board"\./);
+  assert.match(human, /\n {2}What it means: Do not rely on it yet: 6 cards delivered without a verdict, 2 cards never started\./);
+  assert.match(human, /\n {2}Why it holds: {2}2 were signed off without a judge; 8 cards have no verdict\.\n/);
+  assert.match(human, /\n {2}Do next: {7}1\. Decide whether the 6 unjudged cards matter for your use; /);
   // Starling's own list of what is open is a line of its own, after the evidence.
   assert.match(human, /\n {2}Not verified, 8 of 10 cards: /);
   assert.deepEqual(fx.ends().swarms[fx.swarm].endSummary.parts, own.parts);
@@ -276,8 +281,12 @@ test('ending a swarm writes the board summary at once, asks the lead, and a bird
   assert.match(bad.endSummary.evidence[0].reason, /#2 is not a verdict/);
   assert.equal((await fx.snapshot()).stage.endSummary.statusLabel, 'Unverified');
   // ...as does a count the board contradicts, even with good evidence.
-  const rosy = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts.slice(2),
-    '--conclusion', 'All 10 cards are done and the board is validated.', '--evidence', 'verdict:#1');
+  // R11: as line one, a count of cards is refused outright and replaces nothing.
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...goodParts.slice(2), '--conclusion', 'All 10 cards are done and the board is validated.', '--evidence', 'verdict:#1'),
+    /"Conclusion" is a count of cards \("All 10 cards"\)\. Line one answers the goal/);
+  assert.equal(fx.ends().swarms[fx.swarm].endSummary.statusLabel, 'Unverified', 'the summary before it stays');
+  const rosy = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts.slice(0, 2), ...goodParts.slice(4),
+    '--means', 'All 10 cards are done and the board is validated.', '--evidence', 'verdict:#1');
   assert.equal(rosy.endSummary.status, 'unverified');
   assert.deepEqual(rosy.endSummary.flags[0], { claim: 'All 10 cards are done', board: '2 of 10 verified' });
   assert.match(rosy.endSummary.notVerified, /^Not verified, 8 of 10 cards/, 'what was not verified stays, whatever the author wrote');
@@ -354,7 +363,7 @@ test('a swarm whose birds have all stopped gets the board summary, labelled, and
   // R11: a swarm ended by the bridge has nobody to ask. The note says so, and how a bird still writes it.
   assert.equal(s.note, 'Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-gone --template');
   assert.equal(s.request ?? null, null);
-  assert.equal(s.parts.conclusion, 'The goal is partly verified, with 2 of 10 cards verified: "Validate the research board".');
+  assert.equal(s.parts.conclusion, 'Not finished, and only partly verified: "Validate the research board".');
   assert.match(s.notVerified, /^Not verified, 8 of 10 cards/);
   assert.deepEqual(fx.sent(), [], 'no request was journaled');
   // Reading it from the CLI gives the same four parts and stores them on the record.
@@ -364,7 +373,7 @@ test('a swarm whose birds have all stopped gets the board summary, labelled, and
   // The command the note names prints the request with the four questions, for a bird that comes back.
   const template = (await fx.cli('summary', '--swarm', fx.swarm, '--template', '--as', 'moth')).stdout;
   assert.match(template, /^End summary wanted: swarm "fixture-gone" has ended\./);
-  assert.match(template, /--conclusion {2}What was made, and where is it\?/);
+  assert.match(template, /--conclusion {2}The answer to the goal, in the rider's words/);
   assert.match(template, /\.\/starling summary --swarm fixture-gone --as moth \\\n/);
   // ...and that bird's summary replaces Starling's on the board the bridge serves.
   const written = await fx.run('summary', '--swarm', fx.swarm, '--as', 'moth', '--json', ...goodParts, '--evidence', 'verdict:#1');
@@ -517,6 +526,91 @@ test('R11: a bird the swarm does not list is tied to the goal by writing on a th
   assert.match((await fx.snapshot()).stage.endSummary.parts.why, /1 merge into main/, 'the board reads the same facts');
 });
 
+test('R11: the ended card answers the goal first: the delivered file, its accepted version and its path, read from the journal', { timeout: 600000 }, async t => {
+  // A goal that names a file. moth posts the third version of it; rook, another bird, accepts it.
+  const goal = 'Write the research report report-final.pdf';
+  const work = [
+    { from: 'moth', thread: 'report', text: 'CANDIDATE: v2 of the report. report-final.pdf' },
+    { from: 'moth', thread: 'report', text: 'CANDIDATE: v3 of the report, with the budget table. report-final.pdf' },
+    { from: 'rook', thread: 'report', text: 'VERDICT: ACCEPT. v3 reads well and every number is in the sources.' },
+  ];
+  const fx = await fixture(t, 'fixture-answer', { goal, outsideWork: work });
+  const onDisk = join(fx.directory, 'report-final.pdf');
+  writeFileSync(onDisk, '%PDF-1.4\n');
+  await fx.start();
+  const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'done');
+  const own = receipt.endSummary;
+  assert.equal(own.source, 'board');
+  // THE RULE: line one names the file and its accepted version, and holds no count of cards.
+  assert.equal(own.parts.conclusion, 'Finished: the research report (report-final.pdf, version 3), accepted by @rook.');
+  assert.doesNotMatch(own.parts.conclusion, /\bcards?\b/);
+  assert.equal(own.parts.means, 'Ready to use.');
+  // Accepted and nothing worked on after: the board is headed "Finished", and the open cards are earlier work.
+  assert.equal(own.finished, true);
+  assert.match(own.notVerified, /^Earlier work not verified, \d+ cards from before the accepted version: /);
+  assert.match(own.parts.why, /^@rook accepted version 3 \(#8\); 1 earlier version was superseded; \d+ cards never got a verdict\.$/);
+  assert.deepEqual(own.parts.next, ['Nothing: it is done.']);
+  // The path the rider opens is the file found in the swarm's folder, with the verdict behind it.
+  assert.deepEqual(own.deliverable, { path: onDisk, eventId: 8 });
+  // It is frozen on the end record, and the ended board and `status` show the same.
+  const record = fx.ends().swarms[fx.swarm];
+  assert.deepEqual({ ...record.endFacts.delivery, accepts: undefined }, { file: 'report-final.pdf', version: '3', candidate: { eventId: 7, by: 'moth' }, verdict: { eventId: 8, by: 'rook', accept: true }, earlier: 1, later: 0, accepts: undefined, path: onDisk });
+  const board = (await fx.snapshot()).stage.endSummary;
+  assert.deepEqual(board.parts, own.parts);
+  assert.deepEqual(board.deliverable, own.deliverable);
+  assert.match((await fx.cli('status', '--swarm', fx.swarm)).stdout, /\n {2}Conclusion: {4}Finished: the research report \(report-final\.pdf, version 3\), accepted by @rook\.\n/);
+  // The lead is told what the journal shows delivered, and where it is.
+  const asked = fx.sent().find(ev => /^End summary wanted/.test(ev.data.text));
+  assert.ok(asked.data.text.includes(`\nDelivered, as the journal shows it: report-final.pdf, version 3 (candidate #7 by @moth); accepted by @rook (#8); 1 earlier version before it. On disk: ${onDisk}\n`), asked.data.text);
+
+  // A bird's summary is held to the same line one: a count of cards and an answer that names no file are refused.
+  const parts = conclusion => ['--conclusion', conclusion, '--means', 'Ready to send to the board.', '--why', 'Another bird accepted the third version after reading it against the sources.', '--next', 'Nothing: it is done.'];
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...parts('2 of 10 cards are verified and the report is written.'), '--evidence', 'verdict:#1'), /"Conclusion" is a count of cards \("2 of 10 cards"\)/);
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...parts('The research report is finished and accepted by another bird.'), '--evidence', 'verdict:#1'), /"Conclusion" does not name what was delivered\. Line one answers the goal: name report-final\.pdf/);
+  assert.equal(fx.ends().swarms[fx.swarm].endSummary.source, 'board', 'a refused summary replaces nothing');
+  // COUNTERFACTUAL: the same answer with the file in it is taken, and the card keeps the path.
+  const written = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...parts('The research report is finished: report-final.pdf, version 3, accepted by another bird.'), '--evidence', 'verdict:#1');
+  assert.equal(written.endSummary.source, 'bird');
+  assert.deepEqual(written.endSummary.deliverable, own.deliverable);
+  assert.deepEqual((await fx.snapshot()).stage.endSummary.deliverable, own.deliverable);
+
+  // --- A record frozen before this (the real `bainintro` record): no delivery in its facts, Starling's own summary.
+  const data = fx.ends();
+  delete data.swarms[fx.swarm].endFacts.delivery;
+  data.swarms[fx.swarm].endSummary = receipt.endSummary;
+  writeFileSync(join(fx.runtime, 'swarm-ends.json'), JSON.stringify(data));
+  // The bridge reads the journal for it; reading the summary from the CLI completes the record once.
+  assert.equal((await fx.snapshot()).stage.endSummary.parts.conclusion, own.parts.conclusion, 'the board reads the delivery from the journal');
+  const completed = await fx.run('summary', '--swarm', fx.swarm, '--json');
+  assert.equal(completed.endSummary.parts.conclusion, own.parts.conclusion);
+  assert.equal(fx.ends().swarms[fx.swarm].endFacts.delivery.path, onDisk);
+});
+
+test('R11: a swarm the bridge ended, with nobody to ask, still answers the goal first; without the verdict it says so', { timeout: 600000 }, async t => {
+  const goal = 'Write the research report report-final.pdf';
+  const candidate = { from: 'moth', thread: 'report', text: 'CANDIDATE: v3 of the report, with the budget table. report-final.pdf' };
+  const fx = await fixture(t, 'fixture-auto', { allStopped: true, goal, outsideWork: [candidate, { from: 'rook', thread: 'report', text: 'VERDICT: ACCEPT. v3 reads well.' }] });
+  writeFileSync(join(fx.directory, 'report-final.pdf'), '%PDF-1.4\n');
+  await fx.start();
+  const s = (await fx.snapshot()).stage.endSummary;
+  assert.equal(s.statusLabel, 'From the board · no bird wrote this');
+  assert.equal(s.parts.conclusion, 'Finished: the research report (report-final.pdf, version 3), accepted by @rook.');
+  assert.deepEqual(s.deliverable, { path: join(fx.directory, 'report-final.pdf'), eventId: 7 });
+  assert.deepEqual(fx.sent().filter(ev => /End summary wanted/.test(ev.data.text)), [], 'nobody was asked');
+
+  // COUNTERFACTUAL: the same swarm with no verdict on the file. The file is named, and nothing is called finished.
+  const bare = await fixture(t, 'fixture-draft', { allStopped: true, goal, outsideWork: [candidate] });
+  await bare.start();
+  const draft = (await bare.snapshot()).stage.endSummary;
+  assert.equal(draft.parts.conclusion, 'Not finished: the research report (report-final.pdf, version 3) exists, but nobody judged it.');
+  assert.equal(draft.parts.means, 'Treat it as a draft: no other bird has checked the last version.');
+  assert.equal(draft.finished, false);
+  assert.equal(s.finished, true);
+  assert.deepEqual(draft.parts.next, ['Decide whether to use it unjudged; recommended: have another bird judge it first (a dispatch reopens the swarm).']);
+  // The file is not in that swarm's folder: the card shows its name as posted.
+  assert.deepEqual(draft.deliverable, { path: 'report-final.pdf', eventId: 6 });
+});
+
 test('a failed or hanging request never blocks the end: the swarm ends with the board summary, which says so', { timeout: 300000 }, async t => {
   const fx = await fixture(t, 'fixture-fail');
   writeFileSync(join(fx.hcomDir, 'fail-send'), 'End summary wanted');
@@ -528,7 +622,7 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   // The reason is what the transport said, not the failed command line with its path and whole message.
   assert.equal(receipt.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ./starling summary --swarm fixture-fail --template');
   assert.equal(receipt.endSummary.statusLabel, 'From the board · no bird wrote this');
-  assert.match(receipt.endSummary.parts.conclusion, /^The goal is partly verified, with 2 of 10 cards verified/);
+  assert.match(receipt.endSummary.parts.conclusion, /^Not finished, and only partly verified: /);
   assert.equal((await fx.snapshot()).stage.lifecycle.state, 'ended');
   assert.ok(!fx.sent().some(ev => /End summary wanted/.test(ev.data.text)));
 
