@@ -104,8 +104,9 @@ async function stopBridge(child) {
 // A swarm of three: moth and rook have stopped, tern (the lead) is listening unless `allStopped`.
 // Its board is the shape the brief names: 10 cards, 2 verified, 6 delivered unverified, 2 never started.
 // `branch`: a bird whose branch bird/<name> has a commit that is not on main. `orphan`: a slice whose
-// row names no owner.
-async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], branch = '', orphan = '', askMs = 20000, cliMs = 120000 } = {}) {
+// row names no owner. `elsewhere`: birds running in another swarm (Starling knows them; they are not
+// members of this one).
+async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], elsewhere = [], branch = '', orphan = '', askMs = 20000, cliMs = 120000 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'starling-end-summary-'));
   const state = { bridge: null };
   t.after(async () => { await stopBridge(state.bridge); rmSync(root, { recursive: true, force: true }); });
@@ -142,7 +143,9 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   });
   const roster = ['moth', 'rook', 'tern'].map(member);
   // `outside`: birds of the swarm that own no card and have no stop event, so they are running.
-  writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify([...roster, ...outside.map((name, i) => member(name, 3 + i))]));
+  mkdirSync(join(root, 'elsewhere'));
+  const stranger = (name, i) => ({ ...member(name, 20 + i), name: `elsewhere-${name}`, directory: join(root, 'elsewhere'), tag: 'elsewhere' });
+  writeFileSync(join(hcomDir, 'fixture-roster.json'), JSON.stringify([...roster, ...outside.map((name, i) => member(name, 3 + i)), ...elsewhere.map(stranger)]));
   const journal = [
     { id: 1, type: 'message', instance: 'rook', data: { from: 'rook', intent: 'inform', text: 'VERDICT: ACCEPT. The parser slice handles empty input; node --test parser: 12/12 passed.', delivered_to: ['moth'] } },
     { id: 2, type: 'message', instance: 'moth', data: { from: 'moth', intent: 'inform', text: 'Independent receipt validation', delivered_to: ['rook'] } },
@@ -198,7 +201,7 @@ const goodParts = [
 ];
 
 test('ending a swarm writes the board summary at once, asks the lead, and a bird\'s checked summary replaces it', { timeout: 300000 }, async t => {
-  const fx = await fixture(t, 'fixture-sum');
+  const fx = await fixture(t, 'fixture-sum', { elsewhere: ['hobo'] });
   await fx.start();
   const before = await fx.snapshot();
   assert.equal(before.stage.lifecycle.state, 'live');
@@ -438,7 +441,7 @@ test('at the end a running bird that did not work on the goal is asked to check,
 
 // Judge @merl's three holes in 1a7bd8c (event #28521), through the real CLI, bridge and journal.
 test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed counts do not get through', { timeout: 300000 }, async t => {
-  const fx = await fixture(t, 'fixture-merl', { askMs: 20000, cliMs: 120000 });
+  const fx = await fixture(t, 'fixture-merl', { elsewhere: ['hobo'] });
   await fx.start();
   const say = (from, text) => JSON.parse(execFileSync(join(fx.runtime, 'bin/hcom'), ['send', '--name', from, '@tern', '--thread', 'work', '--intent', 'inform', '--', text],
     { env: { PATH: process.env.PATH, HCOM_DIR: fx.hcomDir }, encoding: 'utf8' })).event_id;
@@ -464,7 +467,9 @@ test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed 
   assert.deepEqual(foreign.evidence.map(e => e.ok), [false, false], JSON.stringify(foreign.evidence));
   // ...and once this swarm's birds have left hcom, which used to open every swarm's journal.
   await fx.stop();
-  writeFileSync(join(fx.hcomDir, 'fixture-roster.json'), '[]');
+  const rosterFile = join(fx.hcomDir, 'fixture-roster.json');
+  const running = JSON.parse(readFileSync(rosterFile, 'utf8'));
+  writeFileSync(rosterFile, '[]');
   const leaked = await write(goodParts, `verdict:#${foreignVerdict}`, `test:#${foreignTest}`);
   assert.deepEqual(leaked.evidence.map(e => e.ok), [false, false], JSON.stringify(leaked.evidence));
   for (const row of leaked.evidence) assert.match(row.reason, /is not in this swarm's journal for this goal|who is not in this swarm/);
@@ -475,6 +480,9 @@ test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed 
 
   // 2. hcom shows a bird as "<swarm>-<handle>": the same bird, so the same refusals.
   const tagged = name => `${fx.swarm}-${name}`;
+  // (With nobody running, a name that is on no list signs nothing; then hobo, a bird of another swarm, is running again.)
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'hobo', '--verdict', 'accept'), /@hobo is not a bird Starling knows/);
+  writeFileSync(rosterFile, JSON.stringify(running.filter(row => row.tag === 'elsewhere')));
   assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', tagged('tern'), '--verdict', 'accept'), /@tern wrote this summary and cannot check it/);
   assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', tagged('moth'), '--verdict', 'accept'), /@moth worked on this goal and cannot check its summary/);
   assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'orbit-moth', '--verdict', 'accept'), /worked on this goal and cannot check its summary/);
