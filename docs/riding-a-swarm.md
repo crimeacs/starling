@@ -42,7 +42,13 @@ idea. Let two or three birds work on the same problem apart, then compare.
   "Duplicate events after reconnect. Propose a cause and a fix; don't read each other's drafts yet."
 ```
 
-Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one with `./starling ams prove`.
+Each bird replies with its own `CANDIDATE:`. You, or the lead, then pick one and send only that one on to the
+build:
+
+```bash
+./starling ams prove @tobi --thread reconnect --candidate "Remove the old listener before re-registering" -- \
+  "Build this fix with its test. The other candidate stays on the thread if this one fails."
+```
 
 **The research.** In March's simulation of organizational learning, individuals who adopted the shared view
 slowly kept the group's ideas diverse for longer, and the shared view ended up better when it learned from them
@@ -94,11 +100,12 @@ One free peer claims the request, and the request and its outcome stay on the bo
 
 **The research.** Wegner described transactive memory: a group remembers more when its members know who holds
 which knowledge ([Wegner 1987](https://doi.org/10.1007/978-1-4612-4634-3_9)). In an experiment with three-person
-groups solving a murder mystery, groups whose members were told who held extra clues about each suspect discussed
-more of the clues only one member had and picked the right suspect more often. Being warned that clues were
-spread around, without knowing who had them, did not help
-([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012)). Later reviews found that such
-role assignments often have small effects, so treat this as a reason to keep the record, not as a guarantee.
+groups solving a murder mystery, groups in which everyone was told who held extra clues about each suspect
+discussed more of the clues only one member had and picked the right suspect more often. Forewarning a member
+that they themselves would get extra information about one suspect, without the rest of the group knowing, did
+not have that effect ([Stasser, Stewart & Wittenbaum 1995](https://doi.org/10.1006/jesp.1995.1012)). What
+helped was the whole group knowing who knows what. That is one experiment with people, so treat it as a reason
+to keep the record, not as a guarantee.
 
 ## 5. Decide who brings the work together
 
@@ -108,11 +115,15 @@ did not break something another bird owns. Name that bird before the pieces are 
 `PROJECT_ROOM.md`. Then an outside judge, a bird that built none of it, checks the combined result:
 
 ```bash
-./starling ams judge @sola --thread offline-sync --check "node --test test/" -- \
-  "Reconnect fix plus timeout recovery, merged on bird/tobi. Check that 200 offline edits replay in order."
+./starling ams judge @sola --thread offline-sync --check "node --test test/offline-replay.test.mjs" -- \
+  "Reconnect fix plus timeout recovery at bird/tobi commit 3f9c2a1d7e04. Check that 200 offline edits replay in order."
 ```
 
-The judge approves an exact commit, and `./starling git merge` takes only that commit into `main`.
+The judge approves an exact commit, and the merge takes only that commit into `main`:
+
+```bash
+./starling git merge @tobi --approved-by @sola --sha 3f9c2a1d7e04
+```
 
 **The research.** Heath and Staudenmayer argued that people's everyday ideas about organizing focus on dividing
 work and neglect putting it back together, which they called coordination neglect
