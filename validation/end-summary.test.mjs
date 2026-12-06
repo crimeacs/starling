@@ -105,8 +105,9 @@ async function stopBridge(child) {
 // Its board is the shape the brief names: 10 cards, 2 verified, 6 delivered unverified, 2 never started.
 // `branch`: a bird whose branch bird/<name> has a commit that is not on main. `orphan`: a slice whose
 // row names no owner. `elsewhere`: birds running in another swarm (Starling knows them; they are not
-// members of this one).
-async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], elsewhere = [], branch = '', orphan = '', askMs = 20000, cliMs = 120000 } = {}) {
+// members of this one). `outsideWork`: the parser card has a thread (its Work row names it), and birds
+// of the other swarm wrote in the goal's window: [{ from, to, thread, text }] become events 6, 7, ... of the journal.
+async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside = [], elsewhere = [], branch = '', orphan = '', outsideWork = null, askMs = 20000, cliMs = 120000 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'starling-end-summary-'));
   const state = { bridge: null };
   t.after(async () => { await stopBridge(state.bridge); rmSync(root, { recursive: true, force: true }); });
@@ -126,7 +127,7 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   writeFileSync(join(directory, 'PROJECT_ROOM.md'), [
     '# Summary fixture', '## Goal', 'Validate the research board', '## Work',
     '| Task | Owner | State | Artifact |', '|---|---|---|---|',
-    '| Parser slice | @moth | Verified #1 | parser.mjs |',
+    `| Parser slice | @moth | Verified #1${outsideWork ? ' #parser' : ''} | parser.mjs |`,
     '| Receipt slice | @rook | Verified #2 | receipts.mjs |',
     '| Budget slice | @moth | Blocked | budget.mjs |',
     '| Rules slice | @moth | Blocked | rules.mjs |',
@@ -152,6 +153,7 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
     ...roster.map((member, i) => ({ id: i + 3, type: 'life', instance: member.base_name,
       // A stop event of an older session (created_at 99) leaves the bird running.
       data: { action: 'stopped', snapshot: { created_at: !allStopped && alive.includes(member.base_name) ? 99 : member.created_at, session_id: member.session_id } } })),
+    ...(outsideWork || []).map((work, i) => ({ id: 6 + i, type: 'message', instance: work.from, data: { from: work.from, intent: 'inform', thread: work.thread, text: work.text, delivered_to: work.to || ['tern'] } })),
   ].map(event => ({ ...event, ts: `2026-12-01T00:00:0${event.id}Z` }));
   const journalText = journal.map(event => JSON.stringify(event)).join('\n') + '\n';
   writeFileSync(eventsFile, journalText);
@@ -421,6 +423,98 @@ test('R11: who is asked to write it: the lead that ends its own swarm, in that c
   assert.equal(nobody.statusLabel, 'From the board · no bird wrote this');
   assert.equal(nobody.note, 'No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-idle --template');
   assert.equal(idle.sent().filter(ev => /^End summary/.test(ev.data.text)).length, 0);
+});
+
+// The case of swarm `edit`: its end read "no verdict or merge for this goal" and every citation of
+// its lead failed with "not in this swarm", because the work was done by birds of another swarm.
+test('R11: a bird the swarm does not list is tied to the goal by writing on a thread of one of its cards (bridge/goal-ties.mjs)', { timeout: 600000 }, async t => {
+  // hobo, kiwi and pipit run in another swarm. hobo and pipit wrote on the parser card's thread
+  // (pipit did nothing else: no card, no branch); kiwi wrote on a thread of its own.
+  const fx = await fixture(t, 'fixture-tie', { elsewhere: ['hobo', 'kiwi', 'pipit'], outsideWork: [
+    // Between two birds of the other swarm, on a thread one of them opened: the router files these
+    // messages in the other swarm's journal, so only the goal-tie rule places them in this goal.
+    { from: 'elsewhere-hobo', to: ['elsewhere-pipit'], thread: 'parser', text: 'parser.mjs: node --test parser: 14/14 passed on a clean checkout.' },
+    { from: 'elsewhere-kiwi', thread: 'elsewhere-chat', text: 'node --test other: 3/3 passed.' },
+    { from: 'elsewhere-pipit', to: ['elsewhere-hobo'], thread: 'parser', text: 'I read parser.mjs against the brief; the empty-input case is handled.' },
+  ] });
+  // Both merged a branch into main; `at` is the merge's date.
+  const merge = (bird, file, at) => {
+    const git = (...args) => execFileSync('git', args, { cwd: fx.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } }).trim();
+    git('checkout', '-q', '-B', `bird/${bird}`, 'main');
+    writeFileSync(join(fx.root, file), 'export const x = 1;\n');
+    git('add', file);
+    git('commit', '-q', '-m', `item 3: ${file}`);
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', `merge bird/${bird}: 1 commit(s) from @${bird}`, `bird/${bird}`);
+    return git('rev-parse', 'HEAD');
+  };
+  const hoboMerge = merge('hobo', 'hobo-1.mjs', '2026-12-02T00:00:00Z');
+  merge('kiwi', 'kiwi-1.mjs', '2026-12-02T00:10:00Z');
+  await fx.start();
+  const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'done');
+
+  // The end record holds the list, written once: who is tied, how, and on which threads.
+  const record = fx.ends().swarms[fx.swarm];
+  assert.deepEqual(record.goalBirds, [
+    { handle: 'hobo', tie: 'thread', threads: ['parser'] },
+    { handle: 'moth', tie: 'member', threads: [] },
+    { handle: 'pipit', tie: 'thread', threads: ['parser'] },
+    { handle: 'rook', tie: 'member', threads: [] },
+    { handle: 'tern', tie: 'member', threads: [] },
+  ]);
+  // hobo's merge is part of the goal. COUNTERFACTUAL in the same repository: kiwi's is not.
+  assert.equal(receipt.endSummary.facts.merges, 1);
+  assert.match(receipt.endSummary.parts.why, /1 merge into main/);
+  assert.deepEqual(record.endFacts.merges.map(m => [m.bird, m.sha]), [['hobo', hoboMerge]]);
+  // The bird asked to write it is told whose work it may cite.
+  const asked = fx.sent().find(ev => /^End summary wanted/.test(ev.data.text));
+  assert.match(asked.data.text, /\nNot in this swarm, but tied to the goal \(wrote on a thread of one of its cards\), so you may cite their verdicts, reports and commits: @hobo, @pipit\.\n/);
+
+  // The lead cites hobo's report and hobo's merge: both resolve.
+  const good = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts,
+    '--evidence', 'verdict:#1', '--evidence', 'test:#6', '--evidence', `commit:${hoboMerge.slice(0, 10)}`);
+  assert.deepEqual(good.endSummary.evidence.map(e => [e.kind, e.ok]), [['verdict', true], ['test', true], ['commit', true]], JSON.stringify(good.endSummary.evidence));
+  assert.equal(good.endSummary.evidence[1].text, '@hobo reported: "parser.mjs: node --test parser: 14/14 passed on a clean checkout."');
+  assert.equal(good.endSummary.statusLabel, 'Citations check out');
+  // A tied bird worked on the goal, so it is not its outside check. pipit has no card and no
+  // branch: its message on the card's thread is all that ties it.
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'pipit', '--verdict', 'accept'), /@pipit worked on this goal and cannot check its summary/);
+  // COUNTERFACTUAL: kiwi wrote in the same hours, on no thread of this goal's cards. Its report is not this goal's.
+  const stray = await fx.run('summary', '--swarm', fx.swarm, '--as', 'tern', '--json', ...goodParts, '--evidence', 'verdict:#1', '--evidence', 'test:#7');
+  assert.equal(stray.endSummary.status, 'unverified');
+  assert.equal(stray.endSummary.evidence[1].ok, false);
+  assert.match(stray.endSummary.evidence[1].reason, /#7 is (?:not in this swarm's journal for this goal|from @kiwi, who is not in this swarm and wrote on none of its cards' threads)/);
+
+  // A tied bird may write the summary; a bird tied by nothing may not.
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'kiwi', ...goodParts), /@kiwi is not a bird of swarm "fixture-tie" and wrote on none of its cards' threads/);
+  const byPipit = await fx.run('summary', '--swarm', fx.swarm, '--as', 'pipit', '--json', ...goodParts, '--evidence', 'verdict:#1');
+  assert.equal(byPipit.endSummary.author, 'pipit');
+  assert.equal(byPipit.endSummary.statusLabel, 'Citations check out');
+  // COUNTERFACTUAL: kiwi, tied by nothing, is the outside check.
+  assert.equal((await fx.run('summary', '--swarm', fx.swarm, '--as', 'kiwi', '--verdict', 'accept', '--json', '--', 'Opened #1.')).endSummary.statusLabel, 'Checked by @kiwi');
+  assert.deepEqual(fx.ends().swarms[fx.swarm].goalBirds, record.goalBirds, 'the list is written once and kept');
+
+  // --- A record frozen before the rule (the real `edit` record): no list, and facts that hold
+  // only the member list. hobo merges again after the end; that merge is not this goal's.
+  merge('hobo', 'hobo-2.mjs', new Date(Date.now() + 3600000).toISOString());
+  const data = fx.ends();
+  const old = data.swarms[fx.swarm];
+  delete old.goalBirds;
+  delete old.endFacts.tied;
+  old.endFacts = { ...old.endFacts, members: ['moth', 'rook', 'tern'], merges: [] };
+  old.endSummary = receipt.endSummary;
+  writeFileSync(join(fx.runtime, 'swarm-ends.json'), JSON.stringify(data));
+  assert.doesNotMatch((await fx.run('status', '--swarm', fx.swarm, '--json')).endSummary.parts.why, /merge/, 'as frozen, the old record shows no merge');
+  // Reading its summary completes it once: the list, and the tied bird's merge inside the goal's window.
+  const completed = await fx.run('summary', '--swarm', fx.swarm, '--json');
+  assert.equal(completed.endSummary.facts.merges, 1);
+  assert.match(completed.endSummary.parts.why, /1 merge into main/);
+  const after = fx.ends().swarms[fx.swarm];
+  assert.deepEqual(after.goalBirds, record.goalBirds);
+  assert.equal(after.endFacts.tied, true);
+  assert.deepEqual(after.endFacts.merges.map(m => m.sha), [hoboMerge]);
+  assert.match((await fx.snapshot()).stage.endSummary.parts.why, /1 merge into main/, 'the board reads the same facts');
 });
 
 test('a failed or hanging request never blocks the end: the swarm ends with the board summary, which says so', { timeout: 300000 }, async t => {

@@ -1994,11 +1994,24 @@ const SUMMARY_ASK_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING
 const SUMMARY_GIT_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_GIT_MS) || 5000));
 
 // The frozen facts of an end: computed once (git is read here, never in the bridge) and kept on the record.
-async function endFactsFor(record, { snap = null } = {}) {
+// `ties` (goalTiesFor) adds the birds that are not in the member list but wrote on a thread of one
+// of the board's cards: their merges into main inside the goal's window count. Their unmerged
+// branches do not: a bird of another swarm has work in flight that is not this goal's.
+// `facts.tied` marks facts that were computed with the ties; older frozen facts are completed once.
+async function endFactsFor(record, { snap = null, ties = null } = {}) {
   const es = await import('./bridge/end-summary.mjs');
-  if (record.endFacts?.cards) return es.factsOfRecord(record);
-  const board = Array.isArray(record.board) ? record.board : [];
   const who = summaryHandles(record.swarm, es);
+  const git = () => es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
+  const tiedOnly = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)).filter(handle => SUMMARY_HANDLE.test(handle));
+  const window = { since: record.goalStartedAt, until: record.endedAt };
+  if (record.endFacts?.cards) {
+    const frozen = es.factsOfRecord(record);
+    if (!ties || record.endFacts.tied) return frozen;
+    const known = new Set(frozen.merges.map(merge => merge.sha));
+    const more = tiedOnly.length ? es.boardFacts({ merges: git().merges({ ...window, birds: tiedOnly }) }).merges.filter(merge => !known.has(merge.sha)) : [];
+    return { ...frozen, merges: [...frozen.merges, ...more], members: [...new Set([...(frozen.members || []), ...tiedOnly])].sort(), tied: true };
+  }
+  const board = Array.isArray(record.board) ? record.board : [];
   const members = new Set();
   const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
   for (const agent of snap?.agents || []) members.add(who(agent._rawName || agent.id));
@@ -2007,18 +2020,44 @@ async function endFactsFor(record, { snap = null } = {}) {
   if (registered.lead?.handle) members.add(who(registered.lead.handle));
   members.delete('room');
   members.delete('');
-  const git = es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
+  const reader = git();
   const birds = [...members].filter(handle => SUMMARY_HANDLE.test(handle));
+  const merging = [...new Set([...birds, ...tiedOnly])];
   const facts = es.boardFacts({
     board,
     goal: record.goal || '',
-    merges: birds.length ? git.merges({ since: record.goalStartedAt, birds }) : [],
-    unmerged: birds.length ? git.unmerged({ birds }) : [],
+    merges: merging.length ? reader.merges({ ...(tiedOnly.length ? window : { since: record.goalStartedAt }), birds: merging }) : [],
+    unmerged: birds.length ? reader.unmerged({ birds }) : [],
     check: snap?.integrator?.check || null,
     activeMs: snap?.spent?.activeMs ?? null,
     tokens: snap?.spent?.tokens ?? null,
   });
-  return { ...facts, members: [...members].sort() };
+  return { ...facts, members: [...new Set([...members, ...tiedOnly])].sort(), ...(ties ? { tied: true } : {}) };
+}
+
+// The birds tied to an ended goal and the messages that are part of it (bridge/goal-ties.mjs): the
+// member list, and whoever wrote on a thread of one of the board's cards inside the goal's window.
+// A stored `record.goalBirds` is the list (written once, by whoever ended the swarm); the messages
+// are read again from the whole journal, because a bird of another swarm is not in this swarm's.
+// Null when the journal cannot be read: the ties are then not computed, which is not "nobody".
+async function goalTiesFor(record, { snap = null } = {}) {
+  try {
+    const [es, { goalTies }] = await Promise.all([import('./bridge/end-summary.mjs'), import('./bridge/goal-ties.mjs')]);
+    const who = summaryHandles(record.swarm, es);
+    const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+    // The member list as endFactsFor reads it. Facts completed by the ties already hold the tied
+    // birds among their members, so they are not read back as the member list.
+    const members = [
+      ...(record.endFacts?.tied ? [] : record.endFacts?.members || []),
+      ...(snap?.agents || []).map(agent => agent._rawName || agent.id),
+      ...(Array.isArray(registered.handles) ? registered.handles : []), registered.lead?.handle,
+      ...(Array.isArray(record.board) ? record.board : []).flatMap(card => [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]),
+    ].map(who).filter(handle => handle && handle !== 'room');
+    const whole = await readJournalEvents('');
+    const ties = goalTies({ board: record.board, events: whole, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, handle: who });
+    const birds = Array.isArray(record.goalBirds) ? record.goalBirds : ties.birds;
+    return { birds, computed: !Array.isArray(record.goalBirds), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };
+  } catch { return null; }
 }
 
 // One spelling per bird for everything the summary compares: hcom's "<tag>-<handle>", a card's
@@ -2040,25 +2079,41 @@ function summaryHandles(swarmId, es, aliases = rosterAliases()) {
 // roster (its birds have left hcom), the events are scoped from the end record instead: written by
 // one of its members, between the goal's start and the swarm's end. Never every swarm's journal:
 // with no member list there is nothing to scope by, and nothing is returned.
-async function summaryEvents(swarmId, record, members, who) {
+// `ties` adds the messages the goal-tie rule places in the goal (on a thread of one of its cards,
+// inside its window). They are needed when the thread was opened by a bird of another swarm, or
+// carries another swarm's name: the router then files them in that swarm's journal.
+async function summaryEvents(swarmId, record, members, who, ties = null) {
+  const own = await ownSummaryEvents(swarmId, record, members, who, ties);
+  if (!ties?.events?.length) return own;
+  const seen = new Set(own.map(ev => Number(ev.id)));
+  return [...own, ...ties.events.filter(ev => !seen.has(Number(ev.id)))];
+}
+async function ownSummaryEvents(swarmId, record, members, who, ties = null) {
   try { return await readJournalEvents(swarmId); } catch {}
   if (!members.size) return [];
   const from = Date.parse(record.goalStartedAt || '');
   const to = Date.parse(record.endedAt || '');
+  // A bird tied only by a thread works for another swarm too: of its messages only those on the
+  // goal's threads are the goal's, and `ties.events` already holds them.
+  const tiedOnly = new Set((ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)));
   return (await readJournalEvents('')).filter(ev => {
     const at = Date.parse(ev?.ts ?? ev?.timestamp ?? '');
     if (Number.isFinite(from) && !(at >= from)) return false;
     if (Number.isFinite(to) && !(at <= to)) return false;
-    return members.has(who(ev?.data?.from || ev?.instance));
+    const by = who(ev?.data?.from || ev?.instance);
+    return members.has(by) && !tiedOnly.has(by);
   });
 }
 
-function saveEndSummary(record, endSummary, endFacts) {
+// `goalBirds` is written once per end record: a list already there (the bridge's, or an earlier
+// call's) is kept, and with no list to give the field stays absent, which reads "not computed".
+function saveEndSummary(record, endSummary, endFacts, goalBirds = null) {
   return import('./bridge/swarm-end.mjs').then(({ loadSwarmEnds, saveSwarmEnd }) => {
     // Re-read: the bridge may have completed the record (journal event id) since we loaded it.
     const latest = loadSwarmEnds(RUNTIME_DIR).swarms[record.swarm];
     const base = latest && latest.endedAt === record.endedAt ? latest : record;
-    return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts });
+    const birds = Array.isArray(base.goalBirds) ? base.goalBirds : Array.isArray(goalBirds) ? goalBirds : null;
+    return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts, ...(birds ? { goalBirds: birds } : {}) });
   });
 }
 
@@ -2080,9 +2135,11 @@ function nudgeBridge(swarmId) {
 // place, and its note says which and how a bird can still write it.
 async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle = '', waitSummarySec = 0 }) {
   const es = await import('./bridge/end-summary.mjs');
-  const facts = await endFactsFor(record, { snap });
+  const ties = await goalTiesFor(record, { snap });
+  const facts = await endFactsFor(record, { snap, ties });
   const aliases = rosterAliases();
   const who = summaryHandles(swarmId, es, aliases);
+  const tied = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => bird.handle);
   const reachable = new Set(deliverTo.map(who).filter(Boolean));
   const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
   const integrator = who(snap.integrator?.handle);
@@ -2095,7 +2152,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
   // nobody is asked, because Starling would be guessing who is outside the goal.
   const ownerless = es.ownerlessCards(record.board).length;
-  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
+  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle, ...tied], swarm: swarmId, aliases }) : '';
   // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
   const deadline = Date.now() + SUMMARY_ASK_MS;
   const ask = async (target, body, label) => {
@@ -2130,7 +2187,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
     : `No bird was listening when this swarm ended, so nobody was asked to write it. ${still}`;
   if (to) {
     try {
-      const body = es.summaryRequest({ swarm: swarmId, to, facts });
+      const body = es.summaryRequest({ swarm: swarmId, to, facts, goalBirds: ties?.birds });
       if (here) {
         askHere = body;
         request = { to, via: 'output', eventId: null, at: new Date().toISOString() };
@@ -2147,7 +2204,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
     }
   }
   let summary = es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note, request, checkRequest });
-  await saveEndSummary(record, summary, facts);
+  await saveEndSummary(record, summary, facts, ties?.birds);
   if (request && waitSummarySec > 0) {
     const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
     const until = Date.now() + waitSummarySec * 1000;
@@ -2178,9 +2235,16 @@ async function cmdSummary(args) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(opts.swarm)) throw new Error('Usage: ./starling summary --swarm <id> [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <kind:ref>] [--verdict accept|reject -- "<reason>"]');
   const es = await import('./bridge/end-summary.mjs');
   const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
-  const record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
+  let record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
   if (!record) throw new Error(`Swarm "${opts.swarm}" has not ended. Its summary is written when it ends: ./starling end --swarm ${opts.swarm}`);
-  const facts = await endFactsFor(record);
+  // The goal's ties: the stored list when the record has one, else computed here and stored with
+  // whatever this command saves. Facts frozen before the rule existed are completed by them once.
+  const ties = await goalTiesFor(record);
+  const facts = await endFactsFor(record, { ties });
+  // A record frozen before the rule: its facts and its list are completed here, once, and saved
+  // with the next write, so the board reads the same facts as this command.
+  const completed = Boolean(ties && record.endFacts?.cards && (!record.endFacts.tied || !Array.isArray(record.goalBirds)));
+  if (completed) record = { ...record, endFacts: facts, ...(Array.isArray(record.goalBirds) ? {} : { goalBirds: ties.birds }) };
   // A bird's summary as stored; Starling's own rebuilt from the frozen board, so an old record reads like a new one.
   const current = es.summaryOfRecord(record, { note: `No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template` });
   const show = (summary, extra = {}) => {
@@ -2189,8 +2253,11 @@ async function cmdSummary(args) {
   };
   const writing = opts.conclusion || opts.means || opts.why || opts.next.length || opts.evidence.length;
   if (!writing && !opts.verdict) {
-    if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts }));
-    if (!record.endSummary || !record.endFacts) await saveEndSummary(record, current, facts);
+    if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts, goalBirds: ties?.birds }));
+    if (!record.endSummary || !record.endFacts || completed) {
+      await saveEndSummary(record, current, facts, ties?.birds);
+      if (completed) await nudgeBridge(opts.swarm);
+    }
     return show(current);
   }
   const aliases = rosterAliases();
@@ -2198,6 +2265,8 @@ async function cmdSummary(args) {
   const by = who(opts.as || resolveSenderIdentity('') || '');
   if (!SUMMARY_HANDLE.test(by)) throw new Error('Pass --as <handle>: a summary and a check are signed.');
   const members = new Set((facts.members || []).map(who).filter(Boolean));
+  // facts.members already holds the birds tied by thread (endFactsFor); `tied` is who they are.
+  const tied = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)).filter(Boolean);
   if (current.request?.to) members.add(who(current.request.to));
   const tell = async body => {
     // The swarm's lead hears of it when it is still there; a lead that is gone is not an error.
@@ -2213,6 +2282,8 @@ async function cmdSummary(args) {
   if (opts.verdict) {
     if (writing) throw new Error('Check a summary or write one, not both in one command.');
     const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: current.author, swarm: opts.swarm, aliases });
+    // A bird that wrote on a thread of one of the goal's cards worked on the goal, member or not.
+    for (const handle of tied) contributors.add(handle);
     // The birds Starling knows: this swarm's members, the bird it asked, and every bird running now.
     const known = new Set(members);
     if (current.checkRequest?.to) known.add(who(current.checkRequest.to));
@@ -2223,24 +2294,24 @@ async function cmdSummary(args) {
     es.recordOutsideCheck(current, check);
     const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
     const checked = es.recordOutsideCheck(current, { ...check, eventId });
-    await saveEndSummary(record, checked, facts);
+    await saveEndSummary(record, checked, facts, ties?.birds);
     await nudgeBridge(opts.swarm);
     return show(checked, { checked: true });
   }
 
   if (members.size && !members.has(by)) {
-    throw new Error(`@${by} is not a bird of swarm "${opts.swarm}". Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
+    throw new Error(`@${by} is not a bird of swarm "${opts.swarm}"${ties ? " and wrote on none of its cards' threads" : ''}. Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
   }
-  const events = await summaryEvents(opts.swarm, record, members, who);
+  const events = await summaryEvents(opts.swarm, record, members, who, ties);
   const summary = es.birdSummary({
     author: by,
     parts: { conclusion: opts.conclusion, means: opts.means, why: opts.why, next: opts.next },
     evidence: opts.evidence.map(es.parseEvidence),
     facts,
-    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
+    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, tied: Boolean(ties), aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
     swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
   });
-  await saveEndSummary(record, summary, facts);
+  await saveEndSummary(record, summary, facts, ties?.birds);
   await tell(`End summary written by @${by}: ${summary.statusLabel}.`);
   // The bird asked at the end to check it hears when there is something it can accept: a summary
   // whose citations resolve. Best effort and bounded; the summary is saved either way.
@@ -2308,7 +2379,10 @@ async function cmdVerify(args) {
       ? [['bridge/end-summary.test.mjs', join(ROOT, 'bridge', 'end-summary.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'validation', 'end-summary.test.mjs'))
-      ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 120000]]
+      ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 180000]]
+      : []),
+    ...(existsSync(join(ROOT, 'bridge', 'goal-ties.test.mjs'))
+      ? [['bridge/goal-ties.test.mjs', join(ROOT, 'bridge', 'goal-ties.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'ui', 'end-summary.test.mjs'))
       ? [['ui/end-summary.test.mjs', join(ROOT, 'ui', 'end-summary.test.mjs')]]

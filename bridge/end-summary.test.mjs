@@ -319,7 +319,13 @@ test('a citation resolves only when the cited thing says what is claimed', () =>
   assert.equal(check('test:#123').text, '@rook reported: "validation/global-install.test.mjs: 14/14 passed on a clean checkout."');
   assert.equal(check('test:#123').outcome, 'pass');
   assert.match(check('test:#124').reason, /does not report a test run/);
-  assert.match(check('test:#125').reason, /@hobo, who is not in this swarm/);
+  assert.match(check('test:#125').reason, /@hobo, who is not in this swarm$/);
+  // R11, the goal-tie rule (bridge/goal-ties.mjs): the caller's member list holds every bird tied
+  // to the goal. hobo, tied by a message on a card's thread, is cited like a member...
+  const tiedCtx = { ...ctx(board), members: new Set(['kite', 'lark', 'rook', 'tern', 'hobo']), tied: true };
+  assert.equal(checkEvidence([parseEvidence('test:#125')], tiedCtx)[0].text, '@hobo reported: "tests passed here too"');
+  // ...and COUNTERFACTUAL: with the ties computed and hobo not among them, the reason names both ties.
+  assert.equal(checkEvidence([parseEvidence('test:#125')], { ...ctx(board), tied: true })[0].reason, "#125 is from @hobo, who is not in this swarm and wrote on none of its cards' threads");
 
   const merged = check('commit:5257b35');
   assert.equal(merged.ok, true);
@@ -829,6 +835,12 @@ test('the request a bird receives carries the template and the board facts', () 
   assert.match(body, /5257b35a9 bird\/lark · approved by @kite/);
   assert.match(body, /bird\/tern · 4 commits ahead of main/);
   assert.match(body, /No combined acceptance check was recorded\./);
+  // R11: birds outside the member list whose work is part of the goal are named, so the author knows it may cite them.
+  assert.doesNotMatch(body, /tied to the goal/);
+  const tied = summaryRequest({ swarm: 'release', to: 'lark', facts, goalBirds: [{ handle: 'kite', tie: 'member', threads: [] }, { handle: 'inka', tie: 'thread', threads: ['edit-b'] }, { handle: 'merl', tie: 'thread', threads: ['edit-judge2'] }] });
+  assert.match(tied, /\nNot in this swarm, but tied to the goal \(wrote on a thread of one of its cards\), so you may cite their verdicts, reports and commits: @inka, @merl\.$/);
+  // COUNTERFACTUAL: a list of members only adds nothing.
+  assert.doesNotMatch(summaryRequest({ swarm: 'release', to: 'lark', facts, goalBirds: [{ handle: 'kite', tie: 'member', threads: [] }] }), /tied to the goal/);
   // It must never read as a lifecycle marker (bridge/swarm-end.mjs reads the first line).
   assert.doesNotMatch(body, /^\s*SWARM-(?:END|REOPEN)\s*:/im);
 });
@@ -868,6 +880,10 @@ test('the git reader resolves commits and merges in a real repository, and fails
     assert.equal(merges.length, 1);
     assert.deepEqual([merges[0].bird, merges[0].approvedBy, merges[0].commits], ['lark', 'kite', 1]);
     assert.deepEqual(reader.merges({ birds: ['tern'] }), [], 'another swarm\'s bird is left out');
+    // R11: a goal's window has an end. A merge after it is not that goal's (a bird tied to an
+    // ended goal goes on merging for its own swarm).
+    assert.equal(reader.merges({ birds: ['lark'], since: new Date(Date.now() - 3600000).toISOString(), until: new Date(Date.now() + 3600000).toISOString() }).length, 1);
+    assert.deepEqual(reader.merges({ birds: ['lark'], until: new Date(Date.now() - 3600000).toISOString() }), []);
     assert.deepEqual(reader.unmerged(), [{ bird: 'tern', ahead: 1 }]);
     // Outside a repository every method answers "nothing", it never throws.
     const lost = gitReader(join(root, 'does-not-exist'));

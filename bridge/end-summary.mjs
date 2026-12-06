@@ -363,7 +363,7 @@ export function mechanicalSummary(facts, { swarm = '', endedAt = null, note = ''
 export function factsOfRecord(record, { goal = '' } = {}) {
   const kept = record?.endFacts?.cards ? record.endFacts : {};
   return { ...boardFacts({ board: record?.board, goal: record?.goal || kept.goal || goal, merges: kept.merges, unmerged: kept.unmerged,
-    check: kept.check, activeMs: kept.activeMs ?? null, tokens: kept.tokens ?? null }), ...(kept.members ? { members: kept.members } : {}) };
+    check: kept.check, activeMs: kept.activeMs ?? null, tokens: kept.tokens ?? null }), ...(kept.members ? { members: kept.members } : {}), ...(kept.tied ? { tied: true } : {}) };
 }
 
 /**
@@ -519,6 +519,9 @@ export function checkEvidence(items = [], ctx = {}) {
   }
   const board = rows(ctx.board).filter(card => card && !card.workType);
   const members = new Set([...(ctx.members instanceof Set ? ctx.members : rows(ctx.members))].map(who).filter(Boolean));
+  // `members` is every bird tied to the goal: the swarm's member list and, when the caller computed
+  // them (ctx.tied), the birds that wrote on a thread of one of its cards (bridge/goal-ties.mjs).
+  const outsider = ctx.tied ? "who is not in this swarm and wrote on none of its cards' threads" : 'who is not in this swarm';
   const href = id => (ctx.swarm ? `/api/source?swarm=${encodeURIComponent(ctx.swarm)}&event=${id}` : null);
   // A journal event counts only when it is in this swarm's journal for this goal AND its author is
   // a bird of this swarm. With no member list the author cannot be placed, so it does not count.
@@ -526,7 +529,7 @@ export function checkEvidence(items = [], ctx = {}) {
     if (!ev) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is not in this swarm's journal for this goal` };
     const by = who(ev.data?.from || ev.instance);
     if (!members.size) return { kind, ref, ok: false, text: `#${ref}`, reason: `Starling has no member list for this swarm, so #${ref} cannot be placed in it`, href: href(ref) };
-    if (!members.has(by)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is from @${by}, who is not in this swarm`, href: href(ref) };
+    if (!members.has(by)) return { kind, ref, ok: false, text: `#${ref}`, reason: `#${ref} is from @${by}, ${outsider}`, href: href(ref) };
     return null;
   };
   const laneWords = card => (card.lane === 'cancelled' ? 'was cancelled' : card.closedAs === 'not-started' ? 'was never started' : 'closed unverified');
@@ -591,7 +594,7 @@ export function checkEvidence(items = [], ctx = {}) {
       }
       const bird = who(commit.bird);
       if (bird && !members.size) return bad(`Starling has no member list for this swarm, so commit ${short} cannot be placed in it`);
-      if (bird && !members.has(bird)) return bad(`commit ${short} is from @${bird}, who is not in this swarm`);
+      if (bird && !members.has(bird)) return bad(`commit ${short} is from @${bird}, ${outsider}`);
       return { kind, ref: commit.sha, ok: true, onMain: commit.onMain === true,
         text: `${clip(commit.subject, 60) || 'commit'} · ${commit.onMain === true ? 'on main' : commit.onMain === false ? 'not on main' : 'main not checked'}` };
     }
@@ -877,8 +880,11 @@ export function summaryLines(summary) {
  * The request Starling makes of the bird that writes the summary when the swarm ends: the four
  * questions a person has, a good and a bad example, the command, and the board facts to answer from.
  */
-export function summaryRequest({ swarm, to, facts }) {
+export function summaryRequest({ swarm, to, facts, goalBirds = null }) {
   const c = facts.cards;
+  // Birds that are not in the swarm's member list but wrote on a thread of one of its cards: their
+  // messages and merges are part of this goal, and the author may cite them.
+  const outside = rows(goalBirds).filter(bird => bird?.tie === 'thread' && bird.handle).map(bird => '@' + handleOf(bird.handle));
   const list = (title, items, fmt) => (items.length ? [title, ...items.slice(0, 12).map(fmt), ...(items.length > 12 ? ['  (' + (items.length - 12) + ' further cards are on the board)'] : [])] : []);
   return [
     'End summary wanted: swarm "' + swarm + '" has ended. The rider reads your four lines first, on the ended board, in place of the ones Starling wrote from the board. Write them for a person who was not here.',
@@ -914,6 +920,7 @@ export function summaryRequest({ swarm, to, facts }) {
     ...list('Merged into main:', facts.merges, m => '  ' + m.sha.slice(0, 9) + ' bird/' + m.bird + (m.approvedBy ? ' · approved by @' + m.approvedBy : '')),
     ...list('Not merged:', facts.unmerged, b => '  bird/' + b.bird + ' · ' + plural(b.ahead, 'commit') + ' ahead of main'),
     facts.check ? 'Combined check by @' + facts.check.by + ': ' + clip(facts.check.evidence, 200) : 'No combined acceptance check was recorded.',
+    ...(outside.length ? ['Not in this swarm, but tied to the goal (wrote on a thread of one of its cards), so you may cite their verdicts, reports and commits: ' + outside.join(', ') + '.'] : []),
     ...(facts.activeMs || facts.tokens ? ['Spent: ' + [facts.activeMs ? duration(facts.activeMs) + ' worked' : '', facts.tokens ? compact(facts.tokens) + ' tokens' : ''].filter(Boolean).join(', ') + '.'] : []),
   ].join('\n');
 }
@@ -969,10 +976,12 @@ export function gitReader(root, { base = 'main', timeoutMs = 5000, budgetMs = In
       const bird = handleOf(/^merge bird\/([a-z0-9][a-z0-9_-]*):/i.exec(subject)?.[1] || /^Bird:\s*@?([\w-]+)/im.exec(body)?.[1]) || null;
       return { sha: full, subject, at: at || null, bird, onMain: isAncestor(full) };
     },
-    /** Merges of bird branches on `base` since `since`: [{ sha, bird, approvedBy, commits, at }]. */
-    merges({ since = null, birds = null } = {}) {
+    /** Merges of bird branches on `base` from `since` to `until` (both optional): [{ sha, bird, approvedBy, commits, at }]. */
+    merges({ since = null, until = null, birds = null } = {}) {
       const ms = parseUtcMs(since);
+      const end = parseUtcMs(until);
       const out = run(['log', '--merges', '--first-parent', '-n400', ...(Number.isFinite(ms) ? [`--since=${new Date(ms).toISOString()}`] : []),
+        ...(Number.isFinite(end) ? [`--until=${new Date(end).toISOString()}`] : []),
         '--format=%H%x1f%aI%x1f%s%x1f%b%x1e', base, '--']);
       if (!out) return [];
       const wanted = birds ? new Set([...birds].map(handleOf)) : null;
