@@ -49,3 +49,12 @@ Part 3 … · Changes requested".
    nobody holds it, it is not in Doing: it is To do and says "nobody assigned", and the scheduler is told (say
    whether main's utilization pass or the help ladder should pick it up; do not add a third assigner).
 8. Hover text names birds by handle (@nano), not "Claude Code #2".
+
+## Added 22:13Z, founder on the new bainbio board
+"there is clearly work happening, but board is idle..." Screenshot at about 22:10Z: 0%, 0/0, "No tasks yet · The
+lead's first task appears in To do", "Idle · 1m", "0m worked", four birds on the wire, while the Antigravity lead
+had been working for 4m44s (spawning a judge and workers, editing PROJECT_ROOM.md, about to dispatch).
+9. Before the first dispatch a swarm is not idle. From up/spawn until the first card: the stage says what is known
+   ("Lead is setting up · 3 birds spawned · 4m"), birds just spawned read "ready", the clock counts from `up`.
+   "Idle" needs a swarm that has had work. The Antigravity lead's state: use what the bridge can already read
+   (agy trajectory / relay state); if it cannot be read, say "lead status not available", never "Idle".
