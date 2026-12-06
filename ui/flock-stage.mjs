@@ -4271,9 +4271,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
           title: `+${hiddenCards} more ${hiddenCards === 1 ? 'card' : 'cards'} off the board`,
           pill: hiddenOpen ? `${hiddenOpen} open` : 'All settled',
           pillTone: hiddenOpen ? 'amber' : 'neutral',
-          body: `The board shows the cards that matter most right now. ${hiddenOpen
-            ? `${hiddenOpen} of the ${hiddenCards} it leaves out ${hiddenOpen === 1 ? 'is' : 'are'} still open and still count against completion.`
-            : 'The ones it leaves out are finished or closed.'}`,
+          body: hiddenOpen
+            ? `${hiddenOpen} of these ${hiddenOpen === 1 ? 'is still open and counts' : 'are still open and count'} against completion.`
+            : 'All of these are finished or closed.',
+          bodyLines: 3,
           hint: 'Use Find to look one up',
         };
       } else if (hoveredZone === 'done-more' && doneMoreZone) {
