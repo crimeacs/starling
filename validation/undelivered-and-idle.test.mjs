@@ -256,9 +256,14 @@ test('R7 incident: a dispatch that never arrives says "Could not deliver", the s
   const takeover = await eventually(() => {
     try { return JSON.parse(readFileSync(join(bridge.runtime, 'swarm-work.json'), 'utf8')).find(item => item.takeover); } catch { return null; }
   }, 'a takeover request is opened');
-  assert.deepEqual([takeover.takeover.cause, takeover.takeover.handle, takeover.excluded, takeover.avoidProvider, takeover.state],
-    ['undelivered', 'neon', ['neon'], 'antigravity', 'open']);
+  assert.deepEqual([takeover.takeover.cause, takeover.takeover.handle, takeover.excluded, takeover.avoidProvider],
+    ['undelivered', 'neon', ['neon'], 'antigravity']);
   assert.ok(takeover.body.includes(ASSIGNMENT), 'the takeover carries the assignment that never arrived');
+  // R8: there is no other bird in this swarm, so the takeover comes to the lead, with the assignment in it.
+  const asked = await eventually(() => bridge.journal().find(ev => ev.data.from === 'starling-work' && ev.data.text.startsWith(`[starling-work:${takeover.id}]`)), 'the lead is asked to take it');
+  assert.deepEqual([asked.data.delivered_to, asked.data.thread, asked.data.intent], [['lead'], 'slide-toolkit', 'request']);
+  assert.match(asked.data.text, /No bird could take this, so it comes to you\. Do it, put a subagent on it, or give it to a bird by name\./);
+  assert.ok(asked.data.text.includes(ASSIGNMENT));
   await eventually(() => bridge.journal().some(ev => ev.data.from === 'starling-work' && /^Work offered: the assignment for .* never reached @neon/.test(ev.data.text)), 'the lead is told the card is offered');
   await delay(1500);
   assert.equal(bridge.journal().filter(ev => /did not reach/.test(ev.data.text)).length, 1, 'told once');

@@ -81,9 +81,23 @@ const holdsWorker = item => item.state === 'claimed' || item.state === 'dispatch
 const dispatchable = item => item.type === 'help' || item.type === 'backlog';
 const childBusy = agent => agent.children?.some(child => live.has(child.state) && child.state !== 'listening');
 
-export function reconcileStallHelp(store, entry, requests) {
+const clock = iso => Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+const span = ms => {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`;
+};
+const isHelp = item => item.type === 'help';
+
+/**
+ * R8: a bird that is stuck gets a help request another bird would want to take: who is stuck, on what, since
+ * when, what is known about why, its last message and the assignment it was given. `unable` (bridge/
+ * work-watch.mjs) says what keeps the bird from working when the bridge knows it (a permission prompt, say).
+ * A bird whose cards are already offered as takeovers gets no second request for the same trouble.
+ */
+export function reconcileStallHelp(store, entry, requests, { events = [], unable = new Map(), now = Date.now() } = {}) {
   if (!Array.isArray(entry.stage.stalls)) return requests;
   const sessions = new Map(entry.stage.agents.map(agent => [agent.id, agent.sessionId]));
+  const agents = new Map(entry.stage.agents.map(agent => [agent.id, agent]));
   const stalls = new Map(entry.stage.stalls.filter(stall => stall.kind === 'bird'
     && ['stuck', 'silent'].includes(stall.reason) && sessions.has(stall.agentId))
     .map(stall => [stall.agentId, stall]));
@@ -92,7 +106,7 @@ export function reconcileStallHelp(store, entry, requests) {
 
   return store.mutate(all => {
     const scoped = all.filter(item => current(item, entry));
-    const now = new Date().toISOString();
+    const stamp = new Date(now).toISOString();
     let changed = false;
     for (const item of scoped) {
       if (!item.stall || item.stall.endedAt) continue;
@@ -101,23 +115,45 @@ export function reconcileStallHelp(store, entry, requests) {
         stalls.delete(agentId);
         continue;
       }
-      item.stall.endedAt = now;
+      item.stall.endedAt = stamp;
       item.state = 'done';
-      item.completedAt ??= now;
+      item.completedAt ??= stamp;
       delete item.error;
       changed = true;
     }
     for (const stall of stalls.values()) {
       const handle = handleOf(stall.agentId);
-      const claim = scoped.find(item => holdsWorker(item) && item.assignedTo === handle);
-      const card = stall.card || claim;
+      // Its cards are already offered to the swarm (out of capacity, a prompt, an assignment that never arrived).
+      if (scoped.some(item => item.takeover?.agentId === stall.agentId && !item.takeover.endedAt && item.state !== 'done')) continue;
+      const agent = agents.get(stall.agentId);
+      const claim = scoped.find(item => holdsWorker(item) && item.assignedTo === handle && !isHelp(item));
+      const held = (entry.stage.board || []).find(card => card && !card.workType && OPEN_LANES.has(card.lane)
+        && (card.awaitingId === stall.agentId || (card.ownerId === stall.agentId && card.lane !== 'review')));
+      const thread = held?.thread || stall.card?.thread || claim?.thread;
+      // The queue item's own title is the task's name; a card made from Starling's delivery message is not.
+      const what = cardGist(claim?.title, 140) || cardGist(held?.label || held?.title || stall.card?.title, 140) || cardGist(stall.task, 140);
+      const assignment = held ? originalAssignment(held, handle, handle, events) : null;
+      const said = events.filter(ev => ev?.type === 'message' && handleOf(ev.data?.from) === handle && typeof ev.data?.text === 'string').at(-1);
+      const cause = unable.get(stall.agentId);
+      const since = clock(stall.since);
+      const known = cause?.cause === 'approval'
+        ? `it has been waiting on a permission prompt${cause.reason ? ` for ${cause.reason}` : ''}. Nobody can answer that prompt for it, so the task needs another bird`
+        : stall.reason === 'silent' ? 'it has shown Working without a sign of life'
+          : `it has been ${agent?.state || 'blocked'}${agent?.stateDetail ? ` (${agent.stateDetail})` : ''}`;
       const item = createRequest({
-        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handle, thread: card?.thread,
-        body: [`${stall.text} (${stall.reason}).`, `Open card: ${card?.title || 'none recorded'}.`,
-          ...(stall.task && !card ? [`Reported task: ${stall.task}.`] : []),
-          'Check the blocker and report what would let the bird resume.'].join('\n'),
+        swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: handle, thread,
+        body: [
+          `@${handle} is stuck and needs a hand.`,
+          what ? `It was on "${what}"${thread ? ` (#${thread})` : ''}${claim?.requestedBy ? `, from @${claim.requestedBy}` : assignment ? `, from @${assignment.from}` : ''}.`
+            : 'It holds no open card.',
+          `Since ${since || 'some time ago'}${Number.isFinite(Date.parse(stall.since)) ? ` (${span(now - Date.parse(stall.since))})` : ''} ${known}.`,
+          ...(said ? [`Its last message (#${said.id}): "${cardGist(said.data.text, 160)}"`] : []),
+          ...(claim?.body && claim.body !== claim.title ? ['The task as it was given:', claim.body.slice(0, MAX_ASSIGNMENT)]
+            : assignment ? [`The assignment, from @${assignment.from} (message #${assignment.id}):`, assignment.text] : []),
+        ].join('\n'),
       });
-      item.stall = { agentId: stall.agentId, sessionId: sessions.get(stall.agentId) ?? null, since: stall.since };
+      item.stall = { agentId: stall.agentId, sessionId: sessions.get(stall.agentId) ?? null, since: stall.since,
+        ...(cause?.cause ? { cause: cause.cause } : {}) };
       all.push(item);
       changed = true;
     }
@@ -290,6 +326,161 @@ export function reopenUndelivered(store, entry, eventIds) {
   });
 }
 
+// ---- R8 (founder, 2026-12-06): help that gets taken ----
+// A help request (a stuck bird, or a card whose bird cannot work) used to wait for a bird that was free in
+// every sense. In bainintro none was, for 30+ minutes, while busy birds and the lead could have spared a
+// subagent. Now one bird at a time is asked, in this order, never the bird that is stuck:
+//   free      a listening bird with capacity and no work in hand;
+//   subagent  a busy bird with capacity, asked to put a native subagent on it and keep its own work;
+//   lead      the lead.
+// The asked bird says in one line what it is doing ("has it"), or that it cannot (the next is asked at once),
+// or nothing: then the next is asked after ASK_FREE_WINDOW_MS / ASK_BUSY_WINDOW_MS. Measured on 20 help
+// requests Starling sent on 2026-12-06: 18 were answered on the thread, p50 0.4 min, p90 0.9, max 1.1;
+// 2 never. Three minutes is about three times the slowest real answer; a busy bird reads its messages
+// only between tool calls, so it and the lead get five.
+// When nobody is left the item says so (`nobody`) and shows as a Rider card with the reason per bird; it
+// goes back to the birds as soon as one can be asked.
+export const ASK_FREE_WINDOW_MS = 3 * 60 * 1000;
+export const ASK_BUSY_WINDOW_MS = 5 * 60 * 1000;
+const askWindow = mode => (mode === 'free' ? ASK_FREE_WINDOW_MS : ASK_BUSY_WINDOW_MS);
+const SUBAGENT_TOOL = Object.freeze({ claude: 'the Agent (Task) tool', codex: 'spawn_agent', antigravity: 'invoke_subagent' });
+const fromBird = (ev, handle, target) => ev?.type === 'message' && typeof ev.data?.text === 'string'
+  && [handle, handleOf(target)].includes(handleOf(ev.data.from));
+// "I cannot", unless the same line says the bird is doing it some other way.
+const DECLINES = /^\W*(?:pass\b|no\b|sorry\b|(?:i\s+)?(?:cannot|can't|can not|am unable|am not able|won't|will not)\b|unable\b|not able\b|declin)|\b(?:cannot|can't|can not|unable to|not able to)\s+(?:take|help|spare|do)\b|\bout of (?:\w+ )?capacity\b/i;
+const TAKES = /\b(?:taking|took|i have it|have it|on it|i will|i'll|i am|i'm|starting|started|spawn(?:ed|ing)?|subagent|doing|picked up|unblock(?:ed|ing))\b/i;
+export const declinesHelp = text => {
+  const line = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').trim().split('\n')[0];
+  return DECLINES.test(line) && !TAKES.test(line);
+};
+
+/** A claim the bird has already answered on its thread: the work is delivered or parked, the bird is not in the middle of it. */
+function answered(item, worker, events) {
+  if (item.state !== 'claimed') return false;
+  const since = Date.parse(item.claimedAt);
+  return events.some(ev => fromBird(ev, worker.handle, worker.target) && ev.data.thread === item.thread
+    && (item.deliveryEventId ? ev.id > item.deliveryEventId : Date.parse(ev.ts) > since));
+}
+
+/**
+ * Who is asked next for each open help item. Returns { plans: [{ item, worker|null, handle, target, mode }],
+ * nobody: [{ item, reasons }] }. `agents` are the stage's birds, for the reasons; `lead` is a handle.
+ */
+export function planHelp(workers, requests, { lead = null, agents = [], events = [] } = {}) {
+  const plans = [];
+  const nobody = [];
+  const able = worker => worker.agent.capacity?.state !== 'exhausted' && ['listening', 'active'].includes(worker.state);
+  // A bird that is itself the subject of an open request is not asked to rescue another.
+  const stuck = new Set(requests.filter(item => isHelp(item) && item.state !== 'done').map(item => item.requestedBy));
+  const helping = new Set(requests.filter(item => isHelp(item) && holdsWorker(item)).map(item => item.assignedTo));
+  const claimsOf = handle => requests.filter(item => holdsWorker(item) && item.assignedTo === handle);
+  const free = worker => worker.state === 'listening' && !childBusy(worker.agent)
+    && claimsOf(worker.handle).every(item => answered(item, worker, events));
+  const leadAgent = agents.find(agent => handleOf(agent.id) === lead);
+  for (const item of requests) {
+    if (item.state !== 'open' || !isHelp(item)) continue;
+    const asked = item.asked || [];
+    const open = worker => worker.handle !== item.requestedBy && !item.excluded.includes(worker.handle)
+      && worker.provider !== item.avoidProvider && !stuck.has(worker.handle) && !helping.has(worker.handle) && able(worker);
+    const pool = workers.filter(open).sort((a, b) => claimsOf(a.handle).length - claimsOf(b.handle).length
+      || String(a.handle).localeCompare(String(b.handle)));
+    const worker = pool.find(free)
+      || pool.find(candidate => !free(candidate) && !asked.some(entry => entry.handle === candidate.handle && entry.mode === 'subagent'));
+    if (worker) {
+      helping.add(worker.handle);
+      plans.push({ item, worker, handle: worker.handle, target: worker.target, mode: free(worker) ? 'free' : 'subagent' });
+      continue;
+    }
+    const leadCan = lead && lead !== item.requestedBy && leadAgent && !['inactive', 'disconnected', 'error'].includes(leadAgent.state)
+      && leadAgent.capacity?.state !== 'exhausted' && !helping.has(lead) && !asked.some(entry => entry.handle === lead);
+    if (leadCan) {
+      helping.add(lead);
+      plans.push({ item, worker: null, handle: lead, target: lead, mode: 'lead' });
+      continue;
+    }
+    // Why each bird of the swarm is not the one: this is what the Rider card says.
+    const byHandle = new Map(workers.map(candidate => [candidate.handle, candidate]));
+    const reasons = agents.filter(agent => agent?.id && handleOf(agent.id) !== item.requestedBy
+      && !['inactive', 'disconnected'].includes(agent.state)).map(agent => {
+      const handle = handleOf(agent.id);
+      const past = asked.filter(entry => entry.handle === handle).at(-1);
+      const candidate = byHandle.get(handle);
+      const provider = PROVIDER_NAMES[providerOf(agent, candidate)] || 'its harness';
+      const why = past?.outcome === 'declined' ? 'said it cannot'
+        : past ? 'asked, no answer'
+          : agent.capacity?.state === 'exhausted' ? `out of ${provider} capacity${clock(agent.capacity.resetsAt) ? ` until ${clock(agent.capacity.resetsAt)}` : ''}`
+            : stuck.has(handle) ? 'stuck itself'
+              : helping.has(handle) ? 'already helping another bird'
+                : handle === lead ? 'could not be asked'
+                  : !candidate ? 'could not be reached'
+                    : candidate.provider === item.avoidProvider ? `on ${provider}, which is what failed`
+                      : item.excluded.includes(handle) ? 'had it and gave it back'
+                        : candidate.state === 'blocked' ? 'blocked' : 'not available';
+      return { handle, why };
+    });
+    nobody.push({ item, reasons });
+  }
+  return { plans, nobody };
+}
+
+/**
+ * What the asked bird did with a help item: it answered (it has it, or it cannot), or it stayed silent past
+ * its window and the next bird is due. Mutates the items; returns whether anything changed.
+ */
+export function reconcileAsks(requests, { events = [], now = Date.now() } = {}) {
+  let changed = false;
+  for (const item of requests) {
+    if (!isHelp(item) || !item.ask) continue;
+    const { handle, mode, at } = item.ask;
+    const record = outcome => { (item.asked ||= []).push({ handle, mode, at, outcome, ...(item.ask.says ? { says: item.ask.says } : {}) }); };
+    if (!holdsWorker(item) || item.assignedTo !== handle) {
+      // The claim was taken back by another rule (the bird left, ran out of capacity, gave it back).
+      if (item.state !== 'done') record(item.ask.acceptedAt ? 'left' : 'silent');
+      delete item.ask;
+      changed = true;
+      continue;
+    }
+    if (item.ask.acceptedAt) continue;
+    // A send whose delivery was never confirmed ("dispatching") has no reply to look for, but it does run out of time.
+    const reply = item.state !== 'claimed' ? null : events.find(ev => fromBird(ev, handle, item.assignedTarget) && ev.data.thread === item.thread
+      && (item.deliveryEventId ? ev.id > item.deliveryEventId : Date.parse(ev.ts) > Date.parse(at)));
+    if (reply && !declinesHelp(reply.data.text)) {
+      Object.assign(item.ask, { acceptedAt: reply.ts || new Date(now).toISOString(), says: cardGist(reply.data.text, 120) });
+      changed = true;
+      continue;
+    }
+    if (!reply && now - Date.parse(at) < askWindow(mode)) continue;
+    if (reply) item.ask.says = cardGist(reply.data.text, 120);
+    record(reply ? 'declined' : 'silent');
+    // A busy bird that did not answer may be asked again once it is free; everyone else was asked for good.
+    if (reply || mode !== 'subagent') item.excluded.push(handle);
+    Object.assign(item, { state: 'open', assignedTo: null });
+    delete item.ask;
+    delete item.error;
+    changed = true;
+  }
+  return changed;
+}
+
+/** The message a helper gets: the request as it stands on the card, then what is wanted of this bird in particular. */
+export function askMessage(item, { mode, handle, provider = null, busyOn = '' }) {
+  const who = `@${item.requestedBy}`;
+  const tell = 'Say in one line here what you are doing, so the board shows it.';
+  const rescue = item.takeover ? `the card is being worked on again` : `the work is moving again: unblock ${who} if you can, otherwise take the task and finish it`;
+  const body = mode === 'free' ? item.body : item.body.replace(/^Do this work yourself\.\s*/m, '');
+  const history = (item.asked || []).map(entry => `@${entry.handle} ${entry.outcome === 'declined' ? 'said it cannot' : 'did not answer'}`).join(', ');
+  const ending = mode === 'free'
+    ? `Done means ${rescue}. ${tell} If you cannot, say so here and the next bird is asked.`
+    : mode === 'subagent'
+      ? `You are busy${busyOn ? ` on "${busyOn}"` : ''}; keep that going. Put a subagent on this now (${SUBAGENT_TOOL[provider] || 'your harness\'s subagent tool'}) and give it this message as its brief. Done means ${rescue}. ${tell} If you cannot spare one, say so here and the next bird is asked.`
+      : `No bird could take this${history ? ` (${history})` : ''}, so it comes to you. Do it, put a subagent on it, or give it to a bird by name. Done means ${rescue}. ${tell}`;
+  return [
+    `${controlTag(item.id)} ${body}`,
+    ending,
+    `When it is done: ./starling work done ${item.id} --swarm ${item.swarm} --as ${handle}`,
+  ].join('\n');
+}
+
 export function planAssignments(workers, requests) {
   const busy = new Set(requests.filter(holdsWorker).map(item => item.assignedTo));
   const idle = workers.filter(worker => worker.state === 'listening' && !busy.has(worker.handle)
@@ -342,10 +533,10 @@ function reconcileClaims(requests, workers, events) {
   return changed;
 }
 
-export function createSwarmScheduler({ store, send, refresh }) {
+export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
   const running = new Set();
   const handoffs = new Map();
-  async function schedule({ entry, workers, events, canDispatch }) {
+  async function schedule({ entry, workers, events, canDispatch, lead = null }) {
     if (running.has(entry.id) || !canDispatch()) return;
     running.add(entry.id);
     try {
@@ -363,12 +554,34 @@ export function createSwarmScheduler({ store, send, refresh }) {
             && item.assignedSessionId === worker.sessionId && item.assignedTo === worker.handle);
           handoffRequests.push({ worker, claims: claims.map(({ thread, title }) => ({ thread, title })) });
         }
-        const changed = reconcileClaims(requests, workers, events);
-        const planned = planAssignments(workers, requests);
-        for (const { item, worker } of planned) {
+        let changed = reconcileClaims(requests, workers, events);
+        // R8: help and takeover items go to one bird at a time down the ladder (planHelp), before anything else is handed out.
+        changed = reconcileAsks(requests, { events, now: now() }) || changed;
+        const help = planHelp(workers, requests, { lead, agents: entry.stage?.agents || [], events });
+        const stamp = new Date(now()).toISOString();
+        for (const { item, worker, handle, target, mode } of help.plans) {
+          Object.assign(item, {
+            state: 'dispatching', assignedTo: handle, assignedTarget: target,
+            assignedSessionId: worker?.sessionId ?? null, claimedAt: stamp, ask: { handle, mode, at: stamp },
+          });
+          delete item.nobody;
+        }
+        for (const { item, reasons } of help.nobody) {
+          const text = JSON.stringify(reasons);
+          if (item.nobody && JSON.stringify(item.nobody.reasons) === text) continue;
+          item.nobody = { at: item.nobody?.at || stamp, reasons };
+          changed = true;
+        }
+        for (const item of requests) {
+          if (item.nobody && (item.state !== 'open' || !help.nobody.some(entry => entry.item === item))) { delete item.nobody; changed = true; }
+        }
+        // An open help item is the ladder's alone: the general rule sees help claims (their birds are busy), not open requests.
+        const planned = [...help.plans, ...planAssignments(workers, requests.filter(item => !isHelp(item) || item.state !== 'open'))];
+        for (const { item, worker, mode } of planned) {
+          if (mode) continue;
           Object.assign(item, {
             state: 'dispatching', assignedTo: worker.handle, assignedTarget: worker.target,
-            assignedSessionId: worker.sessionId, claimedAt: new Date().toISOString(),
+            assignedSessionId: worker.sessionId, claimedAt: stamp,
           });
         }
         return changed || planned.length ? { changed, planned } : undefined;
@@ -391,21 +604,26 @@ export function createSwarmScheduler({ store, send, refresh }) {
         // A definite rejection is safe to retry. An ambiguous send might already be in the inbox.
         if (receipt?.rejected) sessions.delete(worker.sessionId);
       });
-      const outcomes = await Promise.all((plan?.planned || []).map(async ({ item, worker }) => {
+      const outcomes = await Promise.all((plan?.planned || []).map(async ({ item, worker, mode, handle = worker.handle, target = worker.target }) => {
         if (!canDispatch()) {
           store.mutate(all => {
             const pending = all.find(record => record.id === item.id);
             if (pending?.state !== 'dispatching') return;
             pending.state = 'open';
             pending.assignedTo = null;
+            delete pending.ask;
             return pending;
           });
           return;
         }
+        const busyOn = mode === 'subagent' ? cardGist((store.load().find(record => record !== item && record.id !== item.id
+          && holdsWorker(record) && record.assignedTo === handle) || {}).title, 80) : '';
         const receipt = await send({
-          target: worker.target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
+          target, sender: 'starling-work', intent: 'request', thread: item.thread, worker,
+          // A busy bird and the lead are asked while they work: the message waits in their inbox.
+          ...(mode && mode !== 'free' ? { kind: 'ask' } : {}),
           canDispatch: () => canDispatch() && (!item.stall || store.load().some(record => record.id === item.id && record.state === 'dispatching')),
-          body: [
+          body: mode ? askMessage(item, { mode, handle, provider: worker?.provider, busyOn }) : [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
             item.requestedBy ? `Requested by @${item.requestedBy} in swarm ${item.swarm}.` : `Swarm ${item.swarm}.`,
             item.body,
@@ -415,13 +633,14 @@ export function createSwarmScheduler({ store, send, refresh }) {
         store.mutate(all => {
           const claim = all.find(record => record.id === item.id);
           if (!claim || claim.state !== 'dispatching') return;
-          if (receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === worker.handle || handleOf(recipient) === worker.target)) {
+          if (receipt.event_id && receipt.delivered_to?.some(recipient => handleOf(recipient) === handle || handleOf(recipient) === handleOf(target))) {
             claim.state = 'claimed';
             claim.deliveryEventId = receipt.event_id;
           } else if (receipt.rejected) {
             claim.state = 'open';
             claim.assignedTo = null;
             claim.error = receipt.error;
+            delete claim.ask;
           } else {
             // Preserve the reservation on ambiguous transport failure. The event journal proves
             // delivery after recovery, and the poster can explicitly reopen an undelivered claim.
@@ -444,9 +663,10 @@ export function createSwarmScheduler({ store, send, refresh }) {
 export function projectWork({ entry, workers, requests }) {
   const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
   return {
-    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall, takeover }) => ({
+    requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall, takeover, ask, asked, nobody }) => ({
       id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt, error, type, stall,
       ...(takeover ? { takeover } : {}),
+      ...(ask ? { ask } : {}), ...(asked?.length ? { asked } : {}), ...(nobody ? { nobody } : {}),
       ...(stall || takeover || type === 'human' ? { body } : {}),
     })),
     utilization: workMetrics(workers, scoped),
@@ -455,7 +675,7 @@ export function projectWork({ entry, workers, requests }) {
 
 /** What a card face can say in two short lines: the request's first sentence, without machine tags. */
 export function cardGist(text, max = 72) {
-  let s = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').replace(/\s+/g, ' ').trim();
+  let s = String(text || '').replace(/\[[a-z-]+:[^\]]*\]\s*/gi, '').replace(/\[starling-[a-z-]+:[^\]]*$/i, '').replace(/\s+/g, ' ').trim();
   const sentence = /^(.+?[.!?])(\s|$)/.exec(s);
   if (sentence && sentence[1].length >= 20) s = sentence[1].replace(/[.]$/, '');
   if (s.length <= max) return s;
@@ -464,18 +684,48 @@ export function cardGist(text, max = 72) {
   return `${cut.slice(0, space > max * 0.6 ? space : max).replace(/[,:;(\s]+$/, '')}…`;
 }
 
-export function workCards(entry) {
+/** Who has a help item, in a few words: the card's status line. */
+export function helpStatus(item, now = Date.now()) {
+  if (item.nobody) return 'Nobody in the swarm can take this';
+  if (item.ask?.acceptedAt) return `@${item.ask.handle} is on it${item.ask.mode === 'subagent' ? ' · subagent' : ''}`;
+  if (item.ask) return `asked @${item.ask.handle}${item.ask.mode === 'subagent' ? ' for a subagent' : ''} · ${span(now - Date.parse(item.ask.at))}`;
+  if (item.assignedTo) return `@${item.assignedTo} is on it`;
+  return item.asked?.length ? `asked ${item.asked.map(entry => `@${entry.handle}`).filter((name, i, all) => all.indexOf(name) === i).join(', ')}; looking for the next bird` : 'looking for a bird';
+}
+
+export function workCards(entry, { now = Date.now() } = {}) {
   const agents = new Map(entry.stage.agents.map(agent => [handleOf(agent.id), agent.id]));
   return entry.stage.work.requests.filter(item => item.state !== 'done' && (item.stall || item.takeover || item.type === 'human'))
-    .map(item => ({
-      id: `work-${item.id}`, workType: item.type, thread: item.thread, title: item.title, detail: item.body,
-      // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
-      label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
-        : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
-      requestedBy: item.requestedBy, lane: item.assignedTo ? 'doing' : 'todo',
-      badge: item.assignedTo ? null : '?', ownerId: agents.get(item.assignedTo) || null,
-    }));
+    .map(item => {
+      const help = item.type !== 'human';
+      // Nobody in the swarm can take it: it is the rider's now, and the card says why, bird by bird.
+      if (help && item.nobody) {
+        const subject = item.takeover ? `"${cardGist(item.takeover.card, 60)}" (was @${item.requestedBy}'s)` : `@${item.requestedBy}`;
+        return {
+          id: `work-${item.id}`, workType: 'human', thread: item.thread, requestedBy: item.requestedBy, lane: 'todo', badge: '?', ownerId: null,
+          title: `Nobody can ${item.takeover ? 'take' : 'help'} ${subject}`, label: `Nobody can ${item.takeover ? 'take over from' : 'help'} @${item.requestedBy}`,
+          detail: [`Nobody in the swarm can ${item.takeover ? 'take' : 'help'} ${subject}: ${item.nobody.reasons.map(reason => `@${reason.handle} ${reason.why}`).join('; ') || 'there is no other live bird'}.`,
+            cardText(item.body)].join('\n'),
+          next: helpStatus(item, now),
+        };
+      }
+      const taken = help && (item.ask ? Boolean(item.ask.acceptedAt) : Boolean(item.assignedTo));
+      return {
+        id: `work-${item.id}`, workType: item.type, thread: item.thread, title: cardText(item.title), detail: cardText(item.body),
+        // The face says what is asked; who asked is in the card's detail and its amber edge says it waits on you.
+        label: item.type === 'human' ? (cardGist(item.title || item.body) || `Rider · @${item.requestedBy}`)
+          : `${item.takeover ? 'Takeover' : 'Help'} · @${item.requestedBy}`,
+        requestedBy: item.requestedBy, lane: (help ? taken : item.assignedTo) ? 'doing' : 'todo',
+        badge: (help ? taken : item.assignedTo) ? null : '?',
+        ownerId: (!help || taken) ? agents.get(item.assignedTo) || null : null,
+        // Who was asked and has not answered yet: the card waits on that bird, by name.
+        ...(help ? { next: helpStatus(item, now), ...(item.ask && !taken ? { awaitingId: agents.get(item.ask.handle) || null, askedHandle: item.ask.handle } : {}) } : {}),
+      };
+    });
 }
+
+/** Card text never shows a machine tag such as [starling-work:<id>], whole or cut off. */
+export const cardText = text => String(text || '').replace(/\[starling-[a-z-]+:[^\]\n]*(?:\]|$)[ \t]*/gim, '');
 
 export function changeRequest(store, entry, { action, id, sender, lead }) {
   return store.mutate(items => {

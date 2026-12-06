@@ -37,12 +37,19 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.equal(stalls[1].kind, 'bird');
 }
 
-// 2. "Working" with no sign of life past the idle cap; blocked for 30+ minutes.
+// 2. "Working" with no sign of life past the idle cap; blocked for 3+ minutes (R8: a blocked bird does not
+//    get better by waiting); errored or disconnected for 30+.
 {
-  const stalls = run([bird('movu', 'active'), bird('riko', 'active'), bird('hone', 'blocked'), bird('kiri', 'blocked')], [],
-    { movu: ago(14), riko: ago(3), hone: ago(31), kiri: ago(5) });
-  assert.deepEqual(stalls.map(s => [s.name, s.reason]), [['hone', 'stuck'], ['movu', 'silent']]);
-  assert.equal(stalls[1].text, '@movu shows Working but has sent no sign of life for 14m');
+  const stalls = run([bird('movu', 'active'), bird('riko', 'active'), bird('hone', 'blocked'), bird('kiri', 'blocked'), bird('sora', 'blocked'),
+    bird('jade', 'error'), bird('opal', 'disconnected'), bird('onyx', 'disconnected')], [],
+    { movu: ago(14), riko: ago(3), hone: ago(31), kiri: ago(5), sora: ago(2), jade: ago(5), opal: ago(29), onyx: ago(31) });
+  assert.deepEqual(stalls.map(s => [s.name, s.reason]), [['hone', 'stuck'], ['onyx', 'stuck'], ['movu', 'silent'], ['kiri', 'stuck']]);
+  assert.equal(stalls.at(-1).text, '@kiri is blocked for 5m');
+  assert.equal(stalls[2].text, '@movu shows Working but has sent no sign of life for 14m');
+  // A card made from Starling's own delivery message never lends its control tag to the stall's text.
+  const tagged = run([bird('hone', 'blocked')], [{ id: 'post-9', lane: 'todo', ownerId: 'q/hone', title: 'Starling Work', label: '[starling-work:9d2d603c-1402-4f6f…' }], { hone: ago(31) });
+  assert.equal(tagged[0].task, 'Starling Work');
+  assert.ok(!JSON.stringify(tagged).includes('[starling-work'));
   // An unknown last status is never a stall: no evidence, no claim.
   assert.deepEqual(run([bird('movu', 'active', { children: [] })], [{ id: 'x', lane: 'doing', ownerId: 'q/movu' }], {}), []);
 }

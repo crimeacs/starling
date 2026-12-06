@@ -4,7 +4,9 @@
 // A stall is one of:
 //   silent     a bird has been "working" with no activity for IDLE_CAP_MS (10 min):
 //              its harness stopped reporting, or it hangs;
-//   stuck      a bird is blocked, errored or disconnected for STALL_AFTER_MS;
+//   stuck      a bird is errored or disconnected for STALL_AFTER_MS, or blocked for BLOCKED_AFTER_MS:
+//              a blocked bird (a prompt nobody answers, a harness that refuses) does not get better by
+//              waiting, so its peers hear of it after three minutes, not thirty (R8);
 //   idle-work  a bird holds open work (a card it owns, or one waiting on its verdict) and has
 //              not worked (status active) for STALL_AFTER_MS; hcom's periodic "inactive"
 //              heartbeats are not movement;
@@ -13,6 +15,9 @@
 import { IDLE_CAP_MS } from './goal-clock.mjs';
 
 export const STALL_AFTER_MS = 30 * 60 * 1000;
+export const BLOCKED_AFTER_MS = 3 * 60 * 1000;
+// A card made from one of Starling's own messages can carry its control tag, whole or cut off by the label.
+const untagged = text => String(text || '').replace(/\[starling-[a-z-]+:[^\]\n]*(?:\]|$)\s*/gi, '').trim();
 const WORK_DELIVERY_GRACE_MS = 30_000;
 const OPEN = new Set(['todo', 'doing', 'review']);
 const RUNNING_CHILD = new Set(['launching', 'active', 'listening', 'blocked']);
@@ -39,11 +44,11 @@ export function ageText(delta) {
  * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
 export function findStalls({ agents = [], board = [], lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
-  workDeliveryAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS } = {}) {
+  workDeliveryAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS, blockedAfterMs = Math.min(BLOCKED_AFTER_MS, stallAfterMs) } = {}) {
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
-  const cardName = c => c.label || c.title || c.id;
+  const cardName = c => untagged(c.label) || untagged(c.title) || c.id;
   for (const agent of Array.isArray(agents) ? agents : []) {
     if (!agent?.id) continue;
     const last = ms(lastStatusAt(agent.id));
@@ -68,7 +73,7 @@ export function findStalls({ agents = [], board = [], lastStatusAt = () => null,
         reason = 'silent';
         text = `${who} shows Working but has sent no sign of life for ${ageText(now - since)}`;
       }
-    } else if (['blocked', 'error', 'disconnected'].includes(agent.state) && quiet >= stallAfterMs) {
+    } else if (['blocked', 'error', 'disconnected'].includes(agent.state) && quiet >= (agent.state === 'blocked' ? blockedAfterMs : stallAfterMs)) {
       reason = 'stuck';
       text = `${who} is ${agent.state} for ${ageText(quiet)}`;
     } else if (held.length && still >= stallAfterMs) {
