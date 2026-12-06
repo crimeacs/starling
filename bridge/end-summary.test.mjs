@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   birdSummary, boardFacts, checkEvidence, contributorsOf, countFlags, gitReader, mechanicalSummary,
-  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
+  birdHandle, notVerifiedLine, ownerlessCards, parseEvidence, pickOutsideJudge, testOutcome, recordOutsideCheck, sentenceCount, summaryCheckRequest, summaryLines, summaryRequest,
 } from './end-summary.mjs';
 import { settleBoard } from '../adapter/visual-beats.mjs';
 
@@ -433,7 +433,7 @@ test('OSPREY-3: a card citation alone or a failing test report is not "Citations
   assert.equal(cardOnly.evidence[0].ok, true);
   assert.equal(cardOnly.status, 'unverified');
   assert.equal(cardOnly.statusLabel, 'Unverified');
-  assert.match(cardOnly.note, /^No citation here shows a check that passed/);
+  assert.match(cardOnly.note, /^Nothing cited here shows the work was accepted, passed its tests or was committed/);
   assert.equal(build('card:Help board', 'card:Install script').status, 'unverified', 'two cards are no better, one of them verified');
 
   // A report that says tests fail resolves, is quoted, and backs nothing.
@@ -441,11 +441,11 @@ test('OSPREY-3: a card citation alone or a failing test report is not "Citations
   assert.deepEqual([red.evidence[0].ok, red.evidence[0].outcome], [true, 'fail']);
   assert.equal(red.evidence[0].text, '@rook reported: "3/14 failing, the suite is red."');
   assert.equal(red.status, 'unverified');
-  assert.match(red.note, /^No citation here shows a check that passed/);
+  assert.match(red.note, /^Nothing cited here shows the work was accepted, passed its tests or was committed/);
   assert.deepEqual([build('test:#127').evidence[0].outcome, build('test:#127').status], ['fail', 'unverified'], '11/14 passing is 3 failing');
   assert.deepEqual([build('test:#129').evidence[0].outcome, build('test:#129').status], ['unclear', 'unverified'], 'a report with no result');
   assert.equal(build('card:Help board', 'test:#126').status, 'unverified');
-  assert.throws(() => recordOutsideCheck(cardOnly, { judge: 'hobo', verdict: 'accept', known: KNOWN, contributors: new Set() }), /cites nothing that shows a check passed/);
+  assert.throws(() => recordOutsideCheck(cardOnly, { judge: 'hobo', verdict: 'accept', known: KNOWN, contributors: new Set() }), /cites nothing that shows the work was accepted, passed its tests or was committed/);
 
   // COUNTERFACTUAL: a passing report, an accepted verdict or a commit backs the same text.
   const green = build('test:#128');
@@ -461,6 +461,37 @@ test('OSPREY-3: a card citation alone or a failing test report is not "Citations
   assert.equal(build('card:Help board', 'verdict:#120').status, 'cited');
   assert.equal(build('card:Help board', 'commit:5257b35').status, 'cited');
   assert.equal(build('test:#126', 'verdict:#120').status, 'cited', 'the failing report is still shown, in its own words');
+});
+
+// Judge @osprey's second round (event #32277, on 48c8467): the rest of must-fix 3.
+test('OSPREY-3b: a report that says the tests were not run, or only expects them to pass, is not a passing report', () => {
+  const board = releaseBoard();
+  const facts = boardFacts({ board });
+  const lines = [
+    ['I did not run the tests. They should pass.', 'I did not run the tests.'],
+    ['The tests will pass once the fix lands.', 'The tests will pass once the fix lands.'],
+    ['pass? I am not sure.', 'pass?'],
+    ['It passed review.', 'It passed review.'],
+    ['Passing this on to the lead.', 'Passing this on to the lead.'],
+    ['The suite was not run on this machine. On CI 14/14 passed.', 'The suite was not run on this machine.'],
+    ['Tests skipped; I expect 14/14 to pass.', 'Tests skipped;'],
+  ];
+  const more = [...events, ...lines.map(([text], i) => message(140 + i, 'rook', text))];
+  const build = (...evidence) => birdSummary({ author: 'lark', parts: goodParts, evidence: evidence.map(parseEvidence), facts, ctx: { ...ctx(board), events: more }, swarm: 'release' });
+  lines.forEach(([text, quoted], i) => {
+    assert.equal(testOutcome(text), 'unclear', text);
+    const s = build(`test:#${140 + i}`);
+    assert.deepEqual([s.evidence[0].ok, s.evidence[0].outcome, s.status], [true, 'unclear', 'unverified'], text);
+    assert.equal(s.evidence[0].text, `@rook reported: "${quoted}"`, 'the chip shows the clause that says so');
+    assert.match(s.note, /^Nothing cited here shows/);
+  });
+  // A failure said beside a hope is still a failure, and it is the failure that is quoted.
+  assert.equal(testOutcome('They should pass. 3/14 failing.'), 'fail');
+  // COUNTERFACTUAL: the same words as a statement that the tests ran and passed.
+  for (const text of ['I ran the tests. They pass: 14/14.', 'The tests pass now that the fix has landed.', 'All 14 tests passed.', '0 of 14 failing.', 'Ran 14 tests, none failed.',
+    '14/14 passed. Tell me if you want more tests.', '14/14 passed; I will merge it next.']) {
+    assert.equal(testOutcome(text), 'pass', text);
+  }
 });
 
 test('a commit made after the swarm ended is not evidence for its goal', () => {

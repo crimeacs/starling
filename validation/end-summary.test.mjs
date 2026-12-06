@@ -517,9 +517,10 @@ test('OSPREY: an invented judge, a bird with its own branch, a card citation alo
   const say = (from, text) => JSON.parse(execFileSync(join(fx.runtime, 'bin/hcom'), ['send', '--name', from, '@tern', '--thread', 'work', '--intent', 'inform', '--', text],
     { env: { PATH: process.env.PATH, HCOM_DIR: fx.hcomDir }, encoding: 'utf8' })).event_id;
   const redReport = say('rook', 'node --test budget: 3/14 failing, the suite is red.');
+  const notRun = say('rook', 'I did not run the tests. They should pass.');
   const journal = join(fx.runtime, 'journal-stream.jsonl');
-  for (let i = 0; i < 300 && !readFileSync(journal, 'utf8').includes(`"id":${redReport},`); i++) await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(readFileSync(journal, 'utf8').includes(`"id":${redReport},`), 'the bridge journaled the report');
+  for (let i = 0; i < 300 && !readFileSync(journal, 'utf8').includes(`"id":${notRun},`); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(readFileSync(journal, 'utf8').includes(`"id":${notRun},`), 'the bridge journaled the reports');
 
   // 2. "Did not work on this goal" is false for a bird with unmerged work: wren is asked, not auk
   //    (auk comes first by name, so without the rule it is the one picked).
@@ -534,11 +535,15 @@ test('OSPREY: an invented judge, a bird with its own branch, a card citation alo
   const cardOnly = await write('card:Budget slice');
   assert.equal(cardOnly.evidence[0].ok, true);
   assert.deepEqual([cardOnly.status, cardOnly.statusLabel], ['unverified', 'Unverified']);
-  assert.match(cardOnly.note, /^No citation here shows a check that passed/);
+  assert.match(cardOnly.note, /^Nothing cited here shows the work was accepted, passed its tests or was committed/);
   const red = await write(`test:#${redReport}`);
   assert.equal(red.evidence[0].text, '@rook reported: "node --test budget: 3/14 failing, the suite is red."');
   assert.deepEqual([red.evidence[0].outcome, red.status], ['fail', 'unverified']);
-  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'wren', '--verdict', 'accept'), /cites nothing that shows a check passed/);
+  // Nor does a report that says the tests were not run (judge osprey's second round, #32277).
+  const unrun = await write(`test:#${notRun}`);
+  assert.equal(unrun.evidence[0].text, '@rook reported: "I did not run the tests."');
+  assert.deepEqual([unrun.evidence[0].outcome, unrun.status, unrun.statusLabel], ['unclear', 'unverified', 'Unverified']);
+  assert.match(await fx.fails('summary', '--swarm', fx.swarm, '--as', 'wren', '--verdict', 'accept'), /cites nothing that shows the work was accepted, passed its tests or was committed/);
   // COUNTERFACTUAL: the same text behind an acceptance and a commit is cited, and the failing report is still quoted.
   const good = await write('verdict:#1', `commit:${fx.sha}`, `test:#${redReport}`);
   assert.equal(good.status, 'cited', JSON.stringify(good.evidence));

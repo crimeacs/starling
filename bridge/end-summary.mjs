@@ -188,44 +188,65 @@ const TEST_REPORT = /\b(?:pass(?:ed|es|ing)?|fail(?:ed|s|ing|ures?)?|green|tests
 const PASS_WORD = /\b(?:pass(?:ed|es|ing)?|green)\b/i;
 const FAIL_WORD = /\b(?:fail(?:ed|s|ing|ures?)?|red|broken|timed out|(?:not|n't)\s+pass(?:ed|ing)?)\b/i;
 const TEST_WORD = /\b(?:tests?|suites?|assert\w*|specs?|checks?|cases?)\b/i;
-const NO_FAILURES = /\b(?:0|no|zero|without)\s+(?:tests?\s+)?(?:fail(?:ed|s|ing|ures?)?|errors?)\b/gi;
+const NO_FAILURES = /\b(?:0|no|zero|none|nothing|without)\s+(?:of\s+\d+\s+)?(?:tests?\s+)?(?:fail(?:ed|s|ing|ures?)?|errors?)\b/gi;
+// The tests were not run at all.
+const NOT_RUN = /\b(?:not|never|n't|unable to|cannot)\s+(?:yet\s+|been\s+)?(?:run|ran|running|tested?|executed?|rerun)\b|\b(?:untested|skipped|skipping)\b/i;
+// The result is expected, hoped for or asked about, not reported.
+const DOUBT = /\b(?:should|will|would|could|might|expect(?:ed|s|ing)?|hope(?:fully|s|d)?|probably|maybe|perhaps|presumably|not sure|unsure|if|once\s+(?:the|it|we|i|they|that|this|a)|going to|ought to)\b|\?/i;
 
 // A report is read clause by clause. A clause that describes the counterfactual (the fix taken out,
 // the rule mutated) says what happens without the work, so it is not the result.
 const UNDONE = /\b(?:counterfactual|revert(?:ed|ing|s)?|without the (?:fix|rule|change)|before the fix|with the (?:fix|rule|change) removed|mutat(?:ed|ion|ing))\b/i;
 const clauses = body => String(body || '').split(/(?<=[.!?;])\s+|\n+/).map(clean).filter(Boolean);
-const hasRatio = clause => /\d\s*(?:\/|of|out of)\s*\d/.test(clause);
+
+/**
+ * What one clause of a report says about the tests: 'fail', 'unrun' (they were not run), 'doubt'
+ * (a result that is expected or asked about, not reported), 'pass', or null (nothing about a result).
+ * A pass needs a test word or a ratio in the same clause: "it passed review" names no test.
+ */
+function readClause(raw) {
+  if (UNDONE.test(raw)) return null;
+  if (NOT_RUN.test(raw)) return 'unrun';
+  let pass = false;
+  let fail = false;
+  let counted = false;
+  const clause = raw.replace(NO_FAILURES, () => { pass = true; return ' '; });
+  // A ratio is read with the clause it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
+  for (const m of clause.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
+    if (CARD_NOUN.test(clause.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
+    if (!PASS_WORD.test(clause) && !FAIL_WORD.test(clause) && !TEST_WORD.test(clause)) continue;
+    counted = true;
+    const [n, of] = [Number(m[1]), Number(m[2])];
+    if (FAIL_WORD.test(clause) && !PASS_WORD.test(clause)) { if (n > 0) fail = true; else pass = true; }
+    else if (n < of) fail = true;
+    else if (of > 0) pass = true;
+  }
+  if (FAIL_WORD.test(clause)) fail = true;
+  if (PASS_WORD.test(clause) && (counted || TEST_WORD.test(clause))) pass = true;
+  // "They should pass", "will pass once the fix lands", "pass?": a result word, said in doubt.
+  if (DOUBT.test(raw) && (pass || fail || PASS_WORD.test(raw))) return 'doubt';
+  return fail ? 'fail' : pass ? 'pass' : null;
+}
 
 /**
  * What a test report says happened: 'pass', 'fail' or 'unclear'. Starling did not run the tests;
- * this reads the report's own words, and anything that says a test failed makes it 'fail'.
+ * this reads the report's own words. Anything that says a test failed makes it 'fail'; a clause
+ * that says the tests were not run, or only expects a result, makes it 'unclear'.
  */
 export function testOutcome(body) {
-  let pass = false;
-  let fail = false;
-  for (const raw of clauses(body)) {
-    if (UNDONE.test(raw)) continue;
-    const clause = raw.replace(NO_FAILURES, () => { pass = true; return ' '; });
-    // A ratio is read with the clause it is in: "2 of 10 cards" beside "the suite is green" is not a test result.
-    for (const m of clause.matchAll(/\b(\d{1,6})\s*(?:\/|of|out of)\s*(\d{1,6})\b/gi)) {
-      if (CARD_NOUN.test(clause.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
-      if (!PASS_WORD.test(clause) && !FAIL_WORD.test(clause) && !TEST_WORD.test(clause)) continue;
-      const [n, of] = [Number(m[1]), Number(m[2])];
-      if (FAIL_WORD.test(clause) && !PASS_WORD.test(clause)) { if (n > 0) fail = true; else pass = true; }
-      else if (n < of) fail = true;
-      else if (of > 0) pass = true;
-    }
-    if (FAIL_WORD.test(clause)) fail = true;
-    if (PASS_WORD.test(clause)) pass = true;
-  }
-  return fail ? 'fail' : pass ? 'pass' : 'unclear';
+  const read = clauses(body).map(readClause);
+  if (read.includes('fail')) return 'fail';
+  if (read.includes('unrun') || read.includes('doubt')) return 'unclear';
+  return read.includes('pass') ? 'pass' : 'unclear';
 }
 
-/** The clause of a report that carries its result, in the report's own words. */
+/** The clause of a report that decides how it is read, in the report's own words. */
 function reportLine(body) {
   const all = clauses(body);
+  const read = all.map(readClause);
+  const first = kind => all.find((clause, i) => read[i] === kind);
   const live = all.filter(clause => !UNDONE.test(clause));
-  const best = live.find(hasRatio) || live.find(clause => FAIL_WORD.test(clause) || PASS_WORD.test(clause))
+  const best = first('fail') || first('unrun') || first('doubt') || first('pass')
     || live.find(clause => TEST_REPORT.test(clause)) || all[0] || '';
   return clip(best, 90);
 }
@@ -396,9 +417,10 @@ export function countFlags(text, facts, { evidenceText = [] } = {}) {
 }
 
 // What can stand behind a conclusion: an acceptance that verified a card, a report that says the
-// tests passed, a commit. A card proves only that the card exists; a failing report proves the opposite.
+// tests ran and passed, a commit (work that exists, not a check). A card proves only that the card
+// exists; a report of failing tests, or of tests not run, proves nothing for it.
 const backs = e => Boolean(e?.ok) && (e.kind === 'verdict' || e.kind === 'commit' || (e.kind === 'test' && e.outcome === 'pass'));
-const UNBACKED = 'No citation here shows a check that passed (an accepted verdict, a passing test report or a commit); a card, or a report of failing tests, does not.';
+const UNBACKED = 'Nothing cited here shows the work was accepted, passed its tests or was committed; a card does not, nor does a report of tests that failed or were not run.';
 
 function statusOf(summary) {
   if (summary.source === 'board') return 'board';
@@ -534,7 +556,7 @@ export function recordOutsideCheck(summary, { judge, verdict, reason = '', contr
   if (word === 'accept' && summary.status === 'unverified') {
     throw new Error(summary.flags?.length || rows(summary.evidence).some(e => !e.ok)
       ? 'This summary has citations that do not resolve; it cannot be accepted until they are fixed.'
-      : 'This summary cites nothing that shows a check passed; it cannot be accepted until it does.');
+      : 'This summary cites nothing that shows the work was accepted, passed its tests or was committed; it cannot be accepted until it does.');
   }
   const next = { ...summary, check: { by, verdict: word, reason: clip(reason, 240), at: now(), eventId: Number(eventId) || null },
     ...(summary.checkRequest ? { note: '' } : {}) }; // the "no check yet" line has been answered
