@@ -751,4 +751,28 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// P1 polish: a lane never reads 0 over a card it shows, and only an empty, running board says "No tasks yet".
+{
+  const laneCount = (s, label) => {
+    const i = s.words.findIndex(w => w.text === label);
+    assert.ok(i >= 0, `lane "${label}" drawn: ${JSON.stringify(s.texts())}`);
+    return s.words[i + 1]?.text;
+  };
+  // A rider alert sits in To do but is not a task: the room's summary counts 0 there, the lane still shows its card.
+  const rider = card({ id: 'rider', title: 'Rider alert', lane: 'todo', ownerId: null, label: 'Rider · @jori', source: { workType: 'human', requestedBy: 'jori' } });
+  const task = card({ id: 'task', title: 'Sync queue', lane: 'doing' });
+  const summary = { todo: 0, doing: 1, review: 0, done: 0, total: 1, blocked: 0, pct: 25 };
+  const s = mount({ agents: [], board: [rider, task], summary });
+  assert.equal(laneCount(s, 'To do'), '1', `To do counts the rider card it shows: ${JSON.stringify(s.texts())}`);
+  assert.equal(laneCount(s, 'Doing'), '1');
+  assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never says "No tasks yet"');
+  s.stage.destroy();
+
+  const empty = mount({ agents: [], board: [] });
+  assert.ok(empty.texts().includes('No tasks yet'), `an empty running board says what will fill it: ${JSON.stringify(empty.texts())}`);
+  empty.update({ agents: [], board: [task], summary });
+  assert.ok(!empty.texts().includes('No tasks yet'), 'the hint leaves once the first task lands');
+  empty.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');
