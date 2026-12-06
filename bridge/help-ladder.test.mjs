@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  ASK_BUSY_WINDOW_MS, ASK_FREE_WINDOW_MS, ASK_QUIET_LIMIT_MS, ASK_UNCONFIRMED_MS, OFFER_OVERDUE_MS, askMessage, cardText, claimOverdueOffers, createRequest,
+  ASK_BUSY_WINDOW_MS, ASK_FREE_WINDOW_MS, ASK_QUIET_LIMIT_MS, ASK_UNSENT_LIMIT, OFFER_OVERDUE_MS, askMessage, cardText, claimOverdueOffers, createRequest,
   createSwarmScheduler, createWorkStore, declinesHelp, helpStatus, overdueOfferNotice, planHelp, projectWork, givesBack, readAnswer, reconcileStallHelp, workCards,
 } from './swarm-work.mjs';
-import { createWorkDispatch } from './orchestration.mjs';
+import { createOrchestration, createWorkDispatch } from './orchestration.mjs';
 
 const SWARM = 'bain';
 const STARTED = '2026-12-06T16:00:00.000Z';
@@ -739,35 +739,60 @@ const takeoverOf = w => {
   return () => w.store.load().find(row => row.takeover);
 };
 
-test('R14 item 5: an offer the bridge could not send is not the bird\'s three minutes: it is sent again within half a minute, and the bird is not written down as asked', async t => {
+test('R14 item 5: an offer the bridge refused to send because it could not read the roster is not the bird\'s three minutes: it goes out on the next pass, and the bird is not written down', async t => {
   const w = world(t, [bird('kestrel'), bird('milo', 'active')]);
   const item = takeoverOf(w);
-  let failures = 1;
-  w.state.transport = () => { if (failures-- > 0) throw new Error('hcom list --json failed: invalid JSON'); };
+  // What the bridge's send answers when `hcom list --json` fails (createWorkDispatch): refused, nothing sent, not about the bird.
+  let failures = 2;
+  w.state.transport = () => (failures-- > 0 ? { rejected: true, transient: true, error: 'Roster could not be read before dispatch: hcom list --json failed: invalid JSON' } : null);
+  for (const pass of [1, 2]) {
+    await w.tick();
+    assert.deepEqual([item().state, item().assignedTo, item().ask || null, item().error, w.state.sent.length],
+      ['open', null, null, 'Roster could not be read before dispatch: hcom list --json failed: invalid JSON', 0], `pass ${pass}: open again at once`);
+  }
   await w.tick();
-  assert.deepEqual([item().state, item().assignedTo, item().error, w.state.sent.length], ['dispatching', 'kestrel', 'hcom list --json failed: invalid JSON', 0]);
-  // Not yet: the journal may still show that it arrived.
-  w.wait(ASK_UNCONFIRMED_MS - 1000);
-  await w.tick();
-  assert.deepEqual([item().state, w.state.sent.length], ['dispatching', 0]);
-  w.wait(1000);
-  await w.tick();
-  assert.deepEqual(w.state.sent.map(m => m.target), ['bain-kestrel'], 'the same free bird is asked, 30 seconds after the failed send, not milo after 3 minutes');
-  assert.deepEqual([item().state, item().assignedTo, item().asked || [], item().error || null], ['claimed', 'kestrel', [], null], 'kestrel was never asked before: nothing in the history, and no stale error');
-  assert.equal(ASK_UNCONFIRMED_MS, 30_000);
-  // A send the journal confirms in that time is a delivered ask, as before.
-  const second = world(t, [bird('kestrel')]);
-  const other = takeoverOf(second);
-  second.state.transport = message => {
-    second.state.events.push({ id: 500, type: 'message', ts: new Date(second.state.now).toISOString(),
-      data: { from: 'starling-work', text: message.body, thread: message.thread, delivered_to: [message.target] } });
-    throw new Error('socket hang up');
-  };
-  await second.tick();
-  second.state.transport = null;
-  second.wait(5000);
-  await second.tick();
-  assert.deepEqual([other().state, other().deliveryEventId, second.state.sent.length], ['claimed', 500, 0], 'delivered after all: not sent twice');
+  assert.deepEqual(w.state.sent.map(m => m.target), ['bain-kestrel'], 'the same free bird, on the next pass, with no wait');
+  assert.deepEqual([item().state, item().assignedTo, item().asked || [], item().error || null, item().unsent || null], ['claimed', 'kestrel', [], null, null],
+    'kestrel was never asked before: nothing in the history, no stale error, nothing counted against it');
+});
+
+// ibis #36713 and lead #36771: a send that may have arrived is never sent to the same bird again.
+test('R14 item 5: a send that was not confirmed: the bird keeps its window, a late confirmation in the journal makes it a delivered ask, and it never gets a second copy', async t => {
+  const late = world(t, [bird('kestrel'), bird('milo', 'active')]);
+  const item = takeoverOf(late);
+  let asked = null;
+  late.state.transport = message => { asked = message; throw new Error('socket hang up'); };
+  await late.tick();
+  assert.deepEqual([item().state, item().assignedTo, item().error, item().unsent || null], ['dispatching', 'kestrel', 'socket hang up', null], 'held, and not counted as a refusal');
+  late.wait(30_000);
+  await late.tick();
+  assert.deepEqual([item().state, late.state.sent.length], ['dispatching', 0], '30 seconds on: still kestrel\'s, and nothing is sent again');
+  // 45 seconds after the send the journal shows that it did arrive.
+  late.wait(15_000);
+  late.state.transport = null;
+  const delivery = late.state.nextId++;
+  late.state.events.push({ id: delivery, type: 'message', ts: new Date(late.state.now).toISOString(),
+    data: { from: 'starling-work', text: asked.body, thread: asked.thread, delivered_to: [asked.target] } });
+  await late.tick();
+  assert.deepEqual([item().state, item().assignedTo, item().deliveryEventId, item().error || null, late.state.sent.length], ['claimed', 'kestrel', delivery, null, 0], 'one copy');
+  late.says('kestrel', 'On it.');
+  await late.tick();
+  assert.equal(late.cards().find(card => card.workType === 'help').next, '@kestrel is on it');
+
+  // Never confirmed: after the bird's window the next bird is asked, and the first is not "asked, no answer".
+  const never = world(t, [bird('kestrel'), bird('milo', 'active')]);
+  const lost = takeoverOf(never);
+  never.state.transport = message => { if (message.target === 'bain-kestrel') throw new Error('socket hang up'); };
+  await never.tick();
+  never.wait(ASK_FREE_WINDOW_MS - 1000);
+  await never.tick();
+  assert.deepEqual([lost().state, lost().assignedTo, never.state.sent.length], ['dispatching', 'kestrel', 0]);
+  never.wait(1000);
+  await never.tick();
+  assert.deepEqual([lost().asked.map(past => [past.handle, past.outcome]), never.state.sent.map(m => [m.target, m.kind])], [[['kestrel', 'unconfirmed']], [['bain-milo', 'ask']]]);
+  never.wait(ASK_BUSY_WINDOW_MS);
+  await never.tick();
+  assert.match(never.state.sent.at(-1).body, /\nNo bird could take this \(@kestrel may not have been reached, @milo did not answer\), so it comes to you\./);
 });
 
 test('R14 item 5: an offer is not refused because another event arrived while the bridge read the roster; a swarm that cannot run still gets nothing', async t => {
@@ -785,6 +810,12 @@ test('R14 item 5: an offer is not refused because another event arrived while th
   closed.state.transport = () => { closed.state.frameCurrent = false; closed.store.mutate(all => { Object.assign(all.find(row => row.takeover), { state: 'done' }); return all; }); };
   await closed.tick();
   assert.deepEqual([closed.state.sent.length, done().state], [0, 'done']);
+  // ibis #36713 (3): the request was given to another bird while the roster was read: this bird gets nothing.
+  const moved = world(t, [bird('kestrel'), bird('milo')]);
+  const other = takeoverOf(moved);
+  moved.state.transport = () => { moved.store.mutate(all => { Object.assign(all.find(row => row.takeover), { assignedTo: 'milo' }); return all; }); };
+  await moved.tick();
+  assert.deepEqual([moved.state.sent.length, other().assignedTo], [0, 'milo']);
   // A stopped or paused swarm.
   const stopped = world(t, [bird('kestrel')]);
   const held = takeoverOf(stopped);
@@ -825,9 +856,24 @@ test('R14 item 5: a takeover that reached nobody in a minute: the lead is told o
   const fine = world(t, [bird('kestrel')]);
   const ok = takeoverOf(fine);
   await fine.tick();
+  // ibis #36713 (4): with its first bird, 61 seconds after it was opened: a bird has it now, nobody is in the history yet.
+  assert.deepEqual([ok().state, ok().asked || [], claimOverdueOffers(fine.store, fine.entry, { now: fine.state.now + OFFER_OVERDUE_MS + 1000 })], ['claimed', [], []]);
   fine.wait(10 * MIN);
   await fine.tick();
-  assert.deepEqual([ok().asked.map(past => past.outcome), claimOverdueOffers(fine.store, fine.entry, { now: fine.state.now })], [['silent'], []]);
+  // Passed on after its bird stayed silent: it was offered, to a bird that is in the history.
+  assert.deepEqual([ok().ask.handle, ok().asked.map(past => past.outcome), claimOverdueOffers(fine.store, fine.entry, { now: fine.state.now })], ['lead', ['silent'], []]);
+  // Open, with a bird in its history and nobody left to ask (no lead): it was offered; the Rider card says the rest.
+  const lone = world(t, [bird('kestrel')], { lead: null });
+  const once = takeoverOf(lone);
+  await lone.tick();
+  lone.wait(ASK_FREE_WINDOW_MS);
+  await lone.tick();
+  assert.deepEqual([once().state, once().ask || null, once().asked.map(past => past.outcome), claimOverdueOffers(lone.store, lone.entry, { now: lone.state.now })], ['open', null, ['silent'], []]);
+  // Never offered, and closed meanwhile (the stuck bird moved again): nothing to tell.
+  const closed = world(t, [bird('kestrel')]);
+  const gone = takeoverOf(closed);
+  closed.store.mutate(all => { Object.assign(all.find(row => row.takeover), { state: 'done' }); return all; });
+  assert.deepEqual([gone().state, gone().asked || [], claimOverdueOffers(closed.store, closed.entry, { now: closed.state.now + 10 * MIN })], ['done', [], []]);
 });
 
 test('R14 item 5: the lead, asked last for a takeover, is given the commands', async t => {
@@ -844,7 +890,7 @@ test('R14 item 5: the bridge\'s send to a worker: a roster that cannot be read i
   const make = getRoster => createWorkDispatch({ getRoster, loadNativeSessions: () => ({}), send: async m => { sent.push(m.target); return { event_id: 7, delivered_to: [m.target] }; } });
   // 2026-12-06 22:14:24Z, takeover dcfa82e2: the error as the bridge raised it.
   const broken = make(async () => { throw new Error('hcom list --json failed: invalid JSON'); });
-  assert.deepEqual(await broken(message), { rejected: true, error: 'Roster could not be read before dispatch: hcom list --json failed: invalid JSON' });
+  assert.deepEqual(await broken(message), { rejected: true, transient: true, error: 'Roster could not be read before dispatch: hcom list --json failed: invalid JSON' });
   assert.deepEqual(sent, []);
   // The other ways out, as before the move from bridge/live-starling-server.mjs.
   const good = make(async () => [row]);
@@ -861,4 +907,114 @@ test('R14 item 5: the bridge\'s send to a worker: a roster that cannot be read i
   const agy = sessions => createWorkDispatch({ getRoster: async () => { throw new Error('not read for a native bird'); }, loadNativeSessions: () => sessions, send: async () => ({ event_id: 8, delivered_to: ['falcon'] }) });
   assert.deepEqual(await agy({ falcon: { conversationId: 'conv-1', relayIncoming: true } })({ ...message, worker: native, target: 'falcon' }), { event_id: 8, delivered_to: ['falcon'] });
   assert.deepEqual(await agy({ falcon: { conversationId: 'conv-2', relayIncoming: true } })({ ...message, worker: native, target: 'falcon' }), { rejected: true, error: 'Native worker binding changed before dispatch' });
+});
+
+// ibis #36713, "different from main": with no limit, a bird whose sends keep failing was tried for ever and nobody
+// else was asked; with the lead as the last rung the request never became a Rider card.
+test('R14 item 5: a bird the bridge refuses to send to three times running is passed over as "could not be reached"; then the next bird, the lead, the rider', async t => {
+  const w = world(t, [bird('kestrel'), bird('milo', 'active')]);
+  const item = takeoverOf(w);
+  // The frame shows the bird as free and the roster does not (it has an unread message, or another session): every pass.
+  const busy = { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
+  w.state.transport = message => (message.target === 'bain-kestrel' ? busy : null);
+  for (let attempt = 1; attempt < ASK_UNSENT_LIMIT; attempt++) {
+    await w.tick();
+    assert.deepEqual([item().state, item().unsent, item().asked || []], ['open', { handle: 'kestrel', count: attempt }, []], `refusal ${attempt}: kestrel is tried again`);
+  }
+  await w.tick();
+  assert.deepEqual([item().state, item().asked.map(past => [past.handle, past.outcome]), item().excluded.includes('kestrel'), item().unsent || null],
+    ['open', [['kestrel', 'unsent']], true, null]);
+  await w.tick();
+  assert.deepEqual(w.state.sent.map(m => [m.target, m.kind]), [['bain-milo', 'ask']], 'the busy bird is asked for a subagent');
+  assert.equal(ASK_UNSENT_LIMIT, 3);
+  // Two refusals and then a delivery: nothing is held against the bird.
+  const twice = world(t, [bird('kestrel')]);
+  const fine = takeoverOf(twice);
+  let refusals = 2;
+  twice.state.transport = () => (refusals-- > 0 ? busy : null);
+  for (let pass = 0; pass < 3; pass++) await twice.tick();
+  assert.deepEqual([fine().state, fine().assignedTo, fine().unsent || null, fine().asked || []], ['claimed', 'kestrel', null, []]);
+
+  // The lead is the last rung. Refused three times: a Rider card that says so, not a retry for ever.
+  const alone = world(t, []);
+  const last = takeoverOf(alone);
+  alone.state.transport = () => ({ rejected: true, error: 'No worker to dispatch to' });
+  for (let attempt = 0; attempt <= ASK_UNSENT_LIMIT; attempt++) await alone.tick();
+  assert.deepEqual([last().asked.map(past => [past.handle, past.outcome]), last().nobody.reasons], [[['lead', 'unsent']], [{ handle: 'lead', why: 'could not be reached' }]]);
+  assert.match(alone.cards().find(card => card.workType === 'human').what, /^Nobody in the swarm can take "Build the deck" \(was @demo's\): @lead could not be reached\.$/);
+  // Not confirmed (hcom took it and names no recipient): a Rider card after the lead's window, as before this change.
+  const unsure = world(t, []);
+  const maybe = takeoverOf(unsure);
+  unsure.state.transport = () => ({ event_id: 9, delivered_to: [] });
+  await unsure.tick();
+  unsure.wait(ASK_BUSY_WINDOW_MS);
+  await unsure.tick();
+  assert.deepEqual([maybe().asked.map(past => [past.handle, past.outcome]), maybe().nobody.reasons], [[['lead', 'unconfirmed']], [{ handle: 'lead', why: 'may not have been reached' }]]);
+
+  // A roster that cannot be read says nothing about the bird: ten refusals, and the bird is asked as soon as it works.
+  const outage = world(t, [bird('kestrel'), bird('milo', 'active')]);
+  const waits = takeoverOf(outage);
+  outage.state.transport = () => ({ rejected: true, transient: true, error: 'Roster could not be read before dispatch: hcom list --json failed: timed out' });
+  for (let pass = 0; pass < 10; pass++) { await outage.tick(); outage.wait(5000); }
+  assert.deepEqual([waits().asked || [], waits().unsent || null, waits().excluded], [[], null, []]);
+  outage.state.transport = null;
+  await outage.tick();
+  assert.deepEqual(outage.state.sent.map(m => m.target), ['bain-kestrel']);
+});
+
+// ibis #36713 (1) and (2): the two bridge lines that make the above live, through the real orchestration.
+test('R14 item 5: in the bridge: a ladder offer goes out although a newer frame arrived during the send, and the lead is told about a request that reached nobody', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-r14-bridge-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const swarm = 'bain';
+  let current = true;
+  let refuse = false;
+  const sent = [];
+  const notices = [];
+  const orch = createOrchestration({
+    runtimeDir, getNativeStatus: () => null, refresh: () => {},
+    getRegistry: () => ({ swarms: { [swarm]: { lead: { handle: 'lead' } } } }),
+    // What the bridge's dispatch does: read the roster (meanwhile an event arrives), then ask whether to send.
+    dispatch: async message => {
+      current = false;
+      if (refuse) return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
+      if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };
+      sent.push(message.target);
+      return { event_id: 40 + sent.length, delivered_to: [message.target] };
+    },
+    notify: async message => { notices.push(message); return { event_id: 900 + notices.length, delivered_to: [message.target] }; },
+  });
+  const store = createWorkStore(runtimeDir);
+  const open = (id, createdAt) => store.mutate(all => {
+    // A plain ./starling ask from @demo: a ladder item that no other rule of the frame opens or closes.
+    all.push({ ...createRequest({ swarm, startedAt: STARTED, requestedBy: 'demo', thread: `deck-${id}`, body: `The export of card ${id} fails` }), createdAt });
+    return all;
+  });
+  const row = (handle, tool, status) => ({ tag: swarm, base_name: handle, name: `${swarm}-${handle}`, tool, session_id: `${handle}-session`, status });
+  const desc = { id: swarm, events: [], roster: [row('demo', 'codex', 'active'), row('kestrel', 'claude', 'listening')] };
+  const frame = () => ({ id: swarm, goal: { startedAt: STARTED }, model: { agents: [] }, stage: { stalls: [],
+    agents: [{ id: `${swarm}/demo`, sessionId: 'demo-session', state: 'active', provider: 'Codex' }, { id: `${swarm}/kestrel`, sessionId: 'kestrel-session', state: 'listening', provider: 'Claude Code' },
+      { id: `${swarm}/lead`, sessionId: 'lead-session', state: 'active', provider: 'Claude Code' }],
+    board: [{ id: 'c-1', lane: 'doing', ownerId: `${swarm}/demo`, title: 'card 1', thread: 'deck-1' }, { id: 'c-2', lane: 'doing', ownerId: `${swarm}/demo`, title: 'card 2', thread: 'deck-2' }] } });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+
+  // (2) A request opened just now: the offer is sent although the frame that planned it is no longer the newest.
+  open(1, new Date().toISOString());
+  orch.project([frame()], [desc], () => current);
+  await settle();
+  assert.deepEqual(sent, ['bain-kestrel']);
+  assert.equal(notices.length, 0, 'offered in time: nothing to tell the lead');
+
+  // (1) A second one, opened two minutes ago, that no send can deliver: the lead is told once.
+  refuse = true;
+  open(2, new Date(Date.now() - 2 * MIN).toISOString());
+  for (let pass = 0; pass < 3; pass++) {
+    current = true;
+    orch.project([frame()], [desc], () => current);
+    await settle();
+  }
+  const told = notices.filter(message => /^No offer delivered: /.test(message.body));
+  assert.deepEqual(told.map(message => [message.target, message.thread, message.intent]), [['lead', 'deck-2', 'inform']]);
+  assert.match(told[0].body, /^No offer delivered: the help request of @demo has reached no bird in 2 minutes\.\n/);
+  assert.match(told[0].body, /--as lead$/);
 });
