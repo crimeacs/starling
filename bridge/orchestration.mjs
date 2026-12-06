@@ -6,7 +6,7 @@ import { whoKnows } from '../adapter/findings.mjs';
 const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
-import { claimTakeoverNotices, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
+import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
 import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
@@ -32,6 +32,38 @@ export function stopReportOrigin(entry, lead, events, target) {
     && (!entry.goal?.startedAt || Date.parse(event.ts) >= Date.parse(entry.goal.startedAt))
     && threadPattern.test(event.data.thread || ''));
   return { target, thread: opened?.data.thread || `${entry.id}-end`, replyTo: opened?.id };
+}
+
+/**
+ * The work queue's send to one worker: check the worker against a fresh roster, then send. Every way out that
+ * sent nothing is `{ rejected: true, error }`, which the scheduler retries on its next pass. R14 item 5: a roster
+ * that could not be read used to throw, which the scheduler has to take for "may have been sent" and wait out.
+ */
+export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
+  return async message => {
+    const worker = message.worker;
+    // R8: a help request to the lead. The lead is no managed worker: it is addressed by its handle, as every notice to it is.
+    if (!worker) return message.kind === 'ask' && message.canDispatch() ? send(message) : { rejected: true, error: 'No worker to dispatch to' };
+    if (worker.provider === 'antigravity') {
+      const binding = loadNativeSessions()[worker.target];
+      if (binding?.conversationId !== worker.sessionId || binding.relayIncoming !== true) {
+        return { rejected: true, error: 'Native worker binding changed before dispatch' };
+      }
+    } else {
+      let rows;
+      try { rows = await getRoster(true); }
+      catch (err) { return { rejected: true, error: `Roster could not be read before dispatch: ${String(err?.message || err)}` }; }
+      if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
+        ? ['active', 'listening', 'blocked', 'launching'].includes(row.status)
+        // R8: a busy bird is asked for a subagent while it works; the message waits in its inbox.
+        : message.kind === 'ask' ? ['active', 'listening'].includes(row.status)
+          : row.status === 'listening' && !row.unread_count))) {
+        return { rejected: true, error: 'Worker became busy or changed sessions before dispatch' };
+      }
+    }
+    if (!message.canDispatch()) return { rejected: true, error: 'Swarm changed before dispatch' };
+    return send(message);
+  };
 }
 
 export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, getNativeStatus, refresh,
@@ -234,6 +266,15 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     }
   }
 
+  // R14 item 5: a help or takeover request that has reached no bird a minute after it was opened. One message.
+  async function tellLeadOfOverdueOffers(entry, leadHandle) {
+    for (const item of claimOverdueOffers(store, entry)) {
+      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread || `${entry.id}-help`,
+        body: overdueOfferNotice(item, { lead: leadHandle }) })
+        .catch(err => console.error('[starling-work] could not tell the lead that an offer reached nobody:', err.message));
+    }
+  }
+
   // R7: the sender of a message that could not be delivered hears it once, as a reply on the same thread.
   // A message Starling itself sent, or one from outside the roster, goes to the lead of the recipient's swarm.
   async function tellSendersOfUndelivered(swarms, descriptors) {
@@ -355,6 +396,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
               .catch(err => console.error('[starling-work] could not tell the lead about a takeover:', err.message));
           });
         }
+        if (notify && handlePattern.test(leadHandle)) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfOverdueOffers(entry, leadHandle)
+              .catch(err => console.error('[starling-work] could not report an undelivered offer:', err.message));
+          });
+        }
       }
       const reviewLead = handleOf(registry[entry.id]?.lead?.handle || desc?.explicitLead?.handle || entry.lead?.agentId);
       entry.stage.work = projectWork({ entry, workers, requests });
@@ -429,7 +476,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       if (hasWork || hasCapacity || schedule.hasHandoffs(entry.id)) {
         // Lifecycle projection must publish before work is sent. Changes schedule a new frame.
         queueMicrotask(() => schedule({ entry, workers, events: desc?.events || [], canDispatch: () => canRun(entry) && isCurrent(),
-          lead: handlePattern.test(leadHandle) ? leadHandle : null })
+          canRun: () => canRun(entry), lead: handlePattern.test(leadHandle) ? leadHandle : null })
           .catch(err => console.error('[starling-work]', err.message)));
       }
     }
