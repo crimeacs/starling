@@ -679,6 +679,11 @@ rule(21, () => {
   assert.equal(title(judgeRequest('release-launch', 'README.md', '@aldo bird/aldo 1a2b3c4: the quickstart as a newcomer runs it.')), 'Release launch');
   // A thread named by an id is never a title (item 6): the requester's line, as before.
   assert.equal(title(judgeRequest('work-8a114b3b', 'README.md', '@aldo Pause fixes: the limit holds after a restart.')), 'Pause fixes');
+  // With a file named like every other and such a thread, the requester's sentence is all there is; so is the
+  // work Starling's own review item names in quotes.
+  assert.equal(title(judgeRequest('work-8a114b3b', 'README.md', '@aldo the quickstart as a newcomer runs it.')), 'The quickstart newcomer runs');
+  assert.equal(title(said(32811, 'claudelead', ['jude'], 'work-8a114b3b', 'request', ['[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Essay pass 2".', '[artifact: README.md]',
+    'Read the artifact cold and return an explicit verdict.'].join('\n'))), 'Essay pass 2');
 
   const ask = text => title(said(37944, 'claudelead', ['aldo'], 'dock-a', 'request', text));
   // The task tag is the title when there is one.
