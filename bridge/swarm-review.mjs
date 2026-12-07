@@ -56,11 +56,25 @@ export function needsReviewer(card, { agents = new Map(), lead = '', requests = 
   if (String(card.id).startsWith('agent-')) return false;
   // Its owner has delivered a later head on the same branch: that head is the one to judge (lead #30409).
   if (card.supersededBy) return false;
+  // A proposal of an explore round waits for the lead's choice, not for a verdict (lead #38199).
+  if (card.proposal) return false;
   // A judge a person chose, or a bird the owner handed this delivery to that did not work on the card.
   const worked = new Set(card.contributors || []);
   const chosen = [...(card.replay?.autoReview ? [] : card.replay?.judgeIds || []), ...(card.replay?.handedTo || []).filter(id => !worked.has(id))];
   const able = id => { const agent = agents.get(id); return LIVE.has(agent?.state) && agent.capacity?.state !== 'exhausted'; };
-  return !chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id));
+  if (chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id))) return false;
+  // A judge item the utilization pass filed for this submission before the review queue took reviews
+  // over (bridge/swarm-work.mjs, step 5: autoWork.kind "review"), not closed yet: the bird that has it,
+  // or will get it, is this submission's judge (ibis #38111: a second invitation 37 s after the first).
+  // An item whose bird has left or is out of capacity holds nothing.
+  const latest = Array.isArray(card.candidates) && card.candidates.length ? card.candidates.at(-1) : null;
+  const passKey = latest ? `review:${card.id}:${latest.seq || 0}` : `review:${card.id}`;
+  const byHandle = handle => [...agents.keys()].find(id => handleOf(id) === handleOf(handle));
+  // (The pass keys an item by the card and its latest candidate, and hands a head out once on whatever card names it.)
+  return !requests.some(item => item?.autoWork?.kind === 'review' && item.state !== 'done'
+    && (item.autoWork.key === passKey || Boolean(item.autoWork.head && card.head
+      && (String(card.head).startsWith(item.autoWork.head) || String(item.autoWork.head).startsWith(card.head))))
+    && (!item.assignedTo || able(byHandle(item.assignedTo))));
 }
 
 const quote = (text, id) => {
