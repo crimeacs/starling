@@ -497,10 +497,20 @@ test('R11: a bird\'s line one is refused when it is a count of cards or does not
     ['Jo_Doe_New_Hire_IntroSlide.pptx is ready, 8 out of 10 done.', '("8 out of 10 done")'],
     ['Jo_Doe_New_Hire_IntroSlide.pptx: 8/10.', '("8/10", the board\'s own)'],
     ['Half the cards are closed; see Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Half the cards")'],
+    // In number words (osprey #39142), with the file named.
+    ['Eight of ten cards were verified; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Eight of ten cards")'],
+    ['All but two cards are verified; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("All but two cards")'],
+    ['Two cards are left unverified, the rest is done: Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Two cards")'],
+    ['Nine in ten cards are done; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Nine in ten cards")'],
+    ['Four fifths of the board is verified; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', '("Four fifths of the board")'],
+    ['8 of the 10 pieces were accepted, among them Jo_Doe_New_Hire_IntroSlide.pptx.', '("8 of the 10 pieces were accepted")'],
   ]) assert.throws(write({ conclusion }), err => err.message.startsWith('"Conclusion" is a count ' + quoted + '. Line one answers the goal: what was delivered, its state, where it is. Counts belong in "Why it holds".'), conclusion);
   // COUNTERFACTUAL: a figure that is about the thing is not a count of the board, and a path is not a ratio.
   for (const conclusion of ['Jo_Doe_New_Hire_IntroSlide.pptx is finished, 30% smaller than the template.', 'Finished: Jo_Doe_New_Hire_IntroSlide.pptx, slide 1 of 1, in decks/2026/12/Jo_Doe_New_Hire_IntroSlide.pptx.',
-    'The intro slide is finished and accepted in decks/2026/12/Jo_Doe_New_Hire_IntroSlide.pptx.']) {
+    'The intro slide is finished and accepted in decks/2026/12/Jo_Doe_New_Hire_IntroSlide.pptx.',
+    // A number word that counts something else, and a word that only ends like a fraction.
+    'Jo_Doe_New_Hire_IntroSlide.pptx is finished: two layouts, one of them on the board of the vault.',
+    'The fifth of the slides, Jo_Doe_New_Hire_IntroSlide.pptx, is finished and accepted by an outside judge.']) {
     assert.equal(write({ conclusion, evidence: [] })().source, 'bird', conclusion);
   }
   assert.throws(write({ conclusion: 'The intro slide is finished and accepted by an outside judge.' }),
