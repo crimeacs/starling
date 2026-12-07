@@ -248,6 +248,36 @@ test('bare status retains its default behavior and prints a single CLI lead labe
   }
 });
 
+// Release, heron #40302 item 3: status printed "Claude Code | copper" (the harness and the bird's colour). A lead
+// that read it dispatched to @copper: "No active agent for @copper. Available: repo-soda". The line starts with
+// the name a dispatch takes.
+test('status prints each bird\'s @handle, the name dispatch takes', async t => {
+  const { fixture } = cliFixture(t);
+  const agents = [
+    { id: 'starling-repo/soda', name: 'Claude Code', state: 'listening', variant: 'copper', children: [] },
+    { id: 'starling-repo/kiva', name: 'Codex', state: 'active', variant: 'jade', children: null, modelBadge: 'gpt-5-codex', task: 'Write the parser' },
+    { id: 'starling-repo/claudelead', name: 'Claude Code', state: 'active', variant: 'copper', children: [] },
+  ];
+  const server = createHttpServer((_req, response) => {
+    response.end(JSON.stringify({ lead: { provider: 'CLI', displayName: 'CLI (Terminal)' }, cursor: 7, model: { agents } }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  const { stdout } = await exec(process.execPath, ['starling', 'status'], { cwd: fixture, env });
+  const birds = stdout.split('\n').filter(line => line.startsWith('  - '));
+  assert.deepEqual(birds.map(line => line.split('|')[0].trim().split(/\s{2,}/)), [
+    ['- @soda', 'Claude Code'], ['- @kiva', 'Codex'], ['- @claudelead', 'Claude Code'],
+  ], stdout);
+  // What the line said before is still there, after the handle.
+  assert.match(birds[1], /^  - @kiva\s+Codex\s+\| state=active\s+\| jade\s+\| children:unknown\s+\| model=gpt-5-codex \| task: Write the parser$/);
+  assert.match(birds[0], /\| state=listening \| copper \| 0 subagents\s*$/);
+  // The columns line up: every handle column is as wide as the longest handle.
+  assert.equal(new Set(birds.map(line => line.indexOf(line.split(/\s{2,}/)[1], 4))).size, 1, stdout);
+  // A bird with no id (an older bridge) prints as before, with no "@undefined".
+  assert.doesNotMatch(stdout, /undefined/);
+});
+
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));

@@ -761,12 +761,16 @@ function printHumanStatus(snap) {
     );
     for (const line of snap.endSummaryLines || []) console.log(line);
   }
+  // Each line starts with the bird's @handle: the name dispatch, stop and ask take. The harness name and the
+  // colour that follow are not names (a lead that read "Claude Code | copper" dispatched to @copper).
+  const handle = a => (typeof a.id === 'string' && a.id ? `@${a.id.split('/').pop()}` : '');
+  const handleWidth = Math.max(0, ...snap.agents.map(a => handle(a).length));
   for (const a of snap.agents) {
     const kids = Array.isArray(a.children) ? `${a.children.length} subagents` : 'children:unknown';
     const mod = a.modelBadge ? ` | model=${a.modelBadge}` : (a.model ? ` | model=${a.model}` : '');
     const task = a.task ? ` | task: ${a.task.slice(0, 46)}` : '';
     console.log(
-      `  - ${a.name.padEnd(22)} | state=${a.state.padEnd(9)} | ${a.variant.padEnd(6)} | ${kids.padEnd(15)}${mod}${task}`,
+      `  - ${handleWidth ? `${handle(a).padEnd(handleWidth)}  ` : ''}${a.name.padEnd(22)} | state=${a.state.padEnd(9)} | ${a.variant.padEnd(6)} | ${kids.padEnd(15)}${mod}${task}`,
     );
   }
   const openReqs = (snap.room?.openRequests || []).filter(q => q.status === 'open');
