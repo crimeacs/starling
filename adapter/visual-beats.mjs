@@ -80,10 +80,24 @@ function deliveredHead(message) {
   const own = branch => { const b = branch.toLowerCase(); return mine(b) || [...b.matchAll(/-/g)].some(dash => mine(b.slice(0, dash.index))); };
   let head = null;
   message.headBranch = null;
+  // The first head a hand-in names, in its first line, on a branch that is no bird's ("RESUBMIT 3:
+  // bird/shadow-scorer @ a6ee3f1 …"; "… both items are closed on bird/shadow-scorer @ a6ee3f1 and
+  // resubmitted to the judge"): that is what is handed in, and a later mention of the author's own
+  // bird branch says where something else lives (a live swarm, #38153 and #38154; lead #39441).
+  // Only when the first line hands in, and not when its opening sentence names the author's own branch
+  // ("Done: merged bird/fixes 1234567 into bird/wick 7654321"). A branch of one word is a bird's own
+  // branch, whoever that bird is or was; a longer name is a bird's second branch when it starts with
+  // the name of a bird the journal knows (replayJournal gives the names).
+  const from = text.length - text.trimStart().length;
+  const first = text.slice(from).split('\n', 1)[0];
+  const opening = from + first.split(/(?<=[.!?])\s/, 1)[0].length;
+  const birds = message.birds || new Set();
+  const bird = branch => { const b = branch.toLowerCase(); return !b.includes('-') || [...b.matchAll(/-/g)].some(dash => birds.has(b.slice(0, dash.index))); };
   // "216edd9 on bird/wick", "bird/wick 216edd9", "bird/wick at 216edd9", "bird/wick is 216edd9".
-  for (const m of text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))) {
-    if (own(m[2] || m[3])) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); message.headAt = m.index; break; }
-  }
+  const named = [...text.matchAll(new RegExp(`\\b(${SHA})\\s+on\\s+(?:branch\\s+)?bird/([\\w-]+)|\\bbird/([\\w-]+)\\s*(?:@|at\\b|is\\b|:)?\\s*(${SHA})\\b`, 'gi'))];
+  const topic = named[0] && named[0].index < from + first.length && !bird(named[0][2] || named[0][3]) && HANDS_IN.test(first) ? named[0] : null;
+  const m = named.find(m => m.index < opening && own(m[2] || m[3])) || topic || named.find(m => own(m[2] || m[3]));
+  if (m) { head = (m[1] || m[4]).toLowerCase(); message.headBranch = (m[2] || m[3]).toLowerCase(); message.headAt = m.index; }
   if (!head && message.intent !== 'request') {
     const opening = text.slice(0, 400);
     const commit = new RegExp(`\\bcommit(?:ted)?(?:\\s+(?:is|as|at))?\\s*:?\\s*(${SHA})\\b`, 'i').exec(opening);
@@ -339,6 +353,12 @@ function replayJournal(events, idByHandle) {
   const rawById = journalWindow(relevant);
   const window = [...rawById.values()].filter(Boolean);
   const entries = buildMessageThreads(window);
+  // Who the birds are, for reading whose branch a message names (deliveredHead): the roster, and whoever
+  // wrote or was written to in this journal (a bird that has left still has its branch).
+  const last = name => String(name || '').toLowerCase().split('-').pop();
+  const birds = new Set([...idByHandle.keys()].map(last));
+  for (const { message } of entries) for (const name of [message.from, ...(message.deliveredTo || [])]) birds.add(last(name));
+  for (const { message } of entries) Object.defineProperty(message, 'birds', { value: birds, configurable: true });
   const reports = new Map();
   for (const { message } of entries) {
     if (message.replyId && message.senderKind !== 'system') reports.set(message.id, classify(message, idByHandle));
@@ -1304,7 +1324,7 @@ function judgeEarlier(slot, early, seq) {
   Object.assign(card, { lane: 'done', badge: badges.verified, waitingOn: null, awaitingId: null,
     reviewerId: verdict.by, verifiedBy: verdict.by, judgedBy: verdict.by });
   card.progress = cardProgress(card);
-  slot.acceptedSeq = verdict.seq;
+  Object.assign(slot, { acceptedSeq: verdict.seq, acceptedHeads: verdict.heads });
 }
 
 // An interim test report in an AMS review is an update. Keep the raw classifier
@@ -1317,7 +1337,12 @@ function boardOutcome(slot, record, subject) {
     return { cardId: slot.card.id, beatKind: 'sync', label: labels.sync };
   }
   const targetLane = applyBoardMove(slot, record, subject);
-  if (targetLane === 'done' && message.ams?.verdict === 'ACCEPT') slot.acceptedSeq = beat.seq;
+  // The heads the accepting verdict names on its own line: the review queue asks for no merge of a head it did
+  // not name. And the head the card had when it was accepted: a later hand-in of another head is a new round.
+  if (targetLane === 'done' && message.ams?.verdict === 'ACCEPT') {
+    Object.assign(slot, { acceptedSeq: beat.seq, acceptedHeads: verdictHeads(message) });
+    (slot.accepts ??= new Map()).set(beat.seq, { head: slot.card.head || null, named: slot.acceptedHeads });
+  }
   return targetLane ? { cardId: slot.card.id, targetLane } : null;
 }
 
@@ -1625,7 +1650,14 @@ function settleAnsweredRequests(slots, records, linked) {
     // on this card after that ACCEPT stands (release #34247: the ACCEPT was a reply, the REJECT was not).
     const rejectedSince = card.waitingOn === 'rework' && slot.reviewSeq > (verdict?.beat.seq || 0)
       && bySeq.get(slot.reviewSeq)?.message.ams?.verdict === 'REJECT';
-    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && !rejectedSince) {
+    // An ACCEPT the card got while it had another head than it has now judged an earlier round (a live swarm,
+    // #39788: accepted in #27709, sent back in #38582, resubmitted in #39107 and read as accepted). Not
+    // when the head it has now was accepted too: the owner naming an accepted head again starts no round,
+    // and the heads that accept named stay the ones the review queue reads (#40827, #40913).
+    const acceptedNow = [...(slot.accepts?.values() || [])].findLast(accept => sameHead(accept.head, card.head));
+    const earlierRound = Boolean(verdict && card.head) && slot.accepts?.has(verdict.beat.seq) && !acceptedNow;
+    if (verdict?.message.ams.verdict === 'ACCEPT' && independent && !rejectedSince && !earlierRound) {
+      slot.acceptedHeads = acceptedNow ? acceptedNow.named : verdictHeads(verdict.message);
       close(slot, { seq: Math.max(card.updatedSeq, verdict.beat.seq), lane: 'done', badge: '✓', judgedBy: judge });
       continue;
     }
@@ -1962,10 +1994,10 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     record.unowned = Boolean(message.ams?.verdict && parentSeq && record.parentKind === 'judge' && !linked.get(parentSeq));
     // The asker's answer to a proposal, in plain words, moves no card; it is what a later hand-in of built
-    // work answers (osprey #38946, lead #38967). A reply to the card, or the one proposal of that bird on the thread.
+    // work answers (osprey #38946, lead #38967). A reply to the card, or to the owner on the thread of its one proposal.
     const asked = slot => slot?.card.proposal && slot.roundBy === beat.fromId && beat.toIds.includes(slot.card.ownerId);
     const answered = asked(linked.get(parentSeq)) ? linked.get(parentSeq)
-      : parentSeq ? null : unique(slots.filter(slot => asked(slot) && slot.card.thread === (message.displayThread || '')));
+      : unique(slots.filter(slot => asked(slot) && slot.card.thread === (message.displayThread || '')));
     if (answered) answered.roundAnswered = seq;
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
     // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
@@ -2400,7 +2432,8 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, acceptedHeads }) => {
+    if (acceptedHeads?.length) card.replay.acceptedHeads = acceptedHeads;
     // Still waiting at the delivery the verdict was about: the question is open.
     if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
