@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  antigravityBootstrapPrompt, birdBaseName, birdNotes, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch,
+  antigravityBootstrapPrompt, antigravitySpawnArgv, antigravitySpawnInput, birdBaseName, birdNotes, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch,
   launchEnv, launchState, parseLaunchJson,
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
@@ -255,13 +255,32 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   // COUNTERFACTUAL: no room given, or a folder with no room file in it: the checkout's room, as before.
   assert.equal(prompt.split('\n')[1], `Read ${REPO}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
   assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: join(ownRoom, 'no-room-here') }).split('\n')[1], prompt.split('\n')[1]);
+  const bare = join(ownRoom, 'bare');
+  mkdirSync(bare);
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: bare }).split('\n')[1], prompt.split('\n')[1], 'a folder that is there, with no room file in it');
+
+  // What the script is run with and how it reads it are one pair, so the room cannot land in another argument.
+  const argv = antigravitySpawnArgv({ root: '/x/starling', name: 'Plover', model: 'flash', room: ownRoom });
+  assert.deepEqual(argv, ['/x/starling/bridge/spawn-official-antigravity.mjs', 'Plover', 'flash', ownRoom]);
+  assert.deepEqual(antigravitySpawnInput(['node', ...argv]), { name: 'plover', model: 'flash', room: ownRoom });
+  assert.deepEqual(antigravitySpawnInput(['node', ...antigravitySpawnArgv({ root: '/x/starling', name: 'plover', model: 'pro' })]), { name: 'plover', model: 'pro', room: null });
+  assert.deepEqual(antigravitySpawnInput(['node', '/x/s.mjs', ' Plover ']), { name: 'plover', model: 'flash', room: null }, 'the name alone, as before');
 
   // Every place that starts a bird uses these: the script that creates the Antigravity conversation, the one
   // hcom launch `up` and `spawn` share, and the board's two "add a bird" launches in the bridge.
   const source = path => readFileSync(join(REPO, path), 'utf-8');
   assert.match(source('bridge/spawn-official-antigravity.mjs'), /const bootstrapPrompt = antigravityBootstrapPrompt\(\{ name, root: ROOT, hcomEnv: HCOM_ENV, room \}\);/);
+  assert.match(source('bridge/spawn-official-antigravity.mjs'), /^const \{ name, model, room \} = antigravitySpawnInput\(process\.argv\);$/m, 'the script reads its arguments through the pair');
   const cli = source('starling');
-  assert.match(cli, /\[join\(ROOT, 'bridge', 'spawn-official-antigravity\.mjs'\), peerName, chosenModel, roomDir \|\| swarmDir\]/, 'spawn passes the swarm\'s room');
+  // The three places that start an Antigravity bird hand the swarm's folder on: spawn, up, and the board's
+  // "add a bird" (merlin #42605: up and the board passed the name and the model only). up and spawn are also
+  // run in validation/capacity-cli.test.mjs; the board's launch is held by this line.
+  assert.match(cli, /launch\.antigravitySpawnArgv\(\{ root: ROOT, name: peerName, model: chosenModel, room: roomDir \|\| swarmDir \}\)/, 'spawn passes the swarm\'s room');
+  assert.match(cli, /antigravitySpawnArgv\(\{ root: ROOT, name, model: chosenAgy, room: targetDir \}\)/, 'up passes the swarm\'s folder');
+  assert.match(source('bridge/live-starling-server.mjs'), /antigravitySpawnArgv\(\{ root: ROOT, name: peerName, model: chosenModel, room: scaleDir \}\)/, 'the board passes the swarm\'s folder');
+  for (const file of ['starling', 'bridge/live-starling-server.mjs']) {
+    assert.doesNotMatch(source(file), /'spawn-official-antigravity\.mjs'\)/, `${file} builds the script's arguments nowhere else`);
+  }
   assert.equal(cli.split("execFileSync(HCOM_ENV, ['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
   assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
   const bridge = source('bridge/live-starling-server.mjs');

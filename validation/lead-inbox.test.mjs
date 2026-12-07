@@ -87,9 +87,17 @@ import { sendWithLeadInbox, upsertSwarmSession } from '../bridge/multi-swarm.mjs
     assert.match(String(refusal?.stderr), /^Error: Refusing to reclaim 'plover': latest identity used directory '/m);
     assert.equal(reclaimFolder(refusal), room, 'the folder hcom names');
     assert.equal(reclaimFolder(new Error('No active agent for @plover')), null);
-    assert.equal(reclaimFolder({ stderr: `Error: Refusing to reclaim 'x': latest identity used directory '${join(runtime, 'no-such-folder')}' but current session is '/y'` }), null, 'a folder that is not there');
+    const says = folder => `Error: Refusing to reclaim 'x': latest identity used directory '${folder}' but current session is '/y'`;
+    assert.equal(reclaimFolder({ stderr: says(join(runtime, 'no-such-folder')) }), null, 'a folder that is not there');
+    assert.equal(reclaimFolder({ stderr: says(join(runtime, 'antigravity-sessions.json')) }), null, 'a file is not a folder');
+    // hcom's line is found wherever the failed command carries it: a non-blocking call puts it in the message too.
+    assert.equal(reclaimFolder({ stdout: says(room) }), room, 'on stdout');
+    assert.equal(reclaimFolder(new Error(`Command failed: hcom start --as x\n${says(room)}`)), room, 'in the message');
 
-    const { stdout } = await sendWithLeadInbox(runtime, args, { env, cwd: runtime });
+    // Starling runs in another folder than the swarm's (the CLI in the checkout, the bridge in its own).
+    const here = process.cwd();
+    process.chdir(runtime);
+    const { stdout } = await sendWithLeadInbox(runtime, args, { env }).finally(() => process.chdir(here));
     assert.deepEqual(JSON.parse(stdout).delivered_to, ['plover'], 'the dispatch goes out from another folder than the swarm\'s');
 
     // The bridge's re-join of a bound name is the same claim, without blocking: from another folder it succeeds.
@@ -106,9 +114,11 @@ import { sendWithLeadInbox, upsertSwarmSession } from '../bridge/multi-swarm.mjs
     rmSync(lost, { recursive: true });
     await initFastSqliteTailer();
     const before = readSqliteEventsFromPathSync(join(env.HCOM_DIR, 'hcom.db')).events.filter(event => event.type === 'message').length;
-    await assert.rejects(sendWithLeadInbox(runtime, args.map(arg => arg === '@plover' ? '@gone' : arg), { env, cwd: runtime }), err => {
+    process.chdir(runtime);
+    await assert.rejects(sendWithLeadInbox(runtime, args.map(arg => arg === '@plover' ? '@gone' : arg), { env }).finally(() => process.chdir(here)), err => {
       assert.match(err.message, /^@gone's hcom inbox has lapsed and could not be claimed again: Refusing to reclaim 'gone': latest identity used directory '.*' but current session is '.*'\. Nothing was sent\.$/);
       assert.equal(err.stderr, `Error: ${err.message}\n`, 'the CLI prints stderr');
+      assert.equal(err.code, 1, 'it fails like the hcom command it stands for');
       return true;
     });
     assert.equal(readSqliteEventsFromPathSync(join(env.HCOM_DIR, 'hcom.db')).events.filter(event => event.type === 'message').length, before, 'nothing was sent');

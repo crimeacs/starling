@@ -15,17 +15,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshLsCredentials } from './agy-ls.mjs';
 import { runnableText, starlingCommand } from './runnable.mjs';
-import { antigravityBootstrapPrompt } from './spawn-launch.mjs';
+import { antigravityBootstrapPrompt, antigravitySpawnInput } from './spawn-launch.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
 const SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const LS_ENV_FILE = join(ROOT, 'runtime', 'agy-ls-env.json');
 
-const name = (process.argv[2] || '').trim().toLowerCase();
-const model = (process.argv[3] || 'flash').trim();
-// The folder of the swarm the bird joins, when it has one of its own: its PROJECT_ROOM.md is the room to read.
-const room = process.argv[4] ? resolve(process.argv[4]) : null;
+// `room` is the folder of the swarm the bird joins: its PROJECT_ROOM.md is the room to read.
+const { name, model, room } = antigravitySpawnInput(process.argv);
 if (!/^[a-z][a-z0-9_-]{1,23}$/.test(name)) {
   console.error('Usage: node bridge/spawn-official-antigravity.mjs <agent-name> [flash|pro|flash_lite]');
   process.exit(2);
