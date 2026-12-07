@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -254,7 +254,7 @@ function cliFixture(t) {
   mkdirSync(join(fixture, 'bridge'));
   mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
   for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
-    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs']) {
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
   writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh
@@ -312,6 +312,56 @@ test('dispatch with a task points the assignee at the assignment template', t =>
   const sent = calls().find(args => args[1] === 'send');
   assert.match(sent.at(-1), /\[task: Reconnect events\] Find duplicate events\./);
   assert.ok(sent.at(-1).includes(join(fixture, 'templates', 'ASSIGNMENT.md')));
+});
+
+test('(R16) a new task with no "Outcome:" line is sent as written and its lead reads one line of advice on stderr', t => {
+  const { fixture, calls } = cliFixture(t);
+  const go = (...args) => spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '@receiver', ...args], {
+    cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' },
+  });
+  const sends = () => calls().filter(args => args[1] === 'send');
+  const ADVICE = /^advice: this task has no "Outcome:" line \(what is true when the slice is done, and by when\); also missing: Role:, Report as:\. It was sent as written\. The six lines a bird needs: .*templates\/ASSIGNMENT\.md\n$/;
+
+  const bare = go('--task', 'Reconnect events', '--', 'Find duplicate events.');
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.equal(JSON.parse(bare.stdout).event_id, 21, 'stdout is still the receipt alone');
+  assert.match(bare.stderr, ADVICE);
+  assert.equal(sends().length, 1, 'advice, not a refusal: the task went out');
+  assert.match(sends()[0].at(-1), /\[task: Reconnect events\] Find duplicate events\./);
+  assert.doesNotMatch(sends()[0].at(-1), /advice:/, 'the bird is not sent the advice');
+  // The template is named by its full path: the lead may run dispatch from any folder.
+  assert.match(bare.stderr, new RegExp(`The six lines a bird needs: /.*${basename(fixture)}/templates/ASSIGNMENT\\.md\\n$`));
+  // Only the message is read: a title that says "Outcome:" does not make the message say it.
+  const titled = go('--task', 'Outcome: fewer duplicates', '--', 'Find duplicate events.');
+  assert.match(titled.stderr, ADVICE);
+
+  // COUNTERFACTUAL: the same task with an Outcome line gets no advice, whatever else it leaves out.
+  const said = go('--task', 'Reconnect events', '--', 'Outcome: a test that reproduces the duplicate, today. Find duplicate events.');
+  assert.equal(said.status, 0, said.stderr);
+  assert.equal(said.stderr, '');
+  // Only a new task is advised: a message without --task, a reply and a note are not assignments.
+  for (const args of [['--', 'Find duplicate events.'], ['--task', 'Reconnect events', '--reply-to', '7', '--', 'Find duplicate events.'],
+    ['--task', 'Reconnect events', '--intent', 'inform', '--', 'Find duplicate events.']]) {
+    const quiet = go(...args);
+    assert.equal(quiet.status, 0, quiet.stderr);
+    assert.equal(quiet.stderr, '', args.join(' '));
+  }
+  assert.equal(sends().length, 6);
+
+  // A checkout without the module (an older bridge folder) still sends, and says nothing.
+  rmSync(join(fixture, 'bridge', 'assignment.mjs'));
+  const old = go('--task', 'Reconnect events', '--', 'Find duplicate events.');
+  assert.equal(old.status, 0, old.stderr);
+  assert.equal(old.stderr, '');
+  assert.equal(sends().length, 7);
+
+  // `dispatch --help` names the six labels under the usage line.
+  const help = spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
+  assert.match(help.stdout, /^Usage: \.\/starling dispatch .*\nA task \(--task\) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: \(templates\/ASSIGNMENT\.md\)\n$/);
+  // COUNTERFACTUAL: that line belongs to dispatch; another command's help does not carry it.
+  const other = spawnSync(process.execPath, [join(fixture, 'starling'), 'handoff', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
+  assert.match(other.stdout, /^Usage: \.\/starling handoff /);
+  assert.doesNotMatch(other.stdout, /A task \(--task\) says/);
 });
 
 test('a bird\'s root request never makes it the home lead; a lead\'s own request still does (L1)', t => {

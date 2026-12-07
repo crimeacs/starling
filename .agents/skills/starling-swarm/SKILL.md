@@ -83,11 +83,16 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      - When a bird reports its own mistake, thank it in one line and act on the report. A bird that is blamed for reporting stops reporting.
      - Answer each finished report in the same turn: the next slice, or "you are free". A report ends with `NEXT:`; read that line first. Keep `./starling work add` ahead of the birds.
      - When a bird proposes a larger fix, answer yes, no or later, with the reason.
+     - Say in each task what a bird would otherwise have to ask, as labelled lines: `Outcome:`, `Role:`, `First:`, `Ask:`, `Report as:`, `Not yours:` ([`templates/ASSIGNMENT.md`](../../../templates/ASSIGNMENT.md)). `./starling dispatch` sends a task with no `Outcome:` line and prints one line of advice.
+     - A bird that finds one of those missing asks once, with its proposal, and starts on it. Answer yes, no or the change in the same turn; if you say nothing, it goes on as proposed.
 2. **Dispatch Targeted Work, Multi-Target Fan-Out, Reactive `./starling wait`, Open Help Requests & Handoffs:**
    - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
    - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
      ```bash
-     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "<context + ownership + acceptance check>"
+     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "Outcome: <what is true at the end, by when>
+     Role: <builder|explorer|judge|helper>
+     Report as: <sha, path or render>
+     <context + acceptance check>"
      ```
    - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
      ```bash

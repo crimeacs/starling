@@ -28,7 +28,9 @@ const board = (events, extra = {}) => distillBoardCards({ room: null, agents, ev
 const cardOf = (cards, origin) => cards.find(card => card.id.split('.')[0] === `post-${origin}`);
 // Every rule runs, so a run against older code lists each rule it breaks.
 const failed = [];
+let ran = 0;
 function rule(name, check) {
+  ran++;
   try { check(); console.log(`ok    ${name}`); }
   catch (err) { failed.push(name); console.log(`FAIL  ${name}\n      ${String(err.message).split('\n').slice(0, 8).join('\n      ')}`); }
 }
@@ -803,7 +805,166 @@ You have zero contributor overlap with this card. Read the artifact/diff cold, r
 // swarmblog, 2026-12-06 (lead #38199): the lead fanned an explore round out to three writers. rafa's
 // #37614 and vero's #37604 came back as CANDIDATEs, and the review queue would have invited a judge
 // for each. A proposal waits for the lead's choice; the chosen one is reviewed once built and handed in.
+// A live swarm, 2026-12-06 23:58Z (lead #39441): the owner's hand-in #38153 opened with "RESUBMIT 3:
+// bird/<the work's branch> @ a6ee3f1" and said further down where the mutants and the runbook live,
+// "bird/<owner> @ 682c388". The board took the second for the card's head, the judge's ACCEPT of a6ee3f1
+// settled the card, and the queue asked the lead to merge 682c388, which nobody had judged.
+rule("a hand-in's head is the one its first line opens with, not a later mention of the owner's bird branch", () => {
+  const start = () => {
+    const { events, say } = journal();
+    const task = say('lead', 'wick', '[task: Shadow scorer] Close the two required items and resubmit to the judge.', { thread: 'scorer', intent: 'request' });
+    return { events, say, task };
+  };
+  const head = (events, task) => { const card = cardOf(board(events), task); return [card.lane, card.head ?? null, card.headBranch ?? null]; };
+  {
+    const { events, say, task } = start();
+    // As the real hand-in: one paragraph, the owner's own branch at its end.
+    const handIn = say('wick', ['vire', 'lead'], 'RESUBMIT 3: bird/shadow-scorer @ a6ee3f1 (ea30e2f + one commit: 6 files, +262/-47). It closes the two items and changes no scoring. On the merge: strategy_stages 46 pass. Mutants and runbook: bird/wick @ 682c388.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', 'a6ee3f1', 'shadow-scorer']);
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/shadow-scorer @ a6ee3f1. Both required items are closed.', { thread: 'scorer', replyTo: handIn });
+    assert.deepEqual(head(events, task), ['done', 'a6ee3f1', 'shadow-scorer']);
+  }
+  // The note to the lead that followed the real hand-in (#38154) is the message the card took 682c388 from:
+  // its first line names the handed-in head in its second sentence, its third paragraph the runbook's place.
+  {
+    const { events, say, task } = start();
+    const handIn = say('wick', ['vire', 'lead'], 'RESUBMIT 3: bird/shadow-scorer @ a6ee3f1 (ea30e2f + one commit). It closes the two items.\n\nMutants and runbook: bird/wick @ 682c388.', { thread: 'scorer', replyTo: task });
+    say('wick', 'lead', 'Reply to your note. Both remaining required items are closed on bird/shadow-scorer @ a6ee3f1 and resubmitted to the judge just now (details in that message). Hold the deploy for its verdict.\n\nNo problem alert at deploy either.\n\nDEPLOY_RUNBOOK.md (bird/wick @ 682c388) matches the final commit: I compared each md5 in it with the file at a6ee3f1.', { thread: 'scorer' });
+    assert.deepEqual(head(events, task), ['review', 'a6ee3f1', 'shadow-scorer']);
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/shadow-scorer @ a6ee3f1. Both required items are closed.', { thread: 'scorer', replyTo: handIn });
+    assert.deepEqual(head(events, task), ['done', 'a6ee3f1', 'shadow-scorer']);
+  }
+  // As before when the first line opens with the owner's own branch: the other branch is a mention.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'For judging: bird/wick 682c388. The experiments it was cut from are on bird/shadow-scorer @ a6ee3f1.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', '682c388', 'wick']);
+  }
+  // The line goes on to name the owner's own branch: that one is the head.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Done: merged bird/shadow-scorer a6ee3f1 into bird/wick 682c388, all stages pass.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', '682c388', 'wick']);
+  }
+  // A branch of one word is some bird's own branch, also a bird that is not in the swarm any more: never the
+  // head of whoever writes about it. Found by building every card of every swarm with this change: osprey's
+  // readiness card took f42948a from "bird/kite" and went from Done back to Review; two judge requests of
+  // the ended swarm edit, whose birds the snapshot no longer lists, lost their cards.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Verified: bird/kite f42948a starts on a fresh clone.\n\nNothing of mine changed.', { thread: 'scorer', replyTo: task });
+    assert.equal(head(events, task)[1], null);
+  }
+  // Nor a second branch of a bird known only from the journal ("bird/kite-r2", kite wrote earlier and has left).
+  {
+    const { events, say, task } = start();
+    say('kite', 'lead', 'kite: leaving, my work is on bird/kite-r2.', { thread: 'scorer' });
+    say('wick', ['vire', 'lead'], 'Verified: bird/kite-r2 f42948a starts on a fresh clone.\n\nNothing of mine changed.', { thread: 'scorer', replyTo: task });
+    assert.equal(head(events, task)[1], null);
+  }
+  // Never a branch named after another bird of the swarm: that is the other bird's work.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Ready: bird/tarn 1234567 is what I built on.\n\nMine is bird/wick 7654321.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', '7654321', 'wick']);
+  }
+  // Only where the line hands it in: a branch the first line merely talks about is not the head.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'I looked at bird/shadow-scorer @ a6ee3f1 again and took two fixes from it.\n\nFor judging: bird/wick 682c388.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', '682c388', 'wick']);
+  }
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Not ready: bird/shadow-scorer @ a6ee3f1 still fails one stage.\n\nThe last judged head is bird/wick 682c388.', { thread: 'scorer', replyTo: task });
+    assert.notEqual(head(events, task)[1], 'a6ee3f1');
+  }
+  // Only in the sentence the message opens with. The same swarm, #39457, found by the read-only simulation of
+  // this very change: the judge's note "For the record … I have NOT accepted 682c388 on bird/<owner>. My verdicts
+  // cover bird/<the work's branch> only: … delta 356071d (ACCEPT …) …" is one long line, and the first
+  // version of this rule read it as the judge handing in 356071d on a card of its own.
+  {
+    const { events, say } = journal();
+    const note = say('lead', 'vire', '[task: Notice names the wrong head: do not merge 682c388 on it] A correction to a message Starling sent, not a task for you.', { thread: 'scorer', intent: 'request' });
+    say('vire', 'lead', 'For the record on that notice: I have NOT accepted 682c388 on bird/wick. My verdicts are final and cover the scorer branch only, done and verified: bird/shadow-scorer @ 356071d (ACCEPT) and a6ee3f1 before it. Do not run the merge for bird/wick 682c388.', { thread: 'scorer', replyTo: note });
+    // (R12: a [task: Notice …] that asks for nothing opens no card, so there is none to read; no card
+    // anywhere holds that head.)
+    assert.equal(cardOf(board(events), note)?.head ?? null, null);
+    assert.ok(!board(events).some(card => card.head === '356071d'));
+  }
+  // Only in the first line, also when that line hands in and names no head: the scorer's branch on the second
+  // line is a mention like any other, and the owner's own branch is the head as before.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Done, both items are closed, for judging.\nThe scorer: bird/shadow-scorer @ a6ee3f1. Runbook: bird/wick @ 682c388.', { thread: 'scorer', replyTo: task });
+    assert.deepEqual(head(events, task), ['review', '682c388', 'wick']);
+  }
+  // And only in the first line.
+  {
+    const { events, say, task } = start();
+    say('wick', ['vire', 'lead'], 'Two notes on the scorer.\n\nReady: bird/shadow-scorer @ a6ee3f1.', { thread: 'scorer', replyTo: task });
+    assert.equal(head(events, task)[1], null);
+  }
+});
+
 // osprey's judging of a92268a (#38946) and the lead's answer (#38967).
+// A live swarm, 2026-12-07 00:38:02Z (#39788): the queue told the lead "@<judge> accepted @<owner>'s head …,
+// merge it". The judge had accepted the card's first round the day before (#27709, a reply to the task),
+// had sent the next round back (REJECT #38582), and the resubmission (#39107) was still with it.
+rule('an ACCEPT of an earlier round does not accept a head handed in after it', () => {
+  const { events, say } = journal();
+  const task = say('lead', 'wick', '[task: Executor] Build the order path.', { thread: 'exec', intent: 'request' });
+  say('wick', ['vire', 'lead'], 'Done: bird/wick aaaaaaa, for judging.', { thread: 'exec', replyTo: task });
+  say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa.', { thread: 'exec', replyTo: task });
+  const at = () => { const card = cardOf(board(events), task); return [card.lane, card.waitingOn ?? null, card.head ?? null, String(card.judgedBy || '').split('/').pop() || null]; };
+  assert.deepEqual(at(), ['done', null, 'aaaaaaa', 'vire']);
+  const second = say('wick', 'vire', 'SUBMIT: the reviewed order path, bird/wick bbbbbbb, for judging.', { thread: 'exec', intent: 'request', replyTo: task });
+  assert.deepEqual(at(), ['review', 'review', 'bbbbbbb', null]);
+  const reject = say('vire', 'wick', 'VERDICT: REJECT — bird/wick bbbbbbb, for one defect on the default path.', { thread: 'exec', replyTo: second });
+  assert.deepEqual(at().slice(0, 3), ['doing', 'rework', 'bbbbbbb']);
+  const third = say('wick', 'vire', 'RESUBMIT after the REJECT: bird/wick ccccccc, for judging. The defect is fixed.', { thread: 'exec', intent: 'request', replyTo: reject });
+  assert.deepEqual(at(), ['review', 'review', 'ccccccc', null]);
+  // The judge's own later ACCEPT still decides.
+  const accept = say('vire', 'wick', 'VERDICT: ACCEPT — bird/wick ccccccc.', { thread: 'exec', replyTo: third });
+  assert.deepEqual(at(), ['done', null, 'ccccccc', 'vire']);
+  // Work with no head has nothing to tell one round from the next: as before, the accept it got stands when
+  // the owner writes about it again.
+  {
+    const { events, say } = journal();
+    const note = say('lead', 'wick', '[task: Note] Write the note.', { thread: 'note', intent: 'request' });
+    say('wick', ['vire', 'lead'], 'Done: the note is written. [artifact: /srv/starling/docs/note.md]', { thread: 'note', replyTo: note });
+    const ok = say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — the note says what was asked.', { thread: 'note', replyTo: note });
+    say('wick', ['vire', 'lead'], 'Done: one typo fixed in the note. [artifact: /srv/starling/docs/note.md]', { thread: 'note', replyTo: ok });
+    assert.equal(cardOf(board(events), note).lane, 'done');
+  }
+  // As it went live: the task's own answers hold only the first ACCEPT, because the later verdicts reached the
+  // card another way (here: by the head they name, on the judge's thread). The judge accepts the resubmission;
+  // the owner then tells the lead, naming the accepted head and, further down, its own branch with the report.
+  // The card stays accepted at the head the judge named (#40827, #40913; the queue asked for the merge of the
+  // report's head, #41223).
+  {
+    const { events, say } = journal();
+    const first = say('lead', 'wick', '[task: Executor] Build the order path.', { thread: 'exec', intent: 'request' });
+    say('wick', ['vire', 'lead'], 'Done: bird/wick aaaaaaa, for judging.', { thread: 'exec', replyTo: first });
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa.', { thread: 'exec', replyTo: first });
+    const state = () => { const card = cardOf(board(events), first); return [card.lane, card.waitingOn ?? null, card.head ?? null, String(card.judgedBy || '').split('/').pop() || null, card.replay?.acceptedHeads ?? null]; };
+    say('wick', ['vire', 'lead'], 'SUBMIT for judging: the reviewed order path. Code: bird/order-fastpath bbbbbbb (two commits). Report: bird/wick 1111111.', { thread: 'exec', intent: 'request', replyTo: first });
+    assert.deepEqual(state().slice(0, 4), ['review', 'review', 'bbbbbbb', null]);
+    say('vire', ['wick', 'lead'], 'VERDICT: REJECT — bird/order-fastpath @ bbbbbbb, for one defect on the default path.', { thread: 'judge' });
+    assert.deepEqual(state().slice(0, 3), ['doing', 'rework', 'bbbbbbb']);
+    say('wick', ['vire', 'lead'], 'RESUBMIT after the REJECT: the order path. Code: bird/order-fastpath ccccccc. Report: bird/wick 2222222.', { thread: 'exec', intent: 'request', replyTo: first });
+    assert.deepEqual(state().slice(0, 4), ['review', 'review', 'ccccccc', null]);
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/order-fastpath @ ccccccc, for merge with the flag off.', { thread: 'judge' });
+    assert.deepEqual(state(), ['done', null, 'ccccccc', 'vire', ['ccccccc']]);
+    say('wick', 'lead', 'Fast path: judge ACCEPT on bird/order-fastpath ccccccc (merge with the flag off). I am not touching ccccccc. Report correction 2 is done on bird/wick 3333333.', { thread: 'exec', replyTo: first });
+    assert.deepEqual(state(), ['done', null, 'ccccccc', 'vire', ['ccccccc']]);
+  }
+  // The owner telling others what was accepted names the same head again: no new round (release #35602, #33769,
+  // found by building every card of every swarm with the first version of this rule).
+  say('wick', ['tarn', 'lead'], 'bird/wick ccccccc is accepted by vire: done, the defect is fixed. It is not on main.', { thread: 'exec', replyTo: accept });
+  assert.deepEqual(at(), ['done', null, 'ccccccc', 'vire']);
+});
+
 rule('an explore round ends on its card when a judge is asked for the proposal, or when the asker has answered and a new head comes for judging', () => {
   const explore = say => say('lead', 'wick', '[task: Opening of the essay] [phase: explore] Try an opening your own way and come back with a CANDIDATE.', { thread: 'opening', intent: 'request' });
   const propose = (say, task) => say('wick', 'lead', 'CANDIDATE: bird/wick aaaaaaa, the opening starts on the wire.', { thread: 'opening', replyTo: task, intent: 'ack' });
@@ -846,6 +1007,16 @@ rule('an explore round ends on its card when a judge is asked for the proposal, 
     // The round is over on this card: what follows is reviewed too.
     say('wick', 'lead', 'CANDIDATE: bird/wick ccccccc, one typo fixed.', { thread: 'opening', replyTo: task });
     assert.deepEqual([cardOf(board(events), task).head, Boolean(cardOf(board(events), task).proposal)], ['ccccccc', false]);
+  }
+  // Or as a reply to something else the owner wrote on that thread (ibis #39682: the guard that refused it had no case, and no reason).
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    propose(say, task);
+    const question = say('wick', 'lead', 'A question next to it: is 700 words still the limit?', { thread: 'opening' });
+    say('lead', 'wick', 'Yes, 700. And take the proposal you sent: tighten the last sentence and hand it in.', { thread: 'opening', replyTo: question });
+    say('wick', 'lead', 'Tightened; bird/wick bbbbbbb is ready for review.', { thread: 'opening', replyTo: task });
+    assert.equal(Boolean(cardOf(board(events), task).proposal), false);
   }
   // The answer may come on the thread with no reply-to.
   {
@@ -1041,5 +1212,5 @@ rule('a later head the owner names in any message supersedes the head its card w
   assert.equal(cardOf(board(d.events), d.task).supersededBy, undefined);
 });
 
-if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of 27 rules`); process.exit(1); }
+if (failed.length) { console.log(`REVIEW_WITHIN_SWARM_FAILED: ${failed.length} of ${ran} rules`); process.exit(1); }
 console.log('REVIEW_WITHIN_SWARM_OK');

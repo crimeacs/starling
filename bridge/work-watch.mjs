@@ -1,4 +1,4 @@
-// R7 (founder, 2026-12-06, swarm bainintro: "why is this agent idling instead of working in parallel?").
+// R7 (founder, 2026-12-06, another swarm: "why is this agent idling instead of working in parallel?").
 // Three reasons a bird sat idle while the board said its work was assigned, and what Starling says now:
 //
 //   undelivered  the assignment has not reached the bird (bridge/agy-relay.mjs keeps the records): the card
@@ -167,6 +167,32 @@ export function approvalNotice(block, entry, { now = Date.now() } = {}) {
     `Read the whole prompt with: hcom term ${block.target}. Answer it there or in the board's Inspector (native session), or tell @${block.handle} to do it another way. Starling never answers a prompt.`,
     block.headless ? `If it still waits ${minutes(APPROVAL_GRACE_MS)} after it was asked, Starling offers its open cards to the other birds.`
       : 'Its session has a terminal, so its cards stay with it: Starling offers them to nobody.',
+  ].join('\n');
+}
+
+/**
+ * R14 item 6: birds whose launch failed. hcom started a process for the name and it exited before it joined or
+ * was ready; the adapter marks such a bird `rawState: 'launch_failed'` and puts hcom's reason in its detail.
+ * A name no process is bound to (an Antigravity peer's inbox) is not one of them. The lead is not its own report.
+ */
+export function failedLaunches(entry, { lead = '' } = {}) {
+  return (entry?.stage?.agents || []).filter(agent => agent?.id && agent.rawState === 'launch_failed' && handleOf(agent.id) !== lead)
+    .map(agent => ({ agentId: agent.id, handle: handleOf(agent.id), provider: agent.provider || '',
+      // One launch, one notice: the row's birth time is the launch; a new launch under the same name is a new row.
+      key: `${entry.id}:${handleOf(agent.id)}:${agent.incarnation ?? 'row'}`,
+      // The detail ends with the row's age, and for a spawned bird its model: neither is the reason.
+      why: String(agent.stateDetail || '').replace(/^Launch failed:\s*/, '').replace(/ · status age \d+s(?: · .*)?$/, '') || 'no reason recorded' }));
+}
+
+/** What the lead is told, once, about a bird that never started. */
+export function launchFailedNotice(failure, entry) {
+  const cards = (entry?.stage?.board || []).filter(card => card && !card.workType && OPEN.has(card.lane) && holds(card, failure.agentId));
+  return [
+    `@${failure.handle}${failure.provider ? ` (${failure.provider})` : ''} did not start: its launch failed.`,
+    `hcom says: ${failure.why}`,
+    'It never ran: it has read nothing that was sent to it and it will not answer.',
+    cards.length ? `It holds: ${cards.map(card => `"${cardTitle(card)}" [${card.lane}]`).join(', ')}. Give ${cards.length === 1 ? 'that card' : 'those cards'} to a bird that is running.` : 'It holds no open card.',
+    `Start another bird with: ./starling spawn <claude|codex|antigravity> --swarm ${entry.id}`,
   ].join('\n');
 }
 

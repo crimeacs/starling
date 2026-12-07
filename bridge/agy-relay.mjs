@@ -20,7 +20,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const RELAY_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 15000, 45000]);
-// 10 s was the old limit and the three bainintro sends that hit it never arrived. A send that is only slow
+// 10 s was the old limit and three sends in another swarm that hit it never arrived. A send that is only slow
 // (the machine ran at a load average of 60 to 90 that day) gets twice that before it is cut off; the
 // conversation is read after a cut-off, so the longer limit cannot produce a second copy.
 export const RELAY_ATTEMPT_TIMEOUT_MS = 20000;

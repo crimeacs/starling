@@ -102,12 +102,12 @@ test('unmerged bird branches and a recorded combined check change what to do nex
 
 // ---------- R11: Starling's own four lines are written for a person ----------
 
-// The shape of swarm `swarmblog` when the founder read its ended board: ten verified cards, a goal
+// The shape of another swarm when the founder read its ended board: ten verified cards, a goal
 // that names the thing and its file, cards that hold files, a lead that judged, a combined check.
 const BLOG_GOAL = "Write the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audience questions from https://t.me/nn_for_science/2756, grounded in how Starling actually works, plus a Russian Telegram teaser.";
 function blogBoard() {
-  const judged = (id, label, seq, extra = {}) => card(id, label, 'done', { judgedBy: 'starling-blog/lead', verifiedBy: 'starling-blog/lead', ownerId: 'starling-blog/lozi', updatedSeq: seq, ...extra });
-  const receipt = (id, label, seq, path) => card(id, label, 'done', { verifiedBy: 'room', ownerId: 'starling-blog/muse', updatedSeq: seq, ...(path ? { artifactCheck: { path, exists: true } } : {}) });
+  const judged = (id, label, seq, extra = {}) => card(id, label, 'done', { judgedBy: 'starling-blog/lead', verifiedBy: 'starling-blog/lead', ownerId: 'starling-blog/linden', updatedSeq: seq, ...extra });
+  const receipt = (id, label, seq, path) => card(id, label, 'done', { verifiedBy: 'room', ownerId: 'starling-blog/maple', updatedSeq: seq, ...(path ? { artifactCheck: { path, exists: true } } : {}) });
   return settleBoard([
     judged('post-32747.p5hr2sq2e4yp', 'Work 367e5e38', 32861, { what: 'Independent review of Work 367e5e38', deliverable: 'check.mjs' }),
     judged('b2', 'Blog v5 bench', 32828, { deliverable: 'swarm-riding-for-dummies.md' }),
@@ -115,14 +115,14 @@ function blogBoard() {
     receipt('b4', 'Independent zero-arm audit', 32828, 'work/hardbench/audit.md'),
     receipt('b5', 'Run Arm x Arm y', 31514, 'work/hardbench/STAGE2-REPORT.md'),
     judged('b6', 'Hardbench explore', 29442, { deliverable: 'benchmark-plan.md +4' }),
-    receipt('b7', 'Explore hard benchmarks stark', 29121, 'work/hardbench/explore-rafa.md'),
+    receipt('b7', 'Explore hard benchmarks stark', 29121, 'work/hardbench/explore-rowan.md'),
     receipt('b8', 'Pre-register zero-hint hard', 29121, 'work/hardbench/PROTOCOL.md'),
     receipt('b9', 'Swarm Riding', 28667),
     receipt('b10', 'Judge Work', 28667),
   ]);
 }
 const blogFacts = (extra = {}) => boardFacts({ board: blogBoard(), goal: BLOG_GOAL, check: { by: 'lead', evidence: 'check.mjs exit 0' },
-  merges: [{ sha: '5390fe5'.padEnd(40, '0'), bird: 'muse', approvedBy: 'nano', commits: 1 }, { sha: '1852706'.padEnd(40, '0'), bird: 'muse', approvedBy: 'nano', commits: 2 }], ...extra });
+  merges: [{ sha: '5390fe5'.padEnd(40, '0'), bird: 'maple', approvedBy: 'nettle', commits: 1 }, { sha: '1852706'.padEnd(40, '0'), bird: 'maple', approvedBy: 'nettle', commits: 2 }], ...extra });
 const fourLines = s => [s.parts.conclusion, s.parts.means, s.parts.why, ...s.parts.next];
 
 test('R11: Starling\'s own summary names what was made and where it is, not a tally of cards', () => {
@@ -152,43 +152,43 @@ test('R11: Starling\'s own summary names what was made and where it is, not a ta
   assert.equal(unchecked.parts.next[0], 'Decide whether to run the combined check against the goal; recommended: yes, before you rely on the whole.');
 });
 
-// The shape of swarm `bainintro` (names invented): one slide rebuilt nine times, a card per version.
+// The shape of another swarm (names invented): one slide rebuilt nine times, a card per version.
 // The board ends at eight of ten; the journal holds the last file and the verdict on it.
 const SLIDE_GOAL = 'Research the profile, align the creative concept, and craft a standout Acme New Hire_IntroSlide.pptx';
 const SLIDE = '/work/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
 const sha = n => String(n).repeat(64).slice(0, 64);
 function slideBoard() {
   return settleBoard([
-    ...[6, 7, 8].map(v => card(`v${v}`, `Candidate v${v}`, 'done', { judgedBy: 'starling-bain/judge', verifiedBy: 'starling-bain/judge', ownerId: 'starling-bain/carto', updatedSeq: 30000 + v })),
+    ...[6, 7, 8].map(v => card(`v${v}`, `Candidate v${v}`, 'done', { judgedBy: 'starling-grove/judge', verifiedBy: 'starling-grove/judge', ownerId: 'starling-grove/cedar', updatedSeq: 30000 + v })),
     ...['Slide v9', 'Design alignment', 'PPTX geometry', 'Journey map', 'Vault bio'].map((label, i) => card(`r${i}`, label, 'done', { verifiedBy: 'room', updatedSeq: 28638 })),
     // Its last event is the candidate itself (#31546): the board filed the judge's accept under another card.
-    card('v9b', 'Rebuild v9b Unclipped Flat-FF5A00', 'review', { what: 'Rebuild Candidate v9b with Unclipped Flat-FF5A00 Sweat Wordmark', ownerId: 'starling-bain/carto', thread: 'slide-v9', updatedSeq: 31546 }),
+    card('v9b', 'Rebuild v9b Unclipped Flat-FF5A00', 'review', { what: 'Rebuild Candidate v9b with Unclipped Flat-FF5A00 Acme Wordmark', ownerId: 'starling-grove/cedar', thread: 'slide-v9', updatedSeq: 31546 }),
     card('v4', 'Candidate v4 Zero-Waste Column 1', 'todo', { what: 'Candidate v4: Zero-Waste Column 1 + Official Vector Logos + Drop T-Shirt Labels' }),
   ]);
 }
 const slideMessage = (id, from, thread, text, extra = {}) => ({ ...message(id, from, text, { thread, ...extra }), ts: '2026-12-06T12:00:00.000Z' });
 function slideJournal() {
   return [
-    slideMessage(28100, 'bain-carto', 'slide-build', `CANDIDATE: journey map delivered. /work/acme/journey_map.png [artifact-sha256: ${sha(1)}]`),
-    ...[6, 7, 8, 9].map(v => slideMessage(30000 + v * 100, 'bain-carto', `slide-v${v}`, `CANDIDATE: v${v} built. ${SLIDE} [artifact-sha256: ${sha(v)}]`)),
-    slideMessage(31546, 'bain-carto', 'slide-v9', `CANDIDATE: v9b built from the unclipped wordmark. ${SLIDE} [artifact-sha256: ${sha('b')}]`),
-    slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}: opens in PowerPoint and LibreOffice.`),
+    slideMessage(28100, 'grove-cedar', 'slide-build', `CANDIDATE: journey map delivered. /work/acme/journey_map.png [artifact-sha256: ${sha(1)}]`),
+    ...[6, 7, 8, 9].map(v => slideMessage(30000 + v * 100, 'grove-cedar', `slide-v${v}`, `CANDIDATE: v${v} built. ${SLIDE} [artifact-sha256: ${sha(v)}]`)),
+    slideMessage(31546, 'grove-cedar', 'slide-v9', `CANDIDATE: v9b built from the unclipped wordmark. ${SLIDE} [artifact-sha256: ${sha('b')}]`),
+    slideMessage(31989, 'grove-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}: opens in PowerPoint and LibreOffice.`),
     // An older version accepted afterwards, on its own thread: it closes that card, not the delivery.
-    slideMessage(32284, 'bain-judge', 'slide-v8', `VERDICT: ACCEPT — candidate v8, sha256 ${sha(8)}. This closes the review card only.`),
+    slideMessage(32284, 'grove-judge', 'slide-v8', `VERDICT: ACCEPT — candidate v8, sha256 ${sha(8)}. This closes the review card only.`),
   ];
 }
 const slideFacts = (events = slideJournal(), extra = {}) => {
   const board = slideBoard();
-  const delivery = deliveryOf({ events, goal: SLIDE_GOAL, board, goalStartedAt: START, endedAt: '2026-12-06T20:00:00.000Z', swarm: 'bain' });
+  const delivery = deliveryOf({ events, goal: SLIDE_GOAL, board, goalStartedAt: START, endedAt: '2026-12-06T20:00:00.000Z', swarm: 'grove' });
   return { ...boardFacts({ board, goal: SLIDE_GOAL }), delivery, ...extra };
 };
 
 test('R11: line one answers the goal from the journal: the file, its accepted version, by whom; never a count of cards', () => {
   assert.equal(goalFile(SLIDE_GOAL), 'Hire_IntroSlide.pptx');
   const facts = slideFacts();
-  assert.deepEqual(facts.delivery, { file: SLIDE, version: '9b', candidate: { eventId: 31546, by: 'carto' }, verdict: { eventId: 31989, by: 'judge', accept: true },
+  assert.deepEqual(facts.delivery, { file: SLIDE, version: '9b', candidate: { eventId: 31546, by: 'cedar' }, verdict: { eventId: 31989, by: 'judge', accept: true },
     earlier: 4, later: 0, covered: ['v9b'], accepts: { count: 2, judges: ['judge'], branches: false } });
-  const s = mechanicalSummary(facts, { swarm: 'bain' });
+  const s = mechanicalSummary(facts, { swarm: 'grove' });
   // THE RULE: the .pptx and its accepted version are in line one, and no "of 10 cards".
   assert.equal(s.parts.conclusion, 'Finished: the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b), accepted by @judge.');
   assert.doesNotMatch(s.parts.conclusion, /\bcards?\b|\bof 10\b/);
@@ -208,18 +208,18 @@ test('R11: line one answers the goal from the journal: the file, its accepted ve
   assert.deepEqual(s.parts.next, ['Nothing: it is done.']);
   // COUNTERFACTUAL: a card of the same name whose last event is an earlier one is not the judged version's card.
   const stale = slideBoard().map(c => (c.id === 'v9b' ? { ...c, thread: 'slide-old', updatedSeq: 30950 } : c));
-  const older = { ...boardFacts({ board: stale, goal: SLIDE_GOAL }), delivery: deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, board: stale, goalStartedAt: START, swarm: 'bain' }) };
+  const older = { ...boardFacts({ board: stale, goal: SLIDE_GOAL }), delivery: deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, board: stale, goalStartedAt: START, swarm: 'grove' }) };
   assert.deepEqual(older.delivery.covered, []);
   assert.match(mechanicalSummary(older).notVerified, /^Earlier work not verified, 2 cards from before the accepted version: Rebuild v9b Unclipped Flat-FF5A00 \(closed unverified\); /);
   assert.match(mechanicalSummary(older).parts.why, /; 2 cards never got a verdict\.$/);
   // A card on the candidate's thread whose last event lies between the candidate and the verdict is covered too; one past the verdict is later work.
-  const between = seq => deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, goalStartedAt: START, swarm: 'bain', board: slideBoard().map(c => (c.id === 'v9b' ? { ...c, updatedSeq: seq } : c)) });
+  const between = seq => deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, goalStartedAt: START, swarm: 'grove', board: slideBoard().map(c => (c.id === 'v9b' ? { ...c, updatedSeq: seq } : c)) });
   assert.deepEqual([between(31700).covered, between(31700).later], [['v9b'], 0]);
   assert.deepEqual([between(31990).covered, between(31990).later], [[], 1]);
   // COUNTERFACTUAL: the same card on another thread is somebody else's work in those minutes.
-  assert.deepEqual(deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, goalStartedAt: START, swarm: 'bain', board: slideBoard().map(c => (c.id === 'v9b' ? { ...c, thread: 'slide-old', updatedSeq: 31700 } : c)) }).covered, []);
+  assert.deepEqual(deliveryOf({ events: slideJournal(), goal: SLIDE_GOAL, goalStartedAt: START, swarm: 'grove', board: slideBoard().map(c => (c.id === 'v9b' ? { ...c, thread: 'slide-old', updatedSeq: 31700 } : c)) }).covered, []);
   // A rejected version's card got its verdict too, and is still not verified.
-  const refused = slideFacts(slideJournal().map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: clipped.`) : ev)));
+  const refused = slideFacts(slideJournal().map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: clipped.`) : ev)));
   assert.match(mechanicalSummary(refused).parts.why, /^@judge rejected version 9b \(#31989\); 4 earlier versions were superseded; 1 card never got a verdict\.$/);
   assert.match(mechanicalSummary(refused).notVerified, /^Not verified, 2 of 10 cards: Rebuild v9b Unclipped Flat-FF5A00 \(closed unverified\); /);
   // The file the rider opens, as posted (the CLI and the bridge put the path found on disk here).
@@ -231,7 +231,7 @@ test('R11: line one answers the goal from the journal: the file, its accepted ve
   for (const line of fourLines(s)) { assert.doesNotMatch(line, /Candidate v|Rebuild|Zero-Waste|room receipt|"/, line); assert.ok(line.split(/\s+/).length <= 20, line); }
 
   // COUNTERFACTUAL (what the founder was shown): the same board with no journal read counts cards' parts and names no version.
-  const boardOnly = mechanicalSummary(boardFacts({ board: slideBoard(), goal: SLIDE_GOAL }), { swarm: 'bain' });
+  const boardOnly = mechanicalSummary(boardFacts({ board: slideBoard(), goal: SLIDE_GOAL }), { swarm: 'grove' });
   assert.equal(boardOnly.parts.conclusion, 'Not finished: the intro slide (Hire_IntroSlide.pptx) is only partly verified.');
   assert.equal(boardOnly.parts.means, 'Do not rely on it yet: 1 card delivered without a verdict, 1 card never started.');
   assert.equal(boardOnly.parts.why, '@judge accepted 3 cards (#30006, #30007, #30008); 2 cards have no verdict; 5 were signed off without a judge.');
@@ -241,14 +241,14 @@ test('R11: line one answers the goal from the journal: the file, its accepted ve
   assert.equal(boardOnly.finished, false);
   assert.equal(boardOnly.notVerified, 'Not verified, 2 of 10 cards: Rebuild v9b Unclipped Flat-FF5A00 (closed unverified); Candidate v4 Zero-Waste Column 1 (never started).');
   // COUNTERFACTUAL: with nothing verified and nothing in the journal, no judge is named.
-  const none = mechanicalSummary(boardFacts({ board: settleBoard(slideBoard().map(c => (c.lane === 'done' ? { ...c, lane: 'review', judgedBy: null, verifiedBy: null } : c))), goal: SLIDE_GOAL }), { swarm: 'bain' });
+  const none = mechanicalSummary(boardFacts({ board: settleBoard(slideBoard().map(c => (c.lane === 'done' ? { ...c, lane: 'review', judgedBy: null, verifiedBy: null } : c))), goal: SLIDE_GOAL }), { swarm: 'grove' });
   assert.equal(none.parts.conclusion, 'Not finished: no part of the intro slide (Hire_IntroSlide.pptx) was verified.');
   assert.equal(none.parts.why, 'The journal and git hold no verdict or merge for this goal.');
 });
 
 test('R11: the state of the delivery is the last verdict on the last version, from another bird', () => {
   const journal = slideJournal();
-  const lines = events => { const s = mechanicalSummary(slideFacts(events), { swarm: 'bain' }); return [s.parts.conclusion, s.parts.means, s.parts.next[0]]; };
+  const lines = events => { const s = mechanicalSummary(slideFacts(events), { swarm: 'grove' }); return [s.parts.conclusion, s.parts.means, s.parts.next[0]]; };
   // COUNTERFACTUAL: no verdict on the last version. The accept of v8 that came later is not one.
   const unjudged = journal.filter(ev => ev.id !== 31989);
   assert.equal(slideFacts(unjudged).delivery.verdict, null);
@@ -256,18 +256,18 @@ test('R11: the state of the delivery is the last verdict on the last version, fr
     'Treat it as a draft: no other bird has checked the last version.',
     'Decide whether to use it unjudged; recommended: have another bird judge it first (a dispatch reopens the swarm).']);
   // The author's own accept is no verdict; neither is one on the same thread about other bytes.
-  const self = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-carto', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}.`) : ev));
+  const self = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-cedar', 'slide-v9', `VERDICT: ACCEPT — candidate v9b, sha256 ${sha('b')}.`) : ev));
   assert.equal(slideFacts(self).delivery.verdict, null);
-  const otherBytes = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9, sha256 ${sha(9)}.`) : ev));
+  const otherBytes = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-judge', 'slide-v9', `VERDICT: ACCEPT — candidate v9, sha256 ${sha(9)}.`) : ev));
   assert.equal(slideFacts(otherBytes).delivery.verdict, null);
   // An accept on some other thread that is not a reply to it says nothing about this file.
-  const elsewhere = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.') : ev));
+  const elsewhere = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.') : ev));
   assert.equal(slideFacts(elsewhere).delivery.verdict, null);
   // A verdict in reply to the candidate counts on any thread.
-  const replied = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.', { reply_to: 31546 }) : ev));
+  const replied = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-judge', 'verdicts', 'VERDICT: ACCEPT — the slide is fine.', { reply_to: 31546 }) : ev));
   assert.deepEqual(slideFacts(replied).delivery.verdict, { eventId: 31989, by: 'judge', accept: true });
   // A reject is the answer, and the next step is a decision about it.
-  const rejected = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'bain-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: the wordmark is clipped.`) : ev));
+  const rejected = journal.map(ev => (ev.id === 31989 ? slideMessage(31989, 'grove-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: the wordmark is clipped.`) : ev));
   assert.deepEqual(lines(rejected), ['Not finished: @judge rejected the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b), and no later version followed.',
     'Do not use it as it is: the last word on it is a reject.',
     'Decide whether to fix it or stop; recommended: reopen the swarm with a dispatch that answers the reject (#31989).']);
@@ -278,11 +278,11 @@ test('R11: the state of the delivery is the last verdict on the last version, fr
     assert.match(mechanicalSummary(slideFacts(events)).notVerified, /^Not verified, 2 of 10 cards: /);
   }
   // A later reject after an accept is the last word.
-  const reversed = [...journal, slideMessage(32400, 'bain-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: it no longer opens.`)];
+  const reversed = [...journal, slideMessage(32400, 'grove-judge', 'slide-v9', `VERDICT: REJECT — candidate v9b, sha256 ${sha('b')}: it no longer opens.`)];
   assert.equal(slideFacts(reversed).delivery.verdict.accept, false);
   // Work that went on after the accept and was never judged is the one caveat.
   const board = slideBoard().map(c => (c.id === 'v9b' ? { ...c, updatedSeq: 32390 } : c));
-  const after = mechanicalSummary({ ...slideFacts(), delivery: deliveryOf({ events: journal, goal: SLIDE_GOAL, board, goalStartedAt: START, swarm: 'bain' }) });
+  const after = mechanicalSummary({ ...slideFacts(), delivery: deliveryOf({ events: journal, goal: SLIDE_GOAL, board, goalStartedAt: START, swarm: 'grove' }) });
   // Line one does not say "Finished" then: on a phone it is the only line in full view.
   assert.equal(after.parts.conclusion, 'Accepted by @judge: the intro slide (Jo_Doe_New_Hire_IntroSlide.pptx, version 9b); later work on it was not judged.');
   assert.doesNotMatch(after.parts.conclusion, /Finished/);
@@ -298,10 +298,10 @@ test('R11: the state of the delivery is the last verdict on the last version, fr
 
 test('R11: a verdict is about the last version only when it comes after it and names no other version', () => {
   const GOAL = 'Build the pitch deck deck/pitch.pptx';
-  const post = (id, version, extra = '') => slideMessage(id, 'bain-carto', 'pitch', `CANDIDATE: ${version} built. deck/pitch.pptx${extra}`);
-  const say = (id, text, thread = 'pitch') => slideMessage(id, 'bain-judge', thread, text);
+  const post = (id, version, extra = '') => slideMessage(id, 'grove-cedar', 'pitch', `CANDIDATE: ${version} built. deck/pitch.pptx${extra}`);
+  const say = (id, text, thread = 'pitch') => slideMessage(id, 'grove-judge', thread, text);
   const read = events => {
-    const delivery = deliveryOf({ events, goal: GOAL, board: [], goalStartedAt: START, swarm: 'bain' });
+    const delivery = deliveryOf({ events, goal: GOAL, board: [], goalStartedAt: START, swarm: 'grove' });
     return [delivery.version, delivery.verdict?.eventId ?? null, mechanicalSummary({ ...boardFacts({ board: [], goal: GOAL }), delivery }).parts.conclusion];
   };
   // THE RULE (after): an accept posted before the last version says nothing about it, on the same thread, with no hash and no version named.
@@ -423,38 +423,38 @@ test('R11: an old end record reads like a new one; a bird\'s summary is shown as
   const old = { v: 1, source: 'board', parts: { conclusion: 'All 10 cards were verified: Work 367e5e38, Blog v5 bench, Update repo benchmark docs and 7 more.', means: 'Goal: "Write the blog post…".', why: 'Read from the journal and git.', next: ['Nothing is open on the board. Use the result.'] },
     note: 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.', request: null, checkRequest: null, writtenAt: '2026-12-06T20:30:01.448Z' };
   const facts = blogFacts();
-  const stale = { ...facts, verified: facts.verified.map(({ name, artifact, deliverable, ...rest }) => rest), members: ['lozi', 'muse'] };
+  const stale = { ...facts, verified: facts.verified.map(({ name, artifact, deliverable, ...rest }) => rest), members: ['linden', 'maple'] };
   const record = { swarm: 'blog', endedAt: '2026-12-06T20:30:00.644Z', goal: BLOG_GOAL, board, endSummary: old, endFacts: stale };
   const shown = summaryOfRecord(record);
   assert.equal(shown.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
   assert.deepEqual([shown.v, shown.note, shown.writtenAt, shown.endedAt], [2, old.note, old.writtenAt, record.endedAt]);
-  assert.deepEqual(factsOfRecord(record).members, ['lozi', 'muse']);
+  assert.deepEqual(factsOfRecord(record).members, ['linden', 'maple']);
   assert.equal(factsOfRecord(record).merges.length, 2, 'what git said at the end is kept');
   // A swarm the bridge ended has no stored summary and no stored facts: the board alone is enough.
   assert.equal(summaryOfRecord({ swarm: 'blog', goal: BLOG_GOAL, board }, { note: 'n' }).parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
   // COUNTERFACTUAL: a bird's summary is never rewritten.
-  const bird = { ...old, source: 'bird', author: 'lozi' };
+  const bird = { ...old, source: 'bird', author: 'linden' };
   assert.equal(summaryOfRecord({ ...record, endSummary: bird }), bird);
 });
 
 test('R11: the badge names the bird that was asked, and says so only when one was', () => {
   const facts = blogFacts();
   assert.equal(mechanicalSummary(facts).statusLabel, 'From the board · no bird wrote this');
-  const asked = mechanicalSummary(facts, { request: { to: 'starling-blog/lozi', via: 'hcom', eventId: 9 } });
-  assert.deepEqual([asked.status, asked.statusLabel, asked.request.to], ['board', 'From the board · @lozi was asked to write it', 'starling-blog/lozi']);
+  const asked = mechanicalSummary(facts, { request: { to: 'starling-blog/linden', via: 'hcom', eventId: 9 } });
+  assert.deepEqual([asked.status, asked.statusLabel, asked.request.to], ['board', 'From the board · @linden was asked to write it', 'starling-blog/linden']);
 });
 
 test('R11: when neither the lead nor the integrator can be asked, the bird with the most verified work is', () => {
   const board = settleBoard([
-    card('a', 'A', 'done', { ownerId: 's/carto', contributors: ['s/carto'], verifiedBy: 'room', updatedSeq: 1 }),
-    card('b', 'B', 'done', { ownerId: 's/carto', verifiedBy: 'room', updatedSeq: 2 }),
-    card('c', 'C', 'done', { ownerId: 's/neon', contributors: ['s/zumi'], verifiedBy: 'room', updatedSeq: 3 }),
-    card('d', 'D', 'review', { ownerId: 's/zumi' }),
-    card('e', 'E', 'review', { ownerId: 's/zumi' }),
+    card('a', 'A', 'done', { ownerId: 's/cedar', contributors: ['s/cedar'], verifiedBy: 'room', updatedSeq: 1 }),
+    card('b', 'B', 'done', { ownerId: 's/cedar', verifiedBy: 'room', updatedSeq: 2 }),
+    card('c', 'C', 'done', { ownerId: 's/neon', contributors: ['s/zinc'], verifiedBy: 'room', updatedSeq: 3 }),
+    card('d', 'D', 'review', { ownerId: 's/zinc' }),
+    card('e', 'E', 'review', { ownerId: 's/zinc' }),
   ]);
-  assert.equal(pickWorkingAuthor({ reachable: ['bain-carto', 'bain-judge', 'bain-zumi'], board, swarm: 'bain' }), 'carto');
+  assert.equal(pickWorkingAuthor({ reachable: ['grove-cedar', 'grove-judge', 'grove-zinc'], board, swarm: 'grove' }), 'cedar');
   // A card counts once for a bird that is both its owner and a contributor; unverified work does not count.
-  assert.equal(pickWorkingAuthor({ reachable: ['zumi', 'neon'], board }), 'neon');
+  assert.equal(pickWorkingAuthor({ reachable: ['zinc', 'neon'], board }), 'neon');
   // COUNTERFACTUAL: a bird that is not listening is not asked, and a judge with no verified work never is.
   assert.equal(pickWorkingAuthor({ reachable: ['judge'], board }), '');
   assert.equal(pickWorkingAuthor({ reachable: [], board }), '');
@@ -483,8 +483,8 @@ test('R11: a bird\'s line one is refused when it is a count of cards or does not
   const facts = slideFacts();
   const board = slideBoard();
   const events = slideJournal();
-  const context = { swarm: 'bain', board, events, goalStartedAt: START, members: new Set(['carto', 'judge', 'lead']), git };
-  const write = parts => () => birdSummary({ author: 'lead', evidence: [parseEvidence('card:v8')], facts, ctx: context, swarm: 'bain',
+  const context = { swarm: 'grove', board, events, goalStartedAt: START, members: new Set(['cedar', 'judge', 'lead']), git };
+  const write = parts => () => birdSummary({ author: 'lead', evidence: [parseEvidence('card:v8')], facts, ctx: context, swarm: 'grove',
     parts: { means: 'Ready to send.', why: 'An outside judge accepted the last version.', next: ['Nothing: it is done.'], ...parts } });
   for (const conclusion of ['8 of 10 cards were verified; the slide is in the folder.', 'All 10 cards are done.', 'Every card is verified and the slide is ready.', 'The slide is ready: 10 cards closed.']) {
     assert.throws(write({ conclusion }), /"Conclusion" is a count of cards \(".*"\)\. Line one answers the goal: what was delivered, its state, where it is\. Counts belong in "Why it holds"\./, conclusion);
@@ -1096,8 +1096,8 @@ test('the request a bird receives carries the template and the board facts', () 
   assert.match(body, /It refuses a conclusion that is a count of cards, that does not name the delivered file, or that names a card id or a hash/);
   // What the journal shows delivered is handed to the author; with none read, the line is absent.
   assert.doesNotMatch(body, /Delivered, as the journal shows it/);
-  const withDelivery = summaryRequest({ swarm: 'bain', to: 'lead', facts: { ...slideFacts(), delivery: { ...slideFacts().delivery, path: '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } } });
-  assert.match(withDelivery, /\nDelivered, as the journal shows it: \/work\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx, version 9b \(candidate #31546 by @carto\); accepted by @judge \(#31989\); 4 earlier versions before it\. On disk: \/srv\/decks\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx\n/);
+  const withDelivery = summaryRequest({ swarm: 'grove', to: 'lead', facts: { ...slideFacts(), delivery: { ...slideFacts().delivery, path: '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx' } } });
+  assert.match(withDelivery, /\nDelivered, as the journal shows it: \/work\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx, version 9b \(candidate #31546 by @cedar\); accepted by @judge \(#31989\); 4 earlier versions before it\. On disk: \/srv\/decks\/acme\/Jo_Doe_New_Hire_IntroSlide\.pptx\n/);
   assert.match(body, /Board facts for the goal "Public release":/);
   assert.match(body, /\.\/starling summary --swarm release --as lark/);
   for (const flag of ['--conclusion', '--means', '--why', '--next', '--evidence verdict:#<event>']) assert.ok(body.includes(flag), flag);

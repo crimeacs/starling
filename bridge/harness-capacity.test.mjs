@@ -1,4 +1,4 @@
-// R14 (founder, 2026-12-06 22:13Z, bainbio board): "why are we assigning tasks to bird without credits". The lead
+// R14 (founder, 2026-12-06 22:13Z, another swarm's board): "why are we assigning tasks to bird without credits". The lead
 // spawned a Codex bird and dispatched to it at 22:11:36; 26 s later its first turn failed on a usage limit that
 // other Codex birds on this machine had hit hours before (reset 2026-12-10 08:28Z). These drive the real
 // orchestration (createOrchestration) over transcripts written the way the harnesses write them.
@@ -55,23 +55,23 @@ test('R14: a new Codex bird in another swarm is out of capacity before its first
   const hitAt = new Date(Date.now() - 3 * 60 * MIN).toISOString();
   // Earlier today, another swarm: @volt's Codex turn ended on the usage limit.
   const earlier = { id: 'release', roster: [row('release', 'volt', 'codex', 'active', transcript(t, codexTurn(hitAt, limitError(reset))))], events: [] };
-  // Now: the lead of bainbio has just spawned @volu (Codex) and dispatched a card to it. It has finished no turn.
-  const fresh = { id: 'bainbio', roster: [row('bainbio', 'volu', 'codex', 'active', transcript(t, [])), row('bainbio', 'kestrel', 'claude', 'listening')], events: [] };
-  const board = () => [{ id: 'post-35902', lane: 'doing', ownerId: 'bainbio/volu', title: 'Dissect the slide template', thread: 'pptx-dissect' }];
+  // Now: the lead of orchard has just spawned @vale (Codex) and dispatched a card to it. It has finished no turn.
+  const fresh = { id: 'orchard', roster: [row('orchard', 'vale', 'codex', 'active', transcript(t, [])), row('orchard', 'kelp', 'claude', 'listening')], events: [] };
+  const board = () => [{ id: 'post-35902', lane: 'doing', ownerId: 'orchard/vale', title: 'Index the report template', thread: 'report-index' }];
 
   const orch = orchestrationIn(runtimeDir);
   const first = frame('release', [agent('release', 'volt', 'active')]);
-  const second = frame('bainbio', [agent('bainbio', 'volu', 'active'), agent('bainbio', 'kestrel', 'listening', 'Claude Code')], board());
+  const second = frame('orchard', [agent('orchard', 'vale', 'active'), agent('orchard', 'kelp', 'listening', 'Claude Code')], board());
   orch.project([first, second], [earlier, fresh], () => true);
 
   const volt = bird(first, 'volt');
   assert.deepEqual([volt.capacity.state, volt.capacity.source, volt.state], ['exhausted', 'Codex usage limit error', 'blocked']);
-  const volu = bird(second, 'volu');
-  assert.deepEqual([volu.capacity.state, volu.state, volu.stateDetail, volu.capacity.source, volu.capacity.account],
+  const vale = bird(second, 'vale');
+  assert.deepEqual([vale.capacity.state, vale.state, vale.stateDetail, vale.capacity.source, vale.capacity.account],
     ['exhausted', 'blocked', 'Out of Codex capacity', 'Codex usage limit error on @volt', true],
     'the new bird is grounded by the account\'s record, and the hover says where that was read');
-  assert.equal(volu.capacity.resetsAt, volt.capacity.resetsAt);
-  assert.equal(bird(second, 'kestrel').capacity.state, 'unknown', 'a Claude bird is not a Codex account');
+  assert.equal(vale.capacity.resetsAt, volt.capacity.resetsAt);
+  assert.equal(bird(second, 'kelp').capacity.state, 'unknown', 'a Claude bird is not a Codex account');
 
   // The record: one per harness account, with the reset, the source, and the bird and time it was read from.
   const file = JSON.parse(readFileSync(join(runtimeDir, 'harness-capacity.json'), 'utf8'));
@@ -82,13 +82,13 @@ test('R14: a new Codex bird in another swarm is out of capacity before its first
 
   // The card the lead dispatched to it is offered to the swarm as a takeover, as for any bird out of capacity.
   const takeover = JSON.parse(readFileSync(join(runtimeDir, 'swarm-work.json'), 'utf8')).find(item => item.takeover);
-  assert.deepEqual([takeover.takeover.handle, takeover.takeover.cardId, takeover.avoidProvider], ['volu', 'post-35902', 'codex']);
+  assert.deepEqual([takeover.takeover.handle, takeover.takeover.cardId, takeover.avoidProvider], ['vale', 'post-35902', 'codex']);
 
   // A bridge start later, when @volt's swarm is gone: the record is on disk, so the new bird is still grounded.
   const restarted = orchestrationIn(runtimeDir);
-  const again = frame('bainbio', [agent('bainbio', 'volu', 'listening')], board());
-  restarted.project([again], [{ ...fresh, roster: [row('bainbio', 'volu', 'codex', 'listening', fresh.roster[0].transcript_path)] }], () => true);
-  assert.deepEqual([bird(again, 'volu').capacity.state, bird(again, 'volu').state], ['exhausted', 'blocked']);
+  const again = frame('orchard', [agent('orchard', 'vale', 'listening')], board());
+  restarted.project([again], [{ ...fresh, roster: [row('orchard', 'vale', 'codex', 'listening', fresh.roster[0].transcript_path)] }], () => true);
+  assert.deepEqual([bird(again, 'vale').capacity.state, bird(again, 'vale').state], ['exhausted', 'blocked']);
 });
 
 test('R14: the record is dropped by a Codex turn that ends without the error after it, not by one from before it; it does not come back from the old evidence', t => {
@@ -100,27 +100,27 @@ test('R14: the record is dropped by a Codex turn that ends without the error aft
   const voltLog = transcript(t, codexTurn(hitAt, limitError(reset)));
   const emptyLog = transcript(t, []);
   const roster = cleanAt => ({ id: 'release', events: [], roster: [
-    row('release', 'volt', 'codex', 'active', voltLog), row('release', 'volu', 'codex', 'listening', emptyLog),
+    row('release', 'volt', 'codex', 'active', voltLog), row('release', 'vale', 'codex', 'listening', emptyLog),
     row('release', 'abel', 'codex', 'listening', transcript(t, codexTurn(cleanAt))),
   ] });
-  const agents = () => [agent('release', 'volt', 'active'), agent('release', 'volu', 'listening'), agent('release', 'abel', 'listening')];
+  const agents = () => [agent('release', 'volt', 'active'), agent('release', 'vale', 'listening'), agent('release', 'abel', 'listening')];
   const orch = orchestrationIn(runtimeDir);
 
   const old = frame('release', agents());
   orch.project([old], [roster(before)], () => true);
-  assert.deepEqual(['volt', 'volu', 'abel'].map(handle => bird(old, handle).capacity.state), ['exhausted', 'exhausted', 'exhausted'],
+  assert.deepEqual(['volt', 'vale', 'abel'].map(handle => bird(old, handle).capacity.state), ['exhausted', 'exhausted', 'exhausted'],
     'a clean turn ten minutes before the refusal says nothing about now');
 
   const next = frame('release', agents());
   orch.project([next], [roster(after)], () => true);
-  assert.deepEqual(['volt', 'volu', 'abel'].map(handle => bird(next, handle).capacity.state), ['exhausted', 'unknown', 'unknown'],
+  assert.deepEqual(['volt', 'vale', 'abel'].map(handle => bird(next, handle).capacity.state), ['exhausted', 'unknown', 'unknown'],
     '@abel finished a turn after the refusal: the account works; @volt still has only its own refusal to show');
   assert.deepEqual(JSON.parse(readFileSync(join(runtimeDir, 'harness-capacity.json'), 'utf8')).accounts.codex, { harness: 'codex', clearedAt: after, clearedBy: 'abel' });
   assert.deepEqual(readHarnessCapacity(runtimeDir), {});
 
   const third = frame('release', agents());
   orch.project([third], [roster(after)], () => true);
-  assert.equal(bird(third, 'volu').capacity.state, 'unknown', '@volt\'s old refusal does not ground the account again');
+  assert.equal(bird(third, 'vale').capacity.state, 'unknown', '@volt\'s old refusal does not ground the account again');
 });
 
 test('R14 item 4: an error that names no reset time grounds for one hour from the error, and says the reset time is unknown', t => {
@@ -128,9 +128,9 @@ test('R14 item 4: an error that names no reset time grounds for one hour from th
   const world = minutesAgo => {
     const runtimeDir = scratch(t);
     const desc = { id: 'release', events: [], roster: [
-      row('release', 'volt', 'codex', 'active', transcript(t, codexTurn(hit(minutesAgo), limitError(null)))), row('release', 'volu', 'codex', 'listening', transcript(t, [])),
+      row('release', 'volt', 'codex', 'active', transcript(t, codexTurn(hit(minutesAgo), limitError(null)))), row('release', 'vale', 'codex', 'listening', transcript(t, [])),
     ] };
-    const entry = frame('release', [agent('release', 'volt', 'active'), agent('release', 'volu', 'listening')]);
+    const entry = frame('release', [agent('release', 'volt', 'active'), agent('release', 'vale', 'listening')]);
     orchestrationIn(runtimeDir).project([entry], [desc], () => true);
     return { entry, runtimeDir };
   };
@@ -138,15 +138,15 @@ test('R14 item 4: an error that names no reset time grounds for one hour from th
   const volt = bird(recent.entry, 'volt');
   assert.deepEqual([volt.capacity.state, volt.capacity.resetsAt, volt.capacity.resetUnknown, volt.state], ['exhausted', null, true, 'blocked']);
   assert.equal(Date.parse(volt.capacity.heldUntil) - Date.parse(volt.capacity.observedAt), UNKNOWN_RESET_MS);
-  const volu = bird(recent.entry, 'volu');
-  assert.deepEqual([volu.capacity.state, volu.capacity.resetUnknown, volu.capacity.heldUntil], ['exhausted', true, volt.capacity.heldUntil]);
+  const vale = bird(recent.entry, 'vale');
+  assert.deepEqual([vale.capacity.state, vale.capacity.resetUnknown, vale.capacity.heldUntil], ['exhausted', true, volt.capacity.heldUntil]);
   assert.equal(UNKNOWN_RESET_MS, 60 * MIN);
   const [record] = Object.values(readHarnessCapacity(recent.runtimeDir));
   assert.match(describeGrounded(record), /^Codex is out of capacity \(reset time unknown; held until \d+:\d\d [AP]M\) \(Codex usage limit error, seen on @volt in swarm release\)$/);
 
   // An hour after the error the bird may be tried again, and so may the account.
   const lapsed = world(61);
-  assert.deepEqual(['volt', 'volu'].map(handle => [bird(lapsed.entry, handle).capacity.state, bird(lapsed.entry, handle).state]), [['unknown', 'active'], ['unknown', 'listening']]);
+  assert.deepEqual(['volt', 'vale'].map(handle => [bird(lapsed.entry, handle).capacity.state, bird(lapsed.entry, handle).state]), [['unknown', 'active'], ['unknown', 'listening']]);
   assert.deepEqual(readHarnessCapacity(lapsed.runtimeDir), {});
 });
 
@@ -191,8 +191,8 @@ test('R14: the record, case by case: what is news, what a clean turn clears, whe
   const record = { harness: 'codex', state: 'exhausted', resetsAt: new Date(2026, 11, 10, 3, 28).toISOString(), source: 'Codex usage limit error', observedAt: at(-10), bird: 'volt', swarm: 'release' };
   assert.equal(refusal(record, { now, others: ['claude', 'antigravity'] }), 'Codex is out of capacity until Thu 3:28 AM; spawn claude or antigravity, or --force');
   assert.equal(refusal(record, { now, others: [] }), 'Codex is out of capacity until Thu 3:28 AM; wait for the reset, or --force');
-  assert.equal(refusal({ ...record, resetsAt: at(90) }, { now, instead: 'free now on other harnesses: @kestrel (Claude Code)' }),
-    `Codex is out of capacity until ${new Date(now + 90 * MIN).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}; free now on other harnesses: @kestrel (Claude Code), or --force`);
+  assert.equal(refusal({ ...record, resetsAt: at(90) }, { now, instead: 'free now on other harnesses: @kelp (Claude Code)' }),
+    `Codex is out of capacity until ${new Date(now + 90 * MIN).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}; free now on other harnesses: @kelp (Claude Code), or --force`);
   assert.equal(describeGrounded(record, now), 'Codex is out of capacity until Thu 3:28 AM (Codex usage limit error, seen on @volt in swarm release)');
   assert.deepEqual(borrowedCapacity(record), { state: 'exhausted', weeklyRemainingPct: null, resetsAt: record.resetsAt, observedAt: record.observedAt, source: 'Codex usage limit error on @volt', account: true });
 });
@@ -236,18 +236,33 @@ test('R14: Claude Code limits are per login: a bird of the same login is grounde
   assert.equal(groundedHarness(runtimeDir, 'codex'), null);
 });
 
+// osprey's surviving mutant on 69388ed (#38773): `all.length === 1` read as `>= 1`.
+test('R14: with two Claude logins on record, a caller whose login is unknown is not refused on the first one\'s record', t => {
+  const runtimeDir = scratch(t);
+  const store = createHarnessCapacityStore(runtimeDir);
+  const now = Date.now();
+  const [first, second] = ['a'.repeat(64), 'b'.repeat(64)];
+  const hit = (account, bird) => ({ harness: 'claude', account, resetsAt: new Date(now + 2 * 60 * MIN).toISOString(), source: 'Claude Code usage limit error',
+    observedAt: new Date(now - 2 * MIN).toISOString(), bird, swarm: 'release' });
+  assert.equal(store.observe(harnessKey('claude', first), hit(first, 'wren'), now), true);
+  assert.equal(groundedHarness(runtimeDir, 'claude', { now }).bird, 'wren', 'one login on record: it is the only one this machine is known to use');
+  assert.equal(store.observe(harnessKey('claude', second), hit(second, 'kite'), now), true);
+  assert.equal(groundedHarness(runtimeDir, 'claude', { now }), null, 'two logins: which one a new bird gets is not known, so it is not refused');
+  assert.deepEqual([first, second].map(account => groundedHarness(runtimeDir, 'claude', { account, now }).bird), ['wren', 'kite'], 'a known login still reads its own record');
+});
+
 test('R14: Antigravity: a quota error on one conversation grounds the account\'s other birds until a conversation runs again', t => {
   const runtimeDir = scratch(t);
   const native = new Map();
   const orch = orchestrationIn(runtimeDir, { getNativeStatus: id => native.get(id) || null });
-  const desc = { id: 'release', events: [], roster: [], sessions: { falcon: { conversationId: 'conv-falcon' }, heron: { conversationId: 'conv-heron' } } };
-  const agents = () => [{ id: 'release/falcon', sessionId: 'conv-falcon', state: 'listening', provider: 'Antigravity' }, { id: 'release/heron', sessionId: 'conv-heron', state: 'listening', provider: 'Antigravity' }];
-  orch.observeQuotaFailure('conv-falcon', 'Error Individual quota reached. Your plan\'s baseline quota will refresh soon.');
+  const desc = { id: 'release', events: [], roster: [], sessions: { fern: { conversationId: 'conv-fern' }, heron: { conversationId: 'conv-heron' } } };
+  const agents = () => [{ id: 'release/fern', sessionId: 'conv-fern', state: 'listening', provider: 'Antigravity' }, { id: 'release/heron', sessionId: 'conv-heron', state: 'listening', provider: 'Antigravity' }];
+  orch.observeQuotaFailure('conv-fern', 'Error Individual quota reached. Your plan\'s baseline quota will refresh soon.');
   const entry = frame('release', agents());
   orch.project([entry], [desc], () => true);
-  assert.deepEqual(['falcon', 'heron'].map(handle => [bird(entry, handle).capacity.state, bird(entry, handle).state, bird(entry, handle).capacity.resetUnknown]),
+  assert.deepEqual(['fern', 'heron'].map(handle => [bird(entry, handle).capacity.state, bird(entry, handle).state, bird(entry, handle).capacity.resetUnknown]),
     [['exhausted', 'blocked', true], ['exhausted', 'blocked', true]]);
-  assert.equal(bird(entry, 'heron').capacity.source, 'Antigravity quota error on @falcon');
+  assert.equal(bird(entry, 'heron').capacity.source, 'Antigravity quota error on @fern');
   native.set('conv-heron', { conv: { state: { runState: 'RUN_STATE_RUNNING' } }, at: Date.now() + 1000 });
   const next = frame('release', agents());
   orch.project([next], [desc], () => true);

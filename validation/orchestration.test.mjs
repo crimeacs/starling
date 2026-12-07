@@ -820,8 +820,15 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
   assert.ok(opened.body.includes('Original assignment, from @orion (message #24608):\n' + assignment), opened.body);
   assert.match(opened.body, /Do this work yourself\./);
   assert.doesNotMatch(opened.body, /Check the blocker/);
-  const card = first.stage.board.find(item => item.id === 'work-' + opened.id);
-  assert.deepEqual([card.label, card.thread, card.lane], ['Takeover · @kira', 'telemetry-noise', 'todo']);
+  // R14 item 3: the card itself waits in To do with no owner; there is no second "Takeover · @kira" card.
+  const card = first.stage.board.find(item => item.id === 'post-24608');
+  assert.deepEqual([card.lane, card.ownerId, card.thread, card.next],
+    ['todo', null, 'telemetry-noise', 'waiting for a free bird: @kira ran out of Codex capacity · looking for a bird']);
+  assert.equal(first.stage.board.some(item => item.id === 'work-' + opened.id), false);
+  // The queue's card has no takeover (the scheduler gives its item to another bird): it too is not @kira's in Doing.
+  const queueCard = entry => entry.stage.board.find(item => item.id === 'post-30');
+  assert.deepEqual([queueCard(first).lane, queueCard(first).ownerId, queueCard(first).next], ['todo', null, 'waiting for a free bird: @kira ran out of Codex capacity']);
+  assert.deepEqual(first.stage.board.filter(item => item.lane === 'doing' && item.ownerId === 'starling/kira'), [], 'a bird that is out of capacity holds no Doing card');
 
   await eventually(() => takeovers()[0].state === 'claimed' && notices.length === 1);
   // R8: a takeover is handed out before the queue's other work, so it goes to the first free Claude bird.
@@ -836,6 +843,9 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
   assert.ok(notices[0].body.includes('Empirical transcript audit') && notices[0].body.includes(opened.id) && notices[0].body.includes('Nothing @kira did was closed'));
   await eventually(() => store.load().find(item => item.id === queued.id).state === 'claimed');
   const requeued = store.load().find(item => item.id === queued.id);
+  const later = frame();
+  orch.project([later], [desc], () => true);
+  assert.deepEqual([queueCard(later).lane, queueCard(later).ownerId, queueCard(later).next], ['doing', 'starling/zane', '@zane took this over: @kira ran out of Codex capacity']);
   assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'zane', false],
     'the queue item is re-queued by the scheduler, as before, to the next free Claude bird');
 

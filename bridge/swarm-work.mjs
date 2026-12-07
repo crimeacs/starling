@@ -381,7 +381,7 @@ export function reopenUndelivered(store, entry, eventIds) {
 
 // ---- R8 (founder, 2026-12-06): help that gets taken ----
 // A help request (a stuck bird, or a card whose bird cannot work) used to wait for a bird that was free in
-// every sense. In bainintro none was, for 30+ minutes, while busy birds and the lead could have spared a
+// every sense. In one swarm none was, for 30+ minutes, while busy birds and the lead could have spared a
 // subagent. Now one bird at a time is asked, in this order, never the bird that is stuck:
 //   free      a listening bird with capacity and no work in hand;
 //   subagent  a busy bird with capacity, asked to put a native subagent on it and keep its own work;
@@ -1019,7 +1019,7 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
           if (item.nobody && (item.state !== 'open' || !help.nobody.some(entry => entry.item === item))) { delete item.nobody; changed = true; }
         }
         // An open help item is the ladder's alone: the general rule sees help claims (their birds are busy), not open requests.
-        const planned = [...help.plans, ...planAssignments(workers, requests.filter(item => !isHelp(item) || item.state !== 'open'), { board: entry.stage?.board || [] })];
+        const planned = [...help.plans, ...planAssignments(workers, requests.filter(item => !isHelp(item) || item.state !== 'open'), { board: journalBoard(entry.stage?.board || []) })];
         for (const { item, worker, mode } of planned) {
           if (mode) continue;
           Object.assign(item, {
@@ -1253,6 +1253,108 @@ export function workCards(entry, { now = Date.now() } = {}) {
         },
       };
     });
+}
+
+// The card `takeoverBoard` put in a moved card's place, and the journal's card it stands for; the same for the
+// whole board it returned, which also lacks the takeover cards that were folded into the moved ones.
+const journalCards = new WeakMap();
+const journalBoards = new WeakMap();
+
+/**
+ * R14 item 3: a bird that is out of capacity holds no Doing card. While its takeover waits for a bird, the card
+ * it held is shown in To do with no owner and says what it waits for; once a bird has taken the takeover, the
+ * card is that bird's. It is one card, not two: the separate "Takeover · @x" card is left out while the card
+ * itself is on the board (the Rider card of a takeover nobody can take stays: it is the rider's to answer).
+ *
+ * The same holds for a Doing card with no takeover of its own (the queue's item, which the scheduler gives to
+ * another bird; a swarm that hands out no work just now): it is not drawn under a bird that cannot work.
+ * The lead's cards are the lead's: nobody takes over from a lead.
+ *
+ * `board` is the frame's board with the work cards already in it; `requests` are the work store's items.
+ * Cards are copied, never changed in place;
+ * `journalBoard` gives back the cards as they came in, for the rules that open and close takeovers.
+ */
+export function takeoverBoard(board, requests, { agents = [], lead = null, entry = null } = {}) {
+  // The store's own items (the frame's copies lack `excluded`), of this swarm and goal when `entry` says which.
+  requests = (requests || []).filter(item => !entry || current(item, entry));
+  const byId = new Map(board.map(card => [card.id, card]));
+  const birds = new Map(agents.filter(agent => agent?.id).map(agent => [agent.id, agent]));
+  const moved = new Map();
+  const hidden = new Set();
+  for (const item of requests || []) {
+    // Only capacity: a card whose assignment never arrived, or whose bird waits on a prompt, says so itself.
+    if (!item.takeover || item.takeover.cause || item.takeover.endedAt || item.state === 'done') continue;
+    const card = byId.get(item.takeover.cardId);
+    const work = byId.get(`work-${item.id}`);
+    if (!card || card.workType || !work || moved.has(card.id)) continue;
+    const { agentId, handle, provider } = item.takeover;
+    const owned = card.ownerId === agentId;
+    const waits = card.awaitingId === agentId;
+    if (!owned && !waits) continue;
+    const rider = work.workType === 'human';
+    const taker = !rider && work.lane === 'doing' && work.ownerId ? work.ownerId : null;
+    // The same bird, with capacity again, before anyone said yes: the card is its own (a takeover that is only
+    // on offer to a bird is withdrawn or answered by the rules that own it; both cards are shown as they are).
+    const bird = birds.get(agentId);
+    if (!taker && bird && (bird.sessionId ?? null) === (item.takeover.sessionId ?? null) && bird.capacity?.state !== 'exhausted') continue;
+    const why = `@${handle} ran out of ${PROVIDER_NAMES[provider] || 'harness'} capacity`;
+    const next = taker ? `@${handleOf(taker)} took this over: ${why}`
+      : `waiting for a free bird: ${why}${rider ? ' · nobody in the swarm can take it' : work.next ? ` · ${work.next}` : ''}`;
+    const { badge: _badge, askedHandle: _asked, ...rest } = card;
+    const shown = {
+      ...rest,
+      // The owner's card: To do with no owner until a bird has it, then that bird's, in Doing.
+      ...(owned ? { lane: taker ? 'doing' : 'todo', ownerId: taker, ...(taker ? {} : { badge: '?' }) } : card.badge ? { badge: card.badge } : {}),
+      // Whom it waits on: the bird that was asked; nobody once a bird owns it. A card that only waited on the
+      // grounded bird (its review, its answer) keeps its owner and waits on the taker instead.
+      awaitingId: owned ? (taker ? (waits ? null : card.awaitingId ?? null) : work.awaitingId || null) : taker || work.awaitingId || null,
+      ...(!taker && work.askedHandle ? { askedHandle: work.askedHandle } : {}),
+      next,
+      ...(work.said ? { said: work.said } : {}),
+      takeover: { workId: item.id, from: agentId },
+      ...(card.freshness ? { freshness: { ...card.freshness, live: Boolean(taker && work.freshness?.live) } } : {}),
+    };
+    journalCards.set(shown, card);
+    moved.set(card.id, shown);
+    if (!rider) hidden.add(work.id);
+  }
+  const ids = new Map(agents.filter(agent => agent?.id).map(agent => [handleOf(agent.id), agent.id]));
+  const grounded = new Map(agents.filter(agent => agent?.id && agent.capacity?.state === 'exhausted' && handleOf(agent.id) !== lead).map(agent => [agent.id, agent]));
+  for (const card of grounded.size ? board : []) {
+    if (card.workType || moved.has(card.id) || card.lane !== 'doing' || !grounded.has(card.ownerId)) continue;
+    const agent = grounded.get(card.ownerId);
+    const handle = handleOf(agent.id);
+    const why = `@${handle} ran out of ${PROVIDER_NAMES[providerOf(agent)] || 'harness'} capacity`;
+    // Who has it now: the bird that took the takeover and closed it, or the bird the queue gave its item to.
+    const closed = (requests || []).filter(item => item.takeover?.cardId === card.id && item.takeover.agentId === agent.id && !item.takeover.cause
+      && !item.takeover.endedAt && item.state === 'done' && item.ask?.acceptedAt).at(-1);
+    const queued = card.thread ? (requests || []).find(item => dispatchable(item) && !item.takeover && item.state === 'claimed'
+      && item.thread === card.thread && item.excluded?.includes(handle) && item.assignedTo && item.assignedTo !== handle) : null;
+    const taker = ids.get(closed?.ask.handle || queued?.assignedTo) || null;
+    const { badge: _badge, ...rest } = card;
+    const shown = {
+      ...rest, lane: taker ? 'doing' : 'todo', ownerId: taker, ...(taker ? {} : { badge: '?' }),
+      next: taker ? `@${handleOf(taker)} took this over: ${why}` : `waiting for a free bird: ${why}`,
+      takeover: { workId: closed?.id || queued?.id || null, from: agent.id },
+      ...(card.freshness ? { freshness: { ...card.freshness, live: false } } : {}),
+    };
+    journalCards.set(shown, card);
+    moved.set(card.id, shown);
+  }
+  if (!moved.size) return board;
+  const shown = board.filter(card => !hidden.has(card.id)).map(card => moved.get(card.id) || card);
+  journalBoards.set(shown, board);
+  return shown;
+}
+
+/**
+ * The board as the journal has it: what `takeoverBoard` was given. Every rule that decides something (who holds
+ * a card, who is busy, what the end record keeps) reads this one; only the page reads the board with cards moved.
+ */
+export function journalBoard(board) {
+  if (!Array.isArray(board)) return board;
+  if (journalBoards.has(board)) return journalBoards.get(board);
+  return board.some(card => journalCards.has(card)) ? board.map(card => journalCards.get(card) || card) : board;
 }
 
 /** Card text never shows a machine tag such as [starling-work:<id>], whole or cut off. */
