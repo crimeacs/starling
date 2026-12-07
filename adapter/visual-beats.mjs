@@ -1024,7 +1024,12 @@ function reviewedSlot(slots, { message, beat }, parent, ctx) {
   // On a nudge's thread the card's owner speaks for the card; on a judge item's thread, its judge's verdict.
   if (item.kind === 'resume') return beat.fromId === slot.card.ownerId ? slot : undefined;
   const judged = message.ams?.verdict || message.ams?.objection || message.ams?.counterfactual;
-  return judged && slot.judgeIds?.includes(beat.fromId) ? slot : undefined;
+  if (judged && slot.judgeIds?.includes(beat.fromId)) return slot;
+  // And the author's revision, sent back to that judge where the judge objected ("Revision 2 … is ready for
+  // re-review"): it had no card, so the judge's ACCEPT of it had none either and the card read "Changes
+  // requested" for good.
+  // As on a reminder's thread, the author speaks for its card there; nobody else does.
+  return beat.fromId === slot.card.ownerId && slot.card.waitingOn === 'rework' ? slot : undefined;
 }
 
 // "@aldo give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
@@ -1039,7 +1044,8 @@ function askTask(text) {
     .replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
   const clauses = whole.split(/(?<=[.!?])\s+/).slice(0, 4).flatMap(sentence => sentence.split(/:\s+|;\s+/)).map(clause => clause.trim());
   const body = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''));
-  const instruction = clauses.find(clause => INSTRUCTS.test(clause) && clause.split(/\s+/).length >= 3);
+  // (A clause that names a path, "Fix in .worktrees/aldo", is a place and no title.)
+  const instruction = clauses.find(clause => INSTRUCTS.test(clause) && clause.split(/\s+/).length >= 3 && !/(?:^|\s)[.~]?[\w.-]*\/[\w./-]+/.test(clause));
   if (instruction) {
     return sentenceCase(instruction.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim());
   }
@@ -1539,6 +1545,14 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   const { card } = slot;
   // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
   if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
+  // "SUPERSEDED: accepted by @nano on #34194 …; no action needed" in answer to Starling's judge item or reminder
+  // withdraws that item. An accepted card is not cancelled by it (a finished swarm of ours: two cards Done on
+  // main read "Cancelled"). Whether the card is accepted is known when its rounds are closed, so the
+  // withdrawal is kept for then (withdrawItems): a card still open is cancelled by it, as before.
+  if (beat.beatKind === 'cancelled' && ctx.judgeItems?.has(record.parentSeq)) {
+    slot.itemWithdrawn = beat.seq;
+    return null;
+  }
   // The owner's answer to that reminder, on a card that already waits for its invited judge, restates what is
   // under review. The review in progress stands: the judge's verdict on it is not made stale by the reminder.
   if (beat.beatKind === 'candidate' && ctx.judgeItems?.get(record.parentSeq)?.kind === 'resume' && card.lane === 'review'
@@ -1746,7 +1760,9 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // R12 (ibis #40792 B: "Noted, and thank you …; keep the flag on every run" retired an open task). The lead's
   // untagged request on the thread of a task it gave that bird is a note on that task: it is filed there,
   // opens no card and replaces nothing. (A lead that tags nothing: its requests replace each other, below.)
-  if (ask && !taskTag(record.message.text)) {
+  // Not a request that names its file: that is work of its own, with a card to find by the file (a one-word
+  // polish of an accepted essay had been filed on the thread's first, answered task, "In progress" for good).
+  if (ask && !taskTag(record.message.text) && !subject.explicitFiles) {
     const task = slots.filter(slot => slot.ask?.tagged && !slot.movedOn && isOpen(slot.card) && slot.origin < record.beat.seq
       && slot.ask.to === record.beat.toIds[0] && slot.card.thread === record.message.displayThread)
       .sort((a, b) => b.origin - a.origin)[0];
@@ -1900,6 +1916,18 @@ function requestAnswers(records, origin, slot = null, linked = null) {
 // one Work row's State merges the card into that row; otherwise only an independent
 // VERDICT: ACCEPT closes it as Done. A REJECT, claim, ACK or report leaves it open.
 // Each closure is a checkpoint, so a replay of the published board reaches the same lane.
+// A withdrawn judge item or reminder (see boardOutcome) cancels the card it was sent for, unless that card
+// is accepted.
+function withdrawItems(slots) {
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!slot.itemWithdrawn || card.lane === 'done' || card.lane === 'cancelled') continue;
+    const point = { seq: Math.max(card.updatedSeq, slot.itemWithdrawn), lane: 'cancelled', badge: null };
+    card.replay.checkpoints.push(point);
+    applyCheckpoint(slot, point, true);
+  }
+}
+
 function settleAnsweredRequests(slots, records, linked) {
   const bySeq = new Map(records.map(record => [record.beat.seq, record]));
   const workRows = slots.filter(slot => /^(?:work|topic)-/.test(slot.card.id));
@@ -2804,6 +2832,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   shareHandIns(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
   mergeWithLatest(slots, records);
+  withdrawItems(slots);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
   const shared = findingsIn(events);

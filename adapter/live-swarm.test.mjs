@@ -687,6 +687,8 @@ rule(21, () => {
   assert.equal(ask('Owner request: stop judging serially. Hand each submission to a child of its own.'), 'Stop judging serially');
   // No instruction in it: the first sentence, up to its first bracket.
   assert.equal(ask('@aldo new bounded research slice from the owner (read-only, public data only, no orders). Source: an account of one trade.'), 'New bounded research slice');
+  // An instruction that is only a place ("Fix in .worktrees/aldo") names no work: the first sentence again.
+  assert.equal(ask("Good catch by the outside judge (#25479, strike 1): the flag only restricts built-in tools! Fix in .worktrees/aldo (branch bird/aldo), nothing else."), 'Good catch the outside judge');
 });
 
 // 22. Lines of R12 that changed real cards and that no rule held (ibis's mutants on ab97480, #40792).
@@ -731,6 +733,83 @@ rule(22, () => {
   const room = { work: [{ task: 'Write the guide for the first run', state: 'in progress, see #27100', artifact: 'docs/guide.md' }] };
   const row = distillBoardCards({ room, agents, events: handedIn, idByHandle, leadId, maxCards: 1000 }).find(c => /^(?:work|topic)-/.test(c.id));
   assert.deepEqual([row.lane, row.ownerId, row.next], ['todo', null, 'In progress in the room · nobody assigned']);
+});
+
+// 23. A finished swarm of ours read worse on the branch than on main (the ended-swarm diff, lead #40805): two
+// accepted cards read "Cancelled", one read "Changes requested" after its judge had accepted the revision, and
+// an old outline card read "In progress". Shapes of those three cases; names and texts are invented.
+rule(23, () => {
+  const birds = ['lead', 'muse', 'nano', 'vero', 'gona', 'lozi'];
+  const ids = new Map(birds.map(handle => [handle, `starling-blog/${handle}`]));
+  const flock = birds.map(handle => ({ id: ids.get(handle), name: handle, ...(handle === 'lead' ? { isLead: true } : {}) }));
+  const say = (seq, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from === 'starling-work' ? 'ext_starling-work' : from, ts: '2026-12-06T20:00:00.000000+00:00',
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: from === 'starling-work' ? 'external' : 'instance', intent, text, thread,
+      ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  const item = (seq, judge, author, title, thread) => say(seq, 'starling-work', [judge], `work-${String(seq).padStart(8, 'a')}`, 'request', [`[starling-work:${String(seq).padStart(8, 'a')}-0000-4000-8000-000000000001] Backlog assignment`,
+    `Requested by @${author} in swarm blog.`, '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)',
+    `Review the candidate for "${title}" (#${thread}) cold. Reply VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on this thread.`].join('\n'));
+  const board = (journal, workItems) => distillBoardCards({ room: null, agents: flock, events: journal, idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems });
+  const face = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
+  const taskId = journal => board(journal, []).find(c => key(c) === 'post-33608').id;
+  const judgeItem = (seq, judge, cardId) => ({ id: `${String(seq).padStart(8, 'a')}-0000-4000-8000-000000000001`, thread: `work-${String(seq).padStart(8, 'a')}`, deliveryEventId: seq, assignedTo: judge, autoWork: { kind: 'review', key: `review:${cardId}:x`, cardId } });
+
+  // The lead's "SUPERSEDED: … no action needed" on Starling's judge item withdraws the item. The card it
+  // reviewed, accepted since, stays Done.
+  const pass = [
+    say(33608, 'lead', ['muse'], 'panel-one', 'request', '[task: Panel pass 1] [artifact: work/essay/panel/1.md] Rewrite the essay in the first voice. Own file only.'),
+    say(34005, 'muse', ['lead'], 'panel-one', 'ack', 'CANDIDATE: a zoom-out opening and four named images, each with its measured result. [artifact: work/essay/panel/1.md]', 33608),
+    item(34022, 'nano', 'muse', 'Panel pass 1', 'panel-one'),
+    say(34138, 'nano', ['muse', 'lead'], 'work-aaa34022', 'ack', 'VERDICT: REJECT — two sentences in part 3 claim more than the benchmarks show.\nCOUNTERFACTUAL: with the two sentences cut the check passes.', 34022),
+    say(34167, 'muse', ['nano', 'lead'], 'panel-one', 'inform', 'Fixes for the REJECT (#34138) are in work/essay/panel/1.md, so the verdict needs a re-run. Both must-fixes were my overclaims.'),
+    say(34194, 'nano', ['muse', 'lead'], 'panel-one', 'inform', 'VERDICT: ACCEPT — work/essay/panel/1.md, re-hashed before sending.\nCOUNTERFACTUAL: the old file still fails the two lines.', 34167),
+    say(34250, 'lead', ['muse'], 'panel-one', 'inform', 'VERDICT: ACCEPT — the opening and the four images are selected for the synthesis brief.', 34005),
+  ];
+  const withdrawn = say(35004, 'lead', ['vero'], 'work-aaa34022', 'inform', 'SUPERSEDED: accepted by @nano on #34194 and closed on Work row 28; no action needed.', 34022);
+  const items = [judgeItem(34022, 'nano', taskId(pass))];
+  assert.deepEqual(face(board(pass, items), 33608), ['done', 'muse', 'Done · verified by @lead']);
+  assert.deepEqual(face(board([...pass, withdrawn], items), 33608), ['done', 'muse', 'Done · verified by @lead'], 'withdrawing the judge item cancels no card');
+  // Only an accepted card is kept: on a card still open the withdrawal reads as before (main cancels it).
+  assert.equal(face(board([...pass.slice(0, 4), withdrawn], items), 33608)?.[0], 'cancelled');
+  // Control: the same word as a reply to the task itself, by its author, does cancel it.
+  const cancelled = say(35004, 'lead', ['muse'], 'panel-one', 'inform', 'SUPERSEDED: the panel is dropped; no action needed.', 33608);
+  assert.equal(face(board([...pass.slice(0, 2), cancelled], []), 33608)?.[0], 'cancelled');
+
+  // On the judge item's thread the author's revision goes back to that judge, and the judge's ACCEPT of the
+  // revision closes the card.
+  const revised = [
+    ...pass.slice(0, 4),
+    say(34396, 'muse', ['nano', 'lead'], 'work-aaa34022', 'request', 'Revision 2 of work/essay/panel/1.md is ready for re-review. Both must-fix sentences are cut; nothing else changed.'),
+  ];
+  assert.deepEqual(face(board(revised.slice(0, 4), items), 33608), ['doing', 'muse', 'Changes requested by @nano · @muse to fix']);
+  assert.deepEqual(face(board(revised, items), 33608), ['review', 'muse', "Waiting for @nano's verdict"]);
+  const accepted = say(34430, 'nano', ['lead', 'muse'], 'work-aaa34022', 'ack', 'VERDICT: ACCEPT — revision 2: both sentences are gone and the check passes.\nCOUNTERFACTUAL: revision 1 still fails it.', 34396);
+  assert.deepEqual(face(board([...revised, accepted], items), 33608), ['done', 'muse', 'Done · verified by @nano']);
+  // Control: another bird's note on that thread is not the author's revision.
+  const stranger = say(34396, 'gona', ['nano', 'lead'], 'work-aaa34022', 'request', 'Revision 2 of work/essay/panel/1.md looks ready to me; can you look again?');
+  assert.deepEqual(face(board([...pass.slice(0, 4), stranger], items), 33608), ['doing', 'muse', 'Changes requested by @nano · @muse to fix']);
+  const moved = journal => board(journal, items).find(c => key(c) === 'post-33608').updatedSeq;
+  assert.equal(moved([...pass.slice(0, 4), stranger]), 34138, 'and is not filed on the card');
+  // Nor the lead's: its "SUPERSEDED" there, in reply to nothing, withdraws the item and leaves the card (as on main).
+  const aside = say(34396, 'lead', ['nano'], 'work-aaa34022', 'inform', 'SUPERSEDED: I read it myself; no action needed.');
+  assert.deepEqual(face(board([...pass.slice(0, 4), aside], items), 33608), ['doing', 'muse', 'Changes requested by @nano · @muse to fix']);
+  // Nor is the author's note there while nothing was asked of it.
+  assert.equal(moved([...pass.slice(0, 3), revised[4]]), 34022);
+
+  // The lead's request that names the file of later work is not a note on its first task of the thread:
+  // the old, answered task stays answered and the fix is not "In progress" for ever.
+  const outline = [
+    say(20195, 'lead', ['lozi'], 'essay-v3', 'request', '[task: v3 outline] [artifact: work/essay/outline-v3.md] Write the outline from the notes.'),
+    say(20239, 'lozi', ['lead'], 'essay-v3', 'ack', 'OUTLINE DONE: work/essay/outline-v3.md. Opening on the core line, then six sections.', 20195),
+    say(24549, 'lead', ['lozi'], 'essay-v3', 'request', '[phase: prove] COUPLED EXECUTION\n[artifact: docs/essay.md]\nWrite the essay from the outline and both source files.'),
+    say(24685, 'lozi', ['lead'], 'essay-v3', 'ack', 'DONE: docs/essay.md, 3924 words, check exit 0. [artifact: docs/essay.md]', 24549),
+    say(24720, 'lead', ['nano'], 'essay-v3', 'request', '[phase: judge] INDEPENDENT JUDGE REVIEW\n[artifact: docs/essay.md]\nRead it cold. Reply VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL:'),
+    say(24933, 'nano', ['lead'], 'essay-v3', 'ack', 'VERDICT: ACCEPT — docs/essay.md: the check passes and the order of events matches the source.\nCOUNTERFACTUAL: the first draft fails the order check.', 24720),
+    say(24939, 'lead', ['lozi'], 'essay-v3', 'request', "[artifact: docs/essay.md] v3 ACCEPTED! One one-word polish from @nano: line 155 'gets gamed' -> 'can get gamed'. Change nothing else, reply FIXED."),
+    say(24942, 'lozi', ['lead'], 'essay-v3', 'ack', "FIXED. 'gets gamed' -> 'can get gamed', nothing else changed. check exit 0.", 24939),
+  ];
+  const old = face(board(outline, []), 20195);
+  assert.deepEqual([old?.[0], old?.[2]], ['cancelled', 'Answered · nothing left'], 'the outline task stays answered');
+  assert.deepEqual(board(outline, []).filter(c => c.lane === 'doing').map(key), [], 'nothing reads In progress after the fix was sent');
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
