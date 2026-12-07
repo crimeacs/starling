@@ -61,6 +61,7 @@ export const END_SUMMARY_CSS = `
 .es-file{display:inline-flex;align-items:flex-start;gap:5px;max-width:100%;margin-top:2px;padding:1px 7px 1px 5px;border:1px solid var(--edge);border-radius:6px;background:var(--surface);color:var(--ink);font:500 11.5px/17px var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);text-align:left;overflow-wrap:anywhere}
 .es-file svg{width:13px;height:13px;flex:none;margin-top:2px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .es-file i{font:650 11px/17px var(--font-ui);font-style:normal;color:var(--ink2);white-space:nowrap;margin-left:3px;padding-left:8px;border-left:1px solid var(--edge)}
+.es-short{display:none}
 .es-file:hover{border-color:var(--ink2)}
 .es-file:hover i{color:var(--ink)}
 .es-next{display:inline;margin:0;padding:0;list-style:none;counter-reset:es}
@@ -94,7 +95,7 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es[data-fit="1"] .es-parts dt,.es[data-fit="0"] .es-parts dt{display:none}
 .es[data-fit="1"] .es-parts dd+dt+dd,.es[data-fit="0"] .es-parts dd+dt+dd{margin-top:3px}
 .es[data-fit="1"] .es-text::before,.es[data-fit="0"] .es-text::before{content:attr(data-label);margin-right:7px;color:var(--ink2);font:650 11px/18px var(--font-ui);letter-spacing:0}
-.es[data-fit="0"]{overflow-y:auto;overscroll-behavior:contain}
+.es[data-fit="0"]{z-index:12;height:auto!important;max-height:calc(100vh - var(--es-top,200px) - 96px);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--float);outline:1px solid var(--edge)}
 @container (max-width:460px){
 .es-top{flex-wrap:wrap}
 .es-gap{display:none}
@@ -105,8 +106,21 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 .es-parts dd+dt+dd{margin-top:4px}
 .es-text::before{content:attr(data-label);margin-right:7px;color:var(--ink2);font:650 11px/18px var(--font-ui);letter-spacing:0}
 .es[data-expanded=true] .es-parts dd+dt+dd{margin-top:8px}
+.es-dir{display:none}
+.es-short{display:inline}
+.es[data-expanded=true] .es-dir{display:inline}
+.es[data-expanded=true] .es-short{display:none}
 }
 `;
+
+// The path as shown: whole on a wide card; on a narrow one its folder gives way to "…/" (the
+// whole path is still what a click copies, and "More" shows it). A line breaks after "/" or "_",
+// and inside a word only when one stretch between them is longer than the line.
+function fileLabel(path) {
+  const cut = path.lastIndexOf('/') + 1;
+  const text = part => esc(part).replace(/[/_]/g, mark => mark + '<wbr>');
+  return cut > 1 ? `<span class="es-dir">${text(path.slice(0, cut))}</span><span class="es-short" aria-hidden="true">…/</span>${text(path.slice(cut))}` : text(path);
+}
 
 function chip(e) {
   const ref = e.kind === 'commit' ? String(e.ref || '').slice(0, 7) : e.kind === 'card' ? '' : e.ref ? `#${e.ref}` : '';
@@ -145,7 +159,7 @@ export function renderEndSummary(summary, { view = 'summary', expanded = false, 
   const next = rows(p.next);
   // The file the rider opens, as Starling found it (never the author's wording).
   const path = typeof summary.deliverable?.path === 'string' ? summary.deliverable.path.trim() : '';
-  const file = path ? `<button type="button" class="es-file" data-es-copy="${esc(path)}" title="Copy the path of the delivered file">${ICON.file}<span>${esc(path)}</span><i>${copied ? 'Copied' : 'Copy path'}</i></button>` : '';
+  const file = path ? `<button type="button" class="es-file" data-es-copy="${esc(path)}" title="Copy the path of the delivered file">${ICON.file}<span>${fileLabel(path)}</span><i>${copied ? 'Copied' : 'Copy path'}</i></button>` : '';
   const foot = [
     earlier,
     summary.notVerified ? `<p>${esc(summary.notVerified)}</p>` : '',
@@ -212,7 +226,9 @@ export function mountEndSummary({ stage, canvas, doc = globalThis.document, win 
   // The well is as tall as the board makes it, and the four parts are shown whole. Give up what
   // is not a sentence until they fit: 3 = everything, 2 = without the chips (they are under
   // "More"), 1 = the labels run into the text, which gives each line the full width, 0 = the same,
-  // and the well scrolls. A sentence is never cut.
+  // and the well grows past the board to the height of its text (a phone: the board is 230 px
+  // high and the four lines need more), scrolling only when the window itself is too short.
+  // A sentence is never cut.
   const fit = el => {
     if (state.view === 'cards' || state.expanded) { delete el.dataset.fit; return; }
     for (const level of ['3', '2', '1', '0']) {

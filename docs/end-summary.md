@@ -14,6 +14,10 @@ Under line one is the delivered file's path. Click it to copy it. The page canno
 
 "More" shows every citation, what the swarm cost, and the cards that were not verified. "Cards" shows the board.
 
+On a narrow screen the card grows to the height of its four lines, past the board's frame, so nothing is cut and
+"Do next" needs no scroll inside the card. The path shows as "…/" and the file's name, and a long name breaks
+after "/" or "_", not inside a word. A click still copies the whole path, and "More" shows it.
+
 ## Where the answer comes from
 
 Starling reads the answer from the journal, not from the count of cards. A swarm that rebuilds one slide nine
@@ -29,7 +33,8 @@ times ends with ten cards, and "8 of 10 verified" does not say whether there is 
   summary does not count it as unverified. The count in the board's head is the board's own and does not change.
 - A goal that names no file has no file on the card. Starling then says what the board shows.
 
-The board is headed "Finished" when that file was accepted and no card was worked on after the verdict. Cards
+The board is headed "Finished" when that file was accepted and no card was worked on after the verdict. The
+swarm's tab and the bar under the stage then say "Finished" too, without the count. Cards
 left open from before the verdict are listed under "More" as earlier work. In every other case the board is
 headed "Ended", and the number of cards that were not verified stays at the top of the summary.
 
@@ -54,8 +59,9 @@ cites its evidence with `--evidence verdict:#<event>`, `test:#<event>`, `commit:
 
 Starling checks every citation against the journal and git. It refuses a summary when:
 
-- line one is a count, in any form: "8 of 10 cards were verified", "most of the cards", "8/10 verified",
-  "80% of the board is verified". A figure about the thing itself ("30% smaller") is not a count,
+- line one is a count, in figures or in the common words: "8 of 10 cards were verified", "most of the cards",
+  "eight of ten cards", "all but two cards", "8/10 verified", "80% of the board is verified", "four fifths of
+  the board". A figure about the thing itself ("30% smaller") is not a count,
 - line one does not name the delivered file, when the journal or the goal names one,
 - line one names a card id, a hash or an event number in place of the thing,
 - a sentence is cut off, runs past 140 characters, or says "and 7 more".
@@ -75,6 +81,13 @@ It may write the summary. It cannot be the outside check of it, because it worke
 - A card with no thread ties nobody, so work handed over without a card thread is not counted.
 - A tied bird's merge into main inside the goal's window is counted even if it was made for its own swarm.
 - For a goal that names no file, only a bird-written summary can name what was delivered.
+- The count rule knows figures and the common words, not every wording: "eight of the ten were verified", with
+  no "cards" or "board" in it, is taken.
+- The count rule can refuse a good line: "all 17/17 render checks pass" and "done at 100% of the brief" read as
+  counts of the board. The refusal quotes the words, and the count belongs in "Why it holds".
+- Only the line that states the verdict is read for a version. "I have not opened v2" on the next line is not.
+- A card of other work on the candidate's thread, last touched between the candidate and the verdict, is treated
+  as judged by that verdict.
 - A verdict line that names no version and gives no hash counts for the last version posted before it on the
   thread. Starling cannot tell which version the judge opened.
 - A verdict line that mentions an earlier version before the one it judges ("unlike v9, v9b opens") is read as
