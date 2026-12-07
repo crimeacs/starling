@@ -223,6 +223,10 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
     if (action) assert.match(usage, new RegExp(`[<|]${action}[|>]`), `./starling ${command} ${action} is an action`);
   }
   for (const marker of ['`CANDIDATE:`', '`VERDICT: REJECT`', '`HANDOFF`', '`NEXT:`', '`NEXT: free`']) assert.ok(notes.includes(marker), marker);
+  // R16: what a bird does when its task leaves something out, when it is free, and when it holds too much.
+  assert.match(notes, /\n\d+\. If the task leaves out the outcome, your role or what comes first, ask once, with your proposal, then start on it\.\n/);
+  assert.match(notes, /\n\d+\. When free, say so and what you could take: /);
+  assert.match(notes, /With too much, say what you hold and ask what comes first\./);
   // Only the numbered lines travel, and a checkout without the brief or the section gives nothing, never an error.
   assert.equal(birdNotes('/x', { read: () => '# Brief\n\n## How a bird works\n\n1. A.\n2. B.\n\nProse stays behind.\n\n## Start\n3. Not this.\n' }),
     'How a bird works in a Starling swarm:\n1. A.\n2. B.');
