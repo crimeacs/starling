@@ -30,7 +30,7 @@ async function eventually(check, label, ms = 20000, detail = () => '') {
 }
 
 /**
- * A swarm as swarmblog stood: an Antigravity lead in a conversation its birds' messages are kept out of, a bird
+ * A swarm as a live one stood: an Antigravity lead in a conversation its birds' messages are kept out of, a bird
  * that delivered, a second bird that accepted it `quietMin` minutes ago, both reported to the lead, nothing since.
  */
 async function startBridge(t, { relay, quietMin = 14 } = {}) {
