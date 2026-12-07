@@ -1,7 +1,7 @@
 // R10: the one notice to a lead whose birds all wait for it (bridge/orchestration.mjs decides when, once per
 // spell). It goes to the lead's hcom inbox like every notice. A lead in an Antigravity conversation does not
 // read that inbox by itself (`relayIncoming: false` keeps its birds' messages out of the rider's
-// conversation), which is how twelve reports stayed unread for 35 minutes (swarmblog, 2026-12-06).
+// conversation), which is how twelve reports stayed unread for 35 minutes (another swarm, 2026-12-06).
 //
 // Writing the notice into that conversation as well is OFF unless the bridge is started with
 // STARLING_LEAD_NUDGE_RELAY=1: it adds a step to a rider's conversation and wakes the lead agent with no rider

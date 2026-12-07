@@ -5,7 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -517,6 +517,11 @@ test('(R16) a new task with no "Outcome:" line is sent as written and its lead r
   assert.equal(sends().length, 1, 'advice, not a refusal: the task went out');
   assert.match(sends()[0].at(-1), /\[task: Reconnect events\] Find duplicate events\./);
   assert.doesNotMatch(sends()[0].at(-1), /advice:/, 'the bird is not sent the advice');
+  // The template is named by its full path: the lead may run dispatch from any folder.
+  assert.match(bare.stderr, new RegExp(`The six lines a bird needs: /.*${basename(fixture)}/templates/ASSIGNMENT\\.md\\n$`));
+  // Only the message is read: a title that says "Outcome:" does not make the message say it.
+  const titled = go('--task', 'Outcome: fewer duplicates', '--', 'Find duplicate events.');
+  assert.match(titled.stderr, ADVICE);
 
   // COUNTERFACTUAL: the same task with an Outcome line gets no advice, whatever else it leaves out.
   const said = go('--task', 'Reconnect events', '--', 'Outcome: a test that reproduces the duplicate, today. Find duplicate events.');
@@ -529,18 +534,22 @@ test('(R16) a new task with no "Outcome:" line is sent as written and its lead r
     assert.equal(quiet.status, 0, quiet.stderr);
     assert.equal(quiet.stderr, '', args.join(' '));
   }
-  assert.equal(sends().length, 5);
+  assert.equal(sends().length, 6);
 
   // A checkout without the module (an older bridge folder) still sends, and says nothing.
   rmSync(join(fixture, 'bridge', 'assignment.mjs'));
   const old = go('--task', 'Reconnect events', '--', 'Find duplicate events.');
   assert.equal(old.status, 0, old.stderr);
   assert.equal(old.stderr, '');
-  assert.equal(sends().length, 6);
+  assert.equal(sends().length, 7);
 
   // `dispatch --help` names the six labels under the usage line.
   const help = spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
   assert.match(help.stdout, /^Usage: \.\/starling dispatch .*\nA task \(--task\) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: \(templates\/ASSIGNMENT\.md\)\n$/);
+  // COUNTERFACTUAL: that line belongs to dispatch; another command's help does not carry it.
+  const other = spawnSync(process.execPath, [join(fixture, 'starling'), 'handoff', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
+  assert.match(other.stdout, /^Usage: \.\/starling handoff /);
+  assert.doesNotMatch(other.stdout, /A task \(--task\) says/);
 });
 
 test('a bird\'s root request never makes it the home lead; a lead\'s own request still does (L1)', t => {
