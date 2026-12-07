@@ -378,7 +378,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   async function tellLeadOfFailedLaunches(entry, leadHandle, failures) {
     for (const failure of failures) {
       if (!told.claim(`launch:${failure.key}`)) continue;
-      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-launch`,
+      await tellLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-launch`,
         body: launchFailedNotice(failure, { ...entry, stage: { ...entry.stage, board: journalBoard(entry.stage.board || []) } }) })
         .catch(err => console.error(`[starling-work] could not tell the lead that @${failure.handle} did not start:`, err.message));
     }
