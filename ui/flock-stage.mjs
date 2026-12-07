@@ -199,6 +199,9 @@ function assignCardTags(cards, titles) {
   });
 }
 
+/** R14 item 6: hcom started a process for this bird and it exited before it joined (the adapter's mark). */
+export const launchFailed = agent => agent?.rawState === 'launch_failed';
+
 /**
  * What a card is waiting on: 'input' (a reply is owed), 'rework' (sent back with a finding),
  * 'review', or null. Reads the card's `waitingOn`; boards without it are read from the badge.
@@ -1844,8 +1847,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
 
   function setSnapshot(model, { timelineEvent = null, resetEdges = false, replay = false } = {}) {
     const now = performance.now();
+    // R14 item 6: a bird whose launch failed is inactive and is still drawn: it is shown as failed, with why.
     agents = (Array.isArray(model?.agents) ? model.agents : [])
-      .filter(agent => agent && (!['inactive', 'disconnected'].includes(agent.state) ||
+      .filter(agent => agent && (!['inactive', 'disconnected'].includes(agent.state) || (!replay && launchFailed(agent)) ||
         (Array.isArray(model?.stalls) && model.stalls.some(stall => !replay &&
           (stall?.agentId === agent.id || stall?.parentId === agent.id)))));
     historyCursor = replay ? Number(timelineEvent?.seq) : null;
@@ -1991,9 +1995,9 @@ export function mountFlockStage(canvas, callbacks = {}) {
     return matches.find(q => q.question) || matches[0];
   }
 
-  // Errored, stalled, or out of weekly quota: the bird sits grounded on its wire.
+  // Errored, never started, stalled, or out of weekly quota: the bird sits grounded on its wire.
   function isGrounded(agent) {
-    return agent.state === 'error' || stalls.has(agent.id) || (historyCursor === null && weeklyCapacity(agent.capacity).exhausted);
+    return agent.state === 'error' || launchFailed(agent) || stalls.has(agent.id) || (historyCursor === null && weeklyCapacity(agent.capacity).exhausted);
   }
 
   function birdState(id, agent, card) {
@@ -2031,7 +2035,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const target = card.hidden ? null : currentCardPos(card, now);
       return { kind: state, x, y, r, target, emoji: CUE.reviewing };
     }
-    if (state === 'rework' || state === 'done' || (state === 'grounded' && agent.state === 'error')) {
+    // A bird in error and a bird that never started carry the red "×".
+    if (state === 'rework' || state === 'done' || (state === 'grounded' && (agent.state === 'error' || launchFailed(agent)))) {
       return { kind: state, x: x + size * 0.44, y: y - size * 0.42, r: 9, emoji: state === 'rework' ? CUE.attention : '' };
     }
     if (state === 'working') return { kind: state, x, y, r, ...toolCue(agent) };
@@ -4851,8 +4856,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
             title: stall?.name ? `@${stall.name.replace(/^@/, '')}` : cleanName, hue,
             // Out of capacity outranks a stall: it is why the bird is quiet, and the line under it says until when.
             pill: state === 'done' ? `✓ ${completed} done · standing by`
+              : launchFailed(a) ? 'Launch failed'
               : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : stall ? 'Stalled' : 'Error',
-            body: plainText(stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
+            // A bird that never started has no task of its own to show: the line is hcom's reason (the pill has said "Launch failed").
+            body: plainText((launchFailed(a) && String(a.stateDetail || '').replace(/ · status age \d+s(?: · .*)?$/, '').replace(/^Launch failed:\s*/, '').replace(/^./, first => first.toUpperCase())) || stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
             meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
         } else {

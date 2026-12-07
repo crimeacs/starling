@@ -2589,6 +2589,9 @@ async function cmdVerify(args) {
     ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
     // R14: capacity is kept per harness account on this machine, until its reset time or a clean turn after it.
     ['bridge/harness-capacity.test.mjs', join(ROOT, 'bridge', 'harness-capacity.test.mjs')],
+    ['bridge/takeover-board.test.mjs', join(ROOT, 'bridge', 'takeover-board.test.mjs')],
+    ['adapter/launch-state.test.mjs', join(ROOT, 'adapter', 'launch-state.test.mjs')],
+    ['bridge/launch-failed.test.mjs', join(ROOT, 'bridge', 'launch-failed.test.mjs')],
     // R16: the six labelled lines of a task, and the advice for a task with no outcome.
     ['bridge/assignment.test.mjs', join(ROOT, 'bridge', 'assignment.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
