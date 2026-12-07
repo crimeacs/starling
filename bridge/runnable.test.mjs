@@ -142,6 +142,12 @@ test('the bridge sends every message of its own through the one function that ma
   const cli = readFileSync(join(root, 'starling'), 'utf-8');
   assert.match(cli, /^if \(!sameFolder\(process\.cwd\(\), ROOT\)\) runnableOutput\(\[process\.stdout, process\.stderr\], RUNNABLE\);$/m);
   assert.match(cli, /const body = runnableText\(text, RUNNABLE\);/);
+  // A text of Starling's own that the CLI sends or stores (not prints) is made runnable where it is written.
+  // What a person typed into dispatch is theirs and goes as typed.
+  assert.deepEqual(cli.split('\n').filter(line => /^\s*(body|note): `[^`]*\.\/(starling|runtime\/)/.test(line) || /\{ note: `[^`]*\.\/starling/.test(line)), []);
+  assert.match(cli, /body: runnableText\(`End summary written by @\$\{by\}/);
+  assert.match(cli, /\{ note: runnableText\(`No bird has written it\./);
+  assert.match(cli, /runnableText\(`\\nRead the artifact and objection cold/);
   // A new bird's first text: the launch notes of a Claude Code or Codex bird, the first prompt of an Antigravity one.
   assert.match(cli, /env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
   const agy = readFileSync(join(root, 'bridge', 'spawn-official-antigravity.mjs'), 'utf-8');

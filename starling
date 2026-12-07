@@ -2432,7 +2432,7 @@ async function cmdSummary(args) {
   const completed = Boolean(ties && record.endFacts?.cards && (!record.endFacts.tied || !Array.isArray(record.goalBirds) || ties.respelled || record.endFacts.delivery === undefined));
   if (completed) record = { ...record, endFacts: facts, goalBirds: ties.birds };
   // A bird's summary as stored; Starling's own rebuilt from the frozen board, so an old record reads like a new one.
-  const current = es.summaryOfRecord(record, { note: `No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template` });
+  const current = es.summaryOfRecord(record, { note: runnableText(`No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template`, RUNNABLE) });
   const show = (summary, extra = {}) => {
     for (const line of es.summaryLines(summary)) (opts.json ? console.error : console.log)(line);
     if (opts.json) console.log(JSON.stringify({ ok: true, swarm: opts.swarm, ...extra, endSummary: summary }, null, 2));
@@ -2505,7 +2505,7 @@ async function cmdSummary(args) {
   if (judge && summary.status === 'cited') {
     await withDeadline(() => runFastSend({
       targets: [judge], thread: `${opts.swarm}-end`, intent: 'request', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS,
-      body: `End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`,
+      body: runnableText(`End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`, RUNNABLE),
     }), SUMMARY_ASK_MS + 500, 'Telling the judge').catch(() => {});
   }
   await nudgeBridge(opts.swarm);
@@ -3592,7 +3592,7 @@ async function cmdAms(args) {
       loop?.lastObjection ? `Latest Judge Objection${loop.lastRejectSeq ? ` (#${loop.lastRejectSeq})` : ''}: ${loop.lastObjection}` : '',
       loop?.activeJudges?.length ? `Preserved Independent Judge(s): ${loop.activeJudges.map(j => `@${j}`).join(', ')}` : '',
       parsed.body ? `\n${parsed.body}` : '',
-      `\nRead the artifact and objection cold, implement the fix cleanly, run './starling verify', and submit on #${thread} starting with 'CANDIDATE: <summary & verification evidence>' for independent outside Judge sign-off.`,
+      runnableText(`\nRead the artifact and objection cold, implement the fix cleanly, run './starling verify', and submit on #${thread} starting with 'CANDIDATE: <summary & verification evidence>' for independent outside Judge sign-off.`, RUNNABLE),
     ].filter(Boolean).join('\n');
     const r = await runFastSend({
       targets: [target],
