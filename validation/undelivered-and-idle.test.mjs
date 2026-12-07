@@ -1,5 +1,5 @@
-// R7 (founder, 2026-12-06, swarm bainintro): the lead's dispatch to an Antigravity peer failed once, was
-// never tried again, and the board said "Not started · assigned to @bainintro-neon" while the bird sat idle.
+// R7 (founder, 2026-12-06, a deck swarm): the lead's dispatch to an Antigravity peer failed once, was
+// never tried again, and the board said "Not started · assigned to @<swarm>-neon" while the bird sat idle.
 // A second bird sat on a permission prompt in a headless session; a third was out of capacity.
 //
 // The first two tests run the real bridge against a fake agentapi executable that fails N times and then

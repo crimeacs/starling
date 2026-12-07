@@ -149,14 +149,14 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
 // A To do card promoted to Doing because its owner is working must not keep "Not started" (founder,
 // 2026-12-06: "it says doing and not started in the same card").
 {
-  const todo = { id: 'c1', lane: 'todo', ownerId: 'starling-x/rafa', progress: 0, next: 'Not started · assigned to @rafa' };
+  const todo = { id: 'c1', lane: 'todo', ownerId: 'starling-x/rail', progress: 0, next: 'Not started · assigned to @rail' };
   const moved = startedCard(todo);
   assert.equal(moved.lane, 'doing');
-  assert.equal(moved.next, 'In progress · @rafa');
+  assert.equal(moved.next, 'In progress · @rail');
   assert.equal(moved.progress, 35);
-  assert.equal(todo.next, 'Not started · assigned to @rafa', 'the input card is not changed');
+  assert.equal(todo.next, 'Not started · assigned to @rail', 'the input card is not changed');
   assert.equal(startedCard({ ...todo, next: 'Blocked: waiting for the schema' }).next, 'Blocked: waiting for the schema', 'any other status line is kept');
-  assert.equal('next' in startedCard({ id: 'c2', lane: 'todo', ownerId: 'starling-x/rafa' }), false);
+  assert.equal('next' in startedCard({ id: 'c2', lane: 'todo', ownerId: 'starling-x/rail' }), false);
 }
 
 // R8 (founder, 2026-12-06: a card whose face read "[starling-work:9d2d603c-..."). Starling's own queue messages
