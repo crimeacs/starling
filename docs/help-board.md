@@ -11,10 +11,14 @@ sign of life for 30 minutes. The card says who is stuck, on what, since when and
 when the bird moves again.
 
 A bird that shows Working and starts no new step for 10 minutes gets a card too. A step is a tool call (sending a
-message is one), and one long command is one step however long it runs. A bird that waits for a background job
-with `hcom listen N` has said how long it waits: it gets a card only two minutes after those N seconds are over
-(Starling believes at most 30 minutes). A foreground command that runs longer than 10 minutes still gets a card:
-run it in the background and wait with `hcom listen N`.
+message is one), and one long command is one step however long it runs. Two kinds of call get more time:
+
+- A shell command gets 12 minutes. Claude Code ends a foreground command at ten minutes, so a bird that ran its
+  suites in one command would otherwise get a card seconds before its next step.
+- A bird that waits for a background job with `hcom listen N` has said how long it waits: it gets a card two
+  minutes after those N seconds are over (Starling believes at most 30 minutes).
+
+For work that takes longer than ten minutes, run it in the background and wait with `hcom listen N`.
 
 One stall is one request. If the bridge restarts while the bird is still stuck, the same request comes back as it
 was, with the bird that has it and the birds already asked. A bird that is out of capacity and holds no card gets

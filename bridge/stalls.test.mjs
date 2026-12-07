@@ -1,7 +1,7 @@
 // Item 14: stalls are surfaced on the stage, in plain words, oldest first.
 // Run: node bridge/stalls.test.mjs
 import assert from 'node:assert/strict';
-import { declaredWaitMs, findStalls, newestStatus, STALL_AFTER_MS, ageText } from './stalls.mjs';
+import { declaredWaitMs, findStalls, newestStatus, waitOfStatus, STALL_AFTER_MS, ageText } from './stalls.mjs';
 import { noteWorkingStatus } from './goal-clock.mjs';
 
 const NOW = Date.parse('2026-12-05T04:00:00Z');
@@ -176,14 +176,28 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.deepEqual(['hcom listen', 'hcom listen --name neon', 'hcom send @lead -- listen 598', 'hcom events --last 598', 'echo hcom listening 598',
     'python3 fetch.py 598', 'hcom listen --last 5 --name neon', '', null, undefined].map(wait), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'only a listen with a stated length');
 
+  // One shell command is one status event too, and Claude Code ends a foreground command at ten minutes: two
+  // more live cards were opened 2 and 8 seconds past the limit on birds that ran their suites in one command.
+  const call = (age, status) => findStalls({ agents: [bird('neon', 'active')], now: NOW, lastStatusAt: () => sec(age),
+    workingSince: () => sec(3000), declaredWaitMs: () => waitOfStatus(status) }).map(stall => stall.reason);
+  const suites = { context: 'tool:Bash', detail: 'for f in a.test.mjs b.test.mjs; do node --test "$f"; done' };
+  assert.deepEqual([call(602, suites), call(608, suites), call(719, suites), call(721, suites)], [[], [], [], ['silent']]);
+  // Counterfactuals: a bird that took a prompt and made no call, an edit, an unknown status: ten minutes, as before.
+  for (const status of [{ context: 'prompt' }, { context: 'tool:Write', detail: 'notes.md' }, { context: 'tool:Agent' }, { context: '' }, {}, null])
+    assert.deepEqual(call(602, status), ['silent'], JSON.stringify(status));
+  assert.deepEqual([suites, { context: 'tool:Bash', detail: 'hcom listen 900 --name neon' }, { context: 'tool:Bash', detail: 'hcom listen 60' },
+    { context: 'prompt', detail: 'hcom listen 900' }, { context: 'tool_failed:Bash', detail: 'node x.mjs' }].map(status => waitOfStatus(status) / 1000), [600, 900, 600, 900, 0]);
+
   // Which status is the bird's latest: the newest of what the database, the journal window and the roster say.
   // Readers lag one another by a few seconds; within five seconds they speak of one status, and a reader
   // that knows the command lends it to one that does not.
-  assert.deepEqual(newestStatus({ at: 1000, detail: 'python3 a.py' }, { at: 90000, detail: listen }, null), { at: 90000, detail: listen });
-  assert.deepEqual(newestStatus({ at: 88000, detail: listen }, { at: 90000, detail: '' }), { at: 90000, detail: listen }, 'the roster is two seconds ahead and has no text');
-  assert.deepEqual(newestStatus({ at: 80000, detail: listen }, { at: 90000, detail: '' }), { at: 90000, detail: '' }, 'ten seconds apart: another call, whose text is not known');
-  assert.deepEqual(newestStatus({ at: 89000, detail: listen }, { at: 90000, detail: 'python3 a.py' }), { at: 90000, detail: 'python3 a.py' }, 'the newest text wins');
-  assert.deepEqual(newestStatus(null, { at: NaN, detail: listen }, { at: undefined }), { at: -Infinity, detail: '' }, 'nothing known: no time, as before');
+  const bash = 'tool:Bash';
+  assert.deepEqual(newestStatus({ at: 1000, context: bash, detail: 'python3 a.py' }, { at: 90000, context: bash, detail: listen }, null), { at: 90000, context: bash, detail: listen });
+  assert.deepEqual(newestStatus({ at: 88000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: bash, detail: listen }, 'the database is two seconds ahead and has no text');
+  assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000, context: 'prompt', detail: '' }), { at: 90000, context: 'prompt', detail: '' }, 'ten seconds apart: another status, whose text is not known');
+  assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: '', detail: '' });
+  assert.deepEqual(newestStatus({ at: 89000, context: bash, detail: listen }, { at: 90000, context: 'tool:Write', detail: 'a.md' }), { at: 90000, context: 'tool:Write', detail: 'a.md' }, 'the newest wins');
+  assert.deepEqual(newestStatus(null, { at: NaN, detail: listen }, { at: undefined }), { at: -Infinity, context: '', detail: '' }, 'nothing known: no time, as before');
 }
 
 assert.equal(STALL_AFTER_MS, 30 * 60000, 'the Inspector calls an item stale after 30 minutes');

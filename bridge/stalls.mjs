@@ -4,7 +4,8 @@
 // A stall is one of:
 //   silent     a bird has been "working" with no activity for IDLE_CAP_MS (10 min):
 //              its harness stopped reporting, or it hangs. A bird whose latest call says how long
-//              it waits (hcom listen N) is silent only WAIT_MARGIN_MS after that wait should have ended;
+//              it waits (hcom listen N) is silent only WAIT_MARGIN_MS after that wait should have ended,
+//              and a bird inside one shell command WAIT_MARGIN_MS after FOREGROUND_CALL_MS;
 //   stuck      a bird is errored or disconnected for STALL_AFTER_MS, or blocked for BLOCKED_AFTER_MS:
 //              a blocked bird (a prompt nobody answers, a harness that refuses) does not get better by
 //              waiting, so its peers hear of it after three minutes, not thirty (R8);
@@ -22,6 +23,9 @@ const WORK_DELIVERY_GRACE_MS = 30_000;
 const WAIT_MARGIN_MS = 2 * 60 * 1000;
 // A stated wait is believed up to this long: "hcom listen 86400" must not hide a bird for a day.
 const WAIT_BELIEVED_MS = 30 * 60 * 1000;
+// One shell command is one status event, however long it runs. Claude Code ends a foreground command at ten
+// minutes, which is the silent limit itself: the bird's next step then comes seconds after the limit.
+const FOREGROUND_CALL_MS = 10 * 60 * 1000;
 // Status readers (database, journal window, roster) lag one another by seconds: this close, they speak of one status.
 const SAME_STATUS_MS = 5000;
 const OPEN = new Set(['todo', 'doing', 'review']);
@@ -93,14 +97,23 @@ export function declaredWaitMs(detail) {
 }
 
 /**
- * A bird's latest own status, from several readers of it ({ at: ms, detail: its command text }, or null).
- * The newest time wins. Its text is the newest one known among the readers that speak of that same status.
+ * How long the call of a status may run before the bird's next step, in ms: what the command states, and for
+ * any shell command the ten minutes at which the harness ends it. 0 for everything else (a prompt, an edit).
+ */
+export function waitOfStatus(status) {
+  return Math.max(declaredWaitMs(status?.detail), status?.context === 'tool:Bash' ? FOREGROUND_CALL_MS : 0);
+}
+
+/**
+ * A bird's latest own status, from several readers of it ({ at: ms, context, detail: its command text }, or
+ * null). The newest time wins. Its context and text are the newest known among the readers that speak of
+ * that same status.
  */
 export function newestStatus(...sources) {
   const known = sources.filter(source => Number.isFinite(source?.at)).sort((a, b) => b.at - a.at);
-  if (!known.length) return { at: -Infinity, detail: '' };
+  if (!known.length) return { at: -Infinity, context: '', detail: '' };
   const same = known.filter(source => known[0].at - source.at < SAME_STATUS_MS);
-  return { at: known[0].at, detail: String(same.find(source => source.detail)?.detail || '') };
+  return { at: known[0].at, context: String(same.find(source => source.context)?.context || ''), detail: String(same.find(source => source.detail)?.detail || '') };
 }
 
 /**

@@ -26,13 +26,13 @@
 - A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
 - Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
 - A test report that negates a pass ("None of the tests pass") is no longer read as passing.
-- A bird that waits for a background job inside `hcom listen N` no longer gets a help card as "stuck" at ten minutes. The wait is one tool call, so Starling saw no step until it ended; a listen of 595 seconds plus the bird's turn crossed the limit by seconds. Such a bird is now given its N seconds and two minutes (at most 30 minutes are believed). A bird that hangs past its wait still gets the card.
+- A bird inside one long call no longer gets a help card as "stuck" at ten minutes. A call is one step for Starling, however long it runs: a wait in `hcom listen 595`, or a run of test suites that Claude Code ends at ten minutes, crossed the limit by seconds before the bird's next step. A bird waiting in `hcom listen N` is now given its N seconds and two minutes (at most 30 minutes are believed); a bird in any other shell command, 12 minutes. A bird that hangs past that still gets the card.
 
 ### Known limits
 
 - Two swarms that use the same thread name in the same hours see each other's messages on that thread, and so each other's work in the end summary.
 - For a goal that names no file, Starling's own summary cannot name what was delivered; a bird-written one can.
-- A single foreground command that runs longer than ten minutes still reads as a stuck bird: Starling cannot tell it from a hang. Run it in the background and wait with `hcom listen N`.
+- A single shell command that runs longer than 12 minutes still reads as a stuck bird (a Codex bird can run one): Starling cannot tell it from a hang. Run it in the background and wait with `hcom listen N`.
 
 ### Known limits
 
