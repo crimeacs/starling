@@ -707,7 +707,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         `Goal: ${fresh.goal?.full || fresh.id}`,
         `Stopped workers: ${stopped.join(', ') || 'none'}.`,
         ...(remaining.length ? [`Still running: ${remaining.map(worker => `@${worker.handle} (${worker.reason})`).join(', ')}.`] : []),
-        ...(fresh.stage?.board || []).map(card => `- ${card.title || 'Work item'}: ${card.lane || 'unknown'}`),
+        ...journalBoard(fresh.stage?.board || []).map(card => `- ${card.title || 'Work item'}: ${card.lane || 'unknown'}`),
       ].join('\n').slice(0, 7000);
       const reportPath = join(runtimeDir, `${fresh.id}-stop-report.json`);
       const localReport = { swarm: fresh.id, epoch, goalStartedAt: body.goalStartedAt, at: new Date().toISOString(), stopped, remaining, summary };
