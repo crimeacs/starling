@@ -32,6 +32,8 @@ Before spawning workers or dispatching subagents, **always run**:
 ```
 This inspects each harness's live local model catalog on disk (`priority`, `context_window`, `additional_speed_tiers`, `notice.banner_id` subscription drawdown warnings, and `effort_options` recommended badges) and maps every model to its **official intended role**:
 
+Then check capacity. `./starling status` ends with a `Capacity:` line for each harness account on this machine that is out of capacity, with the time it resets (`./starling models` and `./starling doctor` show the same). Until that time, do not spawn a bird on that harness and do not dispatch new work to its birds: `./starling spawn`, `./starling up --<harness> N` and `./starling dispatch` refuse in one line that names what to use instead. `--force` overrides the refusal, for when you know the record is wrong.
+
 | Harness | Workhorse (Default for Workers & Judges) | Fast / Scoped Workers & Subagents | Frontier Advisor (NEVER Auto-Spawn as Worker!) |
 | :--- | :--- | :--- | :--- |
 | **OpenAI Codex** | **`gpt-6.2-sol` (`Sol`)** — Priority #1, `500K` context, `fast`/`ultrafast` speed tiers. Primary workhorse for coding, refactoring, tests & multi-source analysis (scale `reasoning_effort` `medium -> high -> xhigh` on `Sol` for hard tasks!). | **`gpt-6.1-terra`** (visual & computer use) · **`gpt-6-luna`** (`Luna`, high-volume simple repeatable tasks). | **`gpt-6.2-astra` (`Astra`)** — `272K` context, heavy credit draw. Reserved strictly for explicit human/advisor escalation, **never** swarm workers. |
@@ -149,6 +151,14 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 When you tell the rider the goal is done, run `./starling end --swarm <slug>` in the same turn. Until you do, the board cannot tell a finished swarm from one that waits: after 10 minutes with nobody working and nothing in flight it reads "Finished? idle 23m" with what is left, and after 45 minutes it ends by itself (the end record says `idle`; a new dispatch or a post in the swarm reopens it). A decision you asked the rider for holds it at "Waiting for you" instead.
 
 When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
+
+**Write the end summary.** `./starling end` asks you (the lead or the integrator) for the four lines the rider reads first on the ended board. If you ran `end` yourself, the request is in that command's output; otherwise it arrives as a message. Answer it with `./starling summary --swarm <slug> --conclusion "…" --means "…" --why "…" --next "…" --evidence verdict:#<event>`. Write it the way a partner writes the one page a client reads:
+1. **Conclusion:** the answer to the goal in the rider's words: what was delivered, its state, where it is. Name the file. Never a count of cards.
+2. **What it means:** what the rider can do with it now, and the one caveat that matters.
+3. **Why it holds:** at most three findings that do not overlap (what was accepted and by whom, what was tried and dropped, what is unverified), each cited with `--evidence`.
+4. **Do next:** decisions for the rider, each with the option you recommend and why, or "Nothing: it is done."
+
+Starling refuses a line one that is a count (of cards, or of what is verified: "8/10 verified", "80% of the board") or does not name the delivered file, and marks the summary "Unverified" when a citation does not resolve. `./starling summary --swarm <slug> --template` prints the request again. Details: `docs/end-summary.md`.
 
 ## 6. Git-Native Flight (Every Bird on Its Own Branch)
 Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.
