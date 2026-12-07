@@ -912,18 +912,27 @@ function finalize(summary, facts, { deliverable = null } = {}) {
 const CUT_OFF = /…|\.{3}/;
 const LEFT_OUT = /\band \d+ (?:more|others?)\b/i;
 const ID_OR_HASH = /\b(?:work|post|card|task)-[a-z0-9][a-z0-9.!-]{5,}|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|#\d{2,}/i;
-// A count as the answer. Of cards, in words: "8 of 10 cards", "All 10 cards", "every card", "most of the cards".
-const CARD_COUNT = /\b(?:\d+|all|none|no|every|each|both|most|some|half|many|few|several|majority|rest)\s+(?:of\s+)?(?:the\s+)?(?:\d+\s+)?cards?\b/i;
+// A count as the answer. Of cards, in figures or in words: "8 of 10 cards", "All 10 cards", "every card",
+// "most of the cards", "eight of ten cards", "nine in ten cards", "all but two cards", "two cards are left".
+const NUMBER = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|dozen|hundred)';
+const CARD_COUNT = new RegExp('\\b(?:' + NUMBER + '|all|none|no|every|each|both|most|some|half|many|few|several|majority|rest)'
+  + '(?:\\s+(?:of|in|but|out\\s+of))?(?:\\s+the)?(?:\\s+' + NUMBER + ')?\\s+cards?\\b', 'i');
+// A share of the board in words: "four fifths of the board", "most of the board", "half of the work".
+const BOARD_SHARE = /\b(?:all|most|half|some|none|part|much|(?:\w+\s+)?(?:thirds?|quarters?|fifths?|sixths?|sevenths?|eighths?|ninths?|tenths?))\s+of\s+the\s+(?:board|cards|work)\b/i;
+// "8 of the 10": the ratio pattern above with an article in it.
+const RATIO_THE = /\b(\d{1,5})\s+(?:of|out of)\s+the\s+(\d{1,5})\b/gi;
 // Of the board, in figures: a ratio or a percent in a clause about what is verified or done
 // ("8/10 verified", "80% of the board is verified"), and the board's own count wherever it stands.
 const TALLY = /\b(?:verified|unverified|done|complete|completed|accepted|closed|finished|cards?|board|tasks?|items?)\b|\bof the work\b/i;
 function countAsAnswer(value, facts) {
   const cards = CARD_COUNT.exec(value)?.[0];
   if (cards) return 'of cards ("' + cards + '")';
+  const share = BOARD_SHARE.exec(value)?.[0];
+  if (share) return '("' + share + '")';
   const c = facts?.cards;
   // A path is not a ratio ("reports/2026/12/q4.pdf").
   for (const clause of String(value || '').replace(PATH, ' ').split(/[,;:.!?()\u2014\u2013]+(?:\s|$)/)) {
-    const figures = [...clause.matchAll(RATIO), ...clause.matchAll(PERCENT)];
+    const figures = [...clause.matchAll(RATIO), ...clause.matchAll(RATIO_THE), ...clause.matchAll(PERCENT)];
     if (!figures.length) continue;
     if (TALLY.test(clause)) return '("' + clause.trim() + '")';
     const own = figures.find(m => m[2] !== undefined && c?.total > 0 && Number(m[2]) === c.total && Number(m[1]) === c.verified);

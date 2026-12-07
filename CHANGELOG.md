@@ -12,9 +12,10 @@
 - When a bird is stuck, help is asked for in order: a free bird, then a busy bird (which can use a subagent), then the lead. One request per stall.
 - An automatic review request is handed out once per commit, and it no longer makes a second card on the board.
 - The summary on an ended board answers the goal first. Line one says what was delivered, its state and who accepted it ("Finished: the intro slide (IntroSlide.pptx, version 9), accepted by @judge."), read from the candidate and verdict messages in the journal, never from a count of cards. The delivered file's path is on the card, and the board is headed "Finished" when that file was accepted and nothing was worked on after. See [The ended board](docs/end-summary.md).
-- A bird-written summary is asked for in the same structure and is refused when line one is a count (of cards, or of what is verified, in words, as a ratio or as a percent) or does not name the delivered file.
+- A bird-written summary is asked for in the same structure and is refused when line one is a count, in figures or in the common words ("8/10 verified", "80% of the board", "most of the cards", "eight of ten cards"), or does not name the delivered file.
+- When the ended board is headed "Finished", the swarm's tab and the bar under the stage say "Finished" too. On a phone the end card grows to show all four lines without a scroll inside it.
 - Work by birds the swarm does not list counts toward its summary when they wrote on a thread of one of its cards.
-- No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then scrolls.
+- No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then grows past the board to the height of its text.
 
 ### Fixed
 
