@@ -1724,6 +1724,15 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // In doubt between cards, a verdict lands on none of them (not on the nearest one by thread or file either).
   if (verdictDoubt(slots, record).length) return null;
   const ask = isLeadAsk(record, ctx);
+  // R12 (ibis #40792 B: "Noted, and thank you …; keep the flag on every run" retired an open task). The lead's
+  // untagged request on the thread of a task it gave that bird is a note on that task: it is filed there,
+  // opens no card and replaces nothing. (A lead that tags nothing: its requests replace each other, below.)
+  if (ask && !taskTag(record.message.text)) {
+    const task = slots.filter(slot => slot.ask?.tagged && !slot.movedOn && isOpen(slot.card) && slot.origin < record.beat.seq
+      && slot.ask.by === record.beat.fromId && slot.ask.to === record.beat.toIds[0] && slot.card.thread === record.message.displayThread)
+      .sort((a, b) => b.origin - a.origin)[0];
+    if (task) return task;
+  }
   // R12: the lead's next request to the same bird on the thread replaces its earlier one there, and the
   // progress card that bird opened there: the lead moved on. Marked in journal order, so nothing after
   // this request is filed under the old one; closed when the board is settled.
@@ -1766,7 +1775,7 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // The envelope names ./starling in its closing line: that is no deliverable of the task.
   // A progress report names what was touched along the way: none of it is this card's deliverable.
   const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : progress ? [] : subject.files, message.displayThread, null);
-  if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0] };
+  if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0], ...(taskTag(message.text) ? { tagged: true } : {}) };
   if (progress) card.replay.progressBy = beat.fromId;
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });

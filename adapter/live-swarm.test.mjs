@@ -592,5 +592,29 @@ rule(19, () => {
   assert.ok(['todo', 'doing', 'review'].includes(faceOf(boardOf(rejected), 29287)[0]));
 });
 
+// 20. A note with a small ask does not retire an open task (B). On our own board the lead's "Noted, and
+// thank you …; keep the flag on every run; list it for me as a bug" (#40161, no task tag) retired heron's
+// open task "[task: R17: the founder's opening line]" (#39869) as "Answered · nothing left", and became a
+// card of its own named by its first words. An untagged request on the thread of a task the lead gave that
+// bird is a note on that task.
+rule(20, () => {
+  const task = said(39869, 'claudelead', ['aldo'], 'readme', 'request', '[task: R17: the opening line] Addition to R17: the opening says what a swarm is for. Put both lines side by side in the candidate.');
+  const note = said(40161, 'claudelead', ['aldo'], 'readme', 'request', 'Noted, and thank you for saying it first and stopping it at once. Keep the flag on every run; put the finding in the guides and list it for me as a bug.');
+  const end = boardOf([task, note]);
+  assert.deepEqual(end.map(key), ['post-39869'], 'the note opens no card');
+  assert.deepEqual(faceOf(end, 39869), ['todo', 'aldo', 'Not started · assigned to @aldo'], 'and the task is still open');
+  // Controls. With no task of the lead's open on the thread, the same note is a request like any other (rule 4).
+  assert.deepEqual(boardOf([note]).map(key), ['post-40161']);
+  assert.deepEqual(boardOf([{ ...task, data: { ...task.data, thread: 'guides' } }, note]).map(key).sort(), ['post-39869', 'post-40161'], 'a task on another thread is another matter');
+  // A task for another bird on the thread is not this bird's.
+  assert.deepEqual(boardOf([{ ...task, data: { ...task.data, delivered_to: ['bree'], mentions: ['bree'] } }, note]).map(key).sort(), ['post-39869', 'post-40161']);
+  // A new task replaces the earlier one, as before (rule 4): the lead moved on.
+  const next = said(40161, 'claudelead', ['aldo'], 'readme', 'request', '[task: R17: a guide per harness] Write one page per harness, each from a real first run.');
+  assert.deepEqual(faceOf(boardOf([task, next]), 39869), ['cancelled', 'aldo', 'Answered · nothing left']);
+  // Untagged requests replace each other, as before (the other swarm's lead tags nothing).
+  const plainTask = said(39869, 'claudelead', ['aldo'], 'readme', 'request', '@aldo write the opening line both ways and send me the two.');
+  assert.deepEqual(faceOf(boardOf([plainTask, note]), 39869), ['cancelled', 'aldo', 'Answered · nothing left']);
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');
