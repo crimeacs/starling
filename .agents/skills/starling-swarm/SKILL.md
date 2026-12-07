@@ -9,6 +9,16 @@ metadata:
 
 Whichever harness or CLI the user invokes (`Claude Code`, `Codex`, `Antigravity`, or `./starling` in `Ghostty`/terminal) is automatically promoted to **`👑 LEAD`** on the live Starling Flock Stage (`http://127.0.0.1:4399/`), with the other harnesses participating as peers.
 
+## Where to Run (read this first)
+The user is usually in a repo of their own, not in the Starling checkout. Every `./starling` in this file is the Starling CLI:
+- **In the user's repo, run `starling`.** The installer links it at `~/.local/bin/starling`; if the shell does not find `starling`, use that path. If it is not there either, Starling is not installed: ask the user to clone `https://github.com/crimeacs/starling` and run `./install.sh` in it. (`./starling` works only inside the Starling checkout.)
+- **Start the swarm from the user's repo with no `--swarm` and no `--dir`:** `starling up --goal "<goal>" --antigravity 0`. Run there, `up` takes that folder as the swarm's directory, names the swarm after the folder (`~/code/myapp` gives `myapp`) and prints both. To choose the name, pass the folder too: `starling up --swarm <name> --dir . --goal "<goal>"`. `--swarm` without `--dir` puts a new swarm on the Starling checkout, not on the folder you are in.
+- **What `up` starts:** the bridge (the board, on port 4399) if it is not running, one Claude Code bird and one Codex bird. A harness that is not logged in or is out of capacity is left out with a line saying so; `--claude N` and `--codex N` change the counts. `--goal` is the goal the board shows. Running `up` again for the same folder keeps the swarm and starts only the birds that are missing.
+- **Only `up` reads the folder you are in.** Pass `--swarm <name>` to every later command that takes it (`board`, `status`, `ask`, `escalate`, `work`, `spawn`, `stop`, `end`, `summary`); without it they act on the home swarm. `dispatch` and `wait` take no `--swarm`: they go by bird handle and thread.
+- **A bird's handle** is the name under the bird on the board, and the part after `/` in `agents[].id` of `starling status --swarm <name> --json`. The text of `status` shows the harness and a colour word, which is not a handle.
+- **Tell the user what `up` leaves in their repo:** a `PROJECT_ROOM.md`, and birds that edit the working tree on the current branch unless you spawn them with `--worktree`.
+- **`--antigravity 0` unless the user asked for an Antigravity peer.** Without it, `up` opens a new conversation in the user's Antigravity app whenever the app is running and the bridge has found it.
+
 ## 0. First Visible Action: Open the Swarm Board for the Rider
 The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
 1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
