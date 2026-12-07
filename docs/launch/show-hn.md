@@ -2,13 +2,13 @@
 
 ## Title (80 characters max)
 
-Show HN: Starling – run Claude Code, Codex and Antigravity as one team
+Show HN: Starling – run several coding agents on one goal, working together
 
 Alternates:
 
-- Show HN: Starling – let coding agents try their own way and build together
+- Show HN: Starling – swarm riding: Claude Code, Codex and Antigravity on one goal
 - Show HN: Starling – a help board and an outside judge for your coding agents
-- Show HN: Starling – real Claude Code and Codex sessions, one swarm, one board
+- Show HN: Starling – let coding agents try their own way and build together
 
 ## URL
 
@@ -20,9 +20,10 @@ Let agents try things their own way. When one figures something out, help the ot
 idea behind Starling.
 
 I use Claude Code and Codex every day, and I kept being the message bus between them: copy this error to the
-other one, paste that answer back, decide who checks whose work. Starling runs several real sessions on one goal,
-each logged in as you, plus Antigravity through Google's official app. They talk over hcom, a local message bus
-for coding agents, and you watch them on a board in your browser.
+other one, paste that answer back, decide who checks whose work. Starling lets you run several coding agents on
+one goal, working together. We call that swarm riding. The agents are real Claude Code and Codex sessions on your
+machine, logged in as you, plus Antigravity through Google's official app. They talk over hcom, a local message
+bus for coding agents, and you watch them on a board in your browser.
 
 You can see the board without logging in to anything:
 `git clone https://github.com/crimeacs/starling && cd starling && ./starling demo`. It replays a synthetic,
