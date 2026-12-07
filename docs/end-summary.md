@@ -15,8 +15,8 @@ Under line one is the delivered file's path. Click it to copy it. The page canno
 "More" shows every citation, what the swarm cost, and the cards that were not verified. "Cards" shows the board.
 
 On a narrow screen the card grows to the height of its four lines, past the board's frame, so nothing is cut and
-"Do next" needs no scroll inside the card. The path shows as "…/" and the file's name; a click still copies the
-whole path, and "More" shows it.
+"Do next" needs no scroll inside the card. The path shows as "…/" and the file's name, and a long name breaks
+after "/" or "_", not inside a word. A click still copies the whole path, and "More" shows it.
 
 ## Where the answer comes from
 

@@ -176,7 +176,21 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
     return item.state === 'done' && item.review.outcome === 'accepted' && card && reviewKey(card) === item.review.key
       && card.waitingOn === 'rework' && objection && objection.by !== card.ownerId ? objection : null;
   };
-  if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done' || overturned(item))) return requests;
+  // A settled item follows its card when the card was judged since at the same head: withdrawn (a judge
+  // somebody chose took the card, or its owner handed it on) and then accepted, or rejected and then accepted
+  // by another bird. So the merge command, or a REJECT its owner was not sent, still goes out.
+  const judgedSince = item => {
+    if (item.state !== 'done') return null;
+    const card = byKey.get(item.review.card);
+    const outcome = outcomeOf(item, card);
+    if (outcome === item.review.outcome) return null;
+    if (outcome === 'accepted') return { outcome, acceptedBy: handleOf(card.acceptedBy || card.judgedBy) };
+    // Sent back by another bird, after the hand-in this item is about.
+    const objection = (card?.objections || []).at(-1);
+    return outcome === 'rejected' && card.waitingOn === 'rework' && objection && objection.by !== card.ownerId && objection.seq > submission(card)
+      ? { outcome, reject: { by: handleOf(objection.by), seq: objection.seq } } : null;
+  };
+  if (!waiting.size && !merging.size && !mine.some(item => item.state !== 'done' || overturned(item) || judgedSince(item))) return requests;
   const judges = new Set(board.flatMap(card => [card.judgedBy, card.acceptedBy,
     ...(card.objections || []).map(objection => objection?.by).filter(by => by && by !== card.ownerId)])
     .filter(id => id && id !== 'room').map(handleOf));
@@ -208,8 +222,14 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
             delete item.review.acceptedBy;
             changed = true;
           }
+          const judged = judgedSince(item);
+          if (judged) { delete item.review.reject; delete item.review.acceptedBy; Object.assign(item.review, judged); changed = true; }
           continue;
         }
+        // The bridge has just started and git has not said yet whether this head is in main: nothing is
+        // decided. The item stays as it is, with the judge it is with (the restart of 2026-12-06 23:55Z
+        // closed one and gave it to a second bird a frame later).
+        if (left?.mergeUnknown) continue;
         const outcome = outcomeOf(item, left);
         const objection = outcome === 'rejected' ? (left.objections || []).at(-1) : null;
         Object.assign(item.review, { outcome, ...(objection ? { reject: { by: handleOf(objection.by), seq: objection.seq } } : {}),

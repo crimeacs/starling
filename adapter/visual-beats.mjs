@@ -1274,6 +1274,15 @@ const openingPhase = message => {
   return /\[phase:\s*(explore|prove|build|judge|backtrack)\]/i.exec(tags)?.[1].toLowerCase() || null;
 };
 
+// A hand-in that asks for a judge in so many words, in its first line or in the sentence line that names the head.
+const ASKS_JUDGE = /\bfor (?:judging|review|a verdict)\b|\bto judge\b/i;
+const asksForJudge = message => {
+  const text = String(message.text || '').replace(/[`*]/g, '');
+  const at = message.headAt ?? 0;
+  const to = text.indexOf('\n', at);
+  return ASKS_JUDGE.test(text.trimStart().split('\n', 1)[0]) || ASKS_JUDGE.test(text.slice(text.lastIndexOf('\n', at) + 1, to < 0 ? text.length : to));
+};
+
 function applyBoardMove(slot, record, subject) {
   const { message, beat, parentSeq, reviewOnlyClaim, parentKind } = record;
   const card = slot.card;
@@ -1281,9 +1290,9 @@ function applyBoardMove(slot, record, subject) {
   const note = kind === 'counterfactual' || (kind === 'sync' && message.ams?.phase);
   const submission = kind === 'candidate' || kind === 'handoff';
   if ((!lanes[kind] && !note) || card.lane === 'cancelled' || beat.seq <= card.updatedSeq) return null;
-  // The round the card is in: the phase of the latest request or phase note on it (never a judge request).
+  // The round the card is in: the phase of the latest request or phase note on it, and who asked.
   const round = openingPhase(message);
-  if (round && round !== 'judge' && !message.judgeRequest && (kind === 'dispatch' || kind === 'sync')) slot.roundPhase = round;
+  if (round && (kind === 'dispatch' || kind === 'sync')) { slot.roundPhase = round; slot.roundBy = beat.fromId; }
   if (kind === 'dispatch' && card.lane !== 'todo') return null;
   // (R4: the pass's nudge to resume joins its card and changes nothing on it.)
   if (resumeNudge(message)) return null;
@@ -1407,7 +1416,13 @@ function applyBoardMove(slot, record, subject) {
       // R4 (lead #38199): what a bird sends back while its card is in an explore round, or marks as
       // an exploration itself, is a proposal. It waits for the lead's choice, not for a verdict; the
       // chosen one is reviewed once it is built and handed in (a later prove or build request ends the round).
-      if (submission) card.proposal = slot.roundPhase === 'explore' || openingPhase(message) === 'explore';
+      // The round ends on this card when the asker has answered the proposal and the bird then hands in a
+      // new head and asks for a judge: that is built work (lead #38967). A second candidate is another proposal.
+      if (submission) {
+        if (slot.roundPhase === 'explore' && slot.roundAnswered > slot.proposalSeq && head && !sameHead(head, slot.proposalHead) && asksForJudge(message)) slot.roundPhase = 'build';
+        card.proposal = slot.roundPhase === 'explore' || openingPhase(message) === 'explore';
+        if (card.proposal) Object.assign(slot, { proposalSeq: beat.seq, proposalHead: head || null });
+      }
     }
     if (submission) {
       if (message.judgeRequest) {
@@ -1417,6 +1432,9 @@ function applyBoardMove(slot, record, subject) {
         slot.citedSeat = Boolean(record.cited);
         slot.judgeIds = beat.toIds;
         slot.judgeAsker = beat.fromId;
+        // A judge somebody asked for a proposal makes it a review, and ends the explore round on its card (osprey #38946).
+        card.proposal = false;
+        if (slot.roundPhase === 'explore') slot.roundPhase = 'judge';
       } else if (kind === 'candidate' || slot.submissionReviewers) slot.submissionReviewers = beat.toIds;
       if (!message.judgeRequest) addContributor(slot, beat.fromId);
       slot.needsHandoff = false;
@@ -2253,6 +2271,12 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     }
     if (kind === 'handoff') handoffAudience.set(seq, message.deliveredTo);
     record.unowned = Boolean(message.ams?.verdict && parentSeq && record.parentKind === 'judge' && !linked.get(parentSeq));
+    // The asker's answer to a proposal, in plain words, moves no card; it is what a later hand-in of built
+    // work answers (osprey #38946, lead #38967). A reply to the card, or the one proposal of that bird on the thread.
+    const asked = slot => slot?.card.proposal && slot.roundBy === beat.fromId && beat.toIds.includes(slot.card.ownerId);
+    const answered = asked(linked.get(parentSeq)) ? linked.get(parentSeq)
+      : parentSeq ? null : unique(slots.filter(slot => asked(slot) && slot.card.thread === (message.displayThread || '')));
+    if (answered) answered.roundAnswered = seq;
     const named = [...headTargets(slots, record), ...judgeTargets(slots, record)];
     // The cards a verdict in doubt could have meant carry it, so its author can be asked which (bridge/swarm-review.mjs).
     if (!named.length && message.ams?.verdict) {
@@ -2544,6 +2568,8 @@ function describeCards(slots, records, rowRefs) {
     slot.card.detail = what;
   }
   const labels = new Map(slots.map(slot => [slot.card.id, slot.card.label]));
+  // Only a card that waits for a choice is a proposal: once judged, taken back or merged it is not.
+  for (const { card } of slots) if (card.proposal && !(card.lane === 'review' && card.waitingOn === 'review')) card.proposal = false;
   for (const slot of slots) slot.card.next = cardNext(slot.card, rowRefs.get(slot.card.id), id => labels.get(id));
 }
 
