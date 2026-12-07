@@ -1260,8 +1260,8 @@ const board = (...cards) => ({ agents: [], board: cards });
   const bird = s.drawn.birds.at(-1);
   const tip = s.hoverAt(bird.x, bird.y).join(' ');
   assert.match(tip, /Launch failed/, tip);
-  assert.match(tip, /exited 5s after spawn before ready \(exit code 137\)/, tip);
-  assert.doesNotMatch(tip, /status age|· model|Listening|Stalled|Inactive|Error|launch_failed/, tip);
+  assert.match(tip, /Exited 5s after spawn before ready \(exit code 137\)/, tip);
+  assert.doesNotMatch(tip, /Launch failed:|status age|· model|Listening|Stalled|Inactive|Error|launch_failed/, tip);
   s.stage.destroy();
   // In a replay of an earlier moment the row's present state says nothing: it is left out, as before.
   const replay = mount({ agents: [kestrel, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });

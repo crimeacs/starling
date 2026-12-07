@@ -4858,8 +4858,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
             pill: state === 'done' ? `✓ ${completed} done · standing by`
               : launchFailed(a) ? 'Launch failed'
               : weeklyCapacity(a.capacity).exhausted && !replayHold ? 'Grounded' : stall ? 'Stalled' : 'Error',
-            // A bird that never started has no task of its own to show: the line is hcom's reason.
-            body: plainText((launchFailed(a) && String(a.stateDetail || '').replace(/ · status age \d+s(?: · .*)?$/, '')) || stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
+            // A bird that never started has no task of its own to show: the line is hcom's reason (the pill has said "Launch failed").
+            body: plainText((launchFailed(a) && String(a.stateDetail || '').replace(/ · status age \d+s(?: · .*)?$/, '').replace(/^Launch failed:\s*/, '').replace(/^./, first => first.toUpperCase())) || stall?.task || (weeklyCapacity(a.capacity).exhausted && a.task) || a.stateDetail || a.task),
             meta: Number.isFinite(since) ? `No step for ${ageText(Math.max(0, wallTime - since))}` : '',
           };
         } else {
