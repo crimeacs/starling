@@ -65,7 +65,9 @@ Three things to know before you run it:
 - To choose the swarm's name, name the folder too: `starling up --swarm darkmode --dir . --goal "..."`.
   That form writes no `PROJECT_ROOM.md`. `--swarm` without `--dir` puts a new swarm on the Starling folder, not
   on yours.
-- Only `up` reads the folder you are in. Give every later command `--swarm myapp`.
+- A later command run in the swarm's folder, or in a folder inside it, takes that swarm and says so once:
+  `Swarm "myapp": taken from the folder ~/code/myapp. Pass --swarm <id> for another.` From any other folder,
+  pass `--swarm myapp`.
 
 With the Antigravity app open, `up` also starts one Antigravity peer, a new conversation in your app. Only the
 first `up` after a fresh install does not, because the board has not found the app yet; every later one does,
@@ -74,10 +76,8 @@ without it.
 
 ## Give it work
 
-A bird's handle is the name under it on the board. Without the board: `starling status --swarm myapp --json`,
-the part after `/` in each `agents[].id` (`starling-myapp/lilo` is `@lilo`). Plain `status` shows the harness and
-a colour word, which is not a handle.
-<!-- R17 depends: when status prints the handle (dipper), say so here in place of the --json line. -->
+A bird's handle is the name under it on the board, and the first word of its line in
+`starling status --swarm myapp`.
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
@@ -87,9 +87,9 @@ starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeo
 A task says what is true when it is done and how to report, as labelled lines
 ([the template](../../templates/ASSIGNMENT.md)). Without an `Outcome:` line, `dispatch` prints one line of advice.
 
-`dispatch` takes no `--swarm`: the handle finds the bird. `--wait` holds until the bird replies and prints the
-reply as JSON. Two toy tasks came back in 66 and 35 seconds.
-<!-- R17 depends: dispatch takes --swarm (dipper). Today it has none. -->
+Run in the swarm's folder, or with `--swarm myapp`, `dispatch` checks that `@soda` is one of that swarm's birds;
+for any other name it sends nothing and lists the birds (*not run*). `--wait` holds until the bird replies and
+prints the reply as JSON. Two toy tasks came back in 66 and 35 seconds.
 
 The task becomes a card in To do, and a report that opens with `DONE:` moves it to Review.
 <!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
