@@ -109,9 +109,10 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":14900}');
   assert.equal((await get('/api/health')).revision, revision, 'health reports the revision from startup');
 
   roster.push({ ...roster[1], name: 'moth', base_name: 'moth', session_id: 'session-moth',
-    status_context: 'tool:Bash', status_age_seconds: 660 });
+    status_context: 'tool:Bash', status_age_seconds: 780 });
   writeRoster();
-  const genuine = new Date(Date.now() - 660000).toISOString();
+  // Thirteen minutes inside one shell command: past the twelve minutes such a call gets (validation/declared-wait.test.mjs).
+  const genuine = new Date(Date.now() - 780000).toISOString();
   put.run(14800, genuine, 'status', 'moth', JSON.stringify({ status: 'active', context: 'tool:Bash' }));
   await stop();
   await start();

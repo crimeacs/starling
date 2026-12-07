@@ -24,6 +24,8 @@ const LS_ENV_FILE = join(ROOT, 'runtime', 'agy-ls-env.json');
 
 const name = (process.argv[2] || '').trim().toLowerCase();
 const model = (process.argv[3] || 'flash').trim();
+// The folder of the swarm the bird joins, when it has one of its own: its PROJECT_ROOM.md is the room to read.
+const room = process.argv[4] ? resolve(process.argv[4]) : null;
 if (!/^[a-z][a-z0-9_-]{1,23}$/.test(name)) {
   console.error('Usage: node bridge/spawn-official-antigravity.mjs <agent-name> [flash|pro|flash_lite]');
   process.exit(2);
@@ -61,7 +63,7 @@ execFileSync(HCOM_ENV, ['hcom', 'start', '--as', name], { stdio: 'inherit' });
 
 // 2. Create official first-party Antigravity conversation via ConversationService
 // The prompt ends with "How a bird works" from templates/COLLABORATOR_BRIEF.md (R15), as an hcom bird's notes do.
-const bootstrapPrompt = antigravityBootstrapPrompt({ name, root: ROOT, hcomEnv: HCOM_ENV });
+const bootstrapPrompt = antigravityBootstrapPrompt({ name, root: ROOT, hcomEnv: HCOM_ENV, room });
 // Its commands are named so that they run from the folder the bird works in (bridge/runnable.mjs).
 const firstPrompt = runnableText(bootstrapPrompt, { root: ROOT, cli: starlingCommand({ root: ROOT }) });
 

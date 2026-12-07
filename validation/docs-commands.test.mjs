@@ -147,7 +147,7 @@ test('the starling commands and flags the README and the guides show exist', () 
 
 test('COUNTERFACTUAL: a flag (on a command or alone), a command, an action, a harness or an installer flag that does not exist is reported', () => {
   const page = [
-    'Give `starling dispatch @soda --swarm myapp -- "hi"` a try, or `starling frobnicate`.',
+    'Give `starling dispatch @soda --room myapp -- "hi"` a try, or `starling frobnicate`.',
     '```bash',
     '$ starling work remove 3eb72468 --swarm myapp   # no such action',
     'starling up --goal "Dark mode" \\',
@@ -156,7 +156,7 @@ test('COUNTERFACTUAL: a flag (on a command or alone), a command, an action, a ha
     '```',
   ].join('\n');
   assert.deepEqual(commandsIn(page).map(problemOf), [
-    '"dispatch" has no --swarm in its usage',
+    '"dispatch" has no --room in its usage',
     'no command "frobnicate"',
     '"work" has no action "remove"',
     '"up" has no --birds in its usage',
@@ -164,7 +164,7 @@ test('COUNTERFACTUAL: a flag (on a command or alone), a command, an action, a ha
   ]);
   // The same lines with what exists pass, and so does everything after "--" and inside quotes.
   const good = [
-    'Give `starling dispatch @soda --thread t --wait -- "use --swarm here"` a try, or `./starling doctor`. `starling git merge --help` shows one usage line.',
+    'Give `starling dispatch @soda --swarm myapp --thread t --wait -- "use --room here"` a try, or `./starling doctor`. `starling git merge --help` shows one usage line.',
     '```bash',
     'starling work done 3eb72468 --swarm myapp   # closes the card',
     'starling up --goal "Dark mode --not-a-flag" \\',

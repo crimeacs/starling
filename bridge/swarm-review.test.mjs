@@ -537,6 +537,80 @@ rule('a withdrawn item follows its card: a verdict at the same head still brings
   } finally { gone.close(); }
 });
 
+// A live swarm, #38889 (lead #39441), and the case osprey named in #38946: the judge was asked about one head,
+// the owner handed in a later one, the judge accepted the head it was asked about, and the card (which
+// shows the later head) reads accepted.
+rule('no merge command when the accepting verdict names another head than the card shows: the lead is told instead', async s => {
+  const shape = (swarmOf, verdict) => {
+    const { asked } = deliver(swarmOf, 'wick', 'aaaaaaa', 'release-review', 'R4 reviews within the swarm');
+    swarmOf.setMerged(new Set());
+    const judge = swarmOf.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick aaaaaaa against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
+    swarmOf.say('wick', 'lead', 'Done, one more fix: bbbbbbb on bird/wick.', { thread: 'release-review', replyTo: asked });
+    swarmOf.say('vire', 'lead', verdict, { thread: 'release-judge', replyTo: judge });
+    swarmOf.frame();
+    const card = swarmOf.card(asked);
+    return { card, notices: () => claimReviewNotices(swarmOf.store, swarmOf.entry, { events: swarmOf.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }) };
+  };
+  const other = shape(s, 'VERDICT: ACCEPT — bird/wick aaaaaaa. The queue does what the brief says.');
+  assert.deepEqual([other.card.lane, other.card.waitingOn, other.card.head], ['review', 'merge', 'bbbbbbb'], 'the board reads the card as accepted');
+  const told = other.notices();
+  assert.deepEqual(told.map(notice => [notice.kind, notice.target]), [['mismatch', 'lead']], 'to the lead, not to the integrator, and no merge command');
+  assert.match(told[0].body, /Review notice: no merge asked for "R4 reviews within the swarm"/);
+  assert.match(told[0].body, /@vire's ACCEPT names aaaaaaa\. The card shows @wick's head bbbbbbb/);
+  assert.doesNotMatch(told[0].body, /^Merge it, run from/m);
+  assert.match(told[0].body, /If bbbbbbb is the head @vire judged: \.\/starling git merge @wick --approved-by @vire --sha bbbbbbb \(run from \/repo\)$/);
+  assert.deepEqual(other.notices(), [], 'once');
+  assert.equal(reviewNoticesDue(s.entry, s.store.load()), false);
+  // The same when the owner handed the later head to the judge itself and the verdict answers that hand-in.
+  const direct = swarm();
+  try {
+    const { asked } = deliver(direct, 'wick', 'aaaaaaa', 'release-review', 'R4 reviews within the swarm');
+    direct.setMerged(new Set());
+    const handIn = direct.say('wick', ['vire', 'lead'], 'For judging, one more fix: bbbbbbb on bird/wick.', { thread: 'release-review', replyTo: asked });
+    direct.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa.', { thread: 'release-review', replyTo: handIn });
+    direct.frame();
+    assert.deepEqual([direct.card(asked).waitingOn, direct.card(asked).head], ['merge', 'bbbbbbb']);
+    const sent = claimReviewNotices(direct.store, direct.entry, { events: direct.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(sent.map(notice => [notice.kind, notice.target]), [['mismatch', 'lead']]);
+    // What an earlier accept named is forgotten when a later one decides: sent back, then accepted at a new
+    // head by a verdict that came before the hand-in. The command for the new head goes out.
+    direct.say('tarn', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick bbbbbbb: one rule is missing.', { thread: 'release-review' });
+    direct.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick ccccccc, seen in the worktree before the hand-in.', { thread: 'release-judge' });
+    direct.say('wick', 'lead', 'Done, the rule is there: ccccccc on bird/wick.', { thread: 'release-review', replyTo: asked });
+    direct.frame();
+    assert.deepEqual([direct.card(asked).waitingOn, direct.card(asked).head, direct.card(asked).replay.acceptedHeads], ['merge', 'ccccccc', ['ccccccc']]);
+    const next = claimReviewNotices(direct.store, direct.entry, { events: direct.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(next.map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+    assert.match(next[0].body, /--sha ccccccc$/);
+  } finally { direct.close(); }
+  // The verdict names the head the card shows: the command, as before.
+  const same = swarm();
+  try {
+    const { notices } = shape(same, 'VERDICT: ACCEPT — bird/wick bbbbbbb (it contains aaaaaaa).');
+    const sent = notices();
+    assert.deepEqual(sent.map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+    assert.match(sent[0].body, /--sha bbbbbbb$/);
+  } finally { same.close(); }
+  // A card whose head is contained in a later accepted head of its owner is merged with that head: its own
+  // verdict names its own head, and the command is for the later one. (The card is put in by hand.)
+  for (const fields of [{ mergeWith: 'ccccccc', mergeWithBy: id('tarn') }, { coveredBy: 'post-999', coveredHead: 'ccccccc' }]) {
+    const covered = swarm();
+    try {
+      const { card } = shape(covered, 'VERDICT: ACCEPT — bird/wick bbbbbbb.');
+      covered.entry.stage.board = [{ ...card, ...fields }];
+      const sent = claimReviewNotices(covered.store, covered.entry, { events: covered.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+      assert.deepEqual(sent.map(notice => [notice.kind, notice.target]), [['merge', 'sable']], JSON.stringify(fields));
+      assert.match(sent[0].body, /--sha ccccccc$/);
+    } finally { covered.close(); }
+  }
+  // The verdict names no head at all: it judged what it answers, the command goes out.
+  const bare = swarm();
+  try {
+    const sent = shape(bare, 'VERDICT: ACCEPT — the queue does what the brief says.').notices();
+    assert.deepEqual(sent.map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+  } finally { bare.close(); }
+});
+
 rule('a judge a person dispatched holds the card: no second, automated invitation', async s => {
   const { asked } = deliver(s, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
   s.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
@@ -638,7 +712,7 @@ rule('a verdict in doubt judges nothing, and Starling asks its author once which
 
 rule('a merge command goes out only for a head Starling can merge, and it names the repo', async s => {
   const tracked = deliver(s, 'wick', '2eedef3', 'edit-E', 'x-thread official app');
-  const loose = deliver(s, 'tarn', 'dead999', 'bt-crypto', 'BRTI real money');
+  const loose = deliver(s, 'tarn', 'dead999', 'st-crypto', 'Real money table');
   s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 2eedef3.', { thread: 'edit-judge' });
   s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/tarn dead999.', { thread: 'bt-judge' });
   s.setMerged(new Map([['2eedef3', false], ['dead999', 'untracked']]));

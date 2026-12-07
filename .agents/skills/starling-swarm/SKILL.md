@@ -101,7 +101,10 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
    - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
    - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
      ```bash
-     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "Outcome: <what is true at the end, by when> Role: <builder|explorer|judge|helper> Report as: <sha, path or render> <context + acceptance check>"
+     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "Outcome: <what is true at the end, by when>
+     Role: <builder|explorer|judge|helper>
+     Report as: <sha, path or render>
+     <context + acceptance check>"
      ```
    - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
      ```bash

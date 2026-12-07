@@ -25,7 +25,7 @@ const at = offset => new Date(Date.now() + offset).toISOString();
 
 // The shape of the founder's case (lead #35902, #35922): a Codex bird's usage-limit error gave a reset time.
 const codexOut = (extra = {}) => ({ harness: 'codex', state: 'exhausted', resetsAt: at(30 * HOUR), observedAt: at(-60 * 1000),
-  source: 'Codex usage limit error', bird: 'volu', swarm: 'bain', ...extra });
+  source: 'Codex usage limit error', bird: 'vale', swarm: 'grove', ...extra });
 
 function fixtureOf(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-capacity-cli-')));
@@ -69,7 +69,7 @@ console.log(args[1] === 'list' ? fs.readFileSync(${JSON.stringify(rosterPath)}, 
     claudeLogin: createHash('sha256').update(join(fixture, 'home', '.claude')).digest('hex') };
 }
 
-const row = (handle, tool, status, tag = 'bain') => ({ name: `${tag}-${handle}`, base_name: handle, tag, tool, status, session_id: `${handle}-session` });
+const row = (handle, tool, status, tag = 'grove') => ({ name: `${tag}-${handle}`, base_name: handle, tag, tool, status, session_id: `${handle}-session` });
 
 test('R14: spawn refuses a harness whose account is out of capacity, in one line, and starts nothing; --force, another harness and a passed reset do start', t => {
   const { run, refused, launches, capacity, claudeLogin } = fixtureOf(t);
@@ -90,7 +90,7 @@ test('R14: spawn refuses a harness whose account is out of capacity, in one line
   run('spawn', 'codex', '--name', 'dove');
   assert.deepEqual(launches(), ['claude', 'codex', 'codex']);
   // A Codex turn succeeded after the error (what the bridge writes then).
-  capacity({ codex: { harness: 'codex', clearedAt: at(-1000), clearedBy: 'volu' } });
+  capacity({ codex: { harness: 'codex', clearedAt: at(-1000), clearedBy: 'vale' } });
   run('spawn', 'codex', '--name', 'lark');
   assert.equal(launches().length, 4);
 
@@ -122,32 +122,32 @@ test('R14: dispatch refuses new work for a bird whose harness is out of capacity
   const { fixture, run, refused, sends, capacity, roster } = fixtureOf(t);
   const record = codexOut();
   capacity({ codex: record });
-  roster([row('volu', 'codex', 'active'), row('kestrel', 'claude', 'listening'), row('milo', 'claude', 'active'),
-    row('finch', 'codex', 'listening'), row('robin', 'claude', 'listening', 'other'), row('gone', 'claude', 'inactive')]);
+  roster([row('vale', 'codex', 'active'), row('kelp', 'claude', 'listening'), row('milo', 'claude', 'active'),
+    row('finch', 'codex', 'listening'), row('rook', 'claude', 'listening', 'other'), row('gone', 'claude', 'inactive')]);
   const until = untilText(record);
-  assert.deepEqual(refused('dispatch', '@volu', '--thread', 'deck', '--', 'Dissect the slide template.'),
-    [1, `starling error: Codex is out of capacity ${until}; @volu cannot take work; free on other harnesses: @kestrel (Claude Code), or --force\n`],
+  assert.deepEqual(refused('dispatch', '@vale', '--thread', 'deck', '--', 'Index the report template.'),
+    [1, `starling error: Codex is out of capacity ${until}; @vale cannot take work; free on other harnesses: @kelp (Claude Code), or --force\n`],
     'free = listening, in the bird\'s swarm, on a harness that is not out: not the busy bird, the Codex bird, another swarm\'s bird or a stopped one');
   assert.deepEqual(sends(), [], 'nothing was sent');
 
   // Not a new request: a reply, a note and an ack reach the bird, to be read when it is back.
-  run('dispatch', '@volu', '--thread', 'deck', '--reply-to', '12', '--', 'Yes, the second file.');
-  run('dispatch', '@volu', '--thread', 'deck', '--intent', 'inform', '--', 'kestrel has the card now.');
-  run('dispatch', '@volu', '--thread', 'deck', '--intent', 'ack', '--', 'ok');
+  run('dispatch', '@vale', '--thread', 'deck', '--reply-to', '12', '--', 'Yes, the second file.');
+  run('dispatch', '@vale', '--thread', 'deck', '--intent', 'inform', '--', 'kelp has the card now.');
+  run('dispatch', '@vale', '--thread', 'deck', '--intent', 'ack', '--', 'ok');
   assert.equal(sends().length, 3);
-  run('dispatch', '@volu', '--thread', 'deck', '--force', '--', 'Dissect the slide template.');
+  run('dispatch', '@vale', '--thread', 'deck', '--force', '--', 'Index the report template.');
   assert.equal(sends().length, 4, '--force sends it');
-  run('dispatch', '@kestrel', '--thread', 'deck', '--', 'Dissect the slide template.');
+  run('dispatch', '@kelp', '--thread', 'deck', '--', 'Index the report template.');
   assert.equal(sends().length, 5, 'a bird on another harness is not refused');
 
   // Several targets: refused if one of them cannot take it, and nothing goes to the other either.
-  assert.match(refused('dispatch', '@kestrel', '@volu', '--thread', 'deck', '--', 'Both of you.')[1], /; @volu cannot take work; free on other harnesses: @kestrel \(Claude Code\), or --force\n$/);
+  assert.match(refused('dispatch', '@kelp', '@vale', '--thread', 'deck', '--', 'Both of you.')[1], /; @vale cannot take work; free on other harnesses: @kelp \(Claude Code\), or --force\n$/);
   assert.equal(sends().length, 5);
 
   // Nobody is free on another harness: the line says what to start.
-  roster([row('volu', 'codex', 'blocked'), row('milo', 'claude', 'active')]);
-  assert.deepEqual(refused('dispatch', '@volu', '--', 'Dissect the slide template.'),
-    [1, `starling error: Codex is out of capacity ${until}; @volu cannot take work and no bird on another harness is free: spawn claude or antigravity, or --force\n`]);
+  roster([row('vale', 'codex', 'blocked'), row('milo', 'claude', 'active')]);
+  assert.deepEqual(refused('dispatch', '@vale', '--', 'Index the report template.'),
+    [1, `starling error: Codex is out of capacity ${until}; @vale cannot take work and no bird on another harness is free: spawn claude or antigravity, or --force\n`]);
   // Claude is per login. @heron's login is out; @wren is a Claude bird on another login, @finch a Codex bird.
   // "Other harnesses" means that: the line names @finch, and sends the lead nowhere near another Claude bird.
   const [out, fine] = ['a'.repeat(64), 'b'.repeat(64)];
@@ -174,14 +174,14 @@ test('R14: dispatch refuses new work for a bird whose harness is out of capacity
   assert.equal(sends().length, before + 3);
   // The record no longer holds: the Codex bird gets work again.
   capacity({ codex: codexOut({ resetsAt: at(-1000), observedAt: at(-5 * HOUR) }) });
-  run('dispatch', '@volu', '--', 'Dissect the slide template.');
+  run('dispatch', '@vale', '--', 'Index the report template.');
   assert.equal(sends().length, before + 4);
 });
 
 test('R14: doctor, models and status show a harness that is out of capacity, and say so when none is', async t => {
   const { fixture, env, run, capacity } = fixtureOf(t);
   const record = codexOut();
-  const shown = `Codex is out of capacity ${untilText(record)} (Codex usage limit error, seen on @volu in swarm bain)`;
+  const shown = `Codex is out of capacity ${untilText(record)} (Codex usage limit error, seen on @vale in swarm grove)`;
   const doctor = () => JSON.parse(run('doctor', '--json')).checks.filter(check => check.name === 'capacity');
   assert.deepEqual(doctor(), [], 'no record: doctor has no capacity line');
   capacity({ codex: record });
@@ -189,7 +189,7 @@ test('R14: doctor, models and status show a harness that is out of capacity, and
     fix: 'spawn a bird on another harness, wait for the reset, or pass --force to spawn and dispatch' }]);
 
   const models = JSON.parse(run('models', '--json'));
-  assert.deepEqual(models.capacity.map(entry => [entry.harness, entry.state, entry.bird]), [['codex', 'exhausted', 'volu']]);
+  assert.deepEqual(models.capacity.map(entry => [entry.harness, entry.state, entry.bird]), [['codex', 'exhausted', 'vale']]);
   assert.ok(run('models').includes(`\n=== Capacity on this machine ===\n   ! ${shown}\n`));
 
   const server = createServer((_req, response) => {
