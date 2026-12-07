@@ -27,10 +27,10 @@ function rule(number, body) {
 }
 
 // 1. The reviewed work has its author as owner (item 1). The lead's judge request #30929 names no owner;
-// @btwx then submitted to the judge three times on that card (#31926, #32722, #33116). Each is a
+// @aldo then submitted to the judge three times on that card (#31926, #32722, #33116). Each is a
 // resubmission: the card waits for the judge, and each of the judge's ACCEPTs lands.
 // (Re-derived against main's R4 with the commit names back in the slice: each hand-in names a commit on
-// bird/btwx, and a card is Done for the commit its verdict names.)
+// bird/aldo, and a card is Done for the commit its verdict names.)
 rule(1, () => {
   const upTo = seq => distillBoardCards({ room: null, agents, events: events.filter(e => e.id <= seq), idByHandle, leadId, maxCards: 1000 })
     .find(c => key(c) === 'post-30929');
@@ -38,25 +38,25 @@ rule(1, () => {
   assert.deepEqual([upTo(31800).ownerId, upTo(31800).lane], [null, 'review']);
   // After resubmission #31926 and before its verdict, the card is in Review and waits for the judge.
   const waiting = upTo(32070);
-  assert.deepEqual([waiting.lane, waiting.ownerId, waiting.awaitingId, waiting.head], ['review', id('btwx'), id('btjudge'), '73a08ef']);
-  assert.equal(waiting.next, "Waiting for @btjudge's verdict");
+  assert.deepEqual([waiting.lane, waiting.ownerId, waiting.awaitingId, waiting.head], ['review', id('aldo'), id('jude'), '73a08ef']);
+  assert.equal(waiting.next, "Waiting for @jude's verdict");
   // The ACCEPT of the last resubmission (#33373) names the commit handed in with #33116 and closes the card.
   const accepted = upTo(33373);
-  assert.deepEqual([accepted.lane, accepted.ownerId, accepted.judgedBy, accepted.head, accepted.updatedSeq], ['done', id('btwx'), id('btjudge'), '7a5fe18', 33373]);
-  assert.equal(accepted.next, 'Done · verified by @btjudge');
+  assert.deepEqual([accepted.lane, accepted.ownerId, accepted.judgedBy, accepted.head, accepted.updatedSeq], ['done', id('aldo'), id('jude'), '7a5fe18', 33373]);
+  assert.equal(accepted.next, 'Done · verified by @jude');
   // #33444 is a reply to that verdict that hands in a next commit (the scorer fix): the card waits again.
   // The judge's "no further change needed" (#33480) is no verdict line, and it is no objection either.
   const again = upTo(33480);
-  assert.deepEqual([again.lane, again.ownerId, again.reviewerId, again.head, again.waitingOn], ['review', id('btwx'), id('btjudge'), '758b4cc', 'review']);
-  assert.equal(again.next, "Waiting for @btjudge's verdict", 'not "Changes requested"');
+  assert.deepEqual([again.lane, again.ownerId, again.reviewerId, again.head, again.waitingOn], ['review', id('aldo'), id('jude'), '758b4cc', 'review']);
+  assert.equal(again.next, "Waiting for @jude's verdict", 'not "Changes requested"');
   // At the founder's minute the bird has handed in a later commit on the same branch (#33601, the runbook):
   // main's R4 has this card judged with that one.
   const reviewed = card(30929);
-  assert.deepEqual([reviewed.lane, reviewed.ownerId, reviewed.reviewerId, reviewed.updatedSeq], ['review', id('btwx'), id('btjudge'), 33444]);
+  assert.deepEqual([reviewed.lane, reviewed.ownerId, reviewed.reviewerId, reviewed.updatedSeq], ['review', id('aldo'), id('jude'), 33444]);
   assert.equal(reviewed.next, 'Waiting with the later head 8c6f08c');
   // Counterfactual: had #33444 named no commit (the slice as it was scrubbed first), it is the owner's note on
   // its accepted card, and the card stays Done.
-  const noCommit = events.map(e => e.id === 33444 ? { ...e, data: { ...e.data, text: e.data.text.replace(': bird/btwx 758b4cc', '') } } : e);
+  const noCommit = events.map(e => e.id === 33444 ? { ...e, data: { ...e.data, text: e.data.text.replace(': bird/aldo 758b4cc', '') } } : e);
   const plain = distillBoardCards({ room: null, agents, events: noCommit, idByHandle, leadId, maxCards: 1000 }).find(c => key(c) === 'post-30929');
   assert.deepEqual([plain.lane, plain.updatedSeq], ['done', 33373]);
 });
@@ -73,85 +73,85 @@ rule(2, () => {
   assert.equal(say('One further change needed: restore the default.'), 'finding');
 });
 
-// 3. A verdict older than the latest resubmission does not close the card (#33700). @btquake submitted a
+// 3. A verdict older than the latest resubmission does not close the card (#33700). @cato submitted a
 // new commit to the judge at 21:00; the card was shown Done with the ACCEPT #27709 of 16:44.
 rule(3, () => {
   const executor = card(27401);
   assert.equal(executor.lane, 'review', 'an unjudged commit is not Done');
-  assert.equal(executor.ownerId, id('btquake'));
-  assert.equal(executor.next, "Waiting for @btjudge's verdict");
+  assert.equal(executor.ownerId, id('cato'));
+  assert.equal(executor.next, "Waiting for @jude's verdict");
   assert.equal(executor.verifiedBy, null);
   // Control: without the new submission the old ACCEPT stands.
   const before = distillBoardCards({ room: null, agents, events: events.filter(e => e.id < 33700), idByHandle, leadId, maxCards: 1000 })
     .find(c => key(c) === 'post-27401');
-  assert.deepEqual([before.lane, before.judgedBy, before.updatedSeq], ['done', id('btjudge'), 27709]);
+  assert.deepEqual([before.lane, before.judgedBy, before.updatedSeq], ['done', id('jude'), 27709]);
 });
 
 // 4. The lead's request to one bird is a card, owned by that bird, even on a thread that has cards (items 1, 2).
 rule(4, () => {
   const runbook = card(33486);
-  assert.ok(runbook, 'the lead\'s request #33486 to @btwx has a card');
-  assert.equal(runbook.ownerId, id('btwx'));
+  assert.ok(runbook, 'the lead\'s request #33486 to @aldo has a card');
+  assert.equal(runbook.ownerId, id('aldo'));
   assert.equal(runbook.lane, 'review', 'the bird delivered (#33601): it waits for the lead');
   assert.equal(runbook.awaitingId, leadId);
   assert.match(runbook.label, /runbook/i, `named from the request, not from a file: "${runbook.label}"`);
   const deploy = card(33212);
-  assert.deepEqual([deploy.ownerId, deploy.lane, deploy.awaitingId, deploy.updatedSeq], [id('btquake'), 'review', leadId, 33828]);
-  // @btecon answered the lead (#33641), then asked the judge about its own card (#33646); the ACCEPT #33830 closes it.
+  assert.deepEqual([deploy.ownerId, deploy.lane, deploy.awaitingId, deploy.updatedSeq], [id('cato'), 'review', leadId, 33828]);
+  // @bree answered the lead (#33641), then asked the judge about its own card (#33646); the ACCEPT #33830 closes it.
   const units = card(33472);
-  assert.deepEqual([units.ownerId, units.lane, units.judgedBy, units.updatedSeq], [id('btecon'), 'done', id('btjudge'), 33830]);
-  assert.equal(units.next, 'Done · verified by @btjudge');
+  assert.deepEqual([units.ownerId, units.lane, units.judgedBy, units.updatedSeq], [id('bree'), 'done', id('jude'), 33830]);
+  assert.equal(units.next, 'Done · verified by @jude');
   // Control: a request to two birds, or a reply inside another card's chain, opens no card of its own.
   const two = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
-    { ...event(33486), id: 34200, data: { ...event(33486).data, delivered_to: ['btwx', 'btecon'], mentions: ['btwx', 'btecon'] } }] });
+    { ...event(33486), id: 34200, data: { ...event(33486).data, delivered_to: ['aldo', 'bree'], mentions: ['aldo', 'bree'] } }] });
   assert.equal(two.find(c => key(c) === 'post-34200'), undefined);
   // Control: a bird that is not the lead does not get a card for every request it sends.
   const peer = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
-    { ...event(33486), id: 34201, instance: 'btcrypto', data: { ...event(33486).data, from: 'btcrypto', thread: 'bt-quake' } }] });
+    { ...event(33486), id: 34201, instance: 'dune', data: { ...event(33486).data, from: 'dune', thread: 'dock-c' } }] });
   assert.equal(peer.find(c => key(c) === 'post-34201'), undefined);
   // The lead's request that reads as a fix order ("fix the restart path") is a request all the same: the
   // bird it went to holds its card. Shape of #23871, which fell on the thread's only card and made the lead its owner.
   const order = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
-    { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'bt-quake', delivered_to: ['btquake'], mentions: ['btquake'],
-      text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @btquake now patch the executor so the day maximum survives a restart, then resubmit.' } }] });
-  const orderEvent = { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'bt-quake', delivered_to: ['btquake'], mentions: ['btquake'],
-    text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @btquake now patch the executor so the day maximum survives a restart, then resubmit.' } };
+    { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'dock-c', delivered_to: ['cato'], mentions: ['cato'],
+      text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @cato now patch the executor so the day maximum survives a restart, then resubmit.' } }] });
+  const orderEvent = { ...event(33486), id: 34202, data: { ...event(33486).data, thread: 'dock-c', delivered_to: ['cato'], mentions: ['cato'],
+    text: 'All four FIXED-v2 items are in. Fixed the restart path on the branch; @cato now patch the executor so the day maximum survives a restart, then resubmit.' } };
   assert.equal(classifyMessageBeat(orderEvent, { idByHandle }).beatKind, 'fix', 'the control reads as a fix report, as #23871 did');
   const fixCard = order.find(c => key(c) === 'post-34202');
   assert.ok(fixCard, "the lead's fix order has a card");
-  assert.deepEqual([fixCard.lane, fixCard.ownerId], ['todo', id('btquake')]);
+  assert.deepEqual([fixCard.lane, fixCard.ownerId], ['todo', id('cato')]);
   assert.ok(order.every(c => c.ownerId !== leadId || key(c) === 'post-34202'), 'no card is handed to the lead by its own request');
 });
 
 // 5. The lead's next request to the same bird on the thread retires the answered one (never Done).
 rule(5, () => {
-  // @btquake reported on #33212 (#33828 names no commit to judge). The lead asks it for the next thing.
+  // @cato reported on #33212 (#33828 names no commit to judge). The lead asks it for the next thing.
   const next = { ...event(33212), id: 34300, ts: '2026-12-06T21:20:00.000000+00:00',
-    data: { ...event(33212).data, text: '@btquake thanks. Now write the rollback steps for the same branch.' } };
+    data: { ...event(33212).data, text: '@cato thanks. Now write the rollback steps for the same branch.' } };
   const later = distillBoardCards({ room: null, agents, events: [...events, next], idByHandle, leadId, maxCards: 1000 });
   const old = later.find(c => key(c) === 'post-33212');
   assert.deepEqual([old.lane, old.retiredAs], ['cancelled', 'answered']);
-  assert.deepEqual([later.find(c => key(c) === 'post-34300').lane, later.find(c => key(c) === 'post-34300').ownerId], ['todo', id('btquake')]);
+  assert.deepEqual([later.find(c => key(c) === 'post-34300').lane, later.find(c => key(c) === 'post-34300').ownerId], ['todo', id('cato')]);
   // Control (main's R4): a request its bird answered with a commit (#33601 on #33486) is not retired by the
   // lead's next request. The commit waits for a verdict.
   const more = { ...event(33486), id: 34302, ts: '2026-12-06T21:20:30.000000+00:00',
-    data: { ...event(33486).data, text: '@btwx thanks. Now write the rollback steps for the same branch.' } };
+    data: { ...event(33486).data, text: '@aldo thanks. Now write the rollback steps for the same branch.' } };
   const held = distillBoardCards({ room: null, agents, events: [...events, more], idByHandle, leadId, maxCards: 1000 });
   assert.deepEqual([held.find(c => key(c) === 'post-33486').lane, held.find(c => key(c) === 'post-33486').head], ['review', '8c6f08c']);
-  assert.deepEqual([held.find(c => key(c) === 'post-34302').lane, held.find(c => key(c) === 'post-34302').ownerId], ['todo', id('btwx')]);
+  assert.deepEqual([held.find(c => key(c) === 'post-34302').lane, held.find(c => key(c) === 'post-34302').ownerId], ['todo', id('aldo')]);
   // Control: a card that waits for a judge, or is Done, is not retired by the lead's next request.
   const again = { ...event(33472), id: 34301, ts: '2026-12-06T21:21:00.000000+00:00',
-    data: { ...event(33472).data, text: '@btecon apply the same change to the third unit.' } };
+    data: { ...event(33472).data, text: '@bree apply the same change to the third unit.' } };
   const kept = distillBoardCards({ room: null, agents, events: [...events, again], idByHandle, leadId, maxCards: 1000 });
   assert.equal(kept.find(c => key(c) === 'post-33472').lane, 'done');
 });
 
-// 6. A bird's "Progress:" owns a card in Doing (item 1). #33694 says what @btwx moved on to; #34182 updates it.
+// 6. A bird's "Progress:" owns a card in Doing (item 1). #33694 says what @aldo moved on to; #34182 updates it.
 rule(6, () => {
   const progress = card(33694);
   assert.ok(progress, 'the progress report has a card');
-  assert.deepEqual([progress.lane, progress.ownerId, progress.updatedSeq], ['doing', id('btwx'), 34182]);
-  assert.equal(progress.next, 'In progress · @btwx');
+  assert.deepEqual([progress.lane, progress.ownerId, progress.updatedSeq], ['doing', id('aldo'), 34182]);
+  assert.equal(progress.next, 'In progress · @aldo');
   assert.match(progress.label, /follow-ups/i, `named from what the bird is on now: "${progress.label}"`);
   assert.equal(classifyMessageBeat(event(33694), { idByHandle }).beatKind, 'progress');
   // The lead's older request to this bird on this thread (#28183, acknowledged, never reported on) does not
@@ -160,12 +160,12 @@ rule(6, () => {
   assert.deepEqual([stale.lane, stale.retiredAs, stale.updatedSeq < 33694], ['cancelled', 'answered', true], 'the older request is retired, untouched by the progress report');
   // Control: the lead's own progress note opens no card.
   const own = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000, events: [...events,
-    { ...event(34182), id: 34400, instance: 'claudelead', data: { ...event(34182).data, from: 'claudelead', delivered_to: ['btwx'], mentions: ['btwx'] } }] });
+    { ...event(34182), id: 34400, instance: 'claudelead', data: { ...event(34182).data, from: 'claudelead', delivered_to: ['aldo'], mentions: ['aldo'] } }] });
   assert.equal(own.find(c => key(c) === 'post-34400'), undefined);
   // Control: progress on a card the bird holds in To do or Doing moves that card, and opens no second one.
   const direct = [event(33486), { ...event(33694), data: { ...event(33694).data, text: 'Progress: half of the runbook is written.' } }];
   const cards = distillBoardCards({ room: null, agents, events: direct, idByHandle, leadId, maxCards: 1000 });
-  assert.deepEqual(cards.map(c => [key(c), c.lane, c.ownerId]), [['post-33486', 'doing', id('btwx')]]);
+  assert.deepEqual(cards.map(c => [key(c), c.lane, c.ownerId]), [['post-33486', 'doing', id('aldo')]]);
 });
 
 // 7. Seats: open cards that moved lately sit before Done cards (item 2).
@@ -174,12 +174,12 @@ rule(7, () => {
   const openAll = all.filter(open);
   assert.deepEqual(openAll.map(key).sort(), ['post-27401', 'post-30929', 'post-33212', 'post-33486', 'post-33694']);
   for (const c of openAll) assert.ok(ten.some(shown => shown.id === c.id), `open card ${key(c)} is among the ten`);
-  assert.ok(ten.some(c => key(c) === 'post-33472'), "@btjudge's ACCEPT of 21:04 (#33830) is among the ten");
+  assert.ok(ten.some(c => key(c) === 'post-33472'), "@jude's ACCEPT of 21:04 (#33830) is among the ten");
   assert.deepEqual(ten.hidden, { count: all.filter(c => c.lane !== 'cancelled').length - 10, open: 0 });
   // Counterfactual on the rule itself: with three seats, the three newest open cards hold them, no Done card.
   assert.deepEqual(distill(3).map(c => c.lane).filter(lane => lane === 'done'), []);
   // Control: an open card that last moved long ago still yields to newer Done work (the existing 1200-event window).
-  const stale = { ...event(33486), id: 20000, ts: '2026-12-06T09:00:00.000000+00:00', data: { ...event(33486).data, thread: 'bt-old', delivered_to: ['btcrypto'], mentions: ['btcrypto'] } };
+  const stale = { ...event(33486), id: 20000, ts: '2026-12-06T09:00:00.000000+00:00', data: { ...event(33486).data, thread: 'dock-old', delivered_to: ['dune'], mentions: ['dune'] } };
   const withStale = distillBoardCards({ room: null, agents, events: [stale, ...events], idByHandle, leadId, maxCards: 3 });
   assert.equal(withStale.find(c => key(c) === 'post-20000'), undefined);
 });
@@ -190,12 +190,12 @@ rule(8, () => {
   // The state of the screenshot: the judge objects (#32070) to a review nobody owns.
   const unowned = distillBoardCards({ room: null, agents, events: events.filter(e => [30929, 32070].includes(e.id)), idByHandle, leadId, maxCards: 1000 })[0];
   assert.deepEqual([unowned.lane, unowned.ownerId, unowned.waitingOn], ['todo', null, 'rework']);
-  assert.equal(unowned.next, 'Changes requested by @btjudge · nobody assigned');
+  assert.equal(unowned.next, 'Changes requested by @jude · nobody assigned');
   // With an owner: who has to change it, and who asked.
   const owned = distillBoardCards({ room: null, agents, idByHandle, leadId, maxCards: 1000,
-    events: [event(30929), event(31926), { ...event(32070), id: 32071, data: { ...event(32070).data, delivered_to: ['btwx'], mentions: ['btwx'], reply_to: '31926', reply_to_local: 31926 } }] })[0];
-  assert.deepEqual([owned.lane, owned.ownerId], ['doing', id('btwx')]);
-  assert.equal(owned.next, 'Changes requested by @btjudge · @btwx to fix');
+    events: [event(30929), event(31926), { ...event(32070), id: 32071, data: { ...event(32070).data, delivered_to: ['aldo'], mentions: ['aldo'], reply_to: '31926', reply_to_local: 31926 } }] })[0];
+  assert.deepEqual([owned.lane, owned.ownerId], ['doing', id('aldo')]);
+  assert.equal(owned.next, 'Changes requested by @jude · @aldo to fix');
 });
 
 // 9. Titles come from the task, never from a file name or an id (items 5, 6).
@@ -286,17 +286,17 @@ rule(11, () => {
 
 // 12. "Idle now (no agent active)" is not said of a card a working bird is on (item 3).
 rule(12, () => {
-  const working = new Set([id('btwx')]);
-  const lastThread = new Map([[id('btwx'), 'bt-wx'], [id('btquake'), 'bt-quake']]);
+  const working = new Set([id('aldo')]);
+  const lastThread = new Map([[id('aldo'), 'dock-a'], [id('cato'), 'dock-c']]);
   assert.equal(cardIsLive(card(33694), { working, lastThread }).live, true, 'the owner works');
-  assert.equal(cardIsLive(card(33694), { working, lastThread }).by, id('btwx'));
+  assert.equal(cardIsLive(card(33694), { working, lastThread }).by, id('aldo'));
   assert.equal(cardIsLive(card(33486), { working, lastThread }).live, true, 'delivered, and its owner still works on that thread');
-  assert.equal(cardIsLive(card(33212), { working, lastThread }).live, false, '@btquake is not working');
+  assert.equal(cardIsLive(card(33212), { working, lastThread }).live, false, '@cato is not working');
   // The screenshot's card before the fix: no owner, yet a contributor is active on its thread.
-  const contributor = { ...card(30929), lane: 'doing', ownerId: null, replay: { contributors: [id('btwx')] } };
+  const contributor = { ...card(30929), lane: 'doing', ownerId: null, replay: { contributors: [id('aldo')] } };
   assert.equal(cardIsLive(contributor, { working, lastThread }).live, true);
   // Controls: a working bird whose last message is on another thread; a Done card; an ended swarm.
-  assert.equal(cardIsLive(contributor, { working, lastThread: new Map([[id('btwx'), 'bt-econ']]) }).live, false);
+  assert.equal(cardIsLive(contributor, { working, lastThread: new Map([[id('aldo'), 'dock-b']]) }).live, false);
   assert.equal(cardIsLive(card(33472), { working, lastThread }).live, false, 'a Done card');
   assert.equal(cardIsLive(card(30929), { working, lastThread }).live, true, 'in Review again (#33444), and its owner works on that thread');
   assert.equal(cardIsLive(card(33694), { working, lastThread, ended: true }).live, false);
@@ -304,14 +304,14 @@ rule(12, () => {
 
 // 13. The lead that has asked and is waiting says so (item 4).
 rule(13, () => {
-  const state = leadWaiting({ events, leadId, idByHandle, working: new Set([id('btwx')]) });
-  assert.deepEqual(state.waitingOn.map(w => [w.handle, w.requestId]), [['btwx', 33486]]);
+  const state = leadWaiting({ events, leadId, idByHandle, working: new Set([id('aldo')]) });
+  assert.deepEqual(state.waitingOn.map(w => [w.handle, w.requestId]), [['aldo', 33486]]);
   assert.equal(state.lastSentId, 33486);
   assert.equal(state.reportsSince, 6, 'messages birds sent the lead after its last one');
-  assert.equal(leadLine(state, NOW), 'waiting on @btwx · 27m');
+  assert.equal(leadLine(state, NOW), 'waiting on @aldo · 27m');
   // A bird that never answered is waited on, working or not.
   const silent = leadWaiting({ events: events.filter(e => e.id <= 33486), leadId, idByHandle, working: new Set() });
-  assert.deepEqual(silent.waitingOn.map(w => w.handle), ['btecon', 'btwx'], '@btquake answered (#33405) and is not working');
+  assert.deepEqual(silent.waitingOn.map(w => w.handle), ['bree', 'aldo'], '@cato answered (#33405) and is not working');
   // Everybody answered and nobody works: the lead is not waiting, the reports are.
   const idle = leadWaiting({ events, leadId, idByHandle, working: new Set() });
   assert.deepEqual(idle.waitingOn, []);
@@ -334,7 +334,7 @@ rule(14, () => {
     data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread: 'release-help',
       ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
   const board = journal => distillBoardCards({ room: null, agents: flock, events: journal, idByHandle: ids, leadId: ids.get('claudelead'), maxCards: 1000 });
-  const announcement = '[task: dipper-r8 merged] bird/dipper-r8 bc1832c is on main as 7a07921 (ibis ACCEPT #35588); the live bridge runs it. pipit, wren: merge main before your next hand-in. dipper: thank you, you are done; stand by.\nAssignment template: /Users/anovosel/Documents/starling/templates/ASSIGNMENT.md';
+  const announcement = '[task: dipper-r8 merged] bird/dipper-r8 bc1832c is on main as 7a07921 (ibis ACCEPT #35588); the live bridge runs it. pipit, wren: merge main before your next hand-in. dipper: thank you, you are done; stand by.\nAssignment template: templates/ASSIGNMENT.md';
   const decline = 'Nothing to take here (work bd403c80, auto-assigned): #35634 is an announcement, with tasks for pipit and wren only. Checked while here: main 7a07921 contains bc1832c, and the six files of that branch are byte for byte as I judged them. Closing the item.';
   const noVerdict = 'No verdict (work 96c33f1a): there is nothing to judge. The card is your announcement #35634 "Dipper-r8 merged". Closing the item.';
   // The announcement, as sent (a request to three birds) and as an inform: no card either way.
@@ -467,48 +467,48 @@ rule(16, () => {
 // request names a file; the lead's next request to that bird retires it; hours later every message that named
 // the same file was still filed on the retired card: the lead's own notes, three new requests, the commits the
 // bird handed in for them, and at 21:04 a commit nobody had judged. The board then read "Done · verified by
-// @btjudge" for that commit, on a card titled by a task of five hours earlier.
+// @jude" for that commit, on a card titled by a task of five hours earlier.
 rule(17, () => {
   const say = (seq, from, to, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: '2026-12-06T20:00:00.000000+00:00',
-    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread: 'bt-quake',
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread: 'dock-c',
       ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
   const journal = [
-    say(26981, 'claudelead', ['btquake'], 'request', '@btquake look at tools/watch/executor.py next: write down how the day maximum is kept across a restart.'),
-    say(27215, 'claudelead', ['btquake'], 'request', '@btquake now list the three inputs the replay needs, one line each.'),
+    say(26981, 'claudelead', ['cato'], 'request', '@cato look at tools/watch/executor.py next: write down how the day maximum is kept across a restart.'),
+    say(27215, 'claudelead', ['cato'], 'request', '@cato now list the three inputs the replay needs, one line each.'),
     // The lead's note about the same file reads as a finding, not as a request.
-    say(27741, 'claudelead', ['btquake'], 'request', '@btquake one problem in tools/watch/executor.py: the restart path still fails on a two-day log.'),
+    say(27741, 'claudelead', ['cato'], 'request', '@cato one problem in tools/watch/executor.py: the restart path still fails on a two-day log.'),
     // The judge's second ACCEPT of other work: a reply to nothing, it names commits no card carries.
-    say(28100, 'btjudge', ['claudelead'], 'inform', 'VERDICT: ACCEPT — bird/quake-fixes @ 8aec1ef (on 1b0ec6e): every claim checks out on a fresh clone.\nCOUNTERFACTUAL: reverted the change and the check went red.'),
-    say(31403, 'claudelead', ['btquake'], 'request', '@btquake make the downgrade rule in tools/watch/executor.py a flag, off by default.'),
-    say(31416, 'claudelead', ['btquake'], 'request', '@btquake and write the replay for tools/watch/executor.py with the flag on.'),
-    say(31878, 'btquake', ['btjudge', 'claudelead'], 'inform', 'The flag is in, off by default: bird/btquake a7b2692. The replay with the flag on is the next commit.', 31403),
-    say(33842, 'btquake', ['btjudge'], 'inform', 'Addendum to my submit of bird/quake-fixes e3d1c07: the deploy runbook and the replay of tools/watch/executor.py on the exact install set are on bird/btquake cba097c.'),
+    say(28100, 'jude', ['claudelead'], 'inform', 'VERDICT: ACCEPT — bird/drift-fixes @ 8aec1ef (on 1b0ec6e): every claim checks out on a fresh clone.\nCOUNTERFACTUAL: reverted the change and the check went red.'),
+    say(31403, 'claudelead', ['cato'], 'request', '@cato make the downgrade rule in tools/watch/executor.py a flag, off by default.'),
+    say(31416, 'claudelead', ['cato'], 'request', '@cato and write the replay for tools/watch/executor.py with the flag on.'),
+    say(31878, 'cato', ['jude', 'claudelead'], 'inform', 'The flag is in, off by default: bird/cato a7b2692. The replay with the flag on is the next commit.', 31403),
+    say(33842, 'cato', ['jude'], 'inform', 'Addendum to my submit of bird/drift-fixes e3d1c07: the deploy runbook and the replay of tools/watch/executor.py on the exact install set are on bird/cato cba097c.'),
   ];
   const kindOf = seq => classifyMessageBeat(journal.find(e => e.id === seq), { idByHandle }).beatKind;
   assert.deepEqual([26981, 27215, 27741, 31403, 31878, 33842].map(kindOf), ['dispatch', 'dispatch', 'finding', 'dispatch', 'handoff', 'handoff'], 'the slice is read as its originals were');
   const at = seq => distillBoardCards({ room: null, agents, events: journal.filter(e => e.id <= seq), idByHandle, leadId, maxCards: 1000 });
   const state = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
-  const retired = ['cancelled', 'btquake', 'Answered · nothing left'];
+  const retired = ['cancelled', 'cato', 'Answered · nothing left'];
   // The replaced request stays retired through everything that names its file.
   for (const seq of [27215, 27741, 28100, 31403, 31878, 33842]) assert.deepEqual(state(at(seq), 26981), retired, `the replaced request after #${seq}`);
   const end = at(33842);
   assert.deepEqual(end.filter(c => c.lane === 'done').map(key), [], 'nothing was judged: no card is Done');
   // The lead's new requests are cards of their own, held by the bird they went to.
-  assert.deepEqual(state(at(31403), 31403), ['todo', 'btquake', 'Not started · assigned to @btquake']);
+  assert.deepEqual(state(at(31403), 31403), ['todo', 'cato', 'Not started · assigned to @cato']);
   // The bird handed a commit in on the first of them. The lead's next request (#31416, sent before the hand-in)
   // does not retire it: a commit that waits for a verdict is not "Answered · nothing left".
   const handedIn = end.find(c => key(c) === 'post-31403');
-  assert.deepEqual([handedIn.lane, handedIn.ownerId, handedIn.head], ['review', id('btquake'), 'a7b2692']);
+  assert.deepEqual([handedIn.lane, handedIn.ownerId, handedIn.head], ['review', id('cato'), 'a7b2692']);
   assert.doesNotMatch(handedIn.next, /Answered|Done/);
   // The commit of 21:04 names the file of the bird's open request: it is handed in there, and waits for its judge.
-  assert.deepEqual(state(at(31878), 31416), ['todo', 'btquake', 'Not started · assigned to @btquake']);
-  assert.deepEqual([...state(end, 31416), end.find(c => key(c) === 'post-31416').head], ['review', 'btquake', "Waiting for @btjudge's verdict", 'cba097c']);
+  assert.deepEqual(state(at(31878), 31416), ['todo', 'cato', 'Not started · assigned to @cato']);
+  assert.deepEqual([...state(end, 31416), end.find(c => key(c) === 'post-31416').head], ['review', 'cato', "Waiting for @jude's verdict", 'cba097c']);
   // Control: a reply to the retired request is still filed on it (the bird answers what it was asked).
-  const reply = [...journal.filter(e => e.id <= 27215), say(27300, 'btquake', ['claudelead'], 'inform', 'For #26981: written down and committed, bird/btquake 4c4c4c4.', 26981)];
+  const reply = [...journal.filter(e => e.id <= 27215), say(27300, 'cato', ['claudelead'], 'inform', 'For #26981: written down and committed, bird/cato 4c4c4c4.', 26981)];
   const answered = distillBoardCards({ room: null, agents, events: reply, idByHandle, leadId, maxCards: 1000 }).find(c => key(c) === 'post-26981');
   assert.deepEqual([answered.lane, answered.head, answered.updatedSeq], ['review', '4c4c4c4', 27300]);
   // Control: with no newer request from the lead, a later message that names the file is filed on the request's card, as before.
-  const only = [journal[0], say(27741, 'btquake', ['claudelead'], 'inform', 'Status of tools/watch/executor.py: half of it is written down.')];
+  const only = [journal[0], say(27741, 'cato', ['claudelead'], 'inform', 'Status of tools/watch/executor.py: half of it is written down.')];
   assert.equal(distillBoardCards({ room: null, agents, events: only, idByHandle, leadId, maxCards: 1000 }).find(c => key(c) === 'post-26981').updatedSeq, 27741);
 });
 

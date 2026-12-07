@@ -5682,7 +5682,7 @@ function mountFlockStage(canvas, callbacks = {}) {
     return key ? birdHandle(key, nodes.get(key)?.agent) : '';
   }
 
-  /** R12: what the lead waits for, from its swarm's journal: "waiting on @btwx · 27m", else when it last wrote. */
+  /** R12: what the lead waits for, from its swarm's journal: "waiting on @aldo · 27m", else when it last wrote. */
   function leadWaitLine(a, wallTime) {
     const waiting = a?.isLead && isRecord(a.waiting) ? a.waiting : null;
     if (!waiting) return '';
@@ -6791,7 +6791,7 @@ function mountFlockStage(canvas, callbacks = {}) {
             // The lead perches on the board's edge: its name sits beside it, clear of the board header.
             ctx.textAlign = 'left';
             ctx.fillText(ellipsizeSingleLine(name, ctx.font, 140), px + size * 0.62, py - size * 0.18);
-            // R12: a lead that asked a bird and waits says so ("waiting on @btwx · 27m"), under its name.
+            // R12: a lead that asked a bird and waits says so ("waiting on @aldo · 27m"), under its name.
             const waitLine = replayHold ? '' : leadWaitLine(a, wallTime);
             if (waitLine) {
               ctx.font = `500 ${compact ? 9 : 10}px ${FONT_UI}`;

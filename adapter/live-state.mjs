@@ -87,7 +87,7 @@ function age(ms) {
   return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
 }
 
-/** The lead's line on the stage: "waiting on @btwx · 27m", or "last message 27m ago · 6 reports since". */
+/** The lead's line on the stage: "waiting on @aldo · 27m", or "last message 27m ago · 6 reports since". */
 export function leadLine(state, now = Date.now()) {
   if (!state?.lastSentAt) return '';
   const since = iso => { const ms = Date.parse(iso || ''); return Number.isFinite(ms) ? age(now - ms) : ''; };

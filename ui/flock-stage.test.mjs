@@ -1240,7 +1240,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
-// R12: a working swarm looks like it is working. The hover names birds by the handle people type (@btwx),
+// R12: a working swarm looks like it is working. The hover names birds by the handle people type (@aldo),
 // never by the harness's running number ("Claude Code #4"); a rework says who has to change what, for whom;
 // a card is live when the bridge found a working bird on it; the lead says what it waits for.
 {
@@ -1249,45 +1249,45 @@ const board = (...cards) => ({ agents: [], board: cards });
   const lead = waiting => ({ id: 'room/claudelead', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'listening', isLead: true,
     ...(waiting ? { waiting } : {}) });
   const birds = waiting => [lead(waiting),
-    { id: 'room/btwx', name: 'Claude Code #3', provider: 'Claude Code', variant: 'jade', state: 'active', liveActivity: 'Bash: replay the day' },
-    { id: 'room/btquake', name: 'Claude Code #2', provider: 'Claude Code', variant: 'cobalt', state: 'listening' },
-    { id: 'room/btjudge', name: 'Claude Code #4', provider: 'Claude Code', variant: 'rust', state: 'listening' }];
+    { id: 'room/aldo', name: 'Claude Code #3', provider: 'Claude Code', variant: 'jade', state: 'active', liveActivity: 'Bash: replay the day' },
+    { id: 'room/cato', name: 'Claude Code #2', provider: 'Claude Code', variant: 'cobalt', state: 'listening' },
+    { id: 'room/jude', name: 'Claude Code #4', provider: 'Claude Code', variant: 'rust', state: 'listening' }];
   const source = (id, from) => ({ provenance: { kind: 'message', id, label: `Message #${id} from @${from}`, href: `/api/source?swarm=starling&event=${id}` } });
-  const rework = card({ id: 'post-30929', title: 'Pause fixes', label: 'Pause fixes', thread: 'bt-wx', lane: 'doing', waitingOn: 'rework', badge: '!',
-    ownerId: 'room/btwx', reviewerId: 'room/btjudge', awaitingId: 'room/btwx', reworkCount: 1, next: 'Changes requested by @btjudge · @btwx to fix',
-    objections: [{ by: 'room/btjudge', reason: 'the pause is not restored', seq: 5 }], ...source(30929, 'claudelead'),
-    freshness: { lastEventId: 33480, lastEventAt: ago(2), live: true, liveBy: 'room/btwx' } });
+  const rework = card({ id: 'post-30929', title: 'Pause fixes', label: 'Pause fixes', thread: 'dock-a', lane: 'doing', waitingOn: 'rework', badge: '!',
+    ownerId: 'room/aldo', reviewerId: 'room/jude', awaitingId: 'room/aldo', reworkCount: 1, next: 'Changes requested by @jude · @aldo to fix',
+    objections: [{ by: 'room/jude', reason: 'the pause is not restored', seq: 5 }], ...source(30929, 'claudelead'),
+    freshness: { lastEventId: 33480, lastEventAt: ago(2), live: true, liveBy: 'room/aldo' } });
   // In Review, neither its owner nor its judge is working; the bridge found a working bird of the card on its thread.
-  const onThread = card({ id: 'post-27401', title: 'Executor fixes', label: 'Executor fixes', thread: 'bt-quake', lane: 'review', waitingOn: 'review',
-    ownerId: 'room/btquake', reviewerId: 'room/btjudge', awaitingId: 'room/btjudge', next: "Waiting for @btjudge's verdict", ...source(27401, 'claudelead'),
-    freshness: { lastEventId: 33700, lastEventAt: ago(3), live: true, liveBy: 'room/btwx' } });
-  const accepted = card({ id: 'post-33472', title: 'Delta check', label: 'Delta check', thread: 'bt-econ', lane: 'done', badge: '✓',
-    ownerId: 'room/btquake', reviewerId: 'room/btjudge', judgedBy: 'room/btjudge', verifiedBy: 'room/btjudge', ...source(33472, 'claudelead'),
+  const onThread = card({ id: 'post-27401', title: 'Executor fixes', label: 'Executor fixes', thread: 'dock-c', lane: 'review', waitingOn: 'review',
+    ownerId: 'room/cato', reviewerId: 'room/jude', awaitingId: 'room/jude', next: "Waiting for @jude's verdict", ...source(27401, 'claudelead'),
+    freshness: { lastEventId: 33700, lastEventAt: ago(3), live: true, liveBy: 'room/aldo' } });
+  const accepted = card({ id: 'post-33472', title: 'Delta check', label: 'Delta check', thread: 'dock-b', lane: 'done', badge: '✓',
+    ownerId: 'room/cato', reviewerId: 'room/jude', judgedBy: 'room/jude', verifiedBy: 'room/jude', ...source(33472, 'claudelead'),
     freshness: { lastEventId: 33830, lastEventAt: ago(13), live: false } });
-  const waiting = { on: [{ handle: 'btwx', requestId: 33486, since: ago(27) }], lastSentAt: ago(27), reportsSince: 6 };
+  const waiting = { on: [{ handle: 'aldo', requestId: 33486, since: ago(27) }], lastSentAt: ago(27), reportsSince: 6 };
   const s = mount({ agents: birds(waiting), board: [rework, onThread, accepted] });
 
   // Item 4: the lead that asked and waits says so on the stage, beside its name.
-  assert.ok(s.texts().includes('waiting on @btwx · 27m'), `the lead's line: ${JSON.stringify(s.texts())}`);
+  assert.ok(s.texts().includes('waiting on @aldo · 27m'), `the lead's line: ${JSON.stringify(s.texts())}`);
 
   // Items 7, 8: who has to make the changes, for whom, by handle.
   let line = s.hover('Pause fixes').join(' | ');
-  assert.match(line, /Owner: @btwx/, line);
-  assert.match(line, /Reviewer: @btjudge/, line);
-  assert.match(line, /Changes requested by @btjudge · @btwx to fix/, line);
-  assert.match(line, /Objection from @btjudge: the pause is not restored/, line);
+  assert.match(line, /Owner: @aldo/, line);
+  assert.match(line, /Reviewer: @jude/, line);
+  assert.match(line, /Changes requested by @jude · @aldo to fix/, line);
+  assert.match(line, /Objection from @jude: the pause is not restored/, line);
   assert.doesNotMatch(line, /Claude Code/, `no harness display name in a card's hover: ${line}`);
   s.leave();
 
   // Item 3: not "Idle now (no agent active)" while a bird of the swarm works on the card's thread; it is named.
   line = s.hover('Executor fixes').join(' | ');
-  assert.match(line, /🟢 Live now \(@btwx/, line);
+  assert.match(line, /🟢 Live now \(@aldo/, line);
   assert.doesNotMatch(line, /Idle now|no agent active|Claude Code/, line);
   s.leave();
 
   line = s.hover('Delta check').join(' | ');
-  assert.match(line, /Owner: @btquake/, line);
-  assert.match(line, /Judged: @btjudge/, line);
+  assert.match(line, /Owner: @cato/, line);
+  assert.match(line, /Judged: @jude/, line);
   assert.doesNotMatch(line, /Claude Code/, line);
   s.leave();
 
@@ -1299,8 +1299,8 @@ const board = (...cards) => ({ agents: [], board: cards });
 
   // A report on the lead's request waits for the lead to read it. The lead is not judging it: no "Reviewing
   // Candidate", no "Independently verifying" on the lead (seen in the render of the slice, 2026-12-06).
-  const reported = card({ id: 'post-33212', title: 'Exact deploy runbook', label: 'Exact deploy runbook', thread: 'bt-quake', lane: 'review', waitingOn: 'review',
-    ownerId: 'room/btquake', reviewerId: 'room/claudelead', awaitingId: 'room/claudelead', next: 'Reported · waiting for @claudelead', replay: { report: 33828 },
+  const reported = card({ id: 'post-33212', title: 'Exact deploy runbook', label: 'Exact deploy runbook', thread: 'dock-c', lane: 'review', waitingOn: 'review',
+    ownerId: 'room/cato', reviewerId: 'room/claudelead', awaitingId: 'room/claudelead', next: 'Reported · waiting for @claudelead', replay: { report: 33828 },
     ...source(33212, 'claudelead'), freshness: { lastEventId: 33828, lastEventAt: ago(23), live: false } });
   const birdTips = () => { const tips = s.drawn.birds.map(bird => { const tip = s.hoverAt(bird.x, bird.y).join(' | '); s.leave(); return tip; }); return tips.join(' || '); };
   s.update({ agents: birds(waiting), board: [rework, reported, accepted] });
@@ -1308,7 +1308,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.doesNotMatch(tips, /Reviewing Candidate|Independently verifying/, `a report is not a review by the lead: ${tips}`);
   assert.match(tips, /Report to read/, `the lead has a report to read: ${tips}`);
   assert.doesNotMatch(tips, /Assigned · Idle/, `a report to read is not an assignment the lead sits on: ${tips}`);
-  assert.match(tips, /Waiting on @btwx · 27m/, `the lead still says what it waits for: ${tips}`);
+  assert.match(tips, /Waiting on @aldo · 27m/, `the lead still says what it waits for: ${tips}`);
   line = s.hover('Exact deploy runbook').join(' | ');
   assert.match(line, /Reported · waiting for @claudelead/, line);
   s.leave();
@@ -1319,18 +1319,18 @@ const board = (...cards) => ({ agents: [], board: cards });
 
   // The lead's note to several birds has no single owner, and it is not unowned: the hover says who has it
   // (lead #38707: it read "Owner: Unclaimed").
-  const note = card({ id: 'post-36506', title: 'Waiting for the lead', label: 'Waiting for the lead', thread: 'bt-wx', lane: 'todo', ownerId: null,
-    sentTo: ['room/btwx', 'room/btquake'], next: 'Sent to @btwx, @btquake', ...source(36506, 'claudelead'), freshness: { lastEventId: 36506, lastEventAt: ago(4), live: false } });
+  const note = card({ id: 'post-36506', title: 'Waiting for the lead', label: 'Waiting for the lead', thread: 'dock-a', lane: 'todo', ownerId: null,
+    sentTo: ['room/aldo', 'room/cato'], next: 'Sent to @aldo, @cato', ...source(36506, 'claudelead'), freshness: { lastEventId: 36506, lastEventAt: ago(4), live: false } });
   s.update({ agents: birds(waiting), board: [rework, note, accepted] });
   line = s.hover('Waiting for the lead').join(' | ');
-  assert.match(line, /Sent to @btwx, @btquake/, line);
+  assert.match(line, /Sent to @aldo, @cato/, line);
   assert.doesNotMatch(line, /Unclaimed/, `a note two birds have is not unclaimed: ${line}`);
-  assert.equal(line.match(/Sent to @btwx, @btquake/g).length, 1, `said once: ${line}`);
+  assert.equal(line.match(/Sent to @aldo, @cato/g).length, 1, `said once: ${line}`);
   s.leave();
   // With another status line (one of them answered), the birds are still named where the owner would be.
   s.update({ agents: birds(waiting), board: [rework, { ...note, next: 'Not started' }, accepted] });
   line = s.hover('Waiting for the lead').join(' | ');
-  assert.match(line, /Sent to @btwx, @btquake/, line);
+  assert.match(line, /Sent to @aldo, @cato/, line);
   assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
   s.leave();
   // Counterfactual: the same card with no named birds is unclaimed, as before.

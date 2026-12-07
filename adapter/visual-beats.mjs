@@ -1027,7 +1027,7 @@ function reviewedSlot(slots, { message, beat }, parent, ctx) {
   return judged && slot.judgeIds?.includes(beat.fromId) ? slot : undefined;
 }
 
-// "@btwx give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
+// "@aldo give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
 function askTask(text) {
   const first = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''))
     .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
