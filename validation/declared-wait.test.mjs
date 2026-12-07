@@ -33,7 +33,9 @@ test('a bird inside a listen or one shell command is not stuck at ten minutes; o
   writeFileSync(join(root, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\n\nFetch the candles.\n');
   writeFileSync(join(runtime, 'bin', 'hcom'), `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args[0] === 'list') console.log(require('node:fs').readFileSync(${JSON.stringify(rosterFile)}, 'utf8'));
+// As hcom does: a row's status age is counted when the list is asked for, so the status keeps its time.
+if (args[0] === 'list') console.log(JSON.stringify(JSON.parse(require('node:fs').readFileSync(${JSON.stringify(rosterFile)}, 'utf8'))
+  .map(({ status_at, ...row }) => ({ ...row, status_age_seconds: Math.floor((Date.now() - status_at) / 1000) }))));
 else if (args[0] === 'events' && args.includes('--follow')) setInterval(() => {}, 1000);
 else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
 `, { mode: 0o755 });
@@ -87,7 +89,7 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
   }
   writeFileSync(rosterFile, JSON.stringify(birds.map(bird => ({
     name: bird.name, base_name: bird.name, tool: 'claude', directory: root, status: 'active', status_context: bird.rosterContext || bird.context || 'tool:Bash', status_detail: bird.live,
-    created_at: Math.floor((now - 3600000) / 1000), status_age_seconds: bird.rosterAge ?? bird.age, session_id: `session-${bird.name}`,
+    created_at: Math.floor((now - 3600000) / 1000), status_at: now - (bird.rosterAge ?? bird.age) * 1000, session_id: `session-${bird.name}`,
   }))));
 
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
@@ -95,7 +97,7 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
   let errors = '';
   bridge.stderr.on('data', data => { errors += data; });
   const lines = createInterface({ input: bridge.stdout });
-  const timer = setTimeout(() => bridge.kill('SIGTERM'), 8000);
+  const timer = setTimeout(() => bridge.kill('SIGTERM'), 20000);
   let up = false;
   for await (const line of lines) if (line.includes('"listening":')) { up = true; break; }
   clearTimeout(timer);

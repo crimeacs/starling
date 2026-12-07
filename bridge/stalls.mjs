@@ -27,7 +27,9 @@ const WAIT_BELIEVED_MS = 30 * 60 * 1000;
 // minutes, which is the silent limit itself: the bird's next step then comes seconds after the limit.
 const FOREGROUND_CALL_MS = 10 * 60 * 1000;
 // Status readers (database, journal window, roster) lag one another by seconds: this close, they speak of one status.
-const SAME_STATUS_MS = 5000;
+// The roster's time is the moment "hcom list" came back less a whole number of seconds, so it can be later than
+// the event's own time by the list's five-second limit and a second of rounding.
+const SAME_STATUS_MS = 10000;
 const OPEN = new Set(['todo', 'doing', 'review']);
 const RUNNING_CHILD = new Set(['launching', 'active', 'listening', 'blocked']);
 

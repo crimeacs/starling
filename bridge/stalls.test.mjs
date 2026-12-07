@@ -202,6 +202,9 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   const bash = 'tool:Bash';
   assert.deepEqual(newestStatus({ at: 1000, context: bash, detail: 'python3 a.py' }, { at: 90000, context: bash, detail: listen }, null), { at: 90000, context: bash, detail: listen });
   assert.deepEqual(newestStatus({ at: 88000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: bash, detail: listen }, 'the database is two seconds ahead and has no text');
+  // The roster's time is the moment the list came back less a whole number of seconds: up to the list's five-second
+  // limit and a second of rounding later than the event's own time.
+  assert.deepEqual(newestStatus({ at: 83500, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: bash, detail: listen }, 'six and a half seconds apart: still one status');
   assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000, context: 'prompt', detail: '' }), { at: 90000, context: 'prompt', detail: '' }, 'ten seconds apart: another status, whose text is not known');
   assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: '', detail: '' });
   assert.deepEqual(newestStatus({ at: 89000, context: bash, detail: listen }, { at: 90000, context: 'tool:Write', detail: 'a.md' }), { at: 90000, context: 'tool:Write', detail: 'a.md' }, 'the newest wins');
