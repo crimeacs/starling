@@ -92,7 +92,7 @@ export function reclaimFolder(err) {
   try { return statSync(folder).isDirectory() ? folder : null; } catch { return null; }
 }
 
-export function claimLeadInbox(runtimeDir, handle, { cwd } = {}) {
+export function claimLeadInbox(runtimeDir, handle) {
   // A claim needs piped stdin and must not inherit the invoking harness's tag or session.
   const claim = folder => execHcomFastSync(['start', '--as', handle], {
     env: { PATH: process.env.PATH, HCOM_DIR: join(runtimeDir, 'hcom-state') },
@@ -102,7 +102,7 @@ export function claimLeadInbox(runtimeDir, handle, { cwd } = {}) {
     ...(folder ? { cwd: folder } : {}),
   });
   try {
-    claim(cwd);
+    claim();
   } catch (err) {
     const folder = reclaimFolder(err);
     if (!folder) throw err;
@@ -121,10 +121,9 @@ export async function claimInboxAsync(handle, opts = {}) {
   }
 }
 
-export async function sendWithLeadInbox(runtimeDir, args, { env, cwd } = {}) {
-  const run = { env, ...(cwd ? { cwd } : {}) };
+export async function sendWithLeadInbox(runtimeDir, args, { env } = {}) {
   try {
-    return await execHcomFastAsync(args, run);
+    return await execHcomFastAsync(args, { env });
   } catch (err) {
     // hcom rejects unknown targets before writing the message. All other errors
     // propagate because the journal write may already have happened.
@@ -142,17 +141,17 @@ export async function sendWithLeadInbox(runtimeDir, args, { env, cwd } = {}) {
 
     for (const handle of new Set(handles)) {
       try {
-        claimLeadInbox(runtimeDir, handle, { cwd });
+        claimLeadInbox(runtimeDir, handle);
       } catch (claimErr) {
         // Say what happened, not hcom's line alone: the lead sent a task and reads a refusal about a folder.
         const said = String(claimErr.stderr || claimErr.stdout || claimErr.message || '').split('\n').map(line => line.trim()).filter(Boolean).at(-1) || 'no reason given';
         const failure = new Error(`@${handle}'s hcom inbox has lapsed and could not be claimed again: ${said.replace(/^Error:\s*/, '').replace(/\.$/, '')}. Nothing was sent.`);
-        failure.code = claimErr.code ?? 1;
+        failure.code = 1; // as a failed hcom command reads to the callers of this function
         failure.stderr = `Error: ${failure.message}\n`;
         throw failure;
       }
     }
-    return execHcomFastAsync(args, run);
+    return execHcomFastAsync(args, { env });
   }
 }
 

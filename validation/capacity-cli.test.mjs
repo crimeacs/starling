@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { HARNESS_CAPACITY_FILE, untilText } from '../bridge/harness-capacity.mjs';
+import { antigravityBootstrapPrompt, antigravitySpawnInput } from '../bridge/spawn-launch.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -245,4 +246,50 @@ test('R14: up refuses a bird count asked for on a harness that is out of capacit
   const plain = await up('--claude', '0', '--antigravity', '0').catch(error => error);
   assert.doesNotMatch(plain.stdout, /out of capacity/);
   assert.equal(launches().at(-1), 'codex');
+});
+
+// Not a capacity rule. It is here because this file has the fixture that runs the real `up` and `spawn`.
+// merlin (#42605): `up` handed the Antigravity script the name and the model only, so a bird of a swarm with
+// its own folder was told to read the checkout's PROJECT_ROOM.md.
+test('up and spawn hand an Antigravity bird the folder of its swarm, and its first prompt names that folder\'s room', async t => {
+  const { fixture, env, capacity } = fixtureOf(t);
+  for (const path of ['adapter', 'bridge', 'ui']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  const directory = join(fixture, 'project');
+  mkdirSync(directory);
+  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# the room of the swarm\n');
+  writeFileSync(join(fixture, 'PROJECT_ROOM.md'), '# the room of the checkout\n');
+  // A stand-in for the script that creates the conversation: it writes down what it was run with and where.
+  // Nothing reaches the Antigravity app.
+  const callsFile = join(fixture, 'agy-calls.jsonl');
+  writeFileSync(join(fixture, 'bridge/spawn-official-antigravity.mjs'),
+    `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ argv: process.argv, cwd: process.cwd() }) + '\\n');\n`);
+  capacity({});
+  const server = createServer((req, response) => {
+    if (req.url === '/api/health') response.end(JSON.stringify({ ok: true, root: fixture }));
+    else { response.statusCode = 404; response.end('{}'); }
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const starling = (...args) => exec(process.execPath, ['starling', ...args],
+    { cwd: fixture, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: env.HOME, STARLING_PORT: String(server.address().port) }, timeout: 30000 }).catch(error => error);
+  const calls = () => (existsSync(callsFile) ? readFileSync(callsFile, 'utf-8').trim().split('\n').map(line => JSON.parse(line)) : []);
+  const roomLine = input => antigravityBootstrapPrompt({ name: input.name, root: fixture, hcomEnv: '/h', room: input.room }).split('\n')[1];
+
+  const up = await starling('up', '--swarm', 'darkmode', '--dir', directory, '--goal', 'Support dark mode', '--claude', '0', '--codex', '0', '--antigravity', '1');
+  assert.equal(calls().length, 1, `up ran the script once\n${up.stdout}\n${up.stderr}`);
+  const byUp = antigravitySpawnInput(calls()[0].argv);
+  assert.deepEqual([byUp.name, byUp.room], ['darkmodeagy1', directory]);
+  assert.equal(roomLine(byUp), `Read ${directory}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+
+  const spawn = await starling('spawn', 'antigravity', '--swarm', 'darkmode', '--name', 'ploverb');
+  assert.equal(calls().length, 2, `spawn ran the script once\n${spawn.stdout}\n${spawn.stderr}`);
+  const bySpawn = antigravitySpawnInput(calls()[1].argv);
+  assert.deepEqual([bySpawn.name, bySpawn.room, calls()[1].cwd], ['ploverb', directory, directory]);
+
+  // COUNTERFACTUAL: a bird of the home swarm is handed the checkout, and reads the checkout's room as before.
+  const home = await starling('spawn', 'antigravity', '--name', 'agyz');
+  assert.equal(calls().length, 3, `${home.stdout}\n${home.stderr}`);
+  const atHome = antigravitySpawnInput(calls()[2].argv);
+  assert.deepEqual([atHome.name, atHome.room], ['agyz', fixture]);
+  assert.equal(roomLine(atHome), `Read ${fixture}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
 });

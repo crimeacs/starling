@@ -929,7 +929,7 @@ async function cmdUp(args) {
   const { slugifySwarmId } = await import('./bridge/multi-swarm.mjs');
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
-  const { upDirectory } = await import('./bridge/spawn-launch.mjs');
+  const { antigravitySpawnArgv, upDirectory } = await import('./bridge/spawn-launch.mjs');
   const cwd = process.cwd();
   const implicitDir = !explicitDir && !swarmId && cwd !== ROOT && !cwd.startsWith(`${ROOT}/`) ? cwd : '';
   const selectedDir = explicitDir || implicitDir;
@@ -1145,7 +1145,8 @@ async function cmdUp(args) {
     const chosenAgy = (!agyModel || agyModel === 'auto' ? autoRec.antigravity.model : agyModel) || 'flash';
     console.log(`Spawning official Antigravity peer conversation (${name}, model=${chosenAgy})...`);
     try {
-      execFileSync(process.execPath, [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), name, chosenAgy], {
+      // The swarm's folder goes with it: the bird's first prompt names that folder's PROJECT_ROOM.md.
+      execFileSync(process.execPath, antigravitySpawnArgv({ root: ROOT, name, model: chosenAgy, room: targetDir }), {
         stdio: 'ignore',
       });
       startedBird = true;
@@ -3012,7 +3013,7 @@ async function cmdSpawn(args) {
     const peerName = name || `agy${Math.random().toString(36).slice(2, 6)}`;
     const out = execFileSync(
       process.execPath,
-      [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel, roomDir || swarmDir],
+      launch.antigravitySpawnArgv({ root: ROOT, name: peerName, model: chosenModel, room: roomDir || swarmDir }),
       { cwd: directory, encoding: 'utf-8', timeout: 15000 },
     );
     if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory: swarmDir, handles: [peerName.trim().toLowerCase()] });
