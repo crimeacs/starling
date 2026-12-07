@@ -32,6 +32,8 @@ Before spawning workers or dispatching subagents, **always run**:
 ```
 This inspects each harness's live local model catalog on disk (`priority`, `context_window`, `additional_speed_tiers`, `notice.banner_id` subscription drawdown warnings, and `effort_options` recommended badges) and maps every model to its **official intended role**:
 
+Then check capacity. `./starling status` ends with a `Capacity:` line for each harness account on this machine that is out of capacity, with the time it resets (`./starling models` and `./starling doctor` show the same). Until that time, do not spawn a bird on that harness and do not dispatch new work to its birds: `./starling spawn`, `./starling up --<harness> N` and `./starling dispatch` refuse in one line that names what to use instead. `--force` overrides the refusal, for when you know the record is wrong.
+
 | Harness | Workhorse (Default for Workers & Judges) | Fast / Scoped Workers & Subagents | Frontier Advisor (NEVER Auto-Spawn as Worker!) |
 | :--- | :--- | :--- | :--- |
 | **OpenAI Codex** | **`gpt-6.2-sol` (`Sol`)** — Priority #1, `500K` context, `fast`/`ultrafast` speed tiers. Primary workhorse for coding, refactoring, tests & multi-source analysis (scale `reasoning_effort` `medium -> high -> xhigh` on `Sol` for hard tasks!). | **`gpt-6.1-terra`** (visual & computer use) · **`gpt-6-luna`** (`Luna`, high-volume simple repeatable tasks). | **`gpt-6.2-astra` (`Astra`)** — `272K` context, heavy credit draw. Reserved strictly for explicit human/advisor escalation, **never** swarm workers. |

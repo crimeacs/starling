@@ -1215,6 +1215,83 @@ Where R10 stands: fixed just now, bird/wick bbbbbbb.`, { thread: 'idle' });
   assert.deepEqual(frame.reviews.map(item => item.review.head), ['bbbbbbb']);
 });
 
+// swarmblog, 2026-12-06 (ibis #38111, point 2): at the restart on R4 the utilization pass of main had a
+// judge item in flight for "Anti-boredom rewrite 1" (work 3fd63d64, with gona for 37 seconds). The
+// review queue read only its own items and would have invited a second judge.
+rule("a card whose submission has a judge item of main's pass in flight gets no second invitation", async s => {
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words, all three checks exit 0.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  s.setMerged(new Set());
+  s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
+  // The item as main's own pass files it (reviews on, as before R4 was switched on).
+  reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', graceMs: 0, now: Date.now() + 3600_000 });
+  const filed = s.store.load().filter(item => item.autoWork?.kind === 'review');
+  assert.equal(filed.length, 1, "main's pass filed its judge item");
+  assert.equal(filed[0].autoWork.cardId, s.card(task).id);
+  const set = fields => s.store.mutate(all => { Object.assign(all.find(item => item.id === filed[0].id), fields); return all; });
+  const invited = () => { const frame = s.frame(); return planAssignments(s.workers, frame.requests).filter(assignment => assignment.item.review).length; };
+  // Open, or with a bird that can work: nobody else is asked.
+  assert.deepEqual([s.frame().reviews.length, invited()], [0, 0], 'open: it will be handed out');
+  set({ state: 'claimed', assignedTo: 'sable' });
+  assert.deepEqual([s.frame().reviews.length, invited()], [0, 0], 'claimed by sable');
+  // Its bird ran out of capacity: the submission needs another judge.
+  s.agents.find(agent => agent.id.endsWith('/sable')).capacity = { state: 'exhausted' };
+  assert.equal(s.frame().reviews.length, 1, 'sable cannot work');
+});
+rule("a judge item of main's pass for a head holds that head on whatever card names it", async s => {
+  const task = s.say('lead', 'wick', '[task: Land the parser fix] Reply with the sha.', { thread: 'parser', intent: 'request' });
+  s.say('wick', 'lead', 'READY: bird/wick is bbbbbbb. Suites pass.', { thread: 'parser', replyTo: task });
+  s.setMerged(new Set());
+  // The pass filed its item for this head from another card (it reads the head from a card's title or candidate).
+  const other = createRequest({ swarm: SWARM, startedAt: STARTED, requestedBy: 'wick', thread: 'release', type: 'backlog', body: '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Release cut bbbbbbb" (#release).' });
+  Object.assign(other, { state: 'claimed', assignedTo: 'sable', autoWork: { kind: 'review', key: 'review:post-999.zzzz', cardId: 'post-999.zzzz', head: 'bbbbbbb' } });
+  s.store.mutate(all => { all.push(other); return all; });
+  assert.equal(s.frame().reviews.length, 0, 'sable has this head');
+  // An item for another head holds nothing.
+  s.store.mutate(all => { all.find(item => item.id === other.id).autoWork.head = 'ccccccc'; return all; });
+  assert.equal(s.frame().reviews.length, 1);
+});
+rule("a judge item of main's pass that was closed without a verdict holds nothing", async s => {
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  s.setMerged(new Set());
+  s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
+  reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', graceMs: 0, now: Date.now() + 3600_000 });
+  s.store.mutate(all => { Object.assign(all.find(item => item.autoWork?.kind === 'review'), { state: 'claimed', assignedTo: 'sable' }); return all; });
+  assert.equal(s.frame().reviews.length, 0);
+  // `work done` and nothing on the card: it still waits, so the queue asks.
+  s.store.mutate(all => { Object.assign(all.find(item => item.autoWork?.kind === 'review'), { state: 'done' }); return all; });
+  assert.equal(s.frame().reviews.length, 1);
+});
+rule("an item of main's pass for an earlier submission of the card holds nothing", async s => {
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  s.setMerged(new Set());
+  s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
+  reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', graceMs: 0, now: Date.now() + 3600_000 });
+  s.store.mutate(all => { Object.assign(all.find(item => item.autoWork?.kind === 'review'), { state: 'claimed', assignedTo: 'sable' }); return all; });
+  assert.equal(s.frame().reviews.length, 0);
+  s.say('wick', 'lead', 'CANDIDATE: revision 2 of the short essay, docs/blog/short-essay.md, 967 words, three sentences changed.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  assert.equal(s.frame().reviews.length, 1, 'the new submission has no judge');
+});
+// swarmblog, 2026-12-06 (lead #38199): rafa's #37614 and vero's #37604, proposals of an explore round.
+rule('a proposal of an explore round opens no review item; the chosen one, built and handed in, does', async s => {
+  const two = s.say('lead', 'wick', '[task: Anti-boredom rewrite 2: pure PG narrative momentum (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
+  const three = s.say('lead', 'tarn', '[task: Anti-boredom rewrite 3: visceral story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
+  s.say('tarn', 'lead', 'CANDIDATE: work/blog/rewrite/3-story-first.md. BRIEF.md read first; rewrite/1-* and rewrite/2-* not opened.\n\nWord count: 785 whitespace tokens, 777 prose words by check-1000w.mjs.', { thread: 'rewrite-3', replyTo: three, intent: 'ack' });
+  const proposal = s.say('wick', 'lead', 'CANDIDATE: work/blog/rewrite/2-pg-essay.md\n\nWord count: 675 whitespace tokens, 672 prose words (check-1000w.mjs).', { thread: 'rewrite-2', replyTo: two, intent: 'ack' });
+  s.setMerged(new Set());
+  const round = s.frame();
+  assert.deepEqual([s.card(two).lane, s.card(three).lane], ['review', 'review']);
+  assert.deepEqual(round.reviews, [], 'no review item for a proposal');
+  assert.deepEqual(planAssignments(s.workers, round.requests).filter(assignment => assignment.item.review), [], 'nobody is invited');
+  const build = s.say('lead', 'wick', '[phase: prove] Rewrite 2 is the one. Build it into docs/blog/short-essay.md and post a CANDIDATE.', { thread: 'rewrite-2', replyTo: proposal, intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: docs/blog/short-essay.md is rewrite 2, built and checked: 672 words, links resolve.', { thread: 'rewrite-2', replyTo: build, intent: 'ack' });
+  const built = s.frame();
+  assert.deepEqual(built.reviews.map(item => item.requestedBy), ['wick'], 'one review item, for the built one');
+  assert.equal(planAssignments(s.workers, built.requests).filter(assignment => assignment.item.review).length, 1);
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }

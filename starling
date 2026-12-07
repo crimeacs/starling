@@ -3,10 +3,10 @@
  * Unified Starling v2 CLI (`./starling`).
  *
  * Commands:
- *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge]
+ *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
  *   ./starling status [--json]
- *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
+ *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
@@ -809,12 +809,15 @@ async function cmdUp(args) {
   let trust = false;
   let useGhostty = false;
   let restartBridge = false;
+  let force = false;
+  const asked = new Set();
 
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (flag === '--claude') wantClaude = Number(args[++i]);
-    else if (flag === '--codex') wantCodex = Number(args[++i]);
-    else if (flag === '--antigravity') wantAgy = Number(args[++i]);
+    if (flag === '--claude') { wantClaude = Number(args[++i]); asked.add('claude'); }
+    else if (flag === '--codex') { wantCodex = Number(args[++i]); asked.add('codex'); }
+    else if (flag === '--antigravity') { wantAgy = Number(args[++i]); asked.add('antigravity'); }
+    else if (flag === '--force') force = true; // R14: start birds although their harness account is out of capacity
     else if (flag === '--claude-model') claudeModel = args[++i] || '';
     else if (flag === '--codex-model') codexModel = args[++i] || '';
     else if (flag === '--agy-model') agyModel = args[++i] || '';
@@ -962,6 +965,19 @@ async function cmdUp(args) {
     execFileSync(HCOM_ENV, ['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
   }
 
+  // R14: no bird is started on a harness account that is out of capacity. A count the caller gave is refused;
+  // the default bird of that harness is left out, with one line that says so.
+  if (!force) {
+    for (const [harness, want, have] of [['claude', wantClaude, haveClaude], ['codex', wantCodex, haveCodex], ['antigravity', wantAgy, null]]) {
+      if (!(want > 0) || (have !== null && want - have <= 0)) continue;
+      const refused = await harnessSpawnRefusal(harness);
+      if (!refused) continue;
+      if (asked.has(harness)) throw new Error(refused);
+      console.log(`${refused.split(';')[0]}: starting no ${harness} bird (--force starts one anyway).`);
+      if (harness === 'claude') wantClaude = 0;
+      else if (harness === 'codex') wantCodex = 0;
+    }
+  }
   const addClaude = wantClaude - haveClaude;
   const addCodex = wantCodex - haveCodex;
   const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
@@ -1037,6 +1053,7 @@ async function cmdUp(args) {
   );
   const effectiveWantAgy = wantAgy !== null
     ? wantAgy
+    : !force && await harnessSpawnRefusal('antigravity') ? 0 // R14: no default Antigravity peer on an account that is out
     : (detectedLead.provider !== 'Antigravity' && !haveRelayedAgyPeer && existsSync(AGY_LS_ENV_FILE) ? 1 : 0);
 
   for (let i = 1; i <= effectiveWantAgy; i++) {
@@ -1091,6 +1108,7 @@ function parseSendFlags(args) {
   let evidence = null;
   let doubt = '';
   let wait = false;
+  let force = false;
   let waitTimeoutSec = 30;
   const bodyParts = [];
   let inBody = false;
@@ -1122,6 +1140,7 @@ function parseSendFlags(args) {
     else if (tok === '--evidence') evidence = args[++i] || '';
     else if (tok === '--doubt') doubt = args[++i] || '';
     else if (tok === '--wait') wait = true;
+    else if (tok === '--force') force = true;
     else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
     else bodyParts.push(tok);
   }
@@ -1139,6 +1158,7 @@ function parseSendFlags(args) {
     evidence,
     doubt,
     wait,
+    force,
     waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
     body: bodyParts.join(' ').trim(),
   };
@@ -1261,7 +1281,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
 async function cmdDispatch(args) {
   const opts = parseSendFlags(args);
   if (!opts.targets.length || !opts.body) {
-    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"');
+    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"');
   }
   const tags = [];
   if (opts.task) tags.push(`[task: ${opts.task}]`);
@@ -1271,6 +1291,15 @@ async function cmdDispatch(args) {
   const guide = opts.task ? `\nAssignment template: ${join(ROOT, 'templates', 'ASSIGNMENT.md')}` : '';
   const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide + (dispatchDigest ? ` ${dispatchDigest}` : '');
   const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
+  // R14: new work is not handed to a bird whose harness account is out of capacity. A reply, an ack or a note
+  // (anything that is not a new request) still goes through: the bird can read it when it is back.
+  if (isRootDispatch && !opts.force) {
+    const { dispatchRefusal } = await import('./bridge/harness-capacity.mjs');
+    let nativeSessions = {};
+    try { nativeSessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch {}
+    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster: readRosterSafe(), nativeSessions });
+    if (refused) throw new Error(refused);
+  }
   const out = await runFastSend({
     targets: opts.targets,
     thread: opts.thread,
@@ -2465,6 +2494,8 @@ async function cmdVerify(args) {
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     // The CLI and installer fixtures exercise startup in fresh processes.
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
+    // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
+    ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
     ...(existsSync(join(ROOT, 'validation', 'verify-slow.test.mjs'))
       ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]
       : []),
@@ -2545,6 +2576,8 @@ async function cmdVerify(args) {
     ['bridge/swarm-quiet.test.mjs', join(ROOT, 'bridge', 'swarm-quiet.test.mjs')],
     // R8: who is asked for help and in what order, silence and refusal, the Rider card when nobody can, no control tag on a card.
     ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
+    // R14: capacity is kept per harness account on this machine, until its reset time or a clean turn after it.
+    ['bridge/harness-capacity.test.mjs', join(ROOT, 'bridge', 'harness-capacity.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
@@ -2657,6 +2690,7 @@ async function cmdModels(args) {
     formatShortModelBadge,
     recommendModelsForTask,
   } = await import('./bridge/model-catalog.mjs');
+  const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
   const catalog = discoverAllHarnessModels({ force: true });
   const rec = recommendModelsForTask(taskInput, catalog);
   const roster = readRosterSafe();
@@ -2680,7 +2714,7 @@ async function cmdModels(args) {
   }
 
   if (wantJson) {
-    console.log(JSON.stringify({ catalog, recommendation: rec, active }, null, 2));
+    console.log(JSON.stringify({ catalog, recommendation: rec, active, capacity: Object.values(readHarnessCapacity(RUNTIME_DIR)) }, null, 2));
     return;
   }
 
@@ -2708,10 +2742,27 @@ async function cmdModels(args) {
     }
   }
 
+  // R14: a model on a harness account that is out of capacity cannot be used now, whatever the catalog recommends.
+  const grounded = groundedLines(RUNTIME_DIR);
+  if (grounded.length) {
+    console.log('\n=== Capacity on this machine ===');
+    for (const line of grounded) console.log(`   ! ${line}`);
+  }
+
   console.log(`\n=== Best-for-Task Selection [profile=${rec.profile}${taskInput ? ` · task="${taskInput}"` : ''}] ===`);
   console.log(`   - Claude Code : --model ${rec.recommendations.claude.model} --effort ${rec.recommendations.claude.effort}  (${rec.recommendations.claude.reason})`);
   console.log(`   - Codex       : -m ${rec.recommendations.codex.model} -c model_reasoning_effort="${rec.recommendations.codex.effort}"  (${rec.recommendations.codex.reason})`);
   console.log(`   - Antigravity : ${rec.recommendations.antigravity.model}  (${rec.recommendations.antigravity.reason})`);
+}
+
+/** R14: the line that refuses a new bird on a harness whose account is out of capacity (runtime/harness-capacity.json), or null. */
+async function harnessSpawnRefusal(harness) {
+  const { spawnRefusal } = await import('./bridge/harness-capacity.mjs');
+  let account = null;
+  if (harness === 'claude') {
+    try { account = (await import('./bridge/claude-statusline.mjs')).accountKey(process.env); } catch {}
+  }
+  return spawnRefusal(RUNTIME_DIR, harness, { account });
 }
 
 async function cmdSpawn(args) {
@@ -2728,6 +2779,7 @@ async function cmdSpawn(args) {
   let useWorktree = false;
   let trust = false;
   let wait = true;
+  let force = false;
   const writable = [];
   let yolo = false;
   for (let i = 1; i < args.length; i++) {
@@ -2751,7 +2803,13 @@ async function cmdSpawn(args) {
     else if (f === '--worktree') useWorktree = true;
     else if (f === '--trust') trust = true; // Release A1: record Claude Code trust for the bird's folder (opt-in only)
     else if (f === '--no-wait') wait = false;
+    else if (f === '--force') force = true; // R14: start it although its harness account is out of capacity
     else throw new Error(`Unknown flag for spawn: ${f}`);
+  }
+  // R14: no bird is started on a harness account that is out of capacity on this machine.
+  if (!force) {
+    const refused = await harnessSpawnRefusal(providerRaw === 'agy' ? 'antigravity' : providerRaw);
+    if (refused) throw new Error(refused);
   }
   if (trust && providerRaw !== 'claude') throw new Error('--trust records Claude Code\'s folder trust; it applies to `spawn claude` only.');
 
@@ -2934,6 +2992,11 @@ async function cmdDoctor(args) {
   if (unknown.length) throw new Error('Usage: ./starling doctor [--json]');
   const { runDoctor, formatDoctor } = await import('./bridge/doctor.mjs');
   const checks = runDoctor({ root: ROOT, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms });
+  // R14: a harness account that is out of capacity on this machine. A warning: the other harnesses still spawn.
+  const { groundedLines } = await import('./bridge/harness-capacity.mjs');
+  for (const line of groundedLines(RUNTIME_DIR)) {
+    checks.push({ name: 'capacity', level: 'warn', detail: line, fix: 'spawn a bird on another harness, wait for the reset, or pass --force to spawn and dispatch' });
+  }
   if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks }, null, 2));
   else console.log(`Starling doctor (${ROOT})\n${formatDoctor(checks)}`);
   if (checks.some(c => c.level === 'fail')) process.exitCode = 1;
@@ -3587,20 +3650,20 @@ const SEND_FLAGS = { switches: '--wait', values: SEND_VALUES, tail: true, max: I
 
 const CLI_COMMANDS = {
   models: ['[--task "<task or profile>"] [--json]', { switches: '--json', values: '--task' }],
-  spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]', {
-    switches: '--yolo --worktree --trust --no-wait --ghostty', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
+  spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty] [--force]', {
+    switches: '--yolo --worktree --trust --no-wait --ghostty --force', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
   }],
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json]', { switches: '--json' }],
   down: [''],
-  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]', {
-    switches: '--trust --ghostty --restart-bridge', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
+    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
-  dispatch: ['@<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"', { ...SEND_FLAGS, message: 'target' }],
+  dispatch: ['@<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', message: 'target' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
@@ -3826,10 +3889,16 @@ async function runStarling() {
       if (rest[i] === '--swarm') swArg = rest[++i] || '';
     }
     const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
+    // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
+    const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
+    snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else {
       if (snap.endSummary) snap.endSummaryLines = (await import('./bridge/end-summary.mjs')).summaryLines(snap.endSummary);
       printHumanStatus(snap);
+      const grounded = groundedLines(RUNTIME_DIR);
+      for (const line of grounded) console.log(`Capacity: ${line}. No bird is started on it or given new work (--force overrides).`);
+      if (!grounded.length) console.log('Capacity: no harness account is known to be out of capacity.');
     }
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');

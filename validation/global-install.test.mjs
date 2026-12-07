@@ -25,6 +25,7 @@ function fixture(t, { board = false } = {}) {
     '.agents/skills/starling-swarm/SKILL.md', '.agents/skills/starling-swarm/agents/openai.yaml',
     '.agents/skills/starling-swarm/assets/starling.svg', 'templates/PROJECT_ROOM.md',
     'bridge/doctor.mjs', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs', 'bridge/spawn-launch.mjs',
+    'bridge/harness-capacity.mjs',
   ];
   if (existsSync(join(source, 'bridge/agy-ls.mjs'))) paths.push('bridge/agy-ls.mjs');
   for (const path of paths) {
