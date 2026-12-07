@@ -164,8 +164,8 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.deepEqual(check(599, 'hcom listen 60 --name neon'), []);
   assert.equal(check(601, 'hcom listen 60 --name neon')[0]?.[0], 'silent');
   // A wait of a day does not hide a bird for a day: at most 30 minutes are believed.
-  assert.deepEqual(check(31 * 60, 'hcom listen 86400 --name neon'), []);
-  assert.equal(check(33 * 60, 'hcom listen 86400 --name neon')[0]?.[0], 'silent');
+  assert.deepEqual(check(32 * 60 - 1, 'hcom listen 86400 --name neon'), []);
+  assert.equal(check(32 * 60 + 1, 'hcom listen 86400 --name neon')[0]?.[0], 'silent');
   // A delivery that woke the bird after that call began ended the listen: the wait no longer counts.
   assert.equal(check(700, listen, { workingSince: () => sec(601) })[0]?.[0], 'silent');
   assert.deepEqual(check(700, listen, { workingSince: () => sec(599) }), []);
@@ -175,6 +175,14 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
     'hcom listen --timeout=90', 'hcom listen 120; hcom listen 240'].map(wait), [598, 595, 300, 420, 90, 360]);
   assert.deepEqual(['hcom listen', 'hcom listen --name neon', 'hcom send @lead -- listen 598', 'hcom events --last 598', 'echo hcom listening 598',
     'python3 fetch.py 598', 'hcom listen --last 5 --name neon', '', null, undefined].map(wait), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'only a listen with a stated length');
+  // Only a listen the shell would run (ibis #42499): a command that mentions one in a message, an echo, a commit
+  // subject or a file it writes says nothing of how long the bird waits. Such a bird, hung, was found at 27 minutes.
+  assert.deepEqual(['echo hcom listen 1500', 'hcom send @lead --intent inform -- "wait inside hcom listen 1500; then go on"',
+    "hcom send @lead -- 'first x; hcom listen 1500'", 'hcom send @lead -- wait with hcom listen 1500 --name neon', 'git commit -m "docs: hcom listen 1500"',
+    "cat > notes.md <<'EOF'\nhcom listen 1500 --name neon\nEOF", 'cat <<EOF > notes.md\nwait; hcom listen 1500\nEOF',
+    'hcom send @lead -- "a text cut off before its end; hcom listen 1500', 'timeout 900 hcom listen 1500'].map(wait), [0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(['echo start; hcom listen 300', 'tail -1 fetch.log | head -1; (hcom listen 240 --name neon)', 'last=$(hcom listen 300 --name neon)',
+    'cd repo\nhcom listen 300', 'echo "waiting"; hcom listen 300 --name neon 2>&1 | tail -2', 'true || hcom listen 120'].map(wait), [300, 240, 300, 300, 300, 120]);
 
   // One shell command is one status event too, and Claude Code ends a foreground command at ten minutes: two
   // more live cards were opened 2 and 8 seconds past the limit on birds that ran their suites in one command.
@@ -194,6 +202,9 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   const bash = 'tool:Bash';
   assert.deepEqual(newestStatus({ at: 1000, context: bash, detail: 'python3 a.py' }, { at: 90000, context: bash, detail: listen }, null), { at: 90000, context: bash, detail: listen });
   assert.deepEqual(newestStatus({ at: 88000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: bash, detail: listen }, 'the database is two seconds ahead and has no text');
+  // The roster's time is the moment the list came back less a whole number of seconds: up to the list's five-second
+  // limit and a second of rounding later than the event's own time.
+  assert.deepEqual(newestStatus({ at: 83500, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: bash, detail: listen }, 'six and a half seconds apart: still one status');
   assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000, context: 'prompt', detail: '' }), { at: 90000, context: 'prompt', detail: '' }, 'ten seconds apart: another status, whose text is not known');
   assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: '', detail: '' });
   assert.deepEqual(newestStatus({ at: 89000, context: bash, detail: listen }, { at: 90000, context: 'tool:Write', detail: 'a.md' }), { at: 90000, context: 'tool:Write', detail: 'a.md' }, 'the newest wins');

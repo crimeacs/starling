@@ -78,8 +78,8 @@ test('the notice in the lead\'s conversation is not a step of the lead\'s: its t
     const dir = join(home, '.gemini', 'antigravity', 'brain', id, '.system_generated', 'logs');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'transcript.jsonl'), steps.map(step => JSON.stringify(step)).join('\n') + '\n');
-    const { lastStep, lastStepAt, noticeAt } = readAntigravityTranscriptActivity(id);
-    return { lastStep, lastStepAt, noticeAt };
+    const { lastStep, lastStepAt } = readAntigravityTranscriptActivity(id);
+    return { lastStep, lastStepAt };
   };
   const at = min => new Date(Date.UTC(2026, 11, 6, 22, min)).toISOString();
   const answer = min => ({ type: 'PLANNER_RESPONSE', content: 'Dispatched four cards.', created_at: at(min) });
@@ -92,20 +92,23 @@ test('the notice in the lead\'s conversation is not a step of the lead\'s: its t
   const fromBird = min => ({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM_SDK', created_at: at(min), content: 'The following is a <SYSTEM_MESSAGE>.\n[hcom #77 thread:deck intent:ack] from neon:\nCANDIDATE: done.' });
 
   // The lead had answered and gone quiet; Starling's notice arrived 40 minutes later and nobody answered it.
-  assert.deepEqual(read([tool(1), answer(2), starling(42)]), { lastStep: 'answer', lastStepAt: at(2), noticeAt: at(42) });
+  assert.deepEqual(read([tool(1), answer(2), starling(42)]), { lastStep: 'answer', lastStepAt: at(2) });
   // Two notices in a row (two spells): still the answer before them.
-  assert.deepEqual(read([answer(2), starling(42), starling(55)]), { lastStep: 'answer', lastStepAt: at(2), noticeAt: at(55) });
+  assert.deepEqual(read([answer(2), starling(42), starling(55)]), { lastStep: 'answer', lastStepAt: at(2) });
   // A turn that was cut short before the notice is still cut short.
-  assert.deepEqual(read([answer(2), tool(5), starling(42)]), { lastStep: 'tool', lastStepAt: at(5), noticeAt: at(42) });
+  assert.deepEqual(read([answer(2), tool(5), starling(42)]), { lastStep: 'tool', lastStepAt: at(5) });
   // The lead answered the notice: that is its last step, and a sign of work at that time.
-  assert.deepEqual(read([answer(2), starling(42), answer(43)]), { lastStep: 'answer', lastStepAt: at(43), noticeAt: null });
+  assert.deepEqual(read([answer(2), starling(42), answer(43)]), { lastStep: 'answer', lastStepAt: at(43) });
   // Counterfactuals: any other message that entered the conversation is input the lead has not read.
-  assert.deepEqual(read([answer(2), fromBird(42)]), { lastStep: 'input', lastStepAt: at(42), noticeAt: null });
-  assert.deepEqual(read([answer(2), { type: 'USER_INPUT', content: 'what is the state?', created_at: at(42) }]), { lastStep: 'input', lastStepAt: at(42), noticeAt: null });
+  assert.deepEqual(read([answer(2), fromBird(42)]), { lastStep: 'input', lastStepAt: at(42) });
+  assert.deepEqual(read([answer(2), { type: 'USER_INPUT', content: 'what is the state?', created_at: at(42) }]), { lastStep: 'input', lastStepAt: at(42) });
   // The rider quoting the header is the rider's input, not Starling's notice.
   assert.deepEqual(read([answer(2), { type: 'USER_INPUT', content: jobs[0].prompt, created_at: at(42) }]).lastStep, 'input');
   // A conversation that holds nothing but the notice has no turn to read.
-  assert.deepEqual(read([starling(42)]), { lastStep: null, lastStepAt: null, noticeAt: at(42) });
+  assert.deepEqual(read([starling(42)]), { lastStep: null, lastStepAt: null });
+  // A swarm left alone for hours with the switch on: more notices than any look-back (osprey #42739, limit 1).
+  // The lead's answer before them is still its last step, so the swarm can still end by itself.
+  assert.deepEqual(read([tool(1), answer(2), ...Array.from({ length: 60 }, (_, i) => starling(3 + i % 50))]), { lastStep: 'answer', lastStepAt: at(2) });
 });
 
 test('written into a conversation, the free-birds notice says "tell the rider", not "run ./starling end"; the inbox copy keeps its line', async () => {
