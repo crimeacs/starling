@@ -105,7 +105,10 @@ const RUNTIME_DIR = join(ROOT, 'runtime');
 // wrapper and the installer in a form that runs there (bridge/runnable.mjs); a text it sends is changed where it
 // is sent, because the reader's folder is not known.
 const RUNNABLE = { root: ROOT, cli: starlingCommand({ root: ROOT }) };
-if (!sameFolder(process.cwd(), ROOT)) runnableOutput([process.stdout, process.stderr], RUNNABLE);
+const rawArgv = process.argv.slice(2);
+const dashDashIndex = rawArgv.indexOf('--');
+const jsonOutput = (dashDashIndex === -1 ? rawArgv : rawArgv.slice(0, dashDashIndex)).includes('--json');
+if (!sameFolder(process.cwd(), ROOT)) runnableOutput(jsonOutput ? [process.stderr] : [process.stdout, process.stderr], RUNNABLE);
 // A new bird's notes name `./starling ask` and the like, and the bird works in the swarm's folder.
 const runnableNotes = env => (env.HCOM_NOTES ? { ...env, HCOM_NOTES: runnableText(env.HCOM_NOTES, RUNNABLE) } : env);
 const HCOM_ENV = join(RUNTIME_DIR, 'hcom-env.sh');
@@ -3127,8 +3130,11 @@ async function cmdDoctor(args) {
   for (const line of groundedLines(RUNTIME_DIR)) {
     checks.push({ name: 'capacity', level: 'warn', detail: line, fix: 'spawn a bird on another harness, wait for the reset, or pass --force to spawn and dispatch' });
   }
-  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks }, null, 2));
-  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(checks)}`);
+  const outChecks = sameFolder(process.cwd(), ROOT)
+    ? checks
+    : checks.map(c => (c.fix ? { ...c, fix: runnableText(c.fix, RUNNABLE) } : c));
+  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks: outChecks }, null, 2));
+  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(outChecks)}`);
   if (checks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 

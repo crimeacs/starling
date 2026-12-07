@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createLeadNotice, forConversation, leadNudgeRelayOn } from './lead-notice.mjs';
+import { runnableSender, runnableText } from './runnable.mjs';
+import { leadNudge } from './swarm-quiet.mjs';
 import { idleNotice } from './work-watch.mjs';
 import { readAntigravityTranscriptActivity } from './native-children-observer.mjs';
 
@@ -30,7 +32,7 @@ test('the conversation leg is off unless the bridge was started with STARLING_LE
   }
   // The live bridge takes the switch from its environment and nowhere else.
   const server = readFileSync(new URL('./live-starling-server.mjs', import.meta.url), 'utf8');
-  assert.match(server, /createLeadNotice\(\{ send: sendOrchestrationMessage, sessions: \(\) => loadAgySessions\(\), relay: agyRelay, relayOn: leadNudgeRelayOn\(process\.env\) \}\)/);
+  assert.match(server, /createLeadNotice\(\{ send: sendOrchestrationMessage, sessions: \(\) => loadAgySessions\(\), relay: agyRelay, relayOn: leadNudgeRelayOn\(process\.env\), formatPrompt: body => runnableText\(body, RUNNABLE\) \}\)/);
   assert.match(server, /nudgeLead: nudgeLeadWhereItReads,/);
   assert.doesNotMatch(server.replace(/^\s*\/\/.*$/gm, ''), /STARLING_LEAD_NUDGE_RELAY/, 'no second reading of the switch in the server');
 });
@@ -123,4 +125,26 @@ test('written into a conversation, the free-birds notice says "tell the rider", 
   // A notice without that sentence is written as it is.
   assert.equal(forConversation('All 6 birds have reported.\nRead them and dispatch the next work, or tell the rider.'), 'All 6 birds have reported.\nRead them and dispatch the next work, or tell the rider.');
   assert.equal(forConversation('If the goal is done, run ./starling end --swarm x.'), 'If the goal is done, tell the rider.');
+
+  // Live server composition: `runnableSender` wraps hcom send while `formatPrompt` runs AFTER `forConversation`,
+  // so `idleNotice` tells the conversation rider (never `starling end`), and `./runtime/hcom-env.sh` still becomes runnable.
+  const opts = { root: '/opt/my tools/starling', cli: '"/opt/my tools/starling/starling"' };
+  const inbox = [], relayJobs = [];
+  const wired = createLeadNotice({
+    send: runnableSender(async message => { inbox.push(message); return { event_id: 4712, delivered_to: ['lead'] }; }, opts),
+    sessions: () => ({ lead: LEAD }),
+    relay: { deliver: job => { relayJobs.push(job); return Promise.resolve('delivered'); } },
+    relayOn: true,
+    formatPrompt: text => runnableText(text, opts),
+  });
+  await wired({ ...MESSAGE, thread: 'deck-9.b-idle', body });
+  assert.match(inbox[0].body, /If the goal is done, run "\/opt\/my tools\/starling\/starling" end --swarm deck-9\.b\./);
+  assert.doesNotMatch(relayJobs[0].prompt, /starling end/);
+  assert.match(relayJobs[0].prompt, /If the goal is done, tell the rider\./);
+
+  const quietBody = leadNudge({ line: 'Waiting for lead · 1 report', idleMs: 600000, endsInMs: 1000,
+    lead: { reports: 1, newest: 6, oldest: { id: 5, from: 'soda', thread: 'toggle', at: Date.parse('2026-12-07T01:00:00Z'), text: 'Done.' } } }, { id: 'deck-9.b' });
+  await wired({ ...MESSAGE, thread: 'deck-9.b-lead', body: quietBody });
+  assert.ok(relayJobs[1].prompt.includes('"/opt/my tools/starling/runtime/hcom-env.sh" hcom events'), relayJobs[1].prompt);
+  assert.doesNotMatch(relayJobs[1].prompt, /\.\/runtime\/hcom-env\.sh/);
 });

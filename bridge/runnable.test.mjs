@@ -3,7 +3,7 @@
 // Run: node --test bridge/runnable.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -115,6 +115,16 @@ test('a send function and an output stream changed this way pass everything else
   assert.equal(stream.write('Usage: ./starling up\n', 'utf8'), true);
   stream.write(bytes);
   assert.deepEqual(written, [['Usage: starling up\n', 'utf8'], [bytes]]);
+
+  // Valid JSON chunks pass through untouched even when ROOT has spaces (`doctor --json` safety).
+  const full = { root: '/opt/my tools/starling', cli: '"/opt/my tools/starling/starling"' };
+  const spacedWritten = [];
+  const spacedStream = { write: (...args) => { spacedWritten.push(args); return true; } };
+  runnableOutput([spacedStream], full);
+  const rawJson = `${JSON.stringify({ ok: false, checks: [{ name: 'hcom', level: 'fail', fix: 'Run ./install.sh' }] }, null, 2)}\n`;
+  spacedStream.write(rawJson);
+  assert.equal(spacedWritten[0][0], rawJson);
+  assert.equal(JSON.parse(spacedWritten[0][0]).checks[0].fix, 'Run ./install.sh');
 });
 
 test('the CLI prints its own name as it runs from the folder it was called in', t => {
@@ -132,15 +142,38 @@ test('the CLI prints its own name as it runs from the folder it was called in', 
   assert.match(run(elsewhere, { PATH: `${join(elsewhere, 'bin')}:/usr/bin:/bin` }), /^ {2}starling work list \[--swarm <id>\]$/m);
 });
 
+test('doctor --json emits valid JSON with properly escaped paths when ROOT has a space and cwd !== ROOT', t => {
+  const dir = scratch(t);
+  const spacedRoot = join(dir, 'co with space');
+  const elsewhere = join(dir, 'elsewhere');
+  mkdirSync(spacedRoot);
+  mkdirSync(elsewhere);
+  cpSync(join(root, 'starling'), join(spacedRoot, 'starling'));
+  for (const part of ['adapter', 'bridge', 'git', 'ui']) cpSync(join(root, part), join(spacedRoot, part), { recursive: true });
+  let out = '';
+  try {
+    out = execFileSync(process.execPath, [join(spacedRoot, 'starling'), 'doctor', '--json'],
+      { cwd: elsewhere, encoding: 'utf-8', stdio: 'pipe', env: { PATH: '/usr/bin:/bin', HOME: elsewhere, STARLING_PORT: '1' }, timeout: 20000 });
+  } catch (err) {
+    out = err.stdout || '';
+  }
+  const parsed = JSON.parse(out);
+  assert.equal(typeof parsed.ok, 'boolean');
+  const hcomCheck = parsed.checks.find(c => c.name === 'hcom');
+  assert.ok(hcomCheck?.fix, JSON.stringify(parsed.checks));
+  assert.ok(hcomCheck.fix.includes(`"${join(spacedRoot, 'install.sh')}"`), hcomCheck.fix);
+  assert.doesNotMatch(hcomCheck.fix, /\.\/install\.sh/);
+});
+
 test('the bridge sends every message of its own through the one function that makes it runnable', () => {
   // The seam is one line of wiring in a file that starts a server; this pins it, and the lead's notice, which
-  // also goes to an Antigravity conversation with the same body.
+  // also goes to an Antigravity conversation with the same body after `forConversation`.
   const server = readFileSync(join(root, 'bridge', 'live-starling-server.mjs'), 'utf-8');
   assert.match(server, /^const sendOrchestrationMessage = runnableSender\(sendStarlingMessage, RUNNABLE\);$/m);
-  assert.match(server, /^const nudgeLeadWhereItReads = runnableSender\(createLeadNotice\(\{ send: sendOrchestrationMessage,/m);
+  assert.match(server, /^const nudgeLeadWhereItReads = createLeadNotice\(\{ send: sendOrchestrationMessage, .* formatPrompt: body => runnableText\(body, RUNNABLE\) \}\);$/m);
   assert.equal([...server.matchAll(/\bsendStarlingMessage\b/g)].length, 2, 'named where it is defined and where it is wrapped, nowhere else');
   const cli = readFileSync(join(root, 'starling'), 'utf-8');
-  assert.match(cli, /^if \(!sameFolder\(process\.cwd\(\), ROOT\)\) runnableOutput\(\[process\.stdout, process\.stderr\], RUNNABLE\);$/m);
+  assert.match(cli, /^if \(!sameFolder\(process\.cwd\(\), ROOT\)\) runnableOutput\(jsonOutput \? \[process\.stderr\] : \[process\.stdout, process\.stderr\], RUNNABLE\);$/m);
   assert.match(cli, /const body = runnableText\(text, RUNNABLE\);/);
   // A text of Starling's own that the CLI sends or stores (not prints) is made runnable where it is written.
   // What a person typed into dispatch is theirs and goes as typed.

@@ -3324,7 +3324,8 @@ async function sendStarlingMessage({ target, sender, intent, thread, body, reply
 
 // R10: the one notice to a lead whose birds all wait for it: its hcom inbox, and its Antigravity
 // conversation only when the bridge was started with the switch that bridge/lead-notice.mjs names.
-const nudgeLeadWhereItReads = runnableSender(createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env) }), RUNNABLE);
+// `formatPrompt` runs AFTER `forConversation` inside `createLeadNotice`, so `runnableText` never rewrites `./starling end` before conversation wording swaps to "tell the rider."
+const nudgeLeadWhereItReads = createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env), formatPrompt: body => runnableText(body, RUNNABLE) });
 
 const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,

@@ -27,13 +27,14 @@ export function leadNudgeRelayOn(env = process.env) {
 }
 
 /**
- * @param send      async message -> hcom's receipt ({ event_id, … }); throws when the send fails
- * @param sessions  () -> the Antigravity bindings by handle ({ conversationId, role, incarnation })
- * @param relay     the relay engine (bridge/agy-relay.mjs): deliver(job) -> promise of its end state
- * @param relayOn   whether the notice is also written into an Antigravity lead's conversation
+ * @param send         async message -> hcom's receipt ({ event_id, … }); throws when the send fails
+ * @param sessions     () -> the Antigravity bindings by handle ({ conversationId, role, incarnation })
+ * @param relay        the relay engine (bridge/agy-relay.mjs): deliver(job) -> promise of its end state
+ * @param relayOn      whether the notice is also written into an Antigravity lead's conversation
+ * @param formatPrompt optional transform applied to the conversation body after forConversation(body)
  * @returns async message -> the receipt, with `relay` when the conversation leg was started
  */
-export function createLeadNotice({ send, sessions = () => ({}), relay = null, relayOn = false }) {
+export function createLeadNotice({ send, sessions = () => ({}), relay = null, relayOn = false, formatPrompt = text => text }) {
   return async function nudgeLeadWhereItReads(message) {
     const receipt = await send(message);
     if (!relayOn || !relay) return receipt;
@@ -44,7 +45,7 @@ export function createLeadNotice({ send, sessions = () => ({}), relay = null, re
     return { ...receipt, relay: relay.deliver({
       key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
       thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
-      title: `Starling to the lead (#${receipt.event_id})`, prompt: `${header}\n${forConversation(message.body)}`, marker: header, asLead: true,
+      title: `Starling to the lead (#${receipt.event_id})`, prompt: `${header}\n${formatPrompt(forConversation(message.body))}`, marker: header, asLead: true,
     }) };
   };
 }

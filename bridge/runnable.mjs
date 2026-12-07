@@ -54,10 +54,17 @@ export function runnableSender(send, options) {
   return message => send(message && typeof message.body === 'string' ? { ...message, body: runnableText(message.body, options) } : message);
 }
 
+function isJsonText(text) {
+  const trimmed = typeof text === 'string' ? text.trimStart() : '';
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return false;
+  try { JSON.parse(trimmed); return true; } catch { return false; }
+}
+
 /** Makes what a process prints runnable from any folder (the CLI, when it was not run from the Starling folder). */
 export function runnableOutput(streams, options) {
   for (const stream of streams) {
     const write = stream.write.bind(stream);
-    stream.write = (chunk, ...rest) => write(typeof chunk === 'string' ? runnableText(chunk, options) : chunk, ...rest);
+    // Never inject shell-quoted paths into valid JSON output chunks.
+    stream.write = (chunk, ...rest) => write(typeof chunk === 'string' && !isJsonText(chunk) ? runnableText(chunk, options) : chunk, ...rest);
   }
 }
