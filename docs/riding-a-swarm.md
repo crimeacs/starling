@@ -12,6 +12,10 @@ above. When a judge rejects its change, it fixes the cause and writes what it le
 find it, which is the second half. It ends each report with what it does next or that it is free, so neither
 you nor the lead has to guess.
 
+A task from the lead says what a bird would otherwise have to ask: the outcome, its role, what comes first, who
+knows the area, how to report, and what to leave alone ([the assignment template](../templates/ASSIGNMENT.md)).
+When one of those is missing, the bird asks once, with its own proposal, and starts on it.
+
 The examples follow one swarm that is making a notes app work offline. Its goal in `PROJECT_ROOM.md`: edits made
 on a plane sync cleanly when the laptop reconnects.
 
