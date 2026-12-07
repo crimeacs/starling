@@ -1,15 +1,21 @@
 # Assignment
 
-Outcome: what will be true when the assignment is complete, and the evidence to return.
+A bird should not have to ask what you want. Say these in the message of the dispatch, each as a labelled line. Leave one out only when it does not apply.
 
-What you may decide or change: the decisions, files, or interfaces the assignee owns.
+Outcome: what is true when this slice is done, the evidence to return, and by when.
+Role: builder, explorer, judge or helper, and what the assignee may decide or change.
+First: what comes first among the things it holds, what can wait, and what waits on this.
+Ask: the bird, message or file that knows this area, and when to involve someone else.
+Report as: how you want the result (a sha, a path, a render) and what you will check.
+Not yours: what to leave alone.
 
-When to involve someone else: the person or role to bring in, and the condition that calls for them.
+`./starling dispatch --task "<title>" -- "<these lines>"` sends the task as you wrote it. If it has no `Outcome:` line, it prints one line of advice.
 
 ## Example
 
-Outcome: Investigate why reconnecting creates duplicate events. Return a test that reproduces it and a proposed fix.
-
-What you may decide or change: the reconnect logic.
-
-When to involve someone else: bring in the API owner if your fix changes delivery guarantees.
+Outcome: a test that reproduces the duplicate events on reconnect and a fix that passes it, today.
+Role: builder; the reconnect logic is yours to change.
+First: this, before your docs pass; the release cut waits on it.
+Ask: @tarn wrote the event log (#412); bring in the API owner if your fix changes delivery guarantees.
+Report as: CANDIDATE with the cause first, then the sha for judging.
+Not yours: the server's retry code.
