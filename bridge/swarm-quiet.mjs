@@ -1,4 +1,4 @@
-// R10 (founder, 2026-12-06, swarm bainintro: "bain swarm is clearly done (as indicated by lead chat) but
+// R10 (founder, 2026-12-06, another swarm: "[that] swarm is clearly done (as indicated by lead chat) but
 // board is alive and it looks like it isnt done"). The lead had given its last answer an hour before; two
 // birds were still listening, so the swarm never ended, and the board said "Stalled".
 //
@@ -10,7 +10,7 @@
 //   3. nothing is in flight: no card in Doing that someone can still work on, no Review card a judge
 //      holds, no claimed work item;
 //   4. nobody has posted in the swarm since (Starling's own messages do not count).
-// None of them alone is enough. The bainintro lead ended 35 turns with an answer, two of them "waiting for
+// None of them alone is enough. That swarm's lead ended 35 turns with an answer, two of them "waiting for
 // the verdict"; a live swarm was quiet for 20 minutes while a judge held a review.
 //
 // What the board then says:
@@ -20,13 +20,13 @@
 // A decision the lead asked the rider for holds the swarm at "Waiting for you": it never ends by itself.
 // A rider item a bird raised about a stuck bird is a leftover: it does not matter once nobody works.
 //
-// Waiting for the lead (founder, 2026-12-06, swarm swarmblog: "just saw another stale swarm"). Every bird had
+// Waiting for the lead (founder, 2026-12-06, a second swarm: "just saw another stale swarm"). Every bird had
 // delivered, a judge had accepted the last card, the board said "Stalled" and blamed the card's owner, and the
 // lead had twelve reports it had not read. A card its owner has delivered is not in flight at that bird
 // (deliveredCards), and a swarm whose birds have all reported while the lead has not answered reads
 // "Waiting for lead": the lead is told once, through the path that reaches it. It is one more reading of the
 // same four signals, not a second rule set: a lead whose turn is over and that does not act ends like any
-// other quiet swarm at IDLE_END_AFTER_MS (bainintro's lead had finished with five reports after its last
+// other quiet swarm at IDLE_END_AFTER_MS (the first swarm's lead had finished with five reports after its last
 // post); a lead whose turn is not known to be over holds the swarm at "Waiting for lead".
 //
 // Everything here is a pure reading of one frame. The bridge keeps the time (bridge/orchestration.mjs).
@@ -286,7 +286,7 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
   const isLead = agent => agent.isLead === true || (lead && handleOf(agent.id) === lead);
   // hcom's own row for a bird (confirmedWorkers): working, or listening with messages it has not read yet.
   // It counts only for a bird that can work. A bird out of capacity stays "active" in hcom for hours, inside
-  // the delivery of a message it never read (bainintro: `active`, `deliver:<lead>`, 16769 s old, 16 unread).
+  // the delivery of a message it never read (seen: `active`, `deliver:<lead>`, 16769 s old, 16 unread).
   const busyWorkers = new Set(workers.filter(worker => WORKING.has(worker.state) && canWork(worker.agent, unable)).map(worker => worker.agent?.id));
 
   // 1. Nobody works.
