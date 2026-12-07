@@ -104,7 +104,7 @@ import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
 import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
-import { claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, launchEnv, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
+import { antigravitySpawnArgv, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, launchEnv, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
 const agentStepsMemo = new Map();
 
@@ -4428,7 +4428,7 @@ const server = createServer(async (req, res) => {
         const peerName = `${targetSwarm !== 'starling' ? targetSwarm.slice(0, 6) : 'agy'}${Math.random().toString(36).slice(2, 6)}`;
         await execFileAsync(
           process.execPath,
-          [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel],
+          antigravitySpawnArgv({ root: ROOT, name: peerName, model: chosenModel, room: scaleDir }),
           { timeout: 15000 },
         );
         if (targetSwarm !== 'starling') {
