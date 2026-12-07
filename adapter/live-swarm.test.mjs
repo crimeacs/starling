@@ -858,6 +858,9 @@ rule(25, () => {
   const handIn = answer('Done: the floor flag is on bird/tide-floor c39e618, off by default; 51 tests pass.');
   const verdict = said(42200, 'jude', ['cato', 'claudelead'], 'dock-c', 'inform', 'Noted, and judged.\nVERDICT: ACCEPT — bird/tide-floor c39e618: the flag is off by default.\nCOUNTERFACTUAL: with the flag on the replay differs.', 42146);
   assert.deepEqual(faceOf(boardOf([request, handIn, verdict]), 42140), ['done', 'cato', 'Done · verified by @jude']);
+  // Bare `<handle>: noted` (no `@`) also acknowledges rather than filing a plain report into Review.
+  assert.deepEqual(state('cato: noted, step 1 on the host. I will read the first timing row later.'), ['todo', null, null]);
+  assert.deepEqual(state('cato: noted, step 1 is on the host. Order from here: (1) item one with @jude; (2) runner faults first, then open items, then shutdown loop.').slice(0, 2), ['doing', null]);
   // Only on the lead's request to one bird. A note to two birds is no such card, and there main's reading stands.
   const toTwo = { ...request, data: { ...request.data, delivered_to: ['cato', 'dune'], mentions: ['cato', 'dune'], text: '[task: Step 1 is installed] ' + request.data.text } };
   const onNote = boardOf([toTwo, answer('Noted: step 1 on the host. Cash status: the floor flag is on bird/cato c39e618 (51 tests pass).')]).find(c => key(c) === 'post-42140');
@@ -988,6 +991,22 @@ rule(28, () => {
   assert.equal(faceOf(cards, 50210)?.[0], 'doing');
   assert.equal(faceOf(cards, 50230)?.[0], 'review');
   assert.equal(summarizeBoardProgress(cards).total, 2);
+  // "Taken. Order: ... meanwhile I start ..." stays Doing; a following unlinked "Progress: #id ..." while an
+  // earlier card is already in Review never opens a duplicate Doing card (#42255/#42338/#44325 shape).
+  const handedFirst = said(50218, 'cato', ['jude'], 'dock-b', 'ack', 'Done: bird/cato a1b2c3d ready for @jude.', 50210);
+  const takenSecond = said(50240, 'claudelead', ['cato'], 'dock-b', 'request', '@cato explain the replay gap and list the host journal rows. File: research/replay/SCALE.md on bird/cato.');
+  const takenAck = said(50245, 'cato', ['claudelead'], 'dock-b', 'ack', 'Taken. Order: the tape for #50210 ends in about 35 min, then its write-up goes to @jude; meanwhile I start part (1) from the cache. Replay fetches start after.', 50240);
+  const progressUpdate = said(50250, 'cato', ['claudelead'], 'dock-b', 'inform', 'Progress: #50210 archive 1900/4365 (about 40 min left). Matrix #50240 first findings from the log: two days match cleanly.');
+  const laterNamed = said(50260, 'cato', ['claudelead'], 'dock-b', 'inform', 'Matrix #50240 progress: replay matrix running at 1fe4eae.');
+  const takenCards = boardOf([first, ack1, handedFirst, takenSecond, takenAck, progressUpdate, laterNamed]);
+  assert.equal(faceOf(takenCards, 50210)?.[0], 'review');
+  assert.deepEqual(faceOf(takenCards, 50240), ['doing', 'cato', 'In progress · @cato']);
+  assert.equal(takenCards.find(c => key(c) === 'post-50250'), undefined, 'Progress: #id opens no duplicate Doing card');
+  assert.equal(takenCards.find(c => key(c) === 'post-50240')?.updatedSeq, 50260);
+  // Direct "Progress: #id ..." lookup past the colon prefix revives an earlier replaced card when that card is open/cancelled.
+  const citedAfterMoved = boardOf([first, ack1, second, ack2, said(50250, 'cato', ['claudelead'], 'dock-b', 'inform', 'Progress: #50210 archive 1900/4365, resuming log pass.')]);
+  assert.deepEqual(faceOf(citedAfterMoved, 50210), ['doing', 'cato', 'In progress · @cato']);
+  assert.equal(citedAfterMoved.find(c => key(c) === 'post-50250'), undefined);
   // Controls. A reply that answers a pure question retires it; no later progress keeps rule 17 replacement.
   assert.deepEqual(liveCard(liveBoard(37910), 37900), ['cancelled', 'jude', 'Answered · nothing left']);
   assert.equal(faceOf(boardOf([first, ack1, second, ack2]), 50210)?.[0], 'cancelled');

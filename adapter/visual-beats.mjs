@@ -235,7 +235,7 @@ function classify(message, idByHandle) {
   // (Naming a commit is not handing it in: handsIn.)
   if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
   // R12 (cases a, b): the reply that takes a request. The work goes on; nothing is answered yet.
-  if (birdNote && (message.hasReplyTo || message.hasReplyToLocal) && takesWork(prose)) {
+  if (birdNote && (message.hasReplyTo || message.hasReplyToLocal) && takesWork(prose, idByHandle)) {
     message.movesOnly = message.takes = true;
     return 'progress';
   }
@@ -293,14 +293,37 @@ function announces(text) {
 const declinesWork = /^(?:nothing (?:to|for me to) (?:take|do|judge|review|fix|add|claim)\b|no verdict\b[^.:\n]{0,60}[:.]\s*(?:there is )?nothing to judge\b|not (?:mine|for me) to take\b|(?:i )?declin(?:e|ed|ing)\b)/i;
 const standingInstruction = /\bstanding (?:instruction|order|rule)\b|\bfrom (?:now|here) on\b/i;
 const noTaskOrReply = /\bnot a task\b|\bno (?:reply|action|answer) (?:is )?needed\b/i;
+// Strip `[...]` prefixes, `@handle[:,]`, and bare `<handle>[:,]` (for known handles or when an ack opening follows;
+// never strip speech-act headers like `Progress:`, `Noted:`, `Done:`, `Order:`).
+const NOT_HANDLE_PREFIX = /^(?:progress|noted|ack(?:nowledged)?|understood|taken|done|handoff|summary|status|verdict|candidate|blocker|finding|result|issue|repro|reply|answer|question|fixed|built|added|order|update|fyi|note|test)$/i;
+function stripLeadAddress(text, idByHandle = null) {
+  let s = String(text || '');
+  while (true) {
+    const bracket = /^\s*\[[^\]]*\]\s*/.exec(s);
+    if (bracket) { s = s.slice(bracket[0].length); continue; }
+    const at = /^\s*@[\w-]+[,:]?\s+/.exec(s);
+    if (at) { s = s.slice(at[0].length); continue; }
+    const bare = /^\s*([\w-]+)[,:]\s+/.exec(s);
+    if (bare && !NOT_HANDLE_PREFIX.test(bare[1]) && (idByHandle?.has(bare[1]) || idByHandle?.has(bare[1].toLowerCase())
+      || /^(?:noted|ack(?:nowledged)?|understood|taken|on it|will do|got it|roger|received)\b/i.test(s.slice(bare[0].length)))) {
+      s = s.slice(bare[0].length);
+      continue;
+    }
+    break;
+  }
+  return s;
+}
 // R12 (founder, 2026-12-07: "looks done while three birds work"). The bird takes the request: "Started #34563
-// (…)", "Understood. … Starting items 1 to 4 now", "Understood: count first … Order of work: (1) …". An
-// acknowledgement that says the work starts is not the request's answer.
-const TAKES_OPENING = /^(?:understood|on it|will do|got it|acknowledged|taking (?:it|this)|start(?:ed|ing)|done\s+(?:reading|reviewing|checking|inspecting))\b/i;
-const TAKES_START = /\b(?:start(?:ed|ing|s)?\s+(?:on\b|now\b|with\b|items?\b)|start(?:ed|ing|s)\b|on it|will do|taking (?:it|this)|order of work|working on|i(?:'|’)ll (?:do|build|run|write|fix|take)|first\b[^.\n]{0,120}\b(?:after|then))\b/i;
-function takesWork(prose) {
-  const lead = String(prose || '').replace(/^\s*(?:\[[^\]]*\]\s*|@[\w-]+[,:]?\s+)*/, '');
-  return TAKES_OPENING.test(lead) && TAKES_START.test(lead.slice(0, 400));
+// (…)", "Understood. … Starting items 1 to 4 now", "Taken. Order: … meanwhile I start …", "cato: noted, …
+// Order from here: …". An acknowledgement that says the work starts is not the request's answer.
+const TAKES_OPENING = /^(?:understood|on it|will do|got it|acknowledged|taken|taking (?:it|this)|start(?:ed|ing)|done\s+(?:reading|reviewing|checking|inspecting))\b/i;
+const TAKES_START = /\b(?:start(?:ed|ing|s)?\s+(?:on\b|now\b|with\b|items?\b)|start(?:ed|ing|s)?|on it|will do|taking (?:it|this)|order\s*(?:of work|from here|:)|working on|i(?:'|’)ll (?:do|build|run|write|fix|take)|first\b[^.\n]{0,120}\b(?:after|then))\b/i;
+const TAKES_ORDER_FROM_NOTED = /\b(?:order\s*(?:of work|from here)|meanwhile\s+i\s+start|start(?:ing|ed)?\s+(?:on\b|now\b|with\b|items?\b))\b/i;
+function takesWork(prose, idByHandle = null) {
+  const lead = stripLeadAddress(prose, idByHandle);
+  const head = lead.slice(0, 400);
+  if (TAKES_OPENING.test(lead)) return TAKES_START.test(head);
+  return /^noted\b/i.test(lead) && TAKES_ORDER_FROM_NOTED.test(head);
 }
 // A report headed as progress in its own words: "#34563 progress: …", "aldo progress on #37944 (…): …",
 // "@claudelead count progress (#37981), nothing to decide yet."
@@ -1607,10 +1630,10 @@ function judgeEarlier(slot, early, seq) {
 // R12: "Noted: … I will …" answers a request. Whatever commit it names further down ("status: the flag is on
 // bird/x c39e618, 51 tests pass") is told along the way and handed in nowhere: not when the message opens
 // with the acknowledgement and no sentence of it hands anything in by name.
-const ACKNOWLEDGES = /^(?:noted|ack(?:nowledged)?|understood|got it|ok(?:ay)?|will do|on it|roger|received)\b/i;
+const ACKNOWLEDGES = /^(?:noted|ack(?:nowledged)?|understood|got it|ok(?:ay)?|will do|on it|roger|received|taken)\b/i;
 const HANDS_IN_BY_NAME = /\bfor (?:judging|review|a verdict|merge)\b|\b(?:re)?submi(?:t|ssion)|\bhand(?:ed|ing|s)?[- ]?(?:it |this )?in\b|\bcandidate\b/i;
-const acknowledges = text => {
-  const prose = String(text || '').replace(/^\s*(?:\[[^\]]*\]\s*|@[\w-]+[,:]?\s+)*/, '');
+const acknowledges = (text, idByHandle = null) => {
+  const prose = stripLeadAddress(text, idByHandle);
   return ACKNOWLEDGES.test(prose) && !HANDS_IN_BY_NAME.test(prose);
 };
 
@@ -1665,7 +1688,7 @@ function boardOutcome(slot, record, subject, ctx = {}) {
     && message.intent !== 'request' && !message.shared && !message.declines && !/\?\s*$/.test(String(message.text || '').trim())
     && (() => {
       const prose = message.prose ?? authoredProse(message.text);
-      return !HELD_BACK.test(prose) && !RESUMING_NOTE.test(prose)
+      return !HELD_BACK.test(prose) && !RESUMING_NOTE.test(prose) && !acknowledges(message.text)
         && (Boolean(message.hasReplyTo || message.hasReplyToLocal) || COMPLETION_REPORT.test(prose));
     })();
   if (asked && ((slot.ask && ['finding', 'verified'].includes(beat.beatKind)) || plainReport) && !message.ams?.verdict && isOpen(card)) {
@@ -2422,10 +2445,11 @@ function mergeWithLatest(slots, records = []) {
   }
 }
 
-/** The lead's request to this bird that the bird names by id in its opening clause ("#N progress:", "(#N): built"). */
+/** The lead's request to this bird that the bird names by id in its opening clause ("#N progress:", "(#N): built", "Progress: #N ..."). */
 function citedOwnRequest(slots, { message, beat }) {
   if (!beat.fromId || message.hasReplyTo || message.hasReplyToLocal || !String(message.text || '').includes('#')) return null;
-  const opening = message.text.slice(0, 200).split(/[:.!?](?:\s|$)|\n/, 1)[0];
+  const body = String(message.text || '').slice(0, 240).replace(/^\s*(?:\[[^\]]*\]\s*|(?:@[\w-]+|[\w-]+[,:])\s+)?(?:progress|status|update)\s*:\s*/i, '');
+  const opening = body.split(/[:.!?](?:\s|$)|\n/, 1)[0];
   if (!opening.includes('#')) return null;
   const ids = new Set([...opening.matchAll(/#(\d+)\b/g)].map(m => Number(m[1])));
   if (!ids.size) return null;
