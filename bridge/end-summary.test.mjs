@@ -503,6 +503,8 @@ test('R11: a bird\'s line one is refused when it is a count of cards or does not
     ['Two cards are left unverified, the rest is done: Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Two cards")'],
     ['Nine in ten cards are done; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', 'of cards ("Nine in ten cards")'],
     ['Four fifths of the board is verified; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', '("Four fifths of the board")'],
+    ['Half of the board is verified; the slide is Jo_Doe_New_Hire_IntroSlide.pptx.', '("Half of the board")'],
+    ['80% of the work is done: Jo_Doe_New_Hire_IntroSlide.pptx.', '("80% of the work is done")'],
     ['8 of the 10 pieces were accepted, among them Jo_Doe_New_Hire_IntroSlide.pptx.', '("8 of the 10 pieces were accepted")'],
   ]) assert.throws(write({ conclusion }), err => err.message.startsWith('"Conclusion" is a count ' + quoted + '. Line one answers the goal: what was delivered, its state, where it is. Counts belong in "Why it holds".'), conclusion);
   // COUNTERFACTUAL: a figure that is about the thing is not a count of the board, and a path is not a ratio.
@@ -510,7 +512,10 @@ test('R11: a bird\'s line one is refused when it is a count of cards or does not
     'The intro slide is finished and accepted in decks/2026/12/Jo_Doe_New_Hire_IntroSlide.pptx.',
     // A number word that counts something else, and a word that only ends like a fraction.
     'Jo_Doe_New_Hire_IntroSlide.pptx is finished: two layouts, one of them on the board of the vault.',
-    'The fifth of the slides, Jo_Doe_New_Hire_IntroSlide.pptx, is finished and accepted by an outside judge.']) {
+    'The fifth of the slides, Jo_Doe_New_Hire_IntroSlide.pptx, is finished and accepted by an outside judge.',
+    // An honest not-finished answer speaks of the work, not of the board (osprey #39604).
+    'Not finished: part of the work is in Jo_Doe_New_Hire_IntroSlide.pptx; the photo column is missing.',
+    'Not finished: Jo_Doe_New_Hire_IntroSlide.pptx holds half of the work asked for, and nobody judged it.']) {
     assert.equal(write({ conclusion, evidence: [] })().source, 'bird', conclusion);
   }
   assert.throws(write({ conclusion: 'The intro slide is finished and accepted by an outside judge.' }),
