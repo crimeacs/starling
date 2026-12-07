@@ -5,13 +5,18 @@
 //   - auto: every enrolled member's CURRENT incarnation has a matching terminal event (hcom
 //     `life stopped` for that created_at generation, or a failed launch). A member that is
 //     listening, active, blocked, launching or unknown keeps the swarm open.
+//   - idle (R10): nobody has worked or posted for the grace period and nothing is in flight, though
+//     birds may still listen (bridge/swarm-quiet.mjs decides; bridge/orchestration.mjs writes the
+//     record). It sends nothing and reopens when the lead or a bird posts or a bird works again.
 // The record (runtime/swarm-ends.json) is tied to the swarm's goal and carries the final settled
 // board, so a bridge restart or hcom roster cleanup shows the same Ended stage. Records are never
 // deleted: a reopen (`--undo`, a `SWARM-REOPEN:` marker, a new goal, or an auto-ended member
 // coming back) moves the record into `history`.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
+import { idleEndReopens, outsideByThread } from './swarm-quiet.mjs';
+import { goalTies } from './goal-ties.mjs';
 
 export const SWARM_END_MARKER = /^\s*SWARM-END\s*:\s*(.*)$/im;
 export const SWARM_REOPEN_MARKER = /^\s*SWARM-REOPEN\s*:\s*(.*)$/im;
@@ -67,6 +72,52 @@ export function reopenSwarmEnd(runtimeDir, swarmId, { reason = '', by = null, ev
   delete data.swarms[swarmId];
   writeSwarmEnds(runtimeDir, data);
   return archived;
+}
+
+/**
+ * The message events of the whole journal file, for the goal-tie rule (bridge/goal-ties.mjs): the bridge's
+ * own window holds the last 2000 events, and a swarm's events are cut by its roster. Only who wrote on
+ * which thread and when is kept. Read at most once in `freshMs`: it is needed when a swarm ends, and for
+ * every old end record on the first frame after a restart. An unreadable file gives [].
+ */
+export function createJournalMessages(file, { freshMs = 60_000, now = Date.now } = {}) {
+  let cache = { at: -Infinity, messages: [] };
+  return () => {
+    if (now() - cache.at < freshMs) return cache.messages;
+    const messages = [];
+    try {
+      if (statSync(file).size > 0) {
+        for (const line of readFileSync(file, 'utf8').split('\n')) {
+          if (!line.includes('"type":"message"')) continue;
+          try {
+            const ev = JSON.parse(line);
+            if (ev?.type === 'message') messages.push({ id: ev.id, type: 'message', ts: ev.ts ?? ev.timestamp, instance: ev.instance, data: { from: ev.data?.from, thread: ev.data?.thread } });
+          } catch { /* a line being written */ }
+        }
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('[swarm-end] journal unreadable for goal ties:', err.message);
+    }
+    cache = { at: now(), messages };
+    return messages;
+  };
+}
+
+/**
+ * A card that closed as "never started" although a bird outside the member list wrote on its thread may
+ * have been worked on: it closes as not verified, and says who wrote. Nothing is promoted to done.
+ */
+export function closeOutsideWork(board = [], goalBirds = []) {
+  const outside = outsideByThread(goalBirds);
+  if (!outside.size) return board;
+  return board.map(card => {
+    const who = card && !card.workType && card.lane === 'closed' && card.closedAs === 'not-started'
+      ? outside.get(String(card.thread ?? '').trim().toLowerCase()) : null;
+    if (!who) return card;
+    const names = who.map(name => `@${name}`).join(', ');
+    return { ...card, closedAs: 'unverified', outsideWork: who,
+      next: `Closed when the swarm ended · not verified here: ${names} wrote on its thread and ${who.length === 1 ? 'is' : 'are'} not in this swarm's member list` };
+  });
 }
 
 /** Does `record` describe the swarm's current goal epoch? A new goal (different key, or an epoch
@@ -195,7 +246,7 @@ export function liveLifecycle(stillRunning = []) {
 export function resolveSwarmLifecycle({
   runtimeDir, swarmId, isDefault = false, goal = '', epoch = {}, events = [], agents = [], board = [],
   settleBoard, label = '', directory = null, persist = false, now = () => new Date().toISOString(),
-  lastLiveBoard = null,
+  lastLiveBoard = null, lead = '', members = [], journalMessages = null,
 }) {
   const goalKey = epoch.goalKey || normalizeGoalKey(goal);
   const goalStartedAt = epoch.startedAt || null;
@@ -224,6 +275,15 @@ export function resolveSwarmLifecycle({
     record = null;
     changed = true;
   }
+  // An idle end lasts until someone works or posts again. Listening birds and heartbeats do not reopen it.
+  if (record?.source === 'idle') {
+    const why = idleEndReopens(record, { events, agents, lead, members, board, swarm: swarmId });
+    if (why) {
+      if (persist) reopenSwarmEnd(runtimeDir, swarmId, { reason: why });
+      record = null;
+      changed = true;
+    }
+  }
   // The journal is evidence on its own: a SWARM-END with no record (lost runtime file) is rebuilt.
   if (!record && journal?.kind === 'end') {
     const archived = ends.history.some(h => h.swarm === swarmId && h.eventId === journal.eventId && h.reopenedAt);
@@ -251,10 +311,31 @@ export function resolveSwarmLifecycle({
   // The final board is frozen at the end. Later journal or roster changes cannot rewrite it.
   // `board: null` means "not captured yet"; an explicitly stored array (even empty) is final.
   const frozen = Array.isArray(record.board) ? record.board : settle(freezeCandidate(board, lastLiveBoard));
-  const finalBoard = settle(frozen);
+  let finalBoard = settle(frozen);
   if (!Array.isArray(record.board)) {
     record = { ...record, board: finalBoard };
     changed = true;
+  }
+  // R10/R11: who is tied to the goal, written once on the record for every kind of end (the rule is in
+  // bridge/goal-ties.mjs; the end summary reads the list from here). Absent means not computed.
+  if (!Array.isArray(record.goalBirds) && typeof journalMessages === 'function') {
+    try {
+      const listed = [...(members || []), lead, ...(agents || []).map(a => a?._rawName || a?.id)].filter(Boolean);
+      const messages = journalMessages();
+      const from = Date.parse(record.goalStartedAt || goalStartedAt || '');
+      // A journal that begins after the goal did cannot say who wrote before it began: the list would be
+      // short for ever. It stays absent (not computed).
+      const covered = !Number.isFinite(from) || (messages.length > 0 && Date.parse(messages[0].ts) <= from);
+      if (covered) {
+        const { birds } = goalTies({ board: finalBoard, events: messages, goalStartedAt: record.goalStartedAt || goalStartedAt,
+          endedAt: record.endedAt, members: listed, swarm: swarmId });
+        finalBoard = closeOutsideWork(finalBoard, birds);
+        record = { ...record, goalBirds: birds, board: finalBoard };
+        changed = true;
+      }
+    } catch (err) {
+      console.error('[swarm-end] could not list the birds tied to the goal:', err?.message || err);
+    }
   }
   if (persist && changed) saveSwarmEnd(runtimeDir, record);
   const lifecycle = {

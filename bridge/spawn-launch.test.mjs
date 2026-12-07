@@ -5,12 +5,13 @@
 //      STARLING_SRC=<another checkout> node bridge/spawn-launch.test.mjs   (the CLI cases against that tree)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  birdBaseName, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch, launchState, parseLaunchJson,
+  antigravityBootstrapPrompt, antigravitySpawnArgv, antigravitySpawnInput, birdBaseName, birdNotes, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch,
+  launchEnv, launchState, parseLaunchJson,
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
 import { formatDoctor, runDoctor, versionAtLeast } from './doctor.mjs';
@@ -202,6 +203,93 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// R15: what every new bird starts with ("How a bird works" in templates/COLLABORATOR_BRIEF.md).
+{
+  const notes = birdNotes(REPO);
+  const [head, ...numbered] = notes.split('\n');
+  assert.equal(head, 'How a bird works in a Starling swarm:');
+  assert.ok(numbered.length >= 8 && numbered.length <= 12, `8 to 12 lines, found ${numbered.length}`);
+  numbered.forEach((line, i) => assert.match(line, new RegExp(`^${i + 1}\\. \\S`), `line ${i + 1} is numbered: ${line}`));
+  assert.ok(notes.length <= 1300, `short enough to read at a glance: ${notes.length} characters`);
+  // Every command it names is one the CLI has, and every marker is one Starling reads or the brief defines.
+  const help = spawnSync(process.execPath, [join(REPO, 'starling'), '--help'], {
+    encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: tmpdir(), STARLING_PORT: '1' },
+  }).stdout;
+  const named = [...notes.matchAll(/`\.\/starling ([a-z-]+)(?: ([a-z-]+))?/g)].map(m => [m[1], m[2]]);
+  assert.deepEqual(named.map(n => n[0]).sort(), ['ask', 'finding', 'who', 'work']);
+  for (const [command, action] of named) {
+    const usage = help.split('\n').find(line => line.trim().startsWith(`./starling ${command} `));
+    assert.ok(usage, `./starling ${command} is in --help`);
+    if (action) assert.match(usage, new RegExp(`[<|]${action}[|>]`), `./starling ${command} ${action} is an action`);
+  }
+  for (const marker of ['`CANDIDATE:`', '`VERDICT: REJECT`', '`HANDOFF`', '`NEXT:`', '`NEXT: free`']) assert.ok(notes.includes(marker), marker);
+  // R16: what a bird does when its task leaves something out, when it is free, and when it holds too much.
+  assert.match(notes, /\n\d+\. If the task leaves out the outcome, your role or what comes first, ask once, with your proposal, then start on it\.\n/);
+  assert.match(notes, /\n\d+\. When free, say so and what you could take: /);
+  assert.match(notes, /With too much, say what you hold and ask what comes first\./);
+  // Only the numbered lines travel, and a checkout without the brief or the section gives nothing, never an error.
+  assert.equal(birdNotes('/x', { read: () => '# Brief\n\n## How a bird works\n\n1. A.\n2. B.\n\nProse stays behind.\n\n## Start\n3. Not this.\n' }),
+    'How a bird works in a Starling swarm:\n1. A.\n2. B.');
+  assert.equal(birdNotes('/x', { read: () => '# Brief\n\n## Start\n1. Not a bird line.\n' }), '');
+  assert.equal(birdNotes(join(tmpdir(), 'no-such-starling-checkout')), '');
+
+  // Claude Code and Codex: hcom appends HCOM_NOTES once to a new session's context. A caller's own notes are kept.
+  assert.equal(launchEnv(REPO, { PATH: '/bin' }).HCOM_NOTES, notes);
+  assert.equal(launchEnv(REPO, { PATH: '/bin', HCOM_NOTES: 'mine' }).HCOM_NOTES, `mine\n\n${notes}`);
+  assert.deepEqual(launchEnv(join(tmpdir(), 'no-such-starling-checkout'), { PATH: '/bin' }), { PATH: '/bin' });
+
+  // Antigravity: the conversation's first prompt ends with the same lines.
+  const prompt = antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/r/runtime/hcom-env.sh' });
+  assert.match(prompt, /^You are 'agyx', an official Google Antigravity collaborator in workspace /);
+  assert.match(prompt, /PROJECT_ROOM\.md first/);
+  assert.match(prompt, /\/r\/runtime\/hcom-env\.sh hcom send --name agyx /);
+  assert.ok(prompt.endsWith(`\n${notes}`), 'the prompt ends with How a bird works');
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: join(tmpdir(), 'no-such-starling-checkout'), hcomEnv: '/h' }).split('\n').length, 5);
+  // A bird of a swarm with its own folder is told to read that swarm's room, not the checkout's (plover, #41532).
+  const ownRoom = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-room-')));
+  process.on('exit', () => rmSync(ownRoom, { recursive: true, force: true }));
+  writeFileSync(join(ownRoom, 'PROJECT_ROOM.md'), '# room\n');
+  const inRoom = antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: ownRoom });
+  assert.equal(inRoom.split('\n')[1], `Read ${ownRoom}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+  assert.match(inRoom.split('\n')[0], new RegExp(`in workspace ${REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.$`), 'the workspace is still the checkout');
+  // COUNTERFACTUAL: no room given, or a folder with no room file in it: the checkout's room, as before.
+  assert.equal(prompt.split('\n')[1], `Read ${REPO}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: join(ownRoom, 'no-room-here') }).split('\n')[1], prompt.split('\n')[1]);
+  const bare = join(ownRoom, 'bare');
+  mkdirSync(bare);
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: bare }).split('\n')[1], prompt.split('\n')[1], 'a folder that is there, with no room file in it');
+
+  // What the script is run with and how it reads it are one pair, so the room cannot land in another argument.
+  const argv = antigravitySpawnArgv({ root: '/x/starling', name: 'Plover', model: 'flash', room: ownRoom });
+  assert.deepEqual(argv, ['/x/starling/bridge/spawn-official-antigravity.mjs', 'Plover', 'flash', ownRoom]);
+  assert.deepEqual(antigravitySpawnInput(['node', ...argv]), { name: 'plover', model: 'flash', room: ownRoom });
+  assert.deepEqual(antigravitySpawnInput(['node', ...antigravitySpawnArgv({ root: '/x/starling', name: 'plover', model: 'pro' })]), { name: 'plover', model: 'pro', room: null });
+  assert.deepEqual(antigravitySpawnInput(['node', '/x/s.mjs', ' Plover ']), { name: 'plover', model: 'flash', room: null }, 'the name alone, as before');
+
+  // Every place that starts a bird uses these: the script that creates the Antigravity conversation, the one
+  // hcom launch `up` and `spawn` share, and the board's two "add a bird" launches in the bridge.
+  const source = path => readFileSync(join(REPO, path), 'utf-8');
+  assert.match(source('bridge/spawn-official-antigravity.mjs'), /const bootstrapPrompt = antigravityBootstrapPrompt\(\{ name, root: ROOT, hcomEnv: HCOM_ENV, room \}\);/);
+  assert.match(source('bridge/spawn-official-antigravity.mjs'), /^const \{ name, model, room \} = antigravitySpawnInput\(process\.argv\);$/m, 'the script reads its arguments through the pair');
+  const cli = source('starling');
+  // The three places that start an Antigravity bird hand the swarm's folder on: spawn, up, and the board's
+  // "add a bird" (merlin #42605: up and the board passed the name and the model only). up and spawn are also
+  // run in validation/capacity-cli.test.mjs; the board's launch is held by this line.
+  assert.match(cli, /launch\.antigravitySpawnArgv\(\{ root: ROOT, name: peerName, model: chosenModel, room: roomDir \|\| swarmDir \}\)/, 'spawn passes the swarm\'s room');
+  assert.match(cli, /antigravitySpawnArgv\(\{ root: ROOT, name, model: chosenAgy, room: targetDir \}\)/, 'up passes the swarm\'s folder');
+  assert.match(source('bridge/live-starling-server.mjs'), /antigravitySpawnArgv\(\{ root: ROOT, name: peerName, model: chosenModel, room: scaleDir \}\)/, 'the board passes the swarm\'s folder');
+  for (const file of ['starling', 'bridge/live-starling-server.mjs']) {
+    assert.doesNotMatch(source(file), /'spawn-official-antigravity\.mjs'\)/, `${file} builds the script's arguments nowhere else`);
+  }
+  assert.equal(cli.split("execFileSync(HCOM_ENV, ['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
+  assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
+  const bridge = source('bridge/live-starling-server.mjs');
+  const launches = bridge.split(/\n\s+await execFileAsync\(\n\s+HCOM_ENV,\n/).slice(1).map(rest => rest.split(');')[0]);
+  assert.equal(launches.length, 2, 'the bridge launches a Claude Code bird and a Codex bird');
+  for (const launch of launches) assert.match(launch, /env: launchEnv\(ROOT\)/);
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // CLI: `./starling spawn` in a throwaway copy of Starling, with a fake hcom and a fake HOME.
 const FAKE_HCOM = String.raw`
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -216,6 +304,7 @@ const a = args.slice(1);
 if (a[1] === '--help') { console.log(scenario === 'old-hcom' ? 'hcom Flags:\n  --tag <name>' : 'hcom Flags:\n  --instance-name <name>  Name the new agent'); process.exit(0); }
 if (a[0] === 'kill') process.exit(0);
 if (a[0] === '1' && (a[1] === 'claude' || a[1] === 'codex')) {
+  appendFileSync(join(rt, 'fake-notes.log'), JSON.stringify(process.env.HCOM_NOTES ?? null) + '\n');
   if (scenario === 'error') { console.error('Error: --dir path does not exist or is not a directory: /nope'); process.exit(1); }
   const i = a.indexOf('--instance-name');
   const name = scenario === 'rename' ? 'luto' : (i >= 0 ? a[i + 1] : 'romi');
@@ -251,6 +340,7 @@ try {
   mkdirSync(root);
   for (const d of ['bridge', 'adapter', 'git', 'ui']) cpSync(join(SRC, d), join(root, d), { recursive: true });
   cpSync(join(SRC, 'starling'), join(root, 'starling'));
+  if (existsSync(join(SRC, 'templates'))) cpSync(join(SRC, 'templates'), join(root, 'templates'), { recursive: true });
   const rt = join(root, 'runtime');
   mkdirSync(join(rt, 'hcom-state'), { recursive: true });
   mkdirSync(join(rt, 'bin'));
@@ -287,13 +377,17 @@ echo 'Logged in using fixture' >&2
   const env = { ...process.env, HOME: home, FAKE_RT: rt, FAKE_BLOCKED_TEXT: ROMI_BLOCKED };
   for (const k of Object.keys(env)) if (/^(HCOM_|CLAUDECODE|CLAUDE_CODE_|ANTIGRAVITY_)/.test(k)) delete env[k];
   const logFile = join(rt, 'fake-hcom.log');
+  const notesFile = join(rt, 'fake-notes.log');
   const starling = (args, scenario = 'ready', loggedOut = '') => {
     writeFileSync(logFile, '');
+    writeFileSync(notesFile, '');
     const r = spawnSync(process.execPath, [join(root, 'starling'), ...args], {
       env: { ...env, FAKE_HCOM_SCENARIO: scenario, FAKE_HARNESS_LOGGED_OUT: loggedOut }, encoding: 'utf-8', timeout: 60000,
     });
     const calls = readFileSync(logFile, 'utf-8').split('\n').filter(Boolean).map(l => JSON.parse(l));
-    return { ...r, out: `${r.stdout}\n${r.stderr}`, calls, launch: calls.find(c => c[1] === '1') || null, kills: calls.filter(c => c[1] === 'kill') };
+    // What each launch got as HCOM_NOTES (null when unset): the text hcom gives the new session at its start.
+    const notes = readFileSync(notesFile, 'utf-8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    return { ...r, out: `${r.stdout}\n${r.stderr}`, calls, notes, launch: calls.find(c => c[1] === '1') || null, kills: calls.filter(c => c[1] === 'kill') };
   };
   const argAfter = (argv, flag) => (argv && argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
 
@@ -322,7 +416,10 @@ echo 'Logged in using fixture' >&2
     assert.equal(r.launch, null, 'no bird launched');
     assert.match(r.out, /trust this folder/);
     assert.match(r.out, new RegExp(roomOut.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    assert.match(r.out, /\.\/starling spawn claude --model opus --swarm council --trust/);
+    // Run from another folder than the copy, with no `starling` on the PATH: the fix names the file, not
+    // `./starling`, which is not in the reader's folder (bridge/runnable.mjs).
+    assert.ok(r.out.includes(`  1. ${join(root, 'starling')} spawn claude --model opus --swarm council --trust\n`), r.out);
+    assert.doesNotMatch(r.out, /\.\/starling/);
     assert.doesNotMatch(r.out, /Command failed/);
     assert.equal(readFileSync(claudeJson, 'utf-8'), before, '~/.claude.json untouched');
   });
@@ -411,6 +508,30 @@ echo 'Logged in using fixture' >&2
     const codex = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
     assert.equal(codex.status, 0, codex.out);
     assert.equal(argAfter(codex.launch, '--settings'), undefined, 'Codex has no Claude settings');
+  });
+
+  cliCase('(R15) a spawned Claude Code or Codex bird starts with "How a bird works"; a checkout without the brief still launches', () => {
+    setTrust({ [root]: { hasTrustDialogAccepted: true }, [roomOut]: { hasTrustDialogAccepted: true } });
+    const want = readFileSync(join(root, 'templates', 'COLLABORATOR_BRIEF.md'), 'utf-8').split('\n').filter(line => /^\d+\. /.test(line)).slice(0, 12);
+    assert.ok(want.length >= 8 && /^1\. Ask before you guess/.test(want[0]), `the brief has the section: ${want[0]}`);
+    for (const [harness, model] of [['claude', 'opus'], ['codex', 'x']]) {
+      const r = starling(['spawn', harness, '--model', model, '--swarm', 'council']);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(r.notes.length, 1, `one ${harness} launch`);
+      // The bird works in the swarm's folder, where `./starling` is not: its notes name the CLI by its file
+      // (bridge/runnable.mjs; this copy has no `starling` on its PATH).
+      assert.ok(want.some(line => line.includes('`./starling ')), 'the brief is written with ./starling');
+      assert.equal(r.notes[0], `How a bird works in a Starling swarm:\n${want.join('\n').replaceAll('./starling', join(root, 'starling'))}`, harness);
+    }
+    const brief = join(root, 'templates', 'COLLABORATOR_BRIEF.md');
+    renameSync(brief, `${brief}.away`);
+    try {
+      const r = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual(r.notes, [null], 'no brief, no notes, and the bird still starts');
+    } finally {
+      renameSync(`${brief}.away`, brief);
+    }
   });
 } finally {
   rmSync(base, { recursive: true, force: true });

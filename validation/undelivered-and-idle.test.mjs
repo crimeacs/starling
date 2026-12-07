@@ -1,5 +1,5 @@
-// R7 (founder, 2026-12-06, swarm linden): the lead's dispatch to an Antigravity peer failed once, was
-// never tried again, and the board said "Not started · assigned to @linden-neon" while the bird sat idle.
+// R7 (founder, 2026-12-06, a deck swarm): the lead's dispatch to an Antigravity peer failed once, was
+// never tried again, and the board said "Not started · assigned to @<swarm>-neon" while the bird sat idle.
 // A second bird sat on a permission prompt in a headless session; a third was out of capacity.
 //
 // The first two tests run the real bridge against a fake agentapi executable that fails N times and then
@@ -256,9 +256,20 @@ test('R7 incident: a dispatch that never arrives says "Could not deliver", the s
   const takeover = await eventually(() => {
     try { return JSON.parse(readFileSync(join(bridge.runtime, 'swarm-work.json'), 'utf8')).find(item => item.takeover); } catch { return null; }
   }, 'a takeover request is opened');
-  assert.deepEqual([takeover.takeover.cause, takeover.takeover.handle, takeover.excluded, takeover.avoidProvider, takeover.state],
-    ['undelivered', 'neon', ['neon'], 'antigravity', 'open']);
+  assert.deepEqual([takeover.takeover.cause, takeover.takeover.handle, takeover.excluded, takeover.avoidProvider],
+    ['undelivered', 'neon', ['neon'], 'antigravity']);
   assert.ok(takeover.body.includes(ASSIGNMENT), 'the takeover carries the assignment that never arrived');
+  // R8: there is no other bird in this swarm, so the takeover comes to the lead, with the assignment in it.
+  const asked = await eventually(() => bridge.journal().find(ev => ev.data.from === 'starling-work' && ev.data.text.startsWith(`[starling-work:${takeover.id}]`)), 'the lead is asked to take it');
+  // R8 (osprey #33195): asked on a thread of the request's own; the text names the card's thread.
+  assert.deepEqual([asked.data.delivered_to, /^help-neon-[0-9a-f]{8}$/.test(asked.data.thread), asked.data.intent], [['lead'], true, 'request'], asked.data.thread);
+  assert.match(asked.data.text, /thread #slide-toolkit/);
+  // R14 item 5: for a takeover the lead is given the commands.
+  // The lead may be in the swarm's own repo: the commands name the CLI by its file, not `./starling`
+  // (bridge/runnable.mjs; this fixture has no `starling` on its PATH).
+  assert.match(asked.data.text, /No bird could take this, so it comes to you\. Do it, put a subagent on it, give it to a bird by name \(\S+\/starling dispatch @<bird> --thread [\w.:-]+ -- "<the assignment>"\) or start a bird for it \(\S+\/starling spawn <claude\|antigravity> --swarm [a-z0-9-]+\)\./);
+  assert.doesNotMatch(asked.data.text, /(^|[\s(`])\.\/starling/);
+  assert.ok(asked.data.text.includes(ASSIGNMENT));
   await eventually(() => bridge.journal().some(ev => ev.data.from === 'starling-work' && /^Work offered: the assignment for .* never reached @neon/.test(ev.data.text)), 'the lead is told the card is offered');
   await delay(1500);
   assert.equal(bridge.journal().filter(ev => /did not reach/.test(ev.data.text)).length, 1, 'told once');
@@ -496,4 +507,82 @@ test('osprey 3: a quiet spell is told once however long it lasts, and its length
   await delay(250);
   assert.equal(h.notices.length, 1, 'one nudge for one quiet spell');
   assert.doesNotMatch(JSON.stringify(h.notices), /3060/);
+});
+
+// ---- R10 third commit: which sender a notice goes through ----
+
+test('what Starling tells the lead goes through the lead\'s own sender; "did not reach" stays on the plain one, so a failed notice cannot make the next', { timeout: 30000 }, async t => {
+  const toLead = [];
+  const h = harness(t, { nudgeLead: async message => { toLead.push(message); return { event_id: 950 + toLead.length, delivered_to: [message.target] }; },
+    // Starling's own notice to the lead (#951) could not be written into the lead's conversation.
+    deliveries: () => failures.map(record => ({ ...record })),
+    claimDeliveryNotices: () => { const untold = failures.filter(record => !record.toldAt); for (const record of untold) record.toldAt = ago(0); return untold.map(record => ({ ...record })); } });
+  const failures = [];
+  // A bird on a permission prompt (as in the R7 test above): the lead is told through its own sender.
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('demo', 'blocked'), agent('zane'), agent('orion', 'active', { provider: 'Antigravity', sessionId: 'orion-conversation' })],
+    board: [{ id: 'post-41', lane: 'doing', ownerId: 'starling/demo', title: 'Slide anatomy', thread: 'pptx-anatomy', freshness: { lastEventAt: ago(1) } }],
+  } });
+  const desc = { id: swarm, events: [
+    { id: 27000, type: 'message', ts: ago(2), data: { from: 'orion', intent: 'request', thread: 'pptx-anatomy', text: 'Map the slide anatomy.', delivered_to: ['r7-demo'] } },
+    { id: 27006, type: 'status', instance: 'demo', ts: ago(1), data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'node build.mjs --all' } },
+  ], roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 60 }), row('zane')] };
+  const orch = h.make();
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => toLead.length, 'the lead is told of the prompt', 3000);
+  assert.deepEqual([toLead[0].target, toLead[0].thread], ['orion', 'pptx-anatomy']);
+  assert.match(toLead[0].body, /^@demo is waiting on a permission prompt/);
+  assert.deepEqual(h.notices, [], 'not on the plain sender as well');
+
+  // That notice did not reach the lead's conversation. Saying so goes to the lead's hcom inbox on the plain
+  // sender, never back through the conversation that just failed.
+  failures.push({ key: '951:orion', eventId: 951, recipient: 'orion', from: 'starling-work', thread: 'pptx-anatomy', intent: 'inform',
+    conversationId: 'orion-conversation', state: 'failed', attempts: 5, reason: 'agentapi exit 1: connection refused (5 attempts in 67 s)', firstAt: ago(2), lastAt: ago(1) });
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => h.notices.length, 'the lead hears that the notice did not arrive', 3000);
+  await delay(120);
+  assert.deepEqual(h.notices.map(n => [n.target, n.replyTo, n.thread]), [['orion', 951, 'pptx-anatomy']]);
+  assert.equal(h.notices[0].body, 'Starling\'s notice #951 could not be written into your conversation: agentapi exit 1: connection refused (5 attempts in 67 s). It is in this inbox, on #pptx-anatomy.');
+  assert.equal(toLead.length, 1, 'nothing more through the lead\'s conversation: the failure does not make another notice there');
+
+  // Five minutes on the card is offered to another bird: that notice is the lead's too.
+  const late = { ...desc, events: desc.events.map(ev => ev.type === 'status' ? { ...ev, ts: ago(6) } : ev),
+    roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 360 }), row('zane')] };
+  orch.project([frame()], [late], () => true);
+  await eventually(() => toLead.length === 2, 'the lead is told the card is offered', 3000);
+  assert.match(toLead[1].body, /^Work offered: @demo still waits on a permission prompt nobody answered/);
+  assert.equal(h.notices.length, 1, 'and not on the plain sender');
+});
+
+test('the wording of "not written into your conversation" is for Starling\'s own notice alone; an uncertain one is said as uncertain; with no sender of the lead\'s the plain one is used (osprey #42739)', { timeout: 30000 }, async t => {
+  const failures = [];
+  const h = harness(t, { nudgeLead: null,
+    deliveries: () => failures.map(record => ({ ...record })),
+    claimDeliveryNotices: () => { const untold = failures.filter(record => !record.toldAt); for (const record of untold) record.toldAt = ago(0); return untold.map(record => ({ ...record })); } });
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('demo', 'blocked'), agent('zane'), agent('orion', 'active', { provider: 'Antigravity', sessionId: 'orion-conversation' })],
+    board: [{ id: 'post-41', lane: 'doing', ownerId: 'starling/demo', title: 'Slide anatomy', thread: 'pptx-anatomy', freshness: { lastEventAt: ago(1) } }],
+  } });
+  const desc = { id: swarm, events: [
+    { id: 27000, type: 'message', ts: ago(2), data: { from: 'orion', intent: 'request', thread: 'pptx-anatomy', text: 'Map the slide anatomy.', delivered_to: ['r7-demo'] } },
+    { id: 27006, type: 'status', instance: 'demo', ts: ago(1), data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'node build.mjs --all' } },
+  ], roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 60 }), row('zane')] };
+  const orch = h.make();
+  // A caller that hands over no sender of the lead's (null, not left out): the notice goes out on the plain one.
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => h.notices.length === 1, 'the lead is told of the prompt on the plain sender', 3000);
+  assert.match(h.notices[0].body, /^@demo is waiting on a permission prompt/);
+
+  const failed = { recipient: 'orion', thread: 'pptx-anatomy', intent: 'inform', conversationId: 'orion-conversation', state: 'failed', attempts: 5,
+    reason: 'agentapi exit 1: connection refused (5 attempts in 67 s)', firstAt: ago(2), lastAt: ago(1) };
+  // Starling's own notice whose send got no answer: it may be there.
+  failures.push({ ...failed, key: '952:orion', eventId: 952, from: 'starling-work', uncertain: true });
+  // A message to the lead from a sender no roster knows: not Starling's notice, and it says who sent it.
+  failures.push({ ...failed, key: '953:orion', eventId: 953, from: 'operator' });
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => h.notices.length === 3, 'the lead hears of both', 3000);
+  assert.deepEqual(h.notices.slice(1).map(notice => [notice.target, notice.replyTo, notice.body]), [
+    ['orion', 952, 'Starling\'s notice #952 may not have been written into your conversation: agentapi exit 1: connection refused (5 attempts in 67 s). It is in this inbox, on #pptx-anatomy.'],
+    ['orion', 953, '#953 did not reach @orion: agentapi exit 1: connection refused (5 attempts in 67 s). Re-send or assign another bird. (It was sent by operator.)'],
+  ]);
 });

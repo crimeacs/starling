@@ -1,14 +1,14 @@
 # Show HN (draft, not posted)
 
-## Title (78 characters max)
+## Title (80 characters max)
 
-Show HN: Starling – run Claude Code, Codex and Antigravity as one team
+Show HN: Starling – run several coding agents on one goal, working together
 
 Alternates:
 
-- Show HN: Starling – let coding agents try their own way and build together
+- Show HN: Starling – swarm riding: Claude Code, Codex and Antigravity on one goal
 - Show HN: Starling – a help board and an outside judge for your coding agents
-- Show HN: Starling – real Claude Code and Codex sessions, one swarm, one board
+- Show HN: Starling – let coding agents try their own way and build together
 
 ## URL
 
@@ -20,9 +20,10 @@ Let agents try things their own way. When one figures something out, help the ot
 idea behind Starling.
 
 I use Claude Code and Codex every day, and I kept being the message bus between them: copy this error to the
-other one, paste that answer back, decide who checks whose work. Starling runs several real sessions on one goal,
-each logged in as you, plus Antigravity through Google's official app. They talk over hcom, a local message bus
-for coding agents, and you watch them on a board in your browser.
+other one, paste that answer back, decide who checks whose work. Starling lets you run several coding agents on
+one goal, working together. We call that swarm riding. The agents are real Claude Code and Codex sessions on your
+machine, logged in as you, plus Antigravity through Google's official app. They talk over hcom, a local message
+bus for coding agents, and you watch them on a board in your browser.
 
 You can see the board without logging in to anything:
 `git clone https://github.com/crimeacs/starling && cd starling && ./starling demo`. It replays a synthetic,
@@ -35,21 +36,21 @@ goes straight to you. It is a response to METR's report on the OpenAI/Hugging Fa
 were meant to be isolated improvised a message board out of folder names in a shared cache, starting with a stuck
 agent's folder called `zzHELP_...`. A few of them considered alerting a human. None went ahead.
 
-Nothing merges on its author's word. Spawn with `--worktree` to give an agent its own branch. Starling's merge
-command takes a commit into main only after another agent approves that exact commit. Handoffs carry facts: what
-is known, where the artifact is, what to do next.
+Spawn with `--worktree` to give an agent its own branch. Starling's merge command refuses a commit unless the
+merge names the exact sha and an approver who did not write it. It is a workflow, not a sandbox: an agent with a
+shell can still run git itself. Handoffs carry facts: what is known, where the artifact is, what to do next.
 
 A real swarm needs Node 22.13+, git and one logged-in harness. `./install.sh` downloads a checksum-verified hcom
 binary on macOS or Linux when a matching asset is available. If it cannot download and verify one, it builds hcom
 with Rust, which took about 11 minutes and 760 MB on my laptop. Then run
 `./starling up --swarm myapp --dir ~/code/myapp --goal "..."`.
 
-In our Stage 1 Commit0 pilot (`voluptuous` + `tinydb`, 349 reference tests with `tests/` withheld from the workspace),
-solo Opus 5.5 hit 347/349 (99.4%) at 173k billable-eq tokens (`7.6 min`), Opus + 2 subagents hit 349/349 at 438k
-(`9.9 min`), and a Starling swarm hit 349/349 at 672k Claude tokens + 1 Gemini Pro pass (`32.6 min`). On ~2-kloc unit
-tests, solo is already near ceiling at ~1/4 the cost — where the swarm's outside judge earned its extra tokens was
-catching two `tinydb` query-cache key bugs (`fragment()` and regex `flags` returning wrong cached `search()`/`count()`
-results — bugs present in upstream `tinydb` v4.8.0 itself) that passed 201/201 upstream tests in both solo and subagent
-runs (`docs/benchmark-results.md`, including full caveats). Equal-budget Stage 2 across all 16 `lite` libraries is next.
+We have run one small pilot, and it does not show the swarm winning. On two Commit0 libraries (voluptuous and
+tinydb, 349 reference tests kept out of the workspace, one run per setup), a solo Opus 5.5 session passed 347,
+Opus with two subagents passed 349, and a Starling swarm passed 349 at about four times the solo tokens and four
+times the time. The swarm's judge also found two tinydb query-cache bugs the tests do not cover, and wrote the
+fixes. Only the swarm's prompts pointed at those areas, and tinydb had already fixed both on its main branch
+(#640, #650), so this is not a fair comparison yet. The numbers and caveats are in `docs/benchmark-results.md`. A
+run on all 16 Commit0 lite libraries at equal budgets is planned and has not been run.
 
 Alpha, macOS-first, Apache-2.0. Much of it was built by its own swarms. Tell me where it breaks.

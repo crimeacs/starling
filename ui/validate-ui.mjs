@@ -860,6 +860,28 @@ test('ended stage and tab stay selected, and replay displays the earlier board w
   assert.equal(page.stageUpdates.at(-1).model.ams.phase, 'backtrack');
   page.api.exitReplay();
   assert.equal(page.stageUpdates.at(-1).model.lifecycle.state, 'ended');
+
+  // R11: when the end summary is marked finished (the delivery was accepted and nothing was worked on after), the
+  // board's head says "Finished" with no count. The replay bar and the tab say the same, not "Ended · 0/1".
+  const done = structuredClone(next);
+  done.swarms[1].stage.endSummary = { finished: true, source: 'board', parts: { conclusion: 'Finished: the report (report.md), accepted by @rook.' } };
+  page.send('snapshot', done);
+  assert.match(pill.innerHTML, /<span class="tp-step">Finished<\/span>$/, 'the bar says Finished and shows no percent or count');
+  assert.doesNotMatch(pill.innerHTML, /Ended|tp-pct|tp-done/);
+  assert.match(pill.title, /^Finished · 0 of 1 verified/, 'the count stays on hover');
+  assert.match(page.tabs.innerHTML, /<span class="swarm-tab-meta">Finished<\/span>/);
+  assert.doesNotMatch(page.tabs.innerHTML, /Ended · 0\/1/);
+  // In a replay of the same swarm the bar is a replay's, as before.
+  page.api.enterReplay(1);
+  assert.doesNotMatch(pill.innerHTML, /Finished/);
+  assert.match(pill.innerHTML, /tp-pct.*tp-done/, 'a replay keeps its percent and count');
+  page.api.exitReplay();
+  // COUNTERFACTUAL: the same snapshot with a summary that is not finished keeps "Ended" and its count.
+  done.swarms[1].stage.endSummary.finished = false;
+  page.send('snapshot', done);
+  assert.match(pill.innerHTML, /Ended/);
+  assert.match(pill.innerHTML, /tp-done/);
+  assert.match(page.tabs.innerHTML, /Ended · 0\/1/);
   assert.match(root.innerHTML, /Closed · unverified/);
   inspector.destroy();
 });
@@ -932,6 +954,28 @@ test('swarm tabs: the goal bar and elapsed time belong to the active swarm only'
   page.tabs.listeners.click({ target: { closest: () => ({ dataset: { swarmId: 'orbit' } }) } });
   assert.equal(page.els['goal-headline'].textContent, 'Ship the orbit planner');
   assert.equal(page.els['goal-horizon'].textContent, '', 'no elapsed time is borrowed from the other swarm');
+});
+
+test('swarm tabs: the bar is not rebuilt while a pointer is held down on it, so a click is never dropped', async () => {
+  // Founder, 2026-12-06: "often this doesnt close from the first click". A beat in another swarm rebuilt the
+  // bar between press and release; the pressed button was gone, and the browser dropped the click.
+  const winListeners = {};
+  const win = new Proxy({ addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); } }, { get: (t, k) => t[k] ?? (() => {}) });
+  const page = await loadCockpit({ snapshot: swarmSnapshot(), win });
+  const before = page.tabs.innerHTML;
+  page.tabs.listeners.pointerdown({});
+  const next = swarmSnapshot();
+  next.swarms[1].stage.summary = { total: 7, done: 3 };
+  page.send('snapshot', next);
+  assert.equal(page.tabs.innerHTML, before, 'held down: the bar keeps the button that was pressed');
+  winListeners.pointerup.forEach(fn => fn({}));
+  assert.equal(page.tabs.innerHTML, before, 'the release itself does not rebuild: the click is delivered first');
+  page.fireTimers();
+  assert.match(page.tabs.innerHTML, /3\/7/, 'the waiting change appears after the click');
+  // With no press, a change rebuilds at once, as before.
+  next.swarms[1].stage.summary = { total: 7, done: 4 };
+  page.send('snapshot', next);
+  assert.match(page.tabs.innerHTML, /4\/7/);
 });
 
 test('swarm tabs: a background swarm beat pulses its tab dot, never the visible stage', async () => {
@@ -2414,6 +2458,10 @@ test('tasteful status cues: focused-card badges explain themselves, and clicking
     view.focusCard({ cardId: 'b1', card: { id: 'b1', title: 'Cue Card', lane: 'review', badge } });
     assert.match(root.innerHTML, new RegExp(`class="sb-cf-badge" data-badge="${badge.replace(/[?]/g, '\\?')}" title="${title}">${cue}</span>`));
   }
+  // R4: "!" on a card that waits for its verdict is the owner's report. Nobody requested changes.
+  view.focusCard({ cardId: 'b1', card: { id: 'b1', title: 'Cue Card', lane: 'review', badge: '!', waitingOn: 'review' } });
+  assert.match(root.innerHTML, /class="sb-cf-badge" data-badge="!" title="Owner reported an open issue — waiting for a verdict">! Open issue<\/span>/);
+  assert.doesNotMatch(root.innerHTML, /Changes requested/);
   view.focusCard({ cardId: 'b2', card: { id: 'b2', title: 'Unknown Badge', lane: 'doing', badge: '💥' } });
   assert.doesNotMatch(root.innerHTML, /sb-cf-badge|💥/, 'unrecognized badges are ignored');
   view.destroy();
@@ -2517,6 +2565,94 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   await loadCockpit({ snapshot: activeSnap, elements: { 'time-pill': livePillEl } });
   assert.equal(livePillEl.dataset.stalled, 'false');
   assert.match(livePillEl.innerHTML, /Live · 1 active/, `active timePill: ${livePillEl.innerHTML}`);
+
+  // R10: a swarm nobody works on, with nothing in flight, says "Finished?" and what is left, never "Stalled".
+  // The frame is the stalled one above (unfinished cards, nobody active, a 5-minute-old beat) plus the bridge's reading.
+  const pill = () => ({ dataset: {}, title: '', innerHTML: '', label: '', listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, setAttribute(name, value) { if (name === 'aria-label') this.label = value; } });
+  const quietSnap = state => {
+    const snap = swarmSnapshot();
+    snap.swarms[0].stage.agents = [{ id: 'a', state: 'listening' }];
+    snap.swarms[0].stage.lastBeatAt = new Date(Date.now() - 5 * 60000).toISOString().slice(0, 19);
+    if (state) snap.swarms[0].stage.quiet = { state, since: new Date(Date.now() - 23 * 60000 - 5000).toISOString(), idleMs: 23 * 60000,
+      line: '1 card never started, 1 never judged', asked: state === 'waiting' ? 2 : 0, endsInMs: state === 'finished' ? 22 * 60000 : null };
+    return snap;
+  };
+  const finishedPill = pill();
+  const finishedDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
+  await loadCockpit({ snapshot: quietSnap('finished'), elements: { 'time-pill': finishedPill, 'inspector-drawer': finishedDrawer } });
+  assert.match(finishedPill.innerHTML, /Finished\? idle 23m<span class="tp-left"> · 1 card never started, 1 never judged<\/span>/, `finished timePill: ${finishedPill.innerHTML}`);
+  assert.doesNotMatch(finishedPill.innerHTML, /Stalled/);
+  assert.deepEqual([finishedPill.dataset.stalled, finishedPill.dataset.quiet], ['false', 'finished']);
+  assert.match(finishedPill.title, /^Nobody has worked or posted for 23m and nothing is in flight\. Left: 1 card never started, 1 never judged\. The swarm ends by itself in 22 min; a new dispatch keeps it open\. To end it now: \.\/starling end --swarm starling$/);
+  assert.match(finishedPill.label, /^Finished\? idle 23m\. Left: 1 card never started, 1 never judged\. /);
+  finishedPill.listeners.click?.();
+  assert.equal(finishedDrawer.hidden, true, 'a quiet pill is not a call to inspect blockers');
+  const idlePill = pill();
+  await loadCockpit({ snapshot: quietSnap('idle'), elements: { 'time-pill': idlePill } });
+  assert.match(idlePill.innerHTML, /<\/span>Idle 23m$|<\/span>Idle 23m</, `idle timePill: ${idlePill.innerHTML}`);
+  assert.doesNotMatch(idlePill.innerHTML, /Stalled|tp-left/, 'what is left is said from "Finished?" on');
+  const waitingPill = pill();
+  await loadCockpit({ snapshot: quietSnap('waiting'), elements: { 'time-pill': waitingPill } });
+  assert.match(waitingPill.innerHTML, /Waiting for you · 23m/);
+  assert.match(waitingPill.title, /2 decisions wait for you on the board\. The swarm does not end by itself while it waits\./);
+  // Every bird has reported and the lead has not answered: "Waiting for lead", who reported and how much is unread.
+  const leadSnap = quietSnap('lead');
+  Object.assign(leadSnap.swarms[0].stage.quiet, { line: 'All 6 birds have reported · 12 reports unread', endsInMs: null,
+    lead: { handle: 'lead9', reports: 12, unread: true, birds: 6, of: 6, cards: 1, nudgedAt: null } });
+  const leadPill = pill();
+  const leadDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
+  Object.assign(leadSnap.swarms[0].stage.quiet, { text: 'Waiting for lead (@lead9) · 23m' });
+  const leadPage = await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': leadPill, 'inspector-drawer': leadDrawer } });
+  assert.match(leadPill.innerHTML, /<\/span>Waiting for lead · 23m<\/span>/, `the pill stays short: ${leadPill.innerHTML}`);
+  assert.doesNotMatch(leadPill.innerHTML, /Stalled|tp-left/);
+  // The sentence stands where a stall would: the banner above the board, as a calm line and not a button.
+  const leadStrip = leadPage.api.stallStrip;
+  assert.deepEqual([leadStrip.hidden, leadStrip.dataset.kind], [false, 'waiting']);
+  assert.equal(leadStrip.innerHTML, '<p data-waiting-lead="lead9">Waiting for lead (@lead9) · 23m · All 6 birds have reported · 12 reports unread</p>');
+  assert.doesNotMatch(leadStrip.innerHTML, /<button|data-stalled-bird/);
+  // Calm, not amber: the waiting line's own rules name no amber, and use colours the pages define.
+  const waitRules = readFileSync(new URL('./swarm-ui.css', import.meta.url), 'utf8').match(/\.stage-stalls\[data-kind="waiting"\][^}]*\}\s*\.stage-stalls p \{[^}]*\}\s*\.stage-stalls p::before \{[^}]*\}/)?.[0] || '';
+  assert.ok(waitRules, 'the waiting line has its own rules');
+  assert.doesNotMatch(waitRules, /amber/);
+  assert.match(waitRules, /border-color: var\(--edge\)[\s\S]*color: var\(--ink2\)[\s\S]*color: var\(--ink3\)/);
+  // Counterfactuals: a real stall in the same frame is said as a stall, and "Finished?" leaves the banner away.
+  const both = structuredClone(leadSnap);
+  both.swarms[0].stage.stalls = [{ agentId: 'a', name: 'a', kind: 'bird', reason: 'stuck', text: '@a is blocked for 4m' }];
+  const bothStrip = (await loadCockpit({ snapshot: both })).api.stallStrip;
+  assert.deepEqual([bothStrip.hidden, bothStrip.dataset.kind], [false, 'stalls']);
+  assert.match(bothStrip.innerHTML, /^<button type="button" data-stalled-bird="a"/);
+  assert.equal((await loadCockpit({ snapshot: quietSnap('finished') })).api.stallStrip.hidden, true);
+  assert.deepEqual([leadPill.dataset.stalled, leadPill.dataset.quiet], ['false', 'lead']);
+  assert.match(leadPill.title, /the swarm waits for its lead\. All 6 birds have reported · 12 reports unread\. Starling tells the lead once, after 10 minutes\. The swarm does not end by itself while the lead's turn is not known to be over\./);
+  assert.match(leadPill.label, /^Waiting for lead · 23m\. /);
+  leadPill.listeners.click?.();
+  assert.equal(leadDrawer.hidden, true, 'waiting for the lead is not a call to inspect blockers');
+  // A lead whose turn is over gets the grace and no more, and a lead that was told is said to have been told.
+  Object.assign(leadSnap.swarms[0].stage.quiet, { endsInMs: 22 * 60000 });
+  const hintFor = async lead => {
+    const snap = structuredClone(leadSnap);
+    Object.assign(snap.swarms[0].stage.quiet.lead, lead);
+    const p = pill();
+    await loadCockpit({ snapshot: snap, elements: { 'time-pill': p } });
+    return p.title;
+  };
+  const toldAt = new Date().toISOString();
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'inbox' }), /Starling has left the lead one notice in its hcom inbox\. If the lead does not act, the swarm ends by itself in 22 min\./);
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'conversation' }), /Starling has told the lead once, in its conversation\. /);
+  // Nothing was sent: the hint does not say the lead was told.
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null, nudgeFailedAt: toldAt }), /Starling could not send the lead its notice\. /);
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null }), /Starling tells the lead once, after 10 minutes\. /);
+  // Counterfactual: the same frame without the bridge's reading (something is in flight) still says Stalled.
+  const noReading = pill();
+  await loadCockpit({ snapshot: quietSnap(null), elements: { 'time-pill': noReading } });
+  assert.match(noReading.innerHTML, /⚠️ Stalled · 5m/);
+  assert.deepEqual([noReading.dataset.stalled, noReading.dataset.quiet], ['true', '']);
+  // A bird that started working after the reading was made wins over it.
+  const racing = quietSnap('finished');
+  racing.swarms[0].stage.agents = [{ id: 'a', state: 'active' }];
+  const racingPill = pill();
+  await loadCockpit({ snapshot: racing, elements: { 'time-pill': racingPill } });
+  assert.match(racingPill.innerHTML, /Live · 1 active/);
 });
 
 test('token mix: unknown stays unknown, partial counts leave a gap, subagents sit under the parent, swarm total adds them', () => {

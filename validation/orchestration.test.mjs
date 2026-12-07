@@ -284,7 +284,9 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   assert.equal(opened.type, 'help');
   assert.equal(opened.requestedBy, 'kazu');
   assert.equal(opened.thread, 'parser');
-  assert.match(opened.body, /@kazu.*41m.*silent[\s\S]*Open card: Parser fixtures/);
+  // R8: the request reads as one colleague to another: who, on what, since when, what is known.
+  assert.match(opened.body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(41m\) it has shown Working without a sign of life\.$/);
+  assert.doesNotMatch(opened.body, /Check the blocker|Open card:/);
   assert.equal(entry.stage.board[0].label, 'Help · @kazu');
   await eventually(() => store.load()[0].state === 'claimed');
   assert.equal(sent[0].target, 'tern');
@@ -301,10 +303,20 @@ test('a silent or stuck bird gets one scoped help card until movement, and a fle
   const noop = await changeRequest(store, entry, { action: 'done', id: opened.id, sender: 'tern', lead: 'lead' });
   assert.deepEqual([noop.alreadyDone, store.load()[0].completedAt, store.load()[0].state], [true, closedAt, 'done']);
 
+  // R8 (osprey #32949): the same stall seen again (same bird, session and start) is the same request, as it was:
+  // a frame without it, as after a bridge start, files nothing new and sends nothing.
   detect('blocked', quietSince);
   reconcileStallHelp(store, entry, store.load());
+  assert.deepEqual(store.load().map(item => [item.id, item.state, item.assignedTo, item.completedAt]), [[opened.id, 'claimed', 'tern', undefined]]);
+  assert.equal(sent.length, 1);
+  // The bird moved and is stuck again later: another stall, another request.
+  detect('active', now);
+  reconcileStallHelp(store, entry, store.load());
+  assert.equal(store.load()[0].state, 'done');
+  detect('blocked', quietSince + 60_000);
+  reconcileStallHelp(store, entry, store.load());
   assert.equal(store.load().length, 2);
-  assert.match(store.load()[1].body, /@kazu is blocked for 41m \(stuck\)/);
+  assert.match(store.load()[1].body, /^@kazu is stuck and needs a hand\.\nIt was on "Parser fixtures" \(#parser\)\.\nSince \d+:\d\d [AP]M \(40m\) it has been blocked\.$/);
 });
 
 test('confirmed exhaustion prompts one structured handoff and requeues the claim on another provider', async t => {
@@ -344,9 +356,10 @@ test('confirmed exhaustion prompts one structured handoff and requeues the claim
   assert.equal(store.load()[0].assignedTo, 'agy');
   orch.observeQuotaFailure('native-peer', "Error Individual quota reached. Your plan's baseline quota will refresh on 12/8/2026, 1:08:02 AM.");
   orch.project([entry], [descriptor], () => true);
-  assert.deepEqual(entry.stage.agents[0].capacity, {
-    state: 'exhausted', weeklyRemainingPct: null, resetsAt: null, source: 'Antigravity quota error',
-  });
+  // R14 item 4: an error that names no reset time grounds for a stated default, and says so.
+  const { observedAt, heldUntil, ...quota } = entry.stage.agents[0].capacity;
+  assert.deepEqual(quota, { state: 'exhausted', weeklyRemainingPct: null, resetsAt: null, source: 'Antigravity quota error', resetUnknown: true });
+  assert.equal(Date.parse(heldUntil) - Date.parse(observedAt), 60 * 60 * 1000);
   assert.equal(entry.stage.agents[1].capacity.state, 'unknown');
   assert.equal(entry.stage.work.utilization.blocked, 1);
   await eventually(() => store.load()[0]?.assignedTo === 'tern' && store.load()[0]?.state === 'claimed');
@@ -740,7 +753,8 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
     .replace(/^(\w{3} \d+),/, (_, day) => day + 'th,').replace(/, (\d+:)/, ' $1');
   const hitAt = new Date(Date.now() - 60_000).toISOString();
   const kiraLog = transcript(t, codexTurn(hitAt, { message: 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ' + stamp + '.', codex_error_info: 'usage_limit_exceeded' }));
-  const cleanLog = transcript(t, codexTurn(hitAt));
+  // R14: a clean turn after the refusal is what says the account works; one from before it says nothing.
+  const cleanLog = transcript(t, codexTurn(new Date(Date.parse(hitAt) + 30_000).toISOString()));
   const sent = [];
   const notices = [];
   const orchestration = () => createOrchestration({
@@ -806,21 +820,34 @@ test('R1: an out-of-capacity bird is blocked, not stalled, and its directly disp
   assert.ok(opened.body.includes('Original assignment, from @orion (message #24608):\n' + assignment), opened.body);
   assert.match(opened.body, /Do this work yourself\./);
   assert.doesNotMatch(opened.body, /Check the blocker/);
-  const card = first.stage.board.find(item => item.id === 'work-' + opened.id);
-  assert.deepEqual([card.label, card.thread, card.lane], ['Takeover · @kira', 'telemetry-noise', 'todo']);
+  // R14 item 3: the card itself waits in To do with no owner; there is no second "Takeover · @kira" card.
+  const card = first.stage.board.find(item => item.id === 'post-24608');
+  assert.deepEqual([card.lane, card.ownerId, card.thread, card.next],
+    ['todo', null, 'telemetry-noise', 'waiting for a free bird: @kira ran out of Codex capacity · looking for a bird']);
+  assert.equal(first.stage.board.some(item => item.id === 'work-' + opened.id), false);
+  // The queue's card has no takeover (the scheduler gives its item to another bird): it too is not @kira's in Doing.
+  const queueCard = entry => entry.stage.board.find(item => item.id === 'post-30');
+  assert.deepEqual([queueCard(first).lane, queueCard(first).ownerId, queueCard(first).next], ['todo', null, 'waiting for a free bird: @kira ran out of Codex capacity']);
+  assert.deepEqual(first.stage.board.filter(item => item.lane === 'doing' && item.ownerId === 'starling/kira'), [], 'a bird that is out of capacity holds no Doing card');
 
   await eventually(() => takeovers()[0].state === 'claimed' && notices.length === 1);
-  assert.equal(takeovers()[0].assignedTo, 'zane', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
+  // R8: a takeover is handed out before the queue's other work, so it goes to the first free Claude bird.
+  assert.equal(takeovers()[0].assignedTo, 'yuri', 'a Claude bird takes it; the idle Codex bird that sorts first is avoided');
   const dispatched = sent.find(message => message.body?.includes(opened.id));
-  assert.deepEqual([dispatched.target, dispatched.thread], ['r1-zane', 'telemetry-noise']);
+  // R8 (osprey #33195): the bird is asked on a thread of the request's own; the text names the card's thread.
+  assert.deepEqual([dispatched.target, /^help-kira-[0-9a-f]{8}$/.test(dispatched.thread)], ['r1-yuri', true], dispatched.thread);
+  assert.match(dispatched.body, /thread #telemetry-noise/);
   assert.ok(dispatched.body.includes(assignment), 'the peer is handed the assignment itself');
   assert.deepEqual([notices[0].target, notices[0].sender, notices[0].intent, notices[0].thread], ['orion', 'starling-work', 'inform', 'telemetry-noise']);
   assert.match(notices[0].body, /^Work moved: @kira ran out of Codex capacity and cannot work until /);
   assert.ok(notices[0].body.includes('Empirical transcript audit') && notices[0].body.includes(opened.id) && notices[0].body.includes('Nothing @kira did was closed'));
   await eventually(() => store.load().find(item => item.id === queued.id).state === 'claimed');
   const requeued = store.load().find(item => item.id === queued.id);
-  assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'yuri', false],
-    'the queue item is re-queued by the scheduler, as before');
+  const later = frame();
+  orch.project([later], [desc], () => true);
+  assert.deepEqual([queueCard(later).lane, queueCard(later).ownerId, queueCard(later).next], ['doing', 'starling/zane', '@zane took this over: @kira ran out of Codex capacity']);
+  assert.deepEqual([requeued.excluded, requeued.avoidProvider, requeued.assignedTo, Boolean(requeued.takeover)], [['kira'], 'codex', 'zane', false],
+    'the queue item is re-queued by the scheduler, as before, to the next free Claude bird');
 
   // Later frames, and a restarted bridge: never a second takeover, never a second message to the lead.
   for (const instance of [orch, orch, orchestration(), orchestration()]) instance.project([frame()], [desc], () => true);
@@ -889,6 +916,113 @@ test('R1: takeover rules: once per session and card, withdrawn if unclaimed when
   run();
   assert.deepEqual([byCard('c-own').length, byCard('c-review').length], [2, 1]);
   assert.deepEqual(workApi.claimTakeoverNotices(store, entry).map(item => item.takeover.sessionId), ['k2']);
+});
+
+test('lead #34435: the utilization pass files at most one judge item per head, and one per card that names no head', t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-one-judge-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const t0 = Date.parse('2026-12-06T21:00:00.000Z');
+  const ago = (now, s) => new Date(now - s * 1000).toISOString();
+  const agent = handle => ({ id: `release/${handle}`, sessionId: `${handle}-s1`, provider: 'Claude Code', state: 'listening', capacity: { state: 'available' } });
+  const birds = ['ibis', 'pipit', 'dipper', 'osprey'].map(agent);
+  const workers = birds.map(a => ({ handle: a.id.split('/')[1], target: a.id.split('/')[1], provider: 'claude', sessionId: a.sessionId, state: 'listening', agent: a }));
+  const entry = { id: 'release', goal: { startedAt: '2026-12-06T10:00:00.000Z' }, model: { room: { openRequests: [] } },
+    stage: { agents: [{ ...agent('claudelead'), state: 'active' }, ...birds], board: [] } };
+  const reviews = () => store.load().filter(item => item.autoWork?.kind === 'review');
+  let now = t0;
+  // A pass, then every item is done (as when the judge closed it), then time goes on.
+  const pass = () => {
+    workApi.reconcileBoardUtilization(store, entry, store.load(), { workers, lead: 'claudelead', now });
+    store.mutate(all => { for (const item of all) if (item.state !== 'done') Object.assign(item, { state: 'done', completedAt: new Date(now).toISOString() }); return all; });
+    now += 5 * 60_000;
+  };
+
+  // 1. The real card: "Swarm Work", no owner, nothing submitted, three objections over the day. Each new line on it
+  //    changed its updatedSeq, and each time one more judge was sent (be436bc3 @ibis, a452f0ed @pipit, ab1faa1c @dipper).
+  const swarmWork = { id: 'work-10r6wtpgkcd3o', lane: 'review', ownerId: null, label: 'Swarm Work', title: 'Swarm Work', thread: '',
+    deliverable: 'orchestration.mjs +2', candidates: [], updatedSeq: 30465, freshness: { lastEventAt: ago(now, 90), live: false } };
+  entry.stage.board = [swarmWork];
+  pass();
+  assert.equal(reviews().length, 1, 'one judge for the card');
+  for (const seq of [33000, 34247]) {
+    Object.assign(swarmWork, { updatedSeq: seq, freshness: { lastEventAt: ago(now, 90), live: false } });
+    pass();
+  }
+  assert.equal(reviews().length, 1, 'a new line on a card nobody submitted anything to sends no second judge');
+
+  // 2. One head, two cards and three updates: one judge item.
+  const delta = { id: 'post-27000', lane: 'review', ownerId: 'release/dipper', label: 'R7 delta e76ae25', thread: 'release-watch',
+    candidates: [{ by: 'release/dipper', summary: 'bird/dipper e76ae25: the idle nudge names the card', seq: 27000 }], updatedSeq: 27000, freshness: { lastEventAt: ago(now, 90), live: false } };
+  const fixes = { id: 'post-27100', lane: 'review', ownerId: 'release/dipper', label: 'R7 ibis\'s two must-fixes', thread: 'release-watch-2',
+    candidates: [{ by: 'release/dipper', summary: 'Both must-fixes are in e76ae25f1c (bird/dipper).', seq: 27100 }], updatedSeq: 27100, freshness: { lastEventAt: ago(now, 90), live: false } };
+  entry.stage.board = [delta, fixes];
+  pass();
+  delta.candidates.push({ by: 'release/dipper', summary: 'Same head e76ae25, evidence added.', seq: 27200 });
+  for (const card of [delta, fixes]) card.freshness = { lastEventAt: ago(now, 90), live: false };
+  pass();
+  const forHead = reviews().filter(item => item.autoWork.head === 'e76ae25');
+  assert.deepEqual([forHead.length, reviews().length], [1, 2], 'e76ae25 is handed out once, whatever card names it and however often');
+  assert.equal(forHead[0].excluded.includes('dipper'), true, 'and never to the bird that wrote it');
+
+  // 3. A new head on the same card is new work for a judge; the card's title names the head when the candidate does not.
+  delta.candidates.push({ by: 'release/dipper', summary: 'bird/dipper a11658e: the two notes', seq: 27300 });
+  delta.freshness = { lastEventAt: ago(now, 90), live: false };
+  const cut = { id: 'post-32617', lane: 'review', ownerId: 'release/claudelead', label: 'V0.1.1 cut at 79e6f53', thread: 'release-cut',
+    candidates: [], updatedSeq: 32617, freshness: { lastEventAt: ago(now, 90), live: false } };
+  entry.stage.board = [delta, fixes, cut];
+  pass();
+  assert.deepEqual(reviews().map(item => item.autoWork.head || null), [null, 'e76ae25', 'a11658e', '79e6f53']);
+  cut.updatedSeq = 32907;
+  cut.freshness = { lastEventAt: ago(now, 90), live: false };
+  pass();
+  assert.equal(reviews().length, 4, 'the cut is not handed out again when its card changes');
+
+  // osprey #34962, U2: a new head after a REJECT, with the rejected head named first, is new work for a judge.
+  const alice = { id: 'post-40000', lane: 'review', ownerId: 'release/pipit', label: 'Export fix', thread: 'export-fix',
+    candidates: [{ by: 'release/pipit', summary: 'bird/alice aaaaaa1: first version', seq: 40000 }], updatedSeq: 40000, freshness: { lastEventAt: ago(now, 90), live: false } };
+  entry.stage.board = [alice];
+  pass();
+  alice.candidates.push({ by: 'release/pipit', summary: 'After the REJECT of aaaaaa1: bird/alice is at bbbbbb2, both must-fixes in.', seq: 40200 });
+  alice.freshness = { lastEventAt: ago(now, 90), live: false };
+  pass();
+  assert.deepEqual(reviews().slice(4).map(item => item.autoWork.head), ['aaaaaa1', 'bbbbbb2'], 'U2: the head is the commit the branch is at, not the rejected one named before it');
+  // U3: two cards, two heads, and both candidates name main's commit first.
+  const merged = (id, bird, sha) => ({ id, lane: 'review', ownerId: `release/${bird}`, label: `Merge of ${bird}`, thread: `merge-${bird}`,
+    candidates: [{ by: `release/${bird}`, summary: `Main 447e7c7 is merged in. bird/${bird} ${sha}: suites pass.`, seq: 41000 }], updatedSeq: 41000, freshness: { lastEventAt: ago(now, 90), live: false } });
+  entry.stage.board = [merged('post-41000', 'pipit', 'ccccc33'), merged('post-41100', 'osprey', 'ddddd44')];
+  pass();
+  assert.deepEqual(reviews().slice(6).map(item => item.autoWork.head), ['ccccc33', 'ddddd44'], 'U3: main\'s commit is not the head; each card gets its judge');
+  // What a text hands in, case by case.
+  for (const [text, head] of [['bird/alice bbbbbb2: the two must-fixes', 'bbbbbb2'], ['Rebased: bird/x was at aaaaaa1, is now at bbbbbb2', 'bbbbbb2'],
+    ['[R4 round 4] bird/pipit dc01cf7. Main 9272691 is merged in, ui/demo.html rebuilt', 'dc01cf7'], ['bird/alice aaaaaa1 was rejected; bird/alice is at bbbbbb2 now', 'bbbbbb2'], ['Main 447e7c7 is merged in; the fix is ddddd44.', 'ddddd44'],
+    ['Both must-fixes are in e76ae25f1c (bird/dipper).', 'e76ae25'], ['Fixed (work item 42293fce): bird/alice aaaaaa1', 'aaaaaa1'],
+    ['Work ab1faa1c', null], ['continue R8 on top of 79e6f53', null], ['merged in 447e7c7, nothing else', null], ['Second version of the export, fonts fixed.', null],
+    ['Deck v9 in decks/v9.pptx, 1234567 bytes', null]]) assert.equal(workApi.headIn(text), head, text);
+
+  // 4. A journal written by the code before this rule: its item for a head is found by the head in its text.
+  const oldDir = mkdtempSync(join(tmpdir(), 'starling-one-judge-old-'));
+  t.after(() => rmSync(oldDir, { recursive: true, force: true }));
+  const old = createWorkStore(oldDir);
+  old.mutate(all => {
+    const item = createRequest({ swarm: 'release', startedAt: entry.goal.startedAt, requestedBy: 'claudelead', thread: 'release-cut', type: 'backlog',
+      body: '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "V0.1.1 cut at 79e6f53" (#release-cut).' });
+    Object.assign(item, { state: 'done', autoWork: { kind: 'review', key: 'review:post-32617:32617', cardId: 'post-32617' } });
+    all.push(item);
+    return all;
+  });
+  entry.stage.board = [{ ...cut, updatedSeq: 33000 }, { ...swarmWork, id: 'work-old', updatedSeq: 5 }];
+  old.mutate(all => { all.push(Object.assign(createRequest({ swarm: 'release', startedAt: entry.goal.startedAt, requestedBy: 'claudelead', type: 'backlog', body: '[phase: judge] INDEPENDENT JUDGE REVIEW for "Swarm Work".' }),
+    { state: 'done', autoWork: { kind: 'review', key: 'review:work-old:3', cardId: 'work-old' } })); return all; });
+  workApi.reconcileBoardUtilization(old, entry, old.load(), { workers, lead: 'claudelead', now });
+  assert.equal(old.load().length, 2, 'nothing new for a head or a card the old code already handed out');
+  // An older item is known by the head it was filed for, not by any commit its text names.
+  old.mutate(all => { all.push(Object.assign(createRequest({ swarm: 'release', startedAt: entry.goal.startedAt, requestedBy: 'pipit', thread: 'merge-pipit', type: 'backlog',
+    body: '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation) for "Merge of pipit" (#merge-pipit).\nLatest candidate: Main 447e7c7 is merged in. bird/pipit ccccc33: suites pass.' }),
+    { state: 'done', autoWork: { kind: 'review', key: 'review:post-41000:41000', cardId: 'post-41000' } })); return all; });
+  entry.stage.board = [merged('post-41200', 'pipit', 'ccccc33'), { ...cut, id: 'post-42000', label: 'Cut at 447e7c7', thread: 'cut-2', updatedSeq: 42000 }];
+  workApi.reconcileBoardUtilization(old, entry, old.load(), { workers, lead: 'claudelead', now });
+  assert.deepEqual(old.load().slice(3).map(item => item.autoWork.head), ['447e7c7'], 'ccccc33 was handed out by the older code; 447e7c7 was only named in that text');
 });
 
 test('workCards attach verifiable work-item provenance and real-time live vs idle freshness', () => {

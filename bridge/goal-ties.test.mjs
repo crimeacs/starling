@@ -1,0 +1,97 @@
+// Which birds are tied to a goal: each rule with its test and, beside it, the COUNTERFACTUAL that
+// shows the rule is what decides the outcome.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { goalBirdHandles, goalTies } from './goal-ties.mjs';
+
+const START = '2026-12-06T14:28:29.934Z';
+const END = '2026-12-06T21:00:07.124Z';
+const card = (id, thread, extra = {}) => ({ id, label: id, lane: 'todo', thread, ...extra });
+// hcom writes event times without a zone; they are UTC.
+const message = (id, from, thread, ts = '2026-12-06T15:00:00') => ({ id, type: 'message', instance: from, ts, data: { from, thread, text: 'x' } });
+
+// The shape of swarm `edit` when it ended: one member on record besides the lead, five editors and
+// an outside judge that belong to swarm `release` and did the work on edit's card threads.
+const board = [card('b', 'edit-B'), card('c', 'edit-C'), card('j', 'edit-judge'), card('j2', 'edit-judge2'), card('loose', '')];
+const journal = [
+  message(24659, 'claudelead', 'edit-B', '2026-12-06T14:37:23'),
+  message(24700, 'inka', 'edit-B'),
+  message(24701, 'sable', 'edit-C'),
+  message(24702, 'inka', 'edit-C'),
+  message(25105, 'vire', 'edit-judge'),
+  message(25200, 'wick', 'edit-judge'),
+  message(26195, 'merl', 'edit-judge2'),
+  message(26300, 'heron', 'release-summary'),
+  message(26301, 'starling-work', 'edit-judge'),
+];
+const ties = (extra = {}) => goalTies({ board, events: journal, goalStartedAt: START, endedAt: END, members: ['claudelead', 'vire'], ...extra });
+const names = result => result.birds.map(b => `${b.handle}:${b.tie}`);
+
+test('a bird that wrote on a thread of one of the board\'s cards is tied to the goal; a member is tied anyway', () => {
+  const result = ties();
+  assert.deepEqual(result.threads, ['edit-b', 'edit-c', 'edit-judge', 'edit-judge2']);
+  assert.deepEqual(result.birds, [
+    { handle: 'claudelead', tie: 'member', threads: ['edit-b'] },
+    { handle: 'inka', tie: 'thread', threads: ['edit-b', 'edit-c'] },
+    { handle: 'merl', tie: 'thread', threads: ['edit-judge2'] },
+    { handle: 'sable', tie: 'thread', threads: ['edit-c'] },
+    { handle: 'vire', tie: 'member', threads: ['edit-judge'] },
+    { handle: 'wick', tie: 'thread', threads: ['edit-judge'] },
+  ]);
+  // Every message on those threads is part of the goal, whoever wrote it; Starling's own is not a bird's.
+  assert.deepEqual([...result.eventIds].sort(), [24659, 24700, 24701, 24702, 25105, 25200, 26195]);
+  assert.deepEqual([...goalBirdHandles(result.birds)], ['claudelead', 'inka', 'merl', 'sable', 'vire', 'wick']);
+
+  // COUNTERFACTUAL: the same journal with no board ties only the members.
+  assert.deepEqual(names(ties({ board: [] })), ['claudelead:member', 'vire:member']);
+  // COUNTERFACTUAL: a bird that wrote only on some other swarm's thread is not tied.
+  assert.ok(!names(ties()).some(name => name.startsWith('heron')));
+});
+
+test('only messages inside the goal\'s window count', () => {
+  const early = message(1, 'kite', 'edit-B', '2026-12-06T14:28:00');
+  const late = message(2, 'rook', 'edit-B', '2026-12-06T21:00:08');
+  const inside = message(3, 'tern', 'edit-B', '2026-12-06T21:00:07');
+  const result = ties({ events: [early, late, inside] });
+  assert.deepEqual(names(result), ['claudelead:member', 'tern:thread', 'vire:member']);
+  assert.deepEqual([...result.eventIds], [3]);
+  // A swarm that has not ended has no upper bound.
+  assert.ok(names(ties({ events: [late], endedAt: null })).includes('rook:thread'));
+  // COUNTERFACTUAL: with no known start of the goal a thread name would reach into earlier goals, so it ties nobody.
+  assert.deepEqual(names(ties({ goalStartedAt: null })), ['claudelead:member', 'vire:member']);
+  assert.equal(ties({ goalStartedAt: null }).eventIds.size, 0);
+  // A message that cannot be dated is not placed.
+  assert.deepEqual(names(ties({ events: [{ ...inside, ts: 'soon' }] })), ['claudelead:member', 'vire:member']);
+});
+
+test('a card with no thread ties nobody, and a work item is not a card', () => {
+  const loose = message(5, 'finch', '');
+  assert.ok(!names(ties({ events: [loose] })).includes('finch:thread'));
+  const help = [card('h', 'work-9f3a', { workType: 'help' })];
+  assert.deepEqual(names(ties({ board: help, events: [message(6, 'finch', 'work-9f3a')] })), ['claudelead:member', 'vire:member']);
+  // COUNTERFACTUAL: the same message on a plain card's thread ties its author.
+  assert.ok(names(ties({ board: [card('h', 'work-9f3a')], events: [message(6, 'finch', 'work-9f3a')] })).includes('finch:thread'));
+});
+
+test('one spelling per bird, and no sender that is not a bird', () => {
+  const events = [message(7, 'starling-edit/Quill', 'EDIT-B'), message(8, '@quill', 'edit-c'), message(9, 'bigboss', 'edit-B'), message(10, '[hcom-events]', 'edit-B'), message(11, 'starling-work', 'edit-B')];
+  assert.deepEqual(ties({ events, members: ['@Vire', 'starling-edit/vire'] }).birds, [
+    { handle: 'quill', tie: 'thread', threads: ['edit-b', 'edit-c'] },
+    { handle: 'vire', tie: 'member', threads: [] },
+  ]);
+  // hcom shows a bird of the swarm as "<swarm>-<handle>": with the swarm named, that is the same bird.
+  const tagged = [message(12, 'edit-vire', 'edit-B'), message(13, 'release-quill', 'edit-B')];
+  assert.deepEqual(names(ties({ events: tagged, members: ['vire'], swarm: 'edit' })), ['release-quill:thread', 'vire:member']);
+  // COUNTERFACTUAL: with no swarm named it is read as another bird.
+  assert.deepEqual(names(ties({ events: tagged, members: ['vire'] })), ['edit-vire:thread', 'release-quill:thread', 'vire:member']);
+  // The caller's own spelling rule replaces the default.
+  const handle = v => String(v).replace(/^release-/, '').toLowerCase();
+  assert.deepEqual(names(ties({ events: tagged, members: [], handle })), ['edit-vire:thread', 'quill:thread']);
+});
+
+test('a stored list reads as handles; an absent one is "not computed", never "nobody"', () => {
+  assert.equal(goalBirdHandles(undefined), null);
+  assert.equal(goalBirdHandles(null), null);
+  assert.deepEqual([...goalBirdHandles([])], []);
+  assert.deepEqual([...goalBirdHandles([{ handle: 'Quill', tie: 'thread', threads: [] }, 'starling-edit/vire', { tie: 'member' }])], ['quill', 'vire']);
+});

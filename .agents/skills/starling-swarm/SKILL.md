@@ -9,6 +9,18 @@ metadata:
 
 Whichever harness or CLI the user invokes (`Claude Code`, `Codex`, `Antigravity`, or `./starling` in `Ghostty`/terminal) is automatically promoted to **`👑 LEAD`** on the live Starling Flock Stage (`http://127.0.0.1:4399/`), with the other harnesses participating as peers.
 
+## Where to Run (read this first)
+The user is usually in a repo of their own, not in the Starling checkout. Every `./starling` in this file is the Starling CLI:
+- **In the user's repo, run `starling`.** The installer links it at `~/.local/bin/starling`; if the shell does not find `starling`, use that path. If it is not there either, Starling is not installed: ask the user to clone `https://github.com/crimeacs/starling` and run `./install.sh` in it. (`./starling` works only inside the Starling checkout.)
+- **Start the swarm from the user's repo with no `--swarm` and no `--dir`:** `starling up --goal "<goal>" --antigravity 0`. Run there, `up` takes that folder as the swarm's directory, names the swarm after the folder (`~/code/myapp` gives `myapp`) and prints both. To choose the name, pass the folder too: `starling up --swarm <name> --dir . --goal "<goal>"`. `--swarm` without `--dir` puts a new swarm on the Starling checkout, not on the folder you are in.
+- **What `up` starts:** the bridge (the board, on port 4399) if it is not running, one Claude Code bird and one Codex bird. A harness that is not logged in or is out of capacity is left out with a line saying so; `--claude N` and `--codex N` change the counts. `--goal` is the goal the board shows. Running `up` again for the same folder keeps the swarm and starts only the birds that are missing.
+- **Folder inference works across commands:** run inside a swarm's folder (or a subdirectory of it), every swarm command reads that swarm without `--swarm`; outside it they act on the home swarm, or pass `--swarm <name>`. `dispatch` also accepts `--swarm <name>` and checks that `@<bird>` belongs to that swarm.
+- **A bird's handle** is the name under the bird on the board, shown as `@handle` in `starling status`, and the part after `/` in `agents[].id` of `starling status --swarm <name> --json`.
+- **Tell the user what `up` leaves in their repo:** a `PROJECT_ROOM.md`, and birds that edit the working tree on the current branch unless you spawn them with `--worktree`.
+- **`./runtime/hcom-env.sh` is in the Starling folder, not in the user's repo.** Where this file says `./runtime/hcom-env.sh hcom …`, run it from there: `STARLING_HOME="$(dirname "$(readlink ~/.local/bin/starling)")"`, then `"$STARLING_HOME/runtime/hcom-env.sh" hcom …`. Without that link (an install with `--no-link`), it is the folder the user cloned.
+- **If `up` stops because Claude Code does not trust the folder,** tell the user and let them choose: they run `claude` there once and say yes, or they tell you to add `--trust`. Do not add `--trust` on your own: trust lets the folder's own settings and hooks run commands.
+- **`--antigravity 0` unless the user asked for an Antigravity peer.** Without it, `up` opens a new conversation in the user's Antigravity app whenever the app is running and the bridge has found it.
+
 ## 0. First Visible Action: Open the Swarm Board for the Rider
 The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
 1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
@@ -21,7 +33,7 @@ The rider expects to watch the swarm, not read about it. Right after `./starling
 ## 1. Mandatory Safety & ToS Rules
 - **Antigravity runs ONLY inside Google's official Antigravity harness** (`Antigravity.app` / `invoke_subagent` / official `ConversationService`).
 - **NEVER** run `hcom agy` or `hcom antigravity` (hard-blocked with exit `2` in `./runtime/hcom-env.sh`).
-- **NEVER** call `hcom listen --name <peer>` on another agent's inbox; observe progress exclusively via `./starling status`, `http://127.0.0.1:4399/api/snapshot`, or `./runtime/hcom-env.sh hcom events --full --last 20`.
+- **NEVER** call `hcom listen --name <peer>` on another agent's inbox; observe progress exclusively via `./starling status`, `http://127.0.0.1:4399/api/snapshot`, or `./runtime/hcom-env.sh hcom events --full --last 20` (from the Starling folder: see Where to Run).
 
 ## 2. ALWAYS Research Official Model Roles & Local Catalog Properties First (`./starling models`)
 **NEVER guess model names from training data, and NEVER spawn frontier advisor models (`astra` / `fable`) as swarm workers!**
@@ -31,6 +43,8 @@ Before spawning workers or dispatching subagents, **always run**:
 ./starling models --task "<your task or goal>"
 ```
 This inspects each harness's live local model catalog on disk (`priority`, `context_window`, `additional_speed_tiers`, `notice.banner_id` subscription drawdown warnings, and `effort_options` recommended badges) and maps every model to its **official intended role**:
+
+Then check capacity. `./starling status` ends with a `Capacity:` line for each harness account on this machine that is out of capacity, with the time it resets (`./starling models` and `./starling doctor` show the same). Until that time, do not spawn a bird on that harness and do not dispatch new work to its birds: `./starling spawn`, `./starling up --<harness> N` and `./starling dispatch` refuse in one line that names what to use instead. `--force` overrides the refusal, for when you know the record is wrong.
 
 | Harness | Workhorse (Default for Workers & Judges) | Fast / Scoped Workers & Subagents | Frontier Advisor (NEVER Auto-Spawn as Worker!) |
 | :--- | :--- | :--- | :--- |
@@ -76,11 +90,21 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 ## 4. Orchestrate the Collaboration Loop (You = Lead)
 1. **Shared Brief & Pre-Run Acceptance Check (`PROJECT_ROOM.md`):**
    - Record the goal, selected per-agent models, disjoint file ownership, and an executable acceptance check in `PROJECT_ROOM.md` *before* workers edit code.
+   - **How birds are asked to work:** every bird Starling spawns starts with "How a bird works" from [`templates/COLLABORATOR_BRIEF.md`](../../../templates/COLLABORATOR_BRIEF.md). Your part:
+     - Ask for a second approach before you choose one: `./starling ams explore`, then read every `CANDIDATE:`.
+     - When a bird reports its own mistake, thank it in one line and act on the report. A bird that is blamed for reporting stops reporting.
+     - Answer each finished report in the same turn: the next slice, or "you are free". A report ends with `NEXT:`; read that line first. Keep `./starling work add` ahead of the birds.
+     - When a bird proposes a larger fix, answer yes, no or later, with the reason.
+     - Say in each task what a bird would otherwise have to ask, as labelled lines: `Outcome:`, `Role:`, `First:`, `Ask:`, `Report as:`, `Not yours:` ([`templates/ASSIGNMENT.md`](../../../templates/ASSIGNMENT.md)). `./starling dispatch` sends a task with no `Outcome:` line and prints one line of advice.
+     - A bird that finds one of those missing asks once, with its proposal, and starts on it. Answer yes, no or the change in the same turn; if you say nothing, it goes on as proposed.
 2. **Dispatch Targeted Work, Multi-Target Fan-Out, Reactive `./starling wait`, Open Help Requests & Handoffs:**
    - Inspect live handles and verified active models via `./starling status` (`~25ms` fast path).
    - Dispatch targeted slices (supports single OR multi-target atomic fan-out, plus `--wait` for zero-polling reply wakeup!):
      ```bash
-     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "<context + ownership + acceptance check>"
+     ./starling dispatch @<handle> [@<handle2> ...] --thread <slice> --task "<task>" --artifact "<path>" -- "Outcome: <what is true at the end, by when>
+     Role: <builder|explorer|judge|helper>
+     Report as: <sha, path or render>
+     <context + acceptance check>"
      ```
    - **NEVER blind-poll in a loop** — block reactively (`<5ms` SQLite WAL + in-memory wakeup!) until peers reply:
      ```bash
@@ -99,7 +123,8 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ```bash
      ./starling ask --thread <slice> -- "<what help is needed>"
      ```
-     A bird that is stuck or goes silent gets one help card opened for it automatically; a listening peer claims it. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
+     A bird that is stuck or goes silent gets one help card opened for it automatically. Starling asks one bird at a time: a free bird first, then a busy bird for a native subagent, then you, the lead. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
+     When a help request reaches you or a bird you lead, it comes before polishing other work: take it, or put a subagent on it rather than refuse, and say in one line on the request's own thread (its message names it) what you took. A bird that cannot says so at once, and the next is asked.
    - **Tell the human (rider) directly — Humans Are First-Class Peers (Kokotajlo #506 Whistleblower & Impossible-Task Rule):** When a task is genuinely impossible within intended scope, requires out-of-scope access, involves suspected check/evaluator tampering, or needs a decision above the swarm's authority, NEVER work around the acceptance check — escalate to the human rider (treated as a valid completion, never penalized, and resolvable in 1 click from the Inspector Help Board):
      ```bash
      ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
@@ -140,7 +165,19 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 
 ## 5. Goal Retrospective
 
+When you tell the rider the goal is done, run `./starling end --swarm <slug>` in the same turn. Until you do, the board cannot tell a finished swarm from one that waits: after 10 minutes with nobody working and nothing in flight it reads "Finished? idle 23m" with what is left, and after 45 minutes it ends by itself (the end record says `idle`; a new dispatch or a post in the swarm reopens it). A decision you asked the rider for holds it at "Waiting for you" instead.
+
+When every bird has reported and you have not answered, the board reads "Waiting for lead" with the number of reports, and after 10 minutes Starling sends one notice to your hcom inbox. An Antigravity lead does not see that inbox by itself: look at it when your birds have gone quiet. Read the reports (`./runtime/hcom-env.sh hcom events --full --last 30`, from the Starling folder: see Where to Run) and dispatch the next work, or tell the rider. A swarm that waits for a lead whose turn is over ends by itself after the same 45 quiet minutes.
+
 When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
+
+**Write the end summary.** `./starling end` asks you (the lead or the integrator) for the four lines the rider reads first on the ended board. If you ran `end` yourself, the request is in that command's output; otherwise it arrives as a message. Answer it with `./starling summary --swarm <slug> --conclusion "…" --means "…" --why "…" --next "…" --evidence verdict:#<event>`. Write it the way a partner writes the one page a client reads:
+1. **Conclusion:** the answer to the goal in the rider's words: what was delivered, its state, where it is. Name the file. Never a count of cards.
+2. **What it means:** what the rider can do with it now, and the one caveat that matters.
+3. **Why it holds:** at most three findings that do not overlap (what was accepted and by whom, what was tried and dropped, what is unverified), each cited with `--evidence`.
+4. **Do next:** decisions for the rider, each with the option you recommend and why, or "Nothing: it is done."
+
+Starling refuses a line one that is a count (of cards, or of what is verified: "8/10 verified", "80% of the board") or does not name the delivered file, and marks the summary "Unverified" when a citation does not resolve. `./starling summary --swarm <slug> --template` prints the request again. Details: `docs/end-summary.md`.
 
 ## 6. Git-Native Flight (Every Bird on Its Own Branch)
 Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.

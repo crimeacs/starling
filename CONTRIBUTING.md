@@ -7,7 +7,7 @@ commit. The same rule applies to people and to the agents ("birds") in a swarm.
 
 ```bash
 git clone https://github.com/crimeacs/starling.git starling && cd starling
-./install.sh          # checks Node, git and your harnesses, installs hcom, runs the tests
+./install.sh          # checks Node, git and your harnesses, installs hcom, runs a short smoke check
 ./starling verify     # the full test suite; it must be green before and after your change
 ```
 
@@ -20,7 +20,7 @@ one. Then run `starling up` in any project directory: the folder name becomes th
 Pass `--dir` or `--swarm` to pick a directory or registered swarm explicitly.
 
 New harness sessions find the `starling-swarm` skill through links in `~/.claude/skills` (or
-`$CLAUDE_CONFIG_DIR/skills`), `~/.agents/skills` and `~/.gemini/config/skills`. `./install.sh --no-link
+`$CLAUDE_CONFIG_DIR/skills`) and `~/.agents/skills`, which Codex and Antigravity both read. `./install.sh --no-link
 --no-skill` skips them. The installer leaves existing files and links from other checkouts alone. To remove its
 links later, `unlink` each one whose `readlink` target is this checkout.
 

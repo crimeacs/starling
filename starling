@@ -3,17 +3,17 @@
  * Unified Starling v2 CLI (`./starling`).
  *
  * Commands:
- *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge]
+ *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
  *   ./starling status [--json]
- *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] -- "<msg>"
+ *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
- *   ./starling verify [--json]
+ *   ./starling verify [--smoke] [--json]   (--smoke: two checks in a few seconds, what ./install.sh runs)
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
@@ -31,6 +31,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -55,6 +56,7 @@ import {
   readSqliteEventsFromPathSync,
 } from './bridge/hcom-fast.mjs';
 import { refreshLsCredentials } from './bridge/agy-ls.mjs';
+import { runnableOutput, runnableText, sameFolder, starlingCommand } from './bridge/runnable.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 const emitWarning = process.emitWarning;
@@ -99,6 +101,16 @@ function artifactDigestTag(spec) {
   return digests.length ? `[artifact-sha256: ${digests.join(', ')}]` : '';
 }
 const RUNTIME_DIR = join(ROOT, 'runtime');
+// `./starling` runs only from the Starling folder. Run from anywhere else, this CLI prints its own name, the hcom
+// wrapper and the installer in a form that runs there (bridge/runnable.mjs); a text it sends is changed where it
+// is sent, because the reader's folder is not known.
+const RUNNABLE = { root: ROOT, cli: starlingCommand({ root: ROOT }) };
+const rawArgv = process.argv.slice(2);
+const dashDashIndex = rawArgv.indexOf('--');
+const jsonOutput = (dashDashIndex === -1 ? rawArgv : rawArgv.slice(0, dashDashIndex)).includes('--json');
+if (!sameFolder(process.cwd(), ROOT)) runnableOutput(jsonOutput ? [process.stderr] : [process.stdout, process.stderr], RUNNABLE);
+// A new bird's notes name `./starling ask` and the like, and the bird works in the swarm's folder.
+const runnableNotes = env => (env.HCOM_NOTES ? { ...env, HCOM_NOTES: runnableText(env.HCOM_NOTES, RUNNABLE) } : env);
 const HCOM_ENV = join(RUNTIME_DIR, 'hcom-env.sh');
 const JOURNAL_FILE = join(RUNTIME_DIR, 'journal-stream.jsonl');
 const RECEIPTS_FILE = join(RUNTIME_DIR, 'send-receipts.jsonl');
@@ -115,6 +127,84 @@ const readHomeRoom = () => {
 const PORT = Number(process.env.STARLING_PORT || 4399);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
+/**
+ * The swarm a command means when --swarm is absent: the one whose directory is the folder the command was run
+ * from, or the nearest folder above it. Only `up` knew the folder: from a user's repo every later command went to
+ * the home swarm (heron #40302 item 2). '' when no swarm's folder is at or above here: the command means the
+ * home swarm, as before. Two swarms registered on that folder: the command asks, it does not pick.
+ * The Starling checkout is the home swarm's folder whatever is registered on it (swarms started with no folder
+ * of their own sit there, and every bird in a worktree is below it): the walk ends there with ''.
+ * Says once on stderr which swarm the folder gave, so that a wrong pick is seen.
+ */
+let folderSwarmSaid = false;
+function swarmOfCwd() {
+  const real = path => { try { return realpathSync(path); } catch { return resolve(path); } };
+  const byFolder = new Map();
+  for (const [id, swarm] of Object.entries(loadSwarmsRegistry(RUNTIME_DIR).swarms)) {
+    if (typeof swarm?.directory !== 'string' || !swarm.directory) continue;
+    const folder = real(swarm.directory);
+    byFolder.set(folder, [...(byFolder.get(folder) || []), id]);
+  }
+  const here = real(process.cwd());
+  const checkout = real(ROOT);
+  for (let folder = here; ; folder = dirname(folder)) {
+    if (folder === checkout) return '';
+    const ids = byFolder.get(folder);
+    if (ids?.length > 1) {
+      throw new Error(`${ids.length} swarms use ${folder === here ? 'this folder' : `the folder ${folder}`} (${ids.sort().join(', ')}). Say which with --swarm <id>.`);
+    }
+    if (ids) {
+      if (!folderSwarmSaid) console.error(`Swarm "${ids[0]}": taken from the folder ${folder}. Pass --swarm <id> for another.`);
+      folderSwarmSaid = true;
+      return ids[0];
+    }
+    if (dirname(folder) === folder) return '';
+  }
+}
+
+const HARNESS_LABELS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+/**
+ * dispatch inside a swarm: each @handle is one of that swarm's birds and goes out under the bird's full hcom
+ * name; its lead and the lead inboxes pass as typed. Anyone else is refused with the swarm's own birds, and nothing is sent:
+ * a lead that read a bird's colour as its name got "No active agent for @copper. Available: repo-soda".
+ */
+function swarmTargets(swarmId, targets) {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error('Invalid swarm id. Run ./starling dispatch --help for usage.');
+  let sessions = {};
+  try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
+  const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead() });
+  // A registered swarm with no bird yet has no descriptor; it is still a swarm, with nobody in it.
+  const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms[swarmId] || null;
+  const desc = descriptors.find(candidate => candidate.id === swarmId) || (registered ? { roster: [], sessions: {} } : null);
+  if (!desc) throw new Error(`Unknown swarm id: ${swarmId}`);
+  const birds = new Map(); // a name as typed -> [the hcom name to send to, the label for the list]
+  for (const row of desc.roster || []) {
+    const base = String(row.base_name || row.name || '');
+    if (!base || (row.parent_name && row.parent_name !== base)) continue;
+    const entry = [String(row.name || base), `@${base} (${HARNESS_LABELS[row.tool] || row.tool || 'bird'})`];
+    birds.set(base.toLowerCase(), entry);
+    birds.set(entry[0].toLowerCase(), entry);
+  }
+  for (const handle of Object.keys(desc.sessions || {})) {
+    if (!birds.has(handle.toLowerCase())) birds.set(handle.toLowerCase(), [handle, `@${handle} (Antigravity)`]);
+  }
+  const lead = String((swarmId === 'starling' ? loadSwarmLead()?.handle : registered?.lead?.handle) || '').replace(/^@/, '');
+  const resolved = [];
+  for (const target of targets) {
+    const name = target.toLowerCase();
+    // The swarm's lead and the lead inboxes (@claudelead, @codexlead, @bigboss) are nobody's birds: as typed.
+    const found = birds.get(name)?.[0] || (lead && name === lead.toLowerCase() ? lead : '') || (LEAD_INBOXES.includes(name) ? name : '');
+    if (!found) {
+      const list = [...new Set([...birds.values()].map(entry => entry[1]))].sort();
+      throw new Error(`@${target} is not a bird of swarm "${swarmId}". ${list.length
+        ? `Its birds: ${list.join(', ')}${lead ? `; its lead: @${lead}` : ''}. For a bird of another swarm, name that swarm: --swarm <id>.`
+        : `It has no birds yet: start one with ./starling spawn <claude|codex|antigravity> --swarm ${swarmId}.`}`);
+    }
+    if (!resolved.includes(found)) resolved.push(found);
+  }
+  return resolved;
+}
+
 async function cmdBoard(args) {
   let swarm = '';
   let urlOnly = false;
@@ -123,6 +213,7 @@ async function cmdBoard(args) {
     else if (args[i] === '--url') urlOnly = true;
     else throw new Error('Usage: ./starling board [--swarm <id>] [--url]');
   }
+  swarm ||= swarmOfCwd();
   if (swarm) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(swarm)) throw new Error('Invalid swarm id. Run ./starling board --help for usage.');
     let knownIds = ['starling', ...Object.keys(loadSwarmsRegistry(RUNTIME_DIR).swarms)];
@@ -678,13 +769,14 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
       board,
       settleBoard: vb.settleBoard,
       persist: false,
+      // R10: an idle end reopens on a bird's work or a post, not on the lead's own status elsewhere.
+      lead: String(desc?.explicitLead?.handle || '').toLowerCase(),
     });
     lifecycle = res.lifecycle;
     if (res.ended) {
       board = res.board;
-      const { boardFacts, mechanicalSummary } = await import('./bridge/end-summary.mjs');
-      endSummary = res.record?.endSummary
-        || mechanicalSummary(boardFacts({ board, goal }), { swarm: sid, endedAt: res.record?.endedAt || null });
+      const { summaryOfRecord } = await import('./bridge/end-summary.mjs');
+      endSummary = summaryOfRecord({ ...res.record, swarm: sid, board }, { goal });
       const amsMod = await import('./adapter/ams.mjs');
       ams = amsMod.summarizeAmsHealth({ events: scopedEvents, roster: scopedRoster, board, ended: true }) || { phase: 'ended', ideaBasinCards: [], redelegations: [] };
     } else {
@@ -760,12 +852,16 @@ function printHumanStatus(snap) {
     );
     for (const line of snap.endSummaryLines || []) console.log(line);
   }
+  // Each line starts with the bird's @handle: the name dispatch, stop and ask take. The harness name and the
+  // colour that follow are not names (a lead that read "Claude Code | copper" dispatched to @copper).
+  const handle = a => (typeof a.id === 'string' && a.id ? `@${a.id.split('/').pop()}` : '');
+  const handleWidth = Math.max(0, ...snap.agents.map(a => handle(a).length));
   for (const a of snap.agents) {
     const kids = Array.isArray(a.children) ? `${a.children.length} subagents` : 'children:unknown';
     const mod = a.modelBadge ? ` | model=${a.modelBadge}` : (a.model ? ` | model=${a.model}` : '');
     const task = a.task ? ` | task: ${a.task.slice(0, 46)}` : '';
     console.log(
-      `  - ${a.name.padEnd(22)} | state=${a.state.padEnd(9)} | ${a.variant.padEnd(6)} | ${kids.padEnd(15)}${mod}${task}`,
+      `  - ${handleWidth ? `${handle(a).padEnd(handleWidth)}  ` : ''}${a.name.padEnd(22)} | state=${a.state.padEnd(9)} | ${a.variant.padEnd(6)} | ${kids.padEnd(15)}${mod}${task}`,
     );
   }
   const openReqs = (snap.room?.openRequests || []).filter(q => q.status === 'open');
@@ -808,12 +904,15 @@ async function cmdUp(args) {
   let trust = false;
   let useGhostty = false;
   let restartBridge = false;
+  let force = false;
+  const asked = new Set();
 
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (flag === '--claude') wantClaude = Number(args[++i]);
-    else if (flag === '--codex') wantCodex = Number(args[++i]);
-    else if (flag === '--antigravity') wantAgy = Number(args[++i]);
+    if (flag === '--claude') { wantClaude = Number(args[++i]); asked.add('claude'); }
+    else if (flag === '--codex') { wantCodex = Number(args[++i]); asked.add('codex'); }
+    else if (flag === '--antigravity') { wantAgy = Number(args[++i]); asked.add('antigravity'); }
+    else if (flag === '--force') force = true; // R14: start birds although their harness account is out of capacity
     else if (flag === '--claude-model') claudeModel = args[++i] || '';
     else if (flag === '--codex-model') codexModel = args[++i] || '';
     else if (flag === '--agy-model') agyModel = args[++i] || '';
@@ -841,7 +940,7 @@ async function cmdUp(args) {
   const { slugifySwarmId } = await import('./bridge/multi-swarm.mjs');
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
-  const { upDirectory } = await import('./bridge/spawn-launch.mjs');
+  const { antigravityPeerNotice, antigravitySpawnArgv, upDirectory } = await import('./bridge/spawn-launch.mjs');
   const cwd = process.cwd();
   const implicitDir = !explicitDir && !swarmId && cwd !== ROOT && !cwd.startsWith(`${ROOT}/`) ? cwd : '';
   const selectedDir = explicitDir || implicitDir;
@@ -961,6 +1060,19 @@ async function cmdUp(args) {
     execFileSync(HCOM_ENV, ['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
   }
 
+  // R14: no bird is started on a harness account that is out of capacity. A count the caller gave is refused;
+  // the default bird of that harness is left out, with one line that says so.
+  if (!force) {
+    for (const [harness, want, have] of [['claude', wantClaude, haveClaude], ['codex', wantCodex, haveCodex], ['antigravity', wantAgy, null]]) {
+      if (!(want > 0) || (have !== null && want - have <= 0)) continue;
+      const refused = await harnessSpawnRefusal(harness);
+      if (!refused) continue;
+      if (asked.has(harness)) throw new Error(refused);
+      console.log(`${refused.split(';')[0]}: starting no ${harness} bird (--force starts one anyway).`);
+      if (harness === 'claude') wantClaude = 0;
+      else if (harness === 'codex') wantCodex = 0;
+    }
+  }
   const addClaude = wantClaude - haveClaude;
   const addCodex = wantCodex - haveCodex;
   const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
@@ -1036,14 +1148,17 @@ async function cmdUp(args) {
   );
   const effectiveWantAgy = wantAgy !== null
     ? wantAgy
+    : !force && await harnessSpawnRefusal('antigravity') ? 0 // R14: no default Antigravity peer on an account that is out
     : (detectedLead.provider !== 'Antigravity' && !haveRelayedAgyPeer && existsSync(AGY_LS_ENV_FILE) ? 1 : 0);
 
   for (let i = 1; i <= effectiveWantAgy; i++) {
     const name = isSecondarySwarm ? `${effectiveSwarmId}agy${i}` : `agypeer${i}`;
     const chosenAgy = (!agyModel || agyModel === 'auto' ? autoRec.antigravity.model : agyModel) || 'flash';
-    console.log(`Spawning official Antigravity peer conversation (${name}, model=${chosenAgy})...`);
+    // Said before the conversation is opened, never after (R17).
+    console.log(antigravityPeerNotice({ name, model: chosenAgy, asked: wantAgy !== null, swarm: isSecondarySwarm ? effectiveSwarmId : '' }));
     try {
-      execFileSync(process.execPath, [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), name, chosenAgy], {
+      // The swarm's folder goes with it: the bird's first prompt names that folder's PROJECT_ROOM.md.
+      execFileSync(process.execPath, antigravitySpawnArgv({ root: ROOT, name, model: chosenAgy, room: targetDir }), {
         stdio: 'ignore',
       });
       startedBird = true;
@@ -1090,6 +1205,7 @@ function parseSendFlags(args) {
   let evidence = null;
   let doubt = '';
   let wait = false;
+  let force = false;
   let waitTimeoutSec = 30;
   const bodyParts = [];
   let inBody = false;
@@ -1121,6 +1237,7 @@ function parseSendFlags(args) {
     else if (tok === '--evidence') evidence = args[++i] || '';
     else if (tok === '--doubt') doubt = args[++i] || '';
     else if (tok === '--wait') wait = true;
+    else if (tok === '--force') force = true;
     else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
     else bodyParts.push(tok);
   }
@@ -1138,6 +1255,7 @@ function parseSendFlags(args) {
     evidence,
     doubt,
     wait,
+    force,
     waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
     body: bodyParts.join(' ').trim(),
   };
@@ -1258,9 +1376,14 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
 }
 
 async function cmdDispatch(args) {
-  const opts = parseSendFlags(args);
+  // --swarm <id>, or the folder's swarm: the handles are that swarm's birds (swarmTargets).
+  const separator = args.indexOf('--');
+  const swarmFlag = (separator === -1 ? args : args.slice(0, separator)).indexOf('--swarm');
+  const swarm = swarmFlag >= 0 ? String(args[swarmFlag + 1] || '').trim().toLowerCase() : swarmOfCwd();
+  const opts = parseSendFlags(swarmFlag >= 0 ? args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1) : args);
+  if (opts.targets.length && opts.body && swarm) opts.targets = swarmTargets(swarm, opts.targets);
   if (!opts.targets.length || !opts.body) {
-    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"');
+    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"');
   }
   const tags = [];
   if (opts.task) tags.push(`[task: ${opts.task}]`);
@@ -1270,6 +1393,15 @@ async function cmdDispatch(args) {
   const guide = opts.task ? `\nAssignment template: ${join(ROOT, 'templates', 'ASSIGNMENT.md')}` : '';
   const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide + (dispatchDigest ? ` ${dispatchDigest}` : '');
   const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
+  // R14: new work is not handed to a bird whose harness account is out of capacity. A reply, an ack or a note
+  // (anything that is not a new request) still goes through: the bird can read it when it is back.
+  if (isRootDispatch && !opts.force) {
+    const { dispatchRefusal } = await import('./bridge/harness-capacity.mjs');
+    let nativeSessions = {};
+    try { nativeSessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch {}
+    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster: readRosterSafe(), nativeSessions });
+    if (refused) throw new Error(refused);
+  }
   const out = await runFastSend({
     targets: opts.targets,
     thread: opts.thread,
@@ -1282,6 +1414,16 @@ async function cmdDispatch(args) {
     waitTimeoutMs: opts.waitTimeoutMs,
   });
   console.log(JSON.stringify(out));
+  // R16: a new task that does not say its outcome is sent as written; its lead reads one line of advice
+  // on stderr (stdout stays the receipt). The bird is told to ask once when the outcome is missing.
+  // The task is already sent: advice that cannot be worked out is dropped, never an error.
+  if (opts.task && isRootDispatch) {
+    try {
+      const { assignmentAdvice } = await import('./bridge/assignment.mjs');
+      const advice = assignmentAdvice(opts.body, { template: join(ROOT, 'templates', 'ASSIGNMENT.md') });
+      if (advice) console.error(advice);
+    } catch {}
+  }
 }
 
 async function workRequest(swarm, body) {
@@ -1349,10 +1491,10 @@ async function cmdSwarm(args) {
 }
 
 async function cmdWork(args) {
-  const usage = 'Usage: ./starling work <list|add|done|reopen|integrate> [<id>] --swarm <id> [--as <handle>] [--thread <t>] [-- "<assignment or check result>"]';
+  const usage = 'Usage: ./starling work <list|add|done|reopen|integrate> [<id>] [--swarm <id>] [--as <handle>] [--thread <t>] [-- "<assignment or check result>"]';
   const [action, ...rest] = args;
   if (!action || action === '--help' || action === '-h') return console.log(usage);
-  let swarm = 'starling';
+  let swarm = '';
   let asHandle = '';
   let thread = '';
   let id = '';
@@ -1369,6 +1511,7 @@ async function cmdWork(args) {
     else throw new Error(usage);
   }
   if (!['list', 'add', 'done', 'reopen', 'integrate'].includes(action)) throw new Error(usage);
+  swarm ||= swarmOfCwd() || 'starling';
   if (action === 'list') {
     const snap = await loadStatusSnapshot(true, swarm);
     if (!snap.work) throw new Error('This swarm work board requires a running Starling bridge');
@@ -1405,17 +1548,19 @@ async function cmdAsk(args, human = false) {
   const opts = parseSendFlags(args.filter((value, index) => index >= flags.length
     || (!['--human', '--impossible', '--whistleblow', '--integrity'].includes(value) && !stripSpecial.has(index))));
   if (!opts.body) throw new Error(usage);
-  if (human || swarmFlag >= 0) {
+  // Run from a swarm's folder, an ask is that swarm's: a help request on its board, as with --swarm.
+  const folderSwarm = swarmFlag < 0 ? swarmOfCwd() : '';
+  if (human || swarmFlag >= 0 || folderSwarm) {
     if (opts.wait) throw new Error('Board requests are queued. Follow progress with ./starling work list.');
     const sender = resolveSenderIdentity(opts.asHandle) || 'operator';
-    let swarm = swarmFlag < 0 ? '' : flags[swarmFlag + 1] || '';
+    let swarm = swarmFlag < 0 ? folderSwarm : flags[swarmFlag + 1] || '';
     if (human && swarmFlag < 0) {
       let sessions = {};
       try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
       const { handleToSwarm, defaultSwarmId } = partitionSwarmSessions({
         rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(),
       });
-      swarm = handleToSwarm.get(sender.toLowerCase()) || defaultSwarmId;
+      swarm = handleToSwarm.get(sender.toLowerCase()) || folderSwarm || defaultSwarmId;
     }
     return workRequest(swarm, {
       action: 'add', type: human ? 'human' : 'help', body: opts.body, thread: opts.thread, sender,
@@ -1840,8 +1985,9 @@ async function cmdEnd(args) {
     else if (tok === '--with-retro') withRetro = true;
     else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
   }
+  swarmId ||= swarmOfCwd();
   if (!swarmId) {
-    throw new Error('Usage: ./starling end --swarm <id> [--reason "..."] [--as <handle>] [--undo]');
+    throw new Error('Usage: ./starling end [--swarm <id>] [--reason "..."] [--as <handle>] [--undo] (--swarm may be left out when run from the swarm\'s folder)');
   }
   if (swarmId === 'starling' && !force) {
     throw new Error('Refusing to end the default "starling" home swarm without --force');
@@ -1951,8 +2097,9 @@ async function cmdEnd(args) {
   }
   // R6: the end summary. The swarm is already ended and recorded; nothing below can undo or block that.
   let endSummary;
+  let askHere = '';
   try {
-    endSummary = await writeEndSummary({ swarmId, record, snap, deliverTo, asHandle, waitSummarySec });
+    ({ summary: endSummary, askHere } = await writeEndSummary({ swarmId, record, snap, deliverTo, asHandle, waitSummarySec }));
   } catch (err) {
     endSummary = { status: 'unavailable', statusLabel: 'No summary', error: String(err?.message || err).slice(0, 300) };
   }
@@ -1961,6 +2108,8 @@ async function cmdEnd(args) {
     const { summaryLines } = await import('./bridge/end-summary.mjs');
     for (const line of summaryLines(endSummary)) console.error(line);
   } else if (endSummary?.error) console.error(`End summary could not be written: ${endSummary.error}`);
+  // The lead or integrator that ended the swarm is reading this output: it is asked here.
+  if (askHere) console.error(`\n${askHere}`);
   console.log(JSON.stringify({
     ok: true,
     swarm: swarmId,
@@ -1968,6 +2117,7 @@ async function cmdEnd(args) {
     alreadyEnded: false,
     record: { ...record, board: undefined, boardCards: board.length },
     endSummary,
+    ...(askHere ? { endSummaryRequest: askHere } : {}),
     journal: j,
     discoveries,
     ...(retrospective ? { retrospective } : {}),
@@ -1991,11 +2141,46 @@ const SUMMARY_ASK_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING
 const SUMMARY_GIT_MS = Math.min(60000, Math.max(200, Number(process.env.STARLING_SUMMARY_GIT_MS) || 5000));
 
 // The frozen facts of an end: computed once (git is read here, never in the bridge) and kept on the record.
-async function endFactsFor(record, { snap = null } = {}) {
-  if (record.endFacts?.cards) return record.endFacts;
+// `ties` (goalTiesFor) adds the birds that are not in the member list but wrote on a thread of one
+// of the board's cards: their merges into main inside the goal's window count. Their unmerged
+// branches do not: a bird of another swarm has work in flight that is not this goal's.
+// `facts.tied` marks facts that were computed with the ties; older frozen facts are completed once.
+async function endFactsFor(record, { snap = null, ties = null } = {}) {
+  const facts = await endFactsBase(record, { snap, ties });
+  // What was delivered, as the goal's journal shows it (bridge/end-summary.mjs deliveryOf): read
+  // once and kept. Null is an answer ("the journal holds no candidate and no accept"); a record
+  // from before this existed has no such key and is completed here.
+  if (!ties || facts.delivery !== undefined) return facts;
   const es = await import('./bridge/end-summary.mjs');
-  const board = Array.isArray(record.board) ? record.board : [];
   const who = summaryHandles(record.swarm, es);
+  const members = new Set((facts.members || []).map(who).filter(Boolean));
+  let delivery = null;
+  try {
+    const events = await summaryEvents(record.swarm, record, members, who, ties);
+    delivery = es.deliveryOf({ events, goal: record.goal || facts.goal || '', board: record.board, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, swarm: record.swarm, aliases: rosterAliases() });
+    if (delivery?.file) {
+      // Where the rider opens it: the file as posted, looked for in the swarm's own folder and in the checkout.
+      const folders = [loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm]?.directory, record.directory, ROOT].filter(Boolean);
+      const found = [delivery.file, ...folders.map(folder => join(folder, delivery.file))].find(path => path.startsWith('/') && existsSync(path));
+      if (found) delivery = { ...delivery, path: found };
+    }
+  } catch { return facts; }
+  return { ...facts, delivery };
+}
+async function endFactsBase(record, { snap = null, ties = null } = {}) {
+  const es = await import('./bridge/end-summary.mjs');
+  const who = summaryHandles(record.swarm, es);
+  const git = () => es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
+  const tiedOnly = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)).filter(handle => SUMMARY_HANDLE.test(handle));
+  const window = { since: record.goalStartedAt, until: record.endedAt };
+  if (record.endFacts?.cards) {
+    const frozen = es.factsOfRecord(record);
+    if (!ties || record.endFacts.tied) return frozen;
+    const known = new Set(frozen.merges.map(merge => merge.sha));
+    const more = tiedOnly.length ? es.boardFacts({ merges: git().merges({ ...window, birds: tiedOnly }) }).merges.filter(merge => !known.has(merge.sha)) : [];
+    return { ...frozen, merges: [...frozen.merges, ...more], members: [...new Set([...(frozen.members || []), ...tiedOnly])].sort(), tied: true };
+  }
+  const board = Array.isArray(record.board) ? record.board : [];
   const members = new Set();
   const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
   for (const agent of snap?.agents || []) members.add(who(agent._rawName || agent.id));
@@ -2004,18 +2189,61 @@ async function endFactsFor(record, { snap = null } = {}) {
   if (registered.lead?.handle) members.add(who(registered.lead.handle));
   members.delete('room');
   members.delete('');
-  const git = es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 });
+  const reader = git();
   const birds = [...members].filter(handle => SUMMARY_HANDLE.test(handle));
+  const merging = [...new Set([...birds, ...tiedOnly])];
   const facts = es.boardFacts({
     board,
     goal: record.goal || '',
-    merges: birds.length ? git.merges({ since: record.goalStartedAt, birds }) : [],
-    unmerged: birds.length ? git.unmerged({ birds }) : [],
+    merges: merging.length ? reader.merges({ ...(tiedOnly.length ? window : { since: record.goalStartedAt }), birds: merging }) : [],
+    unmerged: birds.length ? reader.unmerged({ birds }) : [],
     check: snap?.integrator?.check || null,
     activeMs: snap?.spent?.activeMs ?? null,
     tokens: snap?.spent?.tokens ?? null,
   });
-  return { ...facts, members: [...members].sort() };
+  return { ...facts, members: [...new Set([...members, ...tiedOnly])].sort(), ...(ties ? { tied: true } : {}) };
+}
+
+// The birds tied to an ended goal and the messages that are part of it (bridge/goal-ties.mjs): the
+// member list, and whoever wrote on a thread of one of the board's cards inside the goal's window.
+// A stored `record.goalBirds` is the list (written once, by whoever ended the swarm); the messages
+// are read again from the whole journal, because a bird of another swarm is not in this swarm's.
+// Null when the journal cannot be read: the ties are then not computed, which is not "nobody".
+// The bridge usually writes the list first, and it knows a bird of another swarm only by its hcom
+// name ("release-inka"). The roster read here says that bird is "inka", the name its branch and its
+// cards carry: the stored list is given that one spelling (`respelled`) and saved so. Who is on the
+// list does not change, and a bird the roster no longer knows keeps the name it has.
+async function goalTiesFor(record, { snap = null } = {}) {
+  try {
+    const [es, { goalTies }] = await Promise.all([import('./bridge/end-summary.mjs'), import('./bridge/goal-ties.mjs')]);
+    const who = summaryHandles(record.swarm, es);
+    const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+    // The member list as endFactsFor reads it. Facts completed by the ties already hold the tied
+    // birds among their members, so they are not read back as the member list.
+    const members = [
+      ...(record.endFacts?.tied ? [] : record.endFacts?.members || []),
+      ...(snap?.agents || []).map(agent => agent._rawName || agent.id),
+      ...(Array.isArray(registered.handles) ? registered.handles : []), registered.lead?.handle,
+      ...(Array.isArray(record.board) ? record.board : []).flatMap(card => [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]),
+    ].map(who).filter(handle => handle && handle !== 'room');
+    const whole = await readJournalEvents('');
+    const ties = goalTies({ board: record.board, events: whole, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, handle: who });
+    const stored = Array.isArray(record.goalBirds) ? spellGoalBirds(record.goalBirds, who) : null;
+    return { birds: stored || ties.birds, computed: !stored, respelled: Boolean(stored) && JSON.stringify(stored) !== JSON.stringify(record.goalBirds),
+      spell: list => spellGoalBirds(list, who), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };
+  } catch { return null; }
+}
+function spellGoalBirds(birds, who) {
+  const byHandle = new Map();
+  for (const bird of birds) {
+    const raw = String(typeof bird === 'string' ? bird : bird?.handle || '');
+    const handle = who(raw) || raw.toLowerCase();
+    if (!handle) continue;
+    const seen = byHandle.get(handle);
+    byHandle.set(handle, { handle, tie: seen?.tie === 'member' || bird?.tie === 'member' ? 'member' : 'thread',
+      threads: [...new Set([...(seen?.threads || []), ...(Array.isArray(bird?.threads) ? bird.threads : [])])].sort() });
+  }
+  return [...byHandle.keys()].sort().map(handle => byHandle.get(handle));
 }
 
 // One spelling per bird for everything the summary compares: hcom's "<tag>-<handle>", a card's
@@ -2037,25 +2265,44 @@ function summaryHandles(swarmId, es, aliases = rosterAliases()) {
 // roster (its birds have left hcom), the events are scoped from the end record instead: written by
 // one of its members, between the goal's start and the swarm's end. Never every swarm's journal:
 // with no member list there is nothing to scope by, and nothing is returned.
-async function summaryEvents(swarmId, record, members, who) {
+// `ties` adds the messages the goal-tie rule places in the goal (on a thread of one of its cards,
+// inside its window). They are needed when the thread was opened by a bird of another swarm, or
+// carries another swarm's name: the router then files them in that swarm's journal.
+async function summaryEvents(swarmId, record, members, who, ties = null) {
+  const own = await ownSummaryEvents(swarmId, record, members, who, ties);
+  if (!ties?.events?.length) return own;
+  const seen = new Set(own.map(ev => Number(ev.id)));
+  return [...own, ...ties.events.filter(ev => !seen.has(Number(ev.id)))];
+}
+async function ownSummaryEvents(swarmId, record, members, who, ties = null) {
   try { return await readJournalEvents(swarmId); } catch {}
   if (!members.size) return [];
   const from = Date.parse(record.goalStartedAt || '');
   const to = Date.parse(record.endedAt || '');
+  // A bird tied only by a thread works for another swarm too: of its messages only those on the
+  // goal's threads are the goal's, and `ties.events` already holds them.
+  const tiedOnly = new Set((ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)));
   return (await readJournalEvents('')).filter(ev => {
     const at = Date.parse(ev?.ts ?? ev?.timestamp ?? '');
     if (Number.isFinite(from) && !(at >= from)) return false;
     if (Number.isFinite(to) && !(at <= to)) return false;
-    return members.has(who(ev?.data?.from || ev?.instance));
+    const by = who(ev?.data?.from || ev?.instance);
+    return members.has(by) && !tiedOnly.has(by);
   });
 }
 
-function saveEndSummary(record, endSummary, endFacts) {
+// `goalBirds` is written once per end record: a list already there (the bridge's, or an earlier
+// call's) is kept, and with no list to give the field stays absent, which reads "not computed".
+// The one change ever made to a stored list is its spelling (goalTiesFor).
+function saveEndSummary(record, endSummary, endFacts, ties = null) {
+  const goalBirds = ties?.birds;
   return import('./bridge/swarm-end.mjs').then(({ loadSwarmEnds, saveSwarmEnd }) => {
     // Re-read: the bridge may have completed the record (journal event id) since we loaded it.
     const latest = loadSwarmEnds(RUNTIME_DIR).swarms[record.swarm];
     const base = latest && latest.endedAt === record.endedAt ? latest : record;
-    return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts });
+    // The list on the record as it is now (the bridge may have written it since we loaded) keeps its birds, in one spelling.
+    const birds = Array.isArray(base.goalBirds) ? (ties?.spell ? ties.spell(base.goalBirds) : base.goalBirds) : Array.isArray(goalBirds) ? goalBirds : null;
+    return saveSwarmEnd(RUNTIME_DIR, { ...base, endSummary, endFacts, ...(birds ? { goalBirds: birds } : {}) });
   });
 }
 
@@ -2063,28 +2310,42 @@ function nudgeBridge(swarmId) {
   return fetch(`${BASE_URL}/api/snapshot?refresh=1&swarm=${encodeURIComponent(swarmId)}`, { signal: AbortSignal.timeout(3000) }).then(() => {}, () => {});
 }
 
-// Written the moment a swarm ends: Starling's own summary from the board, then one request to the
-// integrator (else the lead) to write it properly and, when a bird that did not work on the goal
-// is running, one to that bird to check it, both inside one wall-clock bound. A bird
-// that is gone, a send that fails or a bird that never answers leaves Starling's summary in place,
-// and the summary says which.
+// Written the moment a swarm ends: Starling's own summary from the board, then one request for a
+// bird to write the real one (R11: that is the normal case; Starling's own stands in until it
+// arrives) and, when a bird that did not work on the goal is running, one to that bird to check
+// it, both inside one wall-clock bound. Who is asked to write it, first that applies:
+//   1. the integrator or lead that is running this command. It is reading the output, so the
+//      request is printed there and nothing is sent. This is how an Antigravity lead is asked:
+//      `end` never wakes an Antigravity conversation, but one that ends its own swarm is awake.
+//   2. the integrator, else the lead, when it is listening on hcom.
+//   3. the bird listening on hcom that has the most verified cards to its name. This is who is
+//      asked when somebody else ends a swarm whose lead is an Antigravity conversation.
+// Nobody of these, a send that fails or a bird that never answers leaves Starling's summary in
+// place, and its note says which and how a bird can still write it.
 async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle = '', waitSummarySec = 0 }) {
   const es = await import('./bridge/end-summary.mjs');
-  const facts = await endFactsFor(record, { snap });
+  const ties = await goalTiesFor(record, { snap });
+  const facts = await endFactsFor(record, { snap, ties });
   const aliases = rosterAliases();
   const who = summaryHandles(swarmId, es, aliases);
+  const tied = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => bird.handle);
   const reachable = new Set(deliverTo.map(who).filter(Boolean));
   const lead = who(loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swarmId]?.lead?.handle || snap.lead?.handle);
   const integrator = who(snap.integrator?.handle);
-  const to = [integrator, lead].find(handle => handle && reachable.has(handle)) || '';
+  const caller = who(asHandle || resolveSenderIdentity('') || '');
+  const here = [integrator, lead].find(handle => handle && handle === caller) || '';
+  const to = here || [integrator, lead].find(handle => handle && reachable.has(handle))
+    || es.pickWorkingAuthor({ reachable: [...reachable], board: record.board, swarm: swarmId, aliases });
+  const still = runnableText(`A bird of the swarm still can: ./starling summary --swarm ${swarmId} --template`, RUNNABLE);
   // No author to ask means no bird summary, so nothing for an outside bird to check. A bird with a
   // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
   // nobody is asked, because Starling would be guessing who is outside the goal.
   const ownerless = es.ownerlessCards(record.board).length;
-  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle], swarm: swarmId, aliases }) : '';
+  const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle, ...tied], swarm: swarmId, aliases }) : '';
   // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
   const deadline = Date.now() + SUMMARY_ASK_MS;
-  const ask = async (target, body, label) => {
+  const ask = async (target, text, label) => {
+    const body = runnableText(text, RUNNABLE); // the reader may be in the swarm's own repo
     const left = deadline - Date.now();
     if (left < 200) throw new Error(`${label} had no time left of the ${Math.round(SUMMARY_ASK_MS / 1000)} s allowed`);
     // Reading git for the facts can take longer than the bridge keeps an idle connection open, and
@@ -2099,29 +2360,41 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
     const eventId = Number(receipt?.event_id ?? receipt?.eventId);
     return { to: target, eventId: Number.isFinite(eventId) ? eventId : null, at: new Date().toISOString() };
   };
-  const why = err => `${String(err?.message || err)}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').slice(0, 120);
+  // The reason, for a person: what the transport said (the last line of a failed command, not the
+  // command with its whole message), cut at a word and never in the middle of one.
+  const why = err => {
+    const lines = String(err?.message || err).split('\n').map(line => line.trim()).filter(Boolean);
+    const said = /^Command failed:/.test(lines[0] || '') ? (lines.length > 1 && !/^\[swarm: /.test(lines.at(-1)) ? lines.at(-1) : 'the send command failed') : lines[0] || 'no reason given';
+    const text = `${said.replace(/^Error:\s*/, '')}${err?.cause?.code ? ` ${err.cause.code}` : ''}`.replace(/\s+/g, ' ').replace(/[.;:]+$/, '');
+    return text.length <= 120 ? text : text.slice(0, 120).replace(/\s+\S*$/, '');
+  };
   const ref = asked => (asked.eventId ? ` (#${asked.eventId})` : '');
   let request = null;
   let checkRequest = null;
+  let askHere = '';
   let note = reachable.size
-    ? 'No integrator or lead of this swarm was running to write it; Starling wrote this from the board.'
-    : 'No bird was running when the swarm ended; Starling wrote this from the board.';
+    ? `No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. ${still}`
+    : `No bird was listening when this swarm ended, so nobody was asked to write it. ${still}`;
   if (to) {
     try {
-      request = await ask(to, es.summaryRequest({ swarm: swarmId, to, facts }), 'Asking for the summary');
+      const body = es.summaryRequest({ swarm: swarmId, to, facts, goalBirds: ties?.birds });
+      if (here) {
+        askHere = body;
+        request = { to, via: 'output', eventId: null, at: new Date().toISOString() };
+      } else request = { ...(await ask(to, body, 'Asking for the summary')), via: 'hcom' };
       let unchecked = ownerless ? `; nobody was asked to check it, because ${ownerless} ${ownerless === 1 ? 'card has' : 'cards have'} no owner and Starling cannot tell who worked on the goal` : '';
       if (judge) {
         try { checkRequest = await ask(judge, es.summaryCheckRequest({ swarm: swarmId, to: judge, author: to, facts }), 'Asking for the check'); }
         catch (err) { unchecked = `; @${judge} could not be asked to check it (${why(err)})`; }
       }
-      note = `@${to} was asked to write it${ref(request)}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
+      note = `@${to} ${here ? 'ended the swarm and was asked in that command\'s output to write it' : `was asked to write it${ref(request)}`}${checkRequest ? ` and @${judge} to check it${ref(checkRequest)}` : unchecked}; until then this is Starling's own, from the board.`;
     } catch (err) {
       // Nobody is writing one, so nobody is asked to check one.
-      note = `@${to} could not be asked (${why(err)}); Starling wrote this from the board.`;
+      note = `@${to} could not be asked (${why(err)}). ${still}`;
     }
   }
-  let summary = { ...es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note }), request, checkRequest };
-  await saveEndSummary(record, summary, facts);
+  let summary = es.mechanicalSummary(facts, { swarm: swarmId, endedAt: record.endedAt, note, request, checkRequest });
+  await saveEndSummary(record, summary, facts, ties);
   if (request && waitSummarySec > 0) {
     const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
     const until = Date.now() + waitSummarySec * 1000;
@@ -2131,7 +2404,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
       if (now?.source === 'bird') { summary = now; break; }
     }
   }
-  return summary;
+  return { summary, askHere };
 }
 
 // `./starling summary --swarm <id>`: read an ended swarm's summary; with the four parts, write it
@@ -2152,18 +2425,29 @@ async function cmdSummary(args) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(opts.swarm)) throw new Error('Usage: ./starling summary --swarm <id> [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <kind:ref>] [--verdict accept|reject -- "<reason>"]');
   const es = await import('./bridge/end-summary.mjs');
   const { loadSwarmEnds } = await import('./bridge/swarm-end.mjs');
-  const record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
+  let record = loadSwarmEnds(RUNTIME_DIR).swarms[opts.swarm];
   if (!record) throw new Error(`Swarm "${opts.swarm}" has not ended. Its summary is written when it ends: ./starling end --swarm ${opts.swarm}`);
-  const facts = await endFactsFor(record);
-  const current = record.endSummary || es.mechanicalSummary(facts, { swarm: opts.swarm, endedAt: record.endedAt, note: 'Starling wrote this from the board.' });
+  // The goal's ties: the stored list when the record has one, else computed here and stored with
+  // whatever this command saves. Facts frozen before the rule existed are completed by them once.
+  const ties = await goalTiesFor(record);
+  const facts = await endFactsFor(record, { ties });
+  // A record frozen before the rule: its facts and its list are completed here, once, and saved
+  // with the next write, so the board reads the same facts as this command.
+  const completed = Boolean(ties && record.endFacts?.cards && (!record.endFacts.tied || !Array.isArray(record.goalBirds) || ties.respelled || record.endFacts.delivery === undefined));
+  if (completed) record = { ...record, endFacts: facts, goalBirds: ties.birds };
+  // A bird's summary as stored; Starling's own rebuilt from the frozen board, so an old record reads like a new one.
+  const current = es.summaryOfRecord(record, { note: runnableText(`No bird has written it. A bird of the swarm can: ./starling summary --swarm ${opts.swarm} --template`, RUNNABLE) });
   const show = (summary, extra = {}) => {
     for (const line of es.summaryLines(summary)) (opts.json ? console.error : console.log)(line);
     if (opts.json) console.log(JSON.stringify({ ok: true, swarm: opts.swarm, ...extra, endSummary: summary }, null, 2));
   };
   const writing = opts.conclusion || opts.means || opts.why || opts.next.length || opts.evidence.length;
   if (!writing && !opts.verdict) {
-    if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts }));
-    if (!record.endSummary || !record.endFacts) await saveEndSummary(record, current, facts);
+    if (opts.template) return console.log(es.summaryRequest({ swarm: opts.swarm, to: opts.as || '<handle>', facts, goalBirds: ties?.birds }));
+    if (!record.endSummary || !record.endFacts || completed) {
+      await saveEndSummary(record, current, facts, ties);
+      if (completed) await nudgeBridge(opts.swarm);
+    }
     return show(current);
   }
   const aliases = rosterAliases();
@@ -2171,6 +2455,8 @@ async function cmdSummary(args) {
   const by = who(opts.as || resolveSenderIdentity('') || '');
   if (!SUMMARY_HANDLE.test(by)) throw new Error('Pass --as <handle>: a summary and a check are signed.');
   const members = new Set((facts.members || []).map(who).filter(Boolean));
+  // facts.members already holds the birds tied by thread (endFactsFor); `tied` is who they are.
+  const tied = (ties?.birds || []).filter(bird => bird.tie === 'thread').map(bird => who(bird.handle)).filter(Boolean);
   if (current.request?.to) members.add(who(current.request.to));
   const tell = async body => {
     // The swarm's lead hears of it when it is still there; a lead that is gone is not an error.
@@ -2186,6 +2472,8 @@ async function cmdSummary(args) {
   if (opts.verdict) {
     if (writing) throw new Error('Check a summary or write one, not both in one command.');
     const contributors = es.contributorsOf({ board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: current.author, swarm: opts.swarm, aliases });
+    // A bird that wrote on a thread of one of the goal's cards worked on the goal, member or not.
+    for (const handle of tied) contributors.add(handle);
     // The birds Starling knows: this swarm's members, the bird it asked, and every bird running now.
     const known = new Set(members);
     if (current.checkRequest?.to) known.add(who(current.checkRequest.to));
@@ -2196,24 +2484,24 @@ async function cmdSummary(args) {
     es.recordOutsideCheck(current, check);
     const eventId = await tell(`End summary check by @${by}: ${String(opts.verdict).toLowerCase()}${opts.reason ? `. ${opts.reason}` : ''}`);
     const checked = es.recordOutsideCheck(current, { ...check, eventId });
-    await saveEndSummary(record, checked, facts);
+    await saveEndSummary(record, checked, facts, ties);
     await nudgeBridge(opts.swarm);
     return show(checked, { checked: true });
   }
 
   if (members.size && !members.has(by)) {
-    throw new Error(`@${by} is not a bird of swarm "${opts.swarm}". Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
+    throw new Error(`@${by} is not a bird of swarm "${opts.swarm}"${ties ? " and wrote on none of its cards' threads" : ''}. Its summary is written by a bird that did the work; to check it instead, pass --verdict accept|reject -- "<reason>".`);
   }
-  const events = await summaryEvents(opts.swarm, record, members, who);
+  const events = await summaryEvents(opts.swarm, record, members, who, ties);
   const summary = es.birdSummary({
     author: by,
     parts: { conclusion: opts.conclusion, means: opts.means, why: opts.why, next: opts.next },
     evidence: opts.evidence.map(es.parseEvidence),
     facts,
-    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
+    ctx: { board: record.board, events, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, tied: Boolean(ties), aliases, git: es.gitReader(ROOT, { timeoutMs: SUMMARY_GIT_MS, budgetMs: SUMMARY_GIT_MS * 3 }) },
     swarm: opts.swarm, endedAt: record.endedAt, request: current.request || null, checkRequest: current.checkRequest || null,
   });
-  await saveEndSummary(record, summary, facts);
+  await saveEndSummary(record, summary, facts, ties);
   await tell(`End summary written by @${by}: ${summary.statusLabel}.`);
   // The bird asked at the end to check it hears when there is something it can accept: a summary
   // whose citations resolve. Best effort and bounded; the summary is saved either way.
@@ -2221,7 +2509,7 @@ async function cmdSummary(args) {
   if (judge && summary.status === 'cited') {
     await withDeadline(() => runFastSend({
       targets: [judge], thread: `${opts.swarm}-end`, intent: 'request', explicitAs: by, httpTimeoutMs: SUMMARY_ASK_MS,
-      body: `End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`,
+      body: runnableText(`End summary written by @${by}: ${summary.statusLabel}. You were asked to check it. Read it with ./starling summary --swarm ${opts.swarm}, then answer: ./starling summary --swarm ${opts.swarm} --as ${judge} --verdict accept|reject -- "<reason>" [swarm: ${opts.swarm}]`, RUNNABLE),
     }), SUMMARY_ASK_MS + 500, 'Telling the judge').catch(() => {});
   }
   await nudgeBridge(opts.swarm);
@@ -2231,8 +2519,69 @@ async function cmdSummary(args) {
   }
 }
 
+// `./starling verify --smoke`: what a first `demo` or `up` needs, each tried once. No test suite, no model and
+// no login, and it writes nothing outside runtime/. ./install.sh runs this; the full suite is `./starling verify`.
+async function verifySmoke(wantJson) {
+  const within = (ms, what, work) => {
+    let timer;
+    return Promise.race([work, new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`${what} did not finish in ${ms / 1000} s`)), ms); })])
+      .finally(() => clearTimeout(timer));
+  };
+  const checks = [
+    ['hcom answers through runtime/hcom-env.sh', async () => {
+      if (!existsSync(HCOM_ENV)) throw new Error('runtime/hcom-env.sh is missing. Run ./install.sh first.');
+      const listed = JSON.parse(execFileSync(HCOM_ENV, ['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
+      if (!Array.isArray(listed)) throw new Error('hcom list --json did not return a list');
+      return '';
+    }],
+    ['the board serves the demo swarm', async () => {
+      const { startDemo } = await import('./bridge/demo-server.mjs');
+      const demo = await startDemo({ port: 0, loop: false });
+      try {
+        const signal = AbortSignal.timeout(15000);
+        const page = await fetch(demo.url, { signal });
+        const snapshot = await (await fetch(`${demo.url}api/snapshot`, { signal })).json();
+        const birds = snapshot?.model?.agents?.length || 0;
+        if (!page.ok || !/<html/i.test(await page.text())) throw new Error('the board page did not load');
+        if (!birds) throw new Error('the demo swarm has no birds');
+        return ` (${birds} birds)`;
+      } finally {
+        await demo.close();
+      }
+    }],
+  ];
+  const results = [];
+  const tStart = performance.now();
+  for (const [name, check] of checks) {
+    const t0 = performance.now();
+    let result;
+    try {
+      result = { name, ok: true, detail: await within(20000, name, check()) };
+    } catch (err) {
+      result = { name, ok: false, error: String(err.stderr || err.message || err).trim().slice(0, 400) };
+    }
+    result.ms = Math.round(performance.now() - t0);
+    results.push(result);
+    if (wantJson) continue;
+    if (result.ok) console.log(`  [PASS] ${name}${result.detail} (${result.ms}ms)`);
+    else console.error(`  [FAIL] ${name} (${result.ms}ms)\n    ${result.error}`);
+  }
+  const totalMs = Math.round(performance.now() - tStart);
+  const failed = results.filter(r => !r.ok);
+  const ok = !failed.length;
+  const summary = ok
+    ? `PASS: smoke check passed (${results.length} checks in ${totalMs}ms).`
+    : `FAIL: smoke check failed (${failed.map(r => r.name).join('; ')}).`;
+  if (wantJson) console.log(JSON.stringify({ ok, smoke: true, passed: results.length - failed.length, total: results.length, totalMs, summary, checks: results }, null, 2));
+  else console.log(summary);
+  process.exitCode = ok ? 0 : 1;
+  // A check that ran out of time may have left a socket open; do not wait on it.
+  setTimeout(() => process.exit(), 2000).unref();
+}
+
 async function cmdVerify(args) {
   const wantJson = args.includes('--json');
+  if (args.includes('--smoke')) return verifySmoke(wantJson);
   const suites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
     ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
@@ -2262,10 +2611,19 @@ async function cmdVerify(args) {
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     // The CLI and installer fixtures exercise startup in fresh processes.
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
+    // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
+    ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
+    // R17: every command and flag the README and the guides show has a usage line.
+    // R17: a command Starling shows runs from the folder its reader is in (bridge/runnable.mjs).
+    ['bridge/runnable.test.mjs', join(ROOT, 'bridge', 'runnable.test.mjs')],
+    ...(existsSync(join(ROOT, 'validation', 'docs-commands.test.mjs'))
+      ? [['validation/docs-commands.test.mjs', join(ROOT, 'validation', 'docs-commands.test.mjs'), 180000]]
+      : []),
     ...(existsSync(join(ROOT, 'validation', 'verify-slow.test.mjs'))
       ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]
       : []),
-    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs')],
+    // Fixture installs, each a dozen fresh processes: 24 s and 68 s measured on a busy machine before R13 added three.
+    ['validation/global-install.test.mjs', join(ROOT, 'validation', 'global-install.test.mjs'), 90000],
     ...(existsSync(join(ROOT, 'validation', 'bridge-start.test.mjs'))
       ? [['validation/bridge-start.test.mjs', join(ROOT, 'validation', 'bridge-start.test.mjs'), 60000]]
       : []),
@@ -2273,6 +2631,7 @@ async function cmdVerify(args) {
     ['validation/claude-limits.test.mjs', join(ROOT, 'validation', 'claude-limits.test.mjs')],
     ['validation/bridge-resilience.test.mjs', join(ROOT, 'validation', 'bridge-resilience.test.mjs')],
     ['validation/stall-wake.test.mjs', join(ROOT, 'validation', 'stall-wake.test.mjs')],
+    ['validation/declared-wait.test.mjs', join(ROOT, 'validation', 'declared-wait.test.mjs')],
     ['validation/swarm-tabs.test.mjs', join(ROOT, 'validation', 'swarm-tabs.test.mjs')],
     ['validation/swarm-move.test.mjs', join(ROOT, 'validation', 'swarm-move.test.mjs')],
     // Its deadline test scales its budgets with measured node start time, so it runs longer under load.
@@ -2281,7 +2640,10 @@ async function cmdVerify(args) {
       ? [['bridge/end-summary.test.mjs', join(ROOT, 'bridge', 'end-summary.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'validation', 'end-summary.test.mjs'))
-      ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 120000]]
+      ? [['validation/end-summary.test.mjs', join(ROOT, 'validation', 'end-summary.test.mjs'), 180000]]
+      : []),
+    ...(existsSync(join(ROOT, 'bridge', 'goal-ties.test.mjs'))
+      ? [['bridge/goal-ties.test.mjs', join(ROOT, 'bridge', 'goal-ties.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'ui', 'end-summary.test.mjs'))
       ? [['ui/end-summary.test.mjs', join(ROOT, 'ui', 'end-summary.test.mjs')]]
@@ -2323,12 +2685,36 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
+    // R4: reviews are handled within the swarm (board rules, then the bridge's review queue).
+    ...(existsSync(join(ROOT, 'bridge', 'swarm-review.test.mjs'))
+      ? [['adapter/review-within-swarm.test.mjs', join(ROOT, 'adapter', 'review-within-swarm.test.mjs')],
+        ['bridge/swarm-review.test.mjs', join(ROOT, 'bridge', 'swarm-review.test.mjs')]]
+      : []),
     ['bridge/agy-snapshot.test.mjs', join(ROOT, 'bridge', 'agy-snapshot.test.mjs')],
     ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 120000],
     // R7: relay retries against a fake agentapi, the undelivered/approval/idle readings, and both through a real bridge.
     // Its hung-send tests wait out real time limits (3 s each, up to five in a row): 2 min on a loaded machine.
     ['bridge/agy-relay.test.mjs', join(ROOT, 'bridge', 'agy-relay.test.mjs'), 300000],
     ['bridge/work-watch.test.mjs', join(ROOT, 'bridge', 'work-watch.test.mjs')],
+    // R10: a swarm nobody works on reads idle, "Finished?" or waiting for the rider, and ends by itself after the grace.
+    ['bridge/swarm-quiet.test.mjs', join(ROOT, 'bridge', 'swarm-quiet.test.mjs')],
+    ['bridge/lead-notice.test.mjs', join(ROOT, 'bridge', 'lead-notice.test.mjs')],
+    // The same notice through a real bridge on fakes: switched on it enters the lead's conversation once, otherwise never.
+    ['validation/lead-notice-relay.test.mjs', join(ROOT, 'validation', 'lead-notice-relay.test.mjs'), 240000],
+    // R8: who is asked for help and in what order, silence and refusal, the Rider card when nobody can, no control tag on a card.
+    ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
+    // R12: a working swarm looks like it is working. The board rules replayed on scrubbed slices of real journals
+    // (who owns what, what is live, what the lead waits for, titles, verdicts on the card they are about), and what
+    // the utilization pass does with a report and with a note the lead sent to several birds.
+    ...['adapter/live-swarm.test.mjs', 'bridge/report-not-judged.test.mjs', 'bridge/group-note-not-claimed.test.mjs']
+      .filter(file => existsSync(join(ROOT, file))).map(file => [file, join(ROOT, file)]),
+    // R14: capacity is kept per harness account on this machine, until its reset time or a clean turn after it.
+    ['bridge/harness-capacity.test.mjs', join(ROOT, 'bridge', 'harness-capacity.test.mjs')],
+    ['bridge/takeover-board.test.mjs', join(ROOT, 'bridge', 'takeover-board.test.mjs')],
+    ['adapter/launch-state.test.mjs', join(ROOT, 'adapter', 'launch-state.test.mjs')],
+    ['bridge/launch-failed.test.mjs', join(ROOT, 'bridge', 'launch-failed.test.mjs')],
+    // R16: the six labelled lines of a task, and the advice for a task with no outcome.
+    ['bridge/assignment.test.mjs', join(ROOT, 'bridge', 'assignment.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
@@ -2374,6 +2760,7 @@ async function cmdVerify(args) {
       };
     }
   };
+  if (!wantJson) console.log(`Running ${suites.length} suites, one at a time. Each is printed as it finishes.`);
   for (const [name, scriptPath, baseTimeout = 25000] of suites) {
     const timeout = Math.round(baseTimeout * scale);
     const t0 = performance.now();
@@ -2387,6 +2774,11 @@ async function cmdVerify(args) {
     const ms = Math.round(performance.now() - t0);
     if (run.ok) results.push({ name, ok: true, ms, ...(slow ? { slow: true } : {}), tail: slow ? `slow: passed on a rerun after timing out at ${timeout} ms` : run.tail });
     else results.push({ name, ok: false, ms, error: run.error });
+    if (wantJson) continue;
+    // Printed now, not at the end: the whole run takes minutes.
+    const r = results.at(-1);
+    if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
+    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
   }
   const totalMs = Math.round(performance.now() - tStart);
   const passed = results.filter(r => r.ok).length;
@@ -2399,10 +2791,6 @@ async function cmdVerify(args) {
   if (wantJson) {
     console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
   } else {
-    for (const r of results) {
-      if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
-      else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
-    }
     console.log(summary);
   }
   if (!ok) process.exitCode = 1;
@@ -2439,6 +2827,7 @@ async function cmdModels(args) {
     formatShortModelBadge,
     recommendModelsForTask,
   } = await import('./bridge/model-catalog.mjs');
+  const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
   const catalog = discoverAllHarnessModels({ force: true });
   const rec = recommendModelsForTask(taskInput, catalog);
   const roster = readRosterSafe();
@@ -2462,7 +2851,7 @@ async function cmdModels(args) {
   }
 
   if (wantJson) {
-    console.log(JSON.stringify({ catalog, recommendation: rec, active }, null, 2));
+    console.log(JSON.stringify({ catalog, recommendation: rec, active, capacity: Object.values(readHarnessCapacity(RUNTIME_DIR)) }, null, 2));
     return;
   }
 
@@ -2490,10 +2879,27 @@ async function cmdModels(args) {
     }
   }
 
+  // R14: a model on a harness account that is out of capacity cannot be used now, whatever the catalog recommends.
+  const grounded = groundedLines(RUNTIME_DIR);
+  if (grounded.length) {
+    console.log('\n=== Capacity on this machine ===');
+    for (const line of grounded) console.log(`   ! ${line}`);
+  }
+
   console.log(`\n=== Best-for-Task Selection [profile=${rec.profile}${taskInput ? ` · task="${taskInput}"` : ''}] ===`);
   console.log(`   - Claude Code : --model ${rec.recommendations.claude.model} --effort ${rec.recommendations.claude.effort}  (${rec.recommendations.claude.reason})`);
   console.log(`   - Codex       : -m ${rec.recommendations.codex.model} -c model_reasoning_effort="${rec.recommendations.codex.effort}"  (${rec.recommendations.codex.reason})`);
   console.log(`   - Antigravity : ${rec.recommendations.antigravity.model}  (${rec.recommendations.antigravity.reason})`);
+}
+
+/** R14: the line that refuses a new bird on a harness whose account is out of capacity (runtime/harness-capacity.json), or null. */
+async function harnessSpawnRefusal(harness) {
+  const { spawnRefusal } = await import('./bridge/harness-capacity.mjs');
+  let account = null;
+  if (harness === 'claude') {
+    try { account = (await import('./bridge/claude-statusline.mjs')).accountKey(process.env); } catch {}
+  }
+  return spawnRefusal(RUNTIME_DIR, harness, { account });
 }
 
 async function cmdSpawn(args) {
@@ -2510,6 +2916,7 @@ async function cmdSpawn(args) {
   let useWorktree = false;
   let trust = false;
   let wait = true;
+  let force = false;
   const writable = [];
   let yolo = false;
   for (let i = 1; i < args.length; i++) {
@@ -2533,7 +2940,13 @@ async function cmdSpawn(args) {
     else if (f === '--worktree') useWorktree = true;
     else if (f === '--trust') trust = true; // Release A1: record Claude Code trust for the bird's folder (opt-in only)
     else if (f === '--no-wait') wait = false;
+    else if (f === '--force') force = true; // R14: start it although its harness account is out of capacity
     else throw new Error(`Unknown flag for spawn: ${f}`);
+  }
+  // R14: no bird is started on a harness account that is out of capacity on this machine.
+  if (!force) {
+    const refused = await harnessSpawnRefusal(providerRaw === 'agy' ? 'antigravity' : providerRaw);
+    if (refused) throw new Error(refused);
   }
   if (trust && providerRaw !== 'claude') throw new Error('--trust records Claude Code\'s folder trust; it applies to `spawn claude` only.');
 
@@ -2542,6 +2955,7 @@ async function cmdSpawn(args) {
   const normalizedName = name.trim().replace(/^@/, '').toLowerCase();
   swarmId ||= Object.keys(swarms).sort((a, b) => b.length - a.length)
     .find(id => normalizedName === id || normalizedName.startsWith(`${id}-`)) || '';
+  swarmId ||= swarmOfCwd();
   const directorySwarmId = swarmId || 'starling';
   let swarm = Object.hasOwn(swarms, directorySwarmId) ? swarms[directorySwarmId] : null;
   if (swarmId && swarmId !== 'starling' && !swarm) {
@@ -2623,7 +3037,7 @@ async function cmdSpawn(args) {
     const peerName = name || `agy${Math.random().toString(36).slice(2, 6)}`;
     const out = execFileSync(
       process.execPath,
-      [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel],
+      launch.antigravitySpawnArgv({ root: ROOT, name: peerName, model: chosenModel, room: roomDir || swarmDir }),
       { cwd: directory, encoding: 'utf-8', timeout: 15000 },
     );
     if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory: swarmDir, handles: [peerName.trim().toLowerCase()] });
@@ -2665,8 +3079,9 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
   const label = harness === 'claude' ? 'Claude Code' : 'Codex';
   let result = null;
   try {
+    // R15: the bird starts with "How a bird works" (templates/COLLABORATOR_BRIEF.md), as hcom bootstrap notes.
     result = launch.parseLaunchJson(execFileSync(HCOM_ENV, ['hcom', ...argv], {
-      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'], env: runnableNotes(launch.launchEnv(ROOT)),
     }));
   } catch (err) {
     const described = launch.describeHcomError(err);
@@ -2715,8 +3130,16 @@ async function cmdDoctor(args) {
   if (unknown.length) throw new Error('Usage: ./starling doctor [--json]');
   const { runDoctor, formatDoctor } = await import('./bridge/doctor.mjs');
   const checks = runDoctor({ root: ROOT, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms });
-  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks }, null, 2));
-  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(checks)}`);
+  // R14: a harness account that is out of capacity on this machine. A warning: the other harnesses still spawn.
+  const { groundedLines } = await import('./bridge/harness-capacity.mjs');
+  for (const line of groundedLines(RUNTIME_DIR)) {
+    checks.push({ name: 'capacity', level: 'warn', detail: line, fix: 'spawn a bird on another harness, wait for the reset, or pass --force to spawn and dispatch' });
+  }
+  const outChecks = sameFolder(process.cwd(), ROOT)
+    ? checks
+    : checks.map(c => (c.fix ? { ...c, fix: runnableText(c.fix, RUNNABLE) } : c));
+  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks: outChecks }, null, 2));
+  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(outChecks)}`);
   if (checks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 
@@ -3181,7 +3604,7 @@ async function cmdAms(args) {
       loop?.lastObjection ? `Latest Judge Objection${loop.lastRejectSeq ? ` (#${loop.lastRejectSeq})` : ''}: ${loop.lastObjection}` : '',
       loop?.activeJudges?.length ? `Preserved Independent Judge(s): ${loop.activeJudges.map(j => `@${j}`).join(', ')}` : '',
       parsed.body ? `\n${parsed.body}` : '',
-      `\nRead the artifact and objection cold, implement the fix cleanly, run './starling verify', and submit on #${thread} starting with 'CANDIDATE: <summary & verification evidence>' for independent outside Judge sign-off.`,
+      runnableText(`\nRead the artifact and objection cold, implement the fix cleanly, run './starling verify', and submit on #${thread} starting with 'CANDIDATE: <summary & verification evidence>' for independent outside Judge sign-off.`, RUNNABLE),
     ].filter(Boolean).join('\n');
     const r = await runFastSend({
       targets: [target],
@@ -3368,20 +3791,21 @@ const SEND_FLAGS = { switches: '--wait', values: SEND_VALUES, tail: true, max: I
 
 const CLI_COMMANDS = {
   models: ['[--task "<task or profile>"] [--json]', { switches: '--json', values: '--task' }],
-  spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty]', {
-    switches: '--yolo --worktree --trust --no-wait --ghostty', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
+  spawn: ['<claude|codex|antigravity> [--model <id|auto>] [--effort <level>] [--task "..."] [--name <handle>] [--swarm <id>] [--writable <dir>]... [--yolo] [--worktree] [--trust] [--no-wait] [--ghostty] [--force]', {
+    switches: '--yolo --worktree --trust --no-wait --ghostty --force', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
   }],
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json]', { switches: '--json' }],
   down: [''],
-  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge]', {
-    switches: '--trust --ghostty --restart-bridge', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
+    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
-  dispatch: ['@<agent> [@<agent2> ...] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] -- "<message>"', { ...SEND_FLAGS, message: 'target' }],
+  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
+    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
@@ -3402,13 +3826,13 @@ const CLI_COMMANDS = {
     switches: '--dry-run', values: '--swarm --as', min: 1, max: 1, noun: '@<bird>',
   }],
   bench: ['[--json]', { switches: '--json' }],
-  verify: ['[--json]', { switches: '--json' }],
+  verify: ['[--smoke] [--json] (the full test suite; --smoke runs two quick checks instead)', { switches: '--json --smoke' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
   work: ['<list|add|done|reopen|integrate> ...'],
-  end: ['--swarm <id> [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--wait-summary <sec>] [--force]', {
+  end: ['[--swarm <id>] [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--wait-summary <sec>] [--force] (--swarm may be left out when run from the swarm\'s folder)', {
     switches: '--undo --reopen --with-retro --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
   }],
   summary: ['--swarm <id> [--json] [--template] [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <verdict:#id|test:#id|commit:sha|card:id>] [--verdict accept|reject -- "<reason>"]', {
@@ -3522,8 +3946,10 @@ function validateInvocation([command = 'status', ...args]) {
         cliUsageError(sub, `Missing value for ${flag}.`);
       } else actionIndex += 2;
     }
-    const action = before[actionIndex] || (sub === 'ams' ? 'status' : '');
-    if (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex])) {
+    const action = before[actionIndex] || '';
+    // `./starling ams` alone prints its usage: the telemetry panel is `ams status`, and on a fresh clone it has nothing to show.
+    const bareAms = sub === 'ams' && !args.length;
+    if (bareAms || (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex]))) {
       return { help: `Usage:\n${Object.entries(group).map(([name, [actionHint]]) => `  ${usageLine(`${sub} ${name}`, actionHint)}`).join('\n')}` };
     }
     if (!action) cliUsageError(sub, `Missing ${sub} action.`);
@@ -3535,7 +3961,7 @@ function validateInvocation([command = 'status', ...args]) {
     [hint, spec = {}] = group[action];
     tokens = [...before.slice(0, actionIndex), ...before.slice(actionIndex + 1)];
   }
-  if (wantsHelp) return { help: `Usage: ${usageLine(label, hint)}` };
+  if (wantsHelp) return { help: `Usage: ${usageLine(label, hint)}${spec.more ? `\n${spec.more}` : ''}` };
 
   const switches = optionWords(spec.switches);
   const values = optionWords(spec.values);
@@ -3561,7 +3987,9 @@ function validateInvocation([command = 'status', ...args]) {
   if (sub === 'spawn' && !['claude', 'codex', 'antigravity', 'agy'].includes((before[0] || '').toLowerCase())) {
     cliUsageError(label, 'Specify claude, codex, or antigravity before the options.');
   }
-  if (sub === 'end' && !positions.length && !options.has('--swarm')) cliUsageError(label, 'Missing swarm id. Pass --swarm <id>.');
+  if (sub === 'end' && !positions.length && !options.has('--swarm') && !swarmOfCwd()) {
+    cliUsageError(label, 'Missing swarm id. Pass --swarm <id>, or run it from the swarm\'s folder.');
+  }
   if (sub === 'up') for (const flag of ['--claude', '--codex', '--antigravity']) {
     if (options.has(flag) && !/^\d+$/.test(options.get(flag))) cliUsageError(label, `${flag} requires a non-negative integer.`);
   }
@@ -3604,11 +4032,18 @@ async function runStarling() {
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--swarm') swArg = rest[++i] || '';
     }
+    swArg ||= swarmOfCwd();
     const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
+    // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
+    const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
+    snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else {
       if (snap.endSummary) snap.endSummaryLines = (await import('./bridge/end-summary.mjs')).summaryLines(snap.endSummary);
       printHumanStatus(snap);
+      const grounded = groundedLines(RUNTIME_DIR);
+      for (const line of grounded) console.log(`Capacity: ${line}. No bird is started on it or given new work (--force overrides).`);
+      if (!grounded.length) console.log('Capacity: no harness account is known to be out of capacity.');
     }
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');

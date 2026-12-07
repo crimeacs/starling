@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Starling installer: makes a fresh clone runnable. Idempotent and non-interactive (never prompts).
 #
-#   ./install.sh                  check tools, install patched hcom, link harnesses, write runtime/, verify
+#   ./install.sh                  check tools, install patched hcom, link harnesses, write runtime/, then run a
+#                                 smoke check (a few seconds) and ./starling doctor
+#   ./install.sh --verify         also run the full test suite (./starling verify), printing each suite as it
+#                                 finishes; it took 12 to 16 minutes on a busy laptop
 #   ./install.sh --hcom-bin PATH  use an existing hcom binary without downloading or building one
 #   ./install.sh --rebuild-hcom   rebuild hcom-swarm/ from the pinned commit + the current patch
 #                                 (after a Starling update changed install/hcom-starling.patch)
 #   ./install.sh --no-link        skip the ~/.local/bin/starling link
 #   ./install.sh --no-skill       skip the per-user starling-swarm skill links
-#   ./install.sh --no-verify      skip ./starling verify at the end
+#   ./install.sh --no-verify      skip the smoke check and the test suite
 #   ./install.sh --dry-run        print what would happen, change nothing
 #
 # Needs: macOS or Linux, Node >= 22.13 (built-in node:sqlite), git >= 2.38, and at least one harness (Claude Code `claude` or
@@ -21,11 +24,12 @@ HCOM_SRC="$ROOT/hcom-swarm"
 # shellcheck source=install/hcom-release.sh
 source "$ROOT/install/hcom-release.sh"
 
-DRY=0; VERIFY=1; HCOM_BIN=""; REBUILD=0; LINK_CLI=1; LINK_SKILL=1
+DRY=0; VERIFY=smoke; HCOM_BIN=""; REBUILD=0; LINK_CLI=1; LINK_SKILL=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
-    --no-verify) VERIFY=0 ;;
+    --verify) VERIFY=full ;;
+    --no-verify) VERIFY=none ;;
     --no-link) LINK_CLI=0 ;;
     --no-skill) LINK_SKILL=0 ;;
     --hcom-bin)
@@ -263,12 +267,29 @@ if [[ $LINK_CLI == 1 ]] && user_link "$ROOT/starling" "$HOME/.local/bin/starling
   esac
 fi
 
+# Removes a link an older install made, and only one that points at this checkout: a file, a folder or a link
+# to anywhere else is somebody else's and stays.
+old_link() {
+  local target="$1" destination="$2"
+  [[ -L "$destination" && "$(readlink "$destination")" == "$target" ]] || return 0
+  if [[ $DRY == 1 ]]; then
+    say "would remove $destination (an older install's link that nothing reads)"
+  elif rm -- "$destination"; then
+    ok "removed $destination (an older install's link that nothing reads)"
+  else
+    warn "could not remove $destination"
+  fi
+  return 0
+}
+
 if [[ $LINK_SKILL == 1 ]]; then
   skill="$ROOT/.agents/skills/starling-swarm"
   if [[ -f "$skill/SKILL.md" ]]; then
     user_link "$skill" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/starling-swarm" || true
     user_link "$skill" "$HOME/.agents/skills/starling-swarm" || true
-    user_link "$skill" "$HOME/.gemini/config/skills/starling-swarm" || true
+    # Antigravity finds a user's skills in ~/.agents/skills, the link above (seen from inside the app, R17).
+    # Installs up to v0.1.1 also linked ~/.gemini/config/skills, which the app does not read.
+    old_link "$skill" "$HOME/.gemini/config/skills/starling-swarm"
   else
     warn "starling-swarm skill missing at $skill"
   fi
@@ -278,26 +299,17 @@ fi
 if [[ $DRY == 0 ]]; then
   "$ROOT/runtime/hcom-env.sh" hcom --version >/dev/null || die "hcom does not run through runtime/hcom-env.sh"
   ok "hcom runs: $("$ROOT/runtime/hcom-env.sh" hcom --version)"
-  if [[ $VERIFY == 1 ]]; then
-    say "running ./starling verify"
-    # Two suites check a live swarm (a roster, a running bridge's token). Since a35994d they skip themselves on a
-    # fresh install; this fallback still reports them as skipped if an older copy fails them. Anything else fails.
-    (cd "$ROOT" && "$NODE" ./starling verify --json > "$ROOT/runtime/install-verify.json" 2>&1) || true
-    "$NODE" -e '
-      const fs = require("fs");
-      const raw = fs.readFileSync(process.argv[1], "utf8");
-      let r; try { r = JSON.parse(raw.slice(raw.indexOf("{"))); } catch { console.error(raw.slice(-2000)); process.exit(1); }
-      const live = new Set(["adapter/live-room-check.mjs", "validation/v2-acceptance.test.mjs"]);
-      const fresh = !fs.existsSync(process.argv[2]);
-      let bad = 0;
-      for (const s of r.suites || []) {
-        if (s.ok) console.log(`  pass ${s.name}`);
-        else if (fresh && live.has(s.name)) console.log(`  skip ${s.name} (needs a live swarm; rerun ./starling verify after ./starling up)`);
-        else { bad++; console.log(`  FAIL ${s.name}\n${String(s.error || "").split("\n").slice(0, 6).map(l => "       " + l).join("\n")}`); }
-      }
-      process.exit(bad || !(r.suites || []).length ? 1 : 0);
-    ' "$ROOT/runtime/install-verify.json" "$ROOT/runtime/bridge-ipc.token" || die "./starling verify failed (details: runtime/install-verify.json)."
-    ok "verify passed"
+  verify_failed=""
+  if [[ $VERIFY != none ]]; then
+    # A few seconds, with no test suite: hcom answers through the wrapper, and the board serves the demo swarm.
+    (cd "$ROOT" && "$NODE" ./starling verify --smoke) \
+      || die "The smoke check failed (above). Run ./starling doctor, fix what it reports, then rerun ./install.sh."
+    if [[ $VERIFY == smoke ]]; then say "The full test suite is optional: ./install.sh --verify"; fi
+  fi
+  if [[ $VERIFY == full ]]; then
+    say "running the full test suite (./starling verify). Each suite is printed as it finishes."
+    say "It took 12 to 16 minutes on a busy laptop; Ctrl-C stops it and leaves Starling installed."
+    (cd "$ROOT" && "$NODE" ./starling verify 2>&1) | tee "$ROOT/runtime/install-verify.log" || verify_failed=1
   fi
   doctor_report="$("$NODE" "$ROOT/starling" doctor --json)" || true
   doctor_status=0
@@ -316,6 +328,18 @@ if [[ $DRY == 0 ]]; then
       process.exitCode = 2;
     }
   ' "$ROOT" <<< "$doctor_report" || doctor_status=$?
+  if [[ -n "$verify_failed" ]]; then
+    # ./starling verify ends with "FAIL: 49/50 suites passed (a, b failed)."
+    failed="$(sed -n 's/^FAIL: .*suites passed (\(.*\) failed)\.$/\1/p' "$ROOT/runtime/install-verify.log" | tail -1)"
+    count="$(printf '%s\n' "$failed" | awk -F', ' '{ print NF }')"
+    if [[ "$count" == 1 ]]; then suites="1 test suite failed: $failed"
+    elif [[ -n "$failed" ]]; then suites="$count test suites failed: $failed"
+    else suites="The test suite did not finish"; fi
+    printf '\n  \033[31mfail\033[0m %s (log: runtime/install-verify.log).\n' "$suites" >&2
+    say "Starling is installed and its smoke check passed. A busy machine can fail a suite on timing alone." >&2
+    if [[ -n "$failed" ]]; then say "Rerun one by itself:  node ${failed%%,*}" >&2; fi
+    exit 1
+  fi
   if [[ $doctor_status == 2 ]]; then exit 0; fi
   [[ $doctor_status == 0 ]] || die 'Doctor could not finish. Run ./starling doctor before up/spawn.'
 fi

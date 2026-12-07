@@ -329,6 +329,37 @@ function isStoppedRow(row, evidence) {
   return stopped;
 }
 
+/**
+ * R14 item 6: what a row marked `launch_failed` is. hcom gives that mark to two different things:
+ *  - a launch that failed: hcom started a process and it exited before it joined or was ready. The journal has
+ *    a `life` event `launch_failed` for the name, with a reason and usually the terminal's last output;
+ *  - a name no process of hcom's is bound to (`tool: adhoc`): an Antigravity peer's inbox, a lead's identity.
+ *    About 30 s after the name is created hcom marks it "launch_failed, exited before binding". Nothing was
+ *    launched and nothing failed; the bird may be at work in its own conversation.
+ * Returns { failed: true, why } for the first, { failed: false } for the second, null for any other row.
+ * Only the newest life event of the row's own generation counts, as for a blocked launch.
+ */
+function launchOf(row, list = []) {
+  if (str(row.status_context) !== 'launch_failed') return null;
+  const mirrored = /:[A-Z0-9]{4}$/.test(str(row.base_name) || str(row.name));
+  const born = !mirrored && validIncarnation(row.created_at) ? row.created_at : null;
+  let failure = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i];
+    if (e.type !== 'life') continue;
+    const at = epochSeconds(e);
+    if (!(born !== null && at !== null && at < born) && e.data.action === 'launch_failed') failure = e;
+    break;
+  }
+  // A launch hcom made whose event has left the journal window is still a failed launch: the row says why.
+  if (!failure && str(row.tool) === 'adhoc') return { failed: false };
+  const lines = str(failure?.data.detail || row.status_detail).split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const output = lines.indexOf('PTY output:');
+  const said = output >= 0 ? lines.slice(output + 1).join(' ') : '';
+  const what = (output >= 0 ? lines.slice(0, output) : lines).join(' ') || str(failure?.data.reason).replace(/_/g, ' ') || 'no reason recorded';
+  return { failed: true, why: `${what}${said ? `; it printed: ${said}` : ''}`.slice(0, 240) };
+}
+
 // Only hcom's machine stale context or its exact generated descriptions (instance_lifecycle.rs);
 // free text such as "active: msg from stale" is a sender name, not staleness evidence.
 const isStale = r => str(r.status_context).startsWith('stale:') ||
@@ -470,7 +501,11 @@ export function projectHcomState({ room, title, roster, events = [], observedAt 
     const base = baseOf(r);
     const kids = childrenOf.get(base);
     const state = stateOf(r, ev);
-    const detailParts = [str(r.status_context), str(r.status_detail)].filter(Boolean);
+    const launch = launchOf(r, ev.get(base));
+    // R14 item 6: "launch_failed" is said only of a launch that failed, with its reason; a name with no process
+    // is "not connected yet". hcom's raw words for either are not shown.
+    const detailParts = launch ? [launch.failed ? `Launch failed: ${launch.why}` : 'Not connected yet: no process has joined hcom under this name']
+      : [str(r.status_context), str(r.status_detail)].filter(Boolean);
     if (isStale(r)) detailParts.unshift(`stale (raw ${str(r.status) || 'none'}: ${str(r.description) || 'no description'})`);
     const blockedDetail = r.status_context === 'launch_blocked' ? latestLaunchBlockedDetail(r, ev.get(base)) : '';
     if (blockedDetail) detailParts.push(blockedDetail);
@@ -483,7 +518,8 @@ export function projectHcomState({ room, title, roster, events = [], observedAt 
       name: str(r.name) || base,
       provider: leadProvider(r) || PROVIDERS[r.tool] || str(r.tool) || 'Unknown harness',
       state,
-      rawState: str(r.status),
+      // `launch_failed` here is the one sign of a failed launch that the page and the frame read.
+      rawState: launch?.failed && state !== 'disconnected' ? 'launch_failed' : str(r.status),
       stateDetail: state === 'disconnected' ? `participation stop recorded${detail ? ` · last: ${detail}` : ''}` : detail,
       observedAt: str(observedAt),
       // Unknown unless hcom reported child rows for this root; never [] by default.

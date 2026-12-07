@@ -438,7 +438,12 @@ function renderStageStalls(snap) {
     ? (snap?.stage?.work?.requests || []).filter(r => r?.type === 'human' && r.state !== 'done').length : 0;
   const controlAlerts = liveActive ? (snap?.stage?.control?.alerts || []).length : 0;
   const badgeTotal = stalls.length + openRiders + controlAlerts;
-  stallStrip.hidden = stalls.length === 0;
+  // R10: a swarm that waits for its lead says so where a stall would be said (the founder looked there), in a
+  // calm line that is not a button: there is no blocker to inspect. The sentence is the bridge's.
+  const waiting = liveActive && !stalls.length && snap?.stage?.quiet?.state === 'lead' ? snap.stage.quiet : null;
+  stallStrip.hidden = stalls.length === 0 && !waiting;
+  stallStrip.dataset.kind = waiting ? 'waiting' : 'stalls';
+  stallStrip.setAttribute('aria-label', waiting ? 'Waiting for the lead' : 'Stalled birds');
   const inspectorBtn = document.getElementById('open-inspector');
   if (inspectorBtn) {
     const ds = inspectorBtn.dataset || (inspectorBtn.dataset = {});
@@ -446,7 +451,7 @@ function renderStageStalls(snap) {
     else delete ds.stalls;
     renderSpeedTooltip();
   }
-  const html = stalls.map(stall => {
+  const html = waiting ? `<p data-waiting-lead="${escHtml(waiting.lead?.handle || '')}">${escHtml([waiting.text, waiting.line].filter(Boolean).join(' · '))}</p>` : stalls.map(stall => {
     const label = typeof stall.text === 'string' && stall.text
       ? stall.text : `${stall.name || stall.agentId} · Stalled`;
     const parentAttr = stall.parentId ? ` data-stall-parent="${escHtml(stall.parentId)}"` : '';
@@ -606,6 +611,8 @@ function renderTimelineScrubber(snap, activeIdx) {
     const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
     const replaying = replayMode && tl.length > 0;
     const ended = !replaying && stg.lifecycle?.state === 'ended';
+    // The board's head says "Finished" for an ended swarm whose delivery was accepted (endSummary.finished): so does this bar, without the count.
+    const finished = ended && stg.endSummary?.finished === true;
     const complete = !replaying && !ended && stg.lifecycle?.complete === true;
     const awaitingIntegration = !replaying && !ended && stg.lifecycle?.awaitingIntegration === true;
     const integrationHandle = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(stg.integrator?.handle || '') ? stg.integrator.handle : '';
@@ -638,13 +645,37 @@ function renderTimelineScrubber(snap, activeIdx) {
     const shortAge = ms => (ms === null ? '' : ms < 60000 ? 'now' : ms < 3600000 ? Math.floor(ms / 60000) + 'm' : Math.floor(ms / 3600000) + 'h');
     const ageLabel = shortAge(beatAgeMs);
     const unfinished = Math.max(0, num(shownTotal) - num(shownDone));
-    const isStalled = !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
+    // R10: a swarm nobody works on, with nothing in flight, is idle, "Finished?" or waiting for the rider
+    // (bridge/swarm-quiet.mjs reads it). It is not stalled. The age counts on from the server's `since`.
+    const quiet = !replaying && !ended && !complete && !awaitingIntegration && activeCount === 0
+      && ['idle', 'finished', 'waiting', 'lead'].includes(stg.quiet?.state) ? stg.quiet : null;
+    const quietMs = quiet && Number.isFinite(Date.parse(quiet.since)) ? Math.max(0, Date.now() - Date.parse(quiet.since)) : null;
+    const quietAge = quietMs === null ? '' : quietMs < 3600000 ? Math.floor(quietMs / 60000) + 'm'
+      : Math.floor(quietMs / 3600000) + 'h' + (Math.floor(quietMs / 60000) % 60 ? ' ' + (Math.floor(quietMs / 60000) % 60) + 'm' : '');
+    const quietLeft = quiet?.line ? String(quiet.line) : '';
+    // What the pill adds after the words: what is left, from "Finished?" on. "Waiting for lead" stays short:
+    // who has reported and how much is unread is said in the banner above the board (renderStageStalls).
+    const quietNote = quiet && quiet.state === 'finished' ? quietLeft : '';
+    const quietWord = !quiet ? '' : quiet.state === 'waiting' ? 'Waiting for you · ' + quietAge
+      : quiet.state === 'lead' ? 'Waiting for lead · ' + quietAge
+      : quiet.state === 'finished' ? 'Finished? idle ' + quietAge : 'Idle ' + quietAge;
+    const quietHint = !quiet ? '' : quiet.state === 'waiting'
+      ? `Nobody is working and nothing is in flight. ${quiet.asked === 1 ? 'A decision waits' : (quiet.asked || 'Some') + ' decisions wait'} for you on the board. The swarm does not end by itself while it waits.`
+      : quiet.state === 'lead'
+        ? `Nobody is working and no bird has work in flight: the swarm waits for its lead.${quietLeft ? ` ${quietLeft}.` : ''} ${quiet.lead?.nudgedWhere === 'conversation' ? 'Starling has told the lead once, in its conversation.' : quiet.lead?.nudgedAt ? 'Starling has left the lead one notice in its hcom inbox.' : quiet.lead?.nudgeFailedAt ? 'Starling could not send the lead its notice.' : 'Starling tells the lead once, after 10 minutes.'} ${Number.isFinite(quiet.endsInMs) ? `If the lead does not act, the swarm ends by itself in ${Math.max(1, Math.ceil(quiet.endsInMs / 60000))} min.` : 'The swarm does not end by itself while the lead\'s turn is not known to be over.'}`
+      : quiet.state === 'finished'
+        ? `Nobody has worked or posted for ${quietAge} and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ' Nothing is left open.'} ${Number.isFinite(quiet.endsInMs) && quiet.endsInMs > 0 ? `The swarm ends by itself in ${Math.max(1, Math.ceil(quiet.endsInMs / 60000))} min` : 'The swarm ends by itself shortly'}; a new dispatch keeps it open. To end it now: ./starling end --swarm ${snap.activeSwarmId || snap.defaultSwarmId || '<slug>'}`
+        : `Nobody is working and nothing is in flight.${quietLeft ? ` Left: ${quietLeft}.` : ''}`;
+    const isStalled = !quiet && !replaying && !ended && !complete && unfinished > 0 && activeCount === 0 && beatAgeMs !== null && beatAgeMs >= 180000;
     const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : LIVE_WORD;
     const where = replaying
       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
+      : finished ? 'Finished'
       : ended ? 'Ended'
       : complete ? 'All work done · ./starling end'
       : awaitingIntegration ? pendingCheck
+      : quiet
+        ? '<span class="live-dot is-idle"></span>' + escHtml(quietWord) + (quietNote ? '<span class="tp-left"> · ' + escHtml(quietNote) + '</span>' : '')
       : isStalled
         ? '⚠️ Stalled · ' + ageLabel
         : activeCount > 0
@@ -652,24 +683,27 @@ function renderTimelineScrubber(snap, activeIdx) {
           : '<span class="live-dot is-idle"></span>' + (unfinished === 0 && num(shownTotal) > 0 ? 'Done' : 'Idle') + (idleWorkers > 0 && unfinished > 0 ? ' · ' + idleWorkers + ' free' : '') + (ageLabel && ageLabel !== 'now' ? ' · ' + ageLabel : '');
     timePill.dataset.live = String(!replaying);
     timePill.dataset.stalled = String(isStalled);
+    timePill.dataset.quiet = quiet ? quiet.state : '';
     const finalResult = num(shownTotal) > 0
       ? `${num(shownDone)} of ${num(shownTotal)} verified (${num(shownPct)}%) · ${num(liveSum.unverified)} closed unverified · ${num(liveSum.notStarted)} closed unstarted`
       : 'No board cards';
     timePill.title = replaying
       ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
-      : ended ? `Ended · ${finalResult}`
+      : ended ? `${finished ? 'Finished' : 'Ended'} · ${finalResult}`
       : complete || awaitingIntegration ? completionHint
+      : quiet ? quietHint
       : isStalled
         ? `Stalled — 0 agents actively running, last swarm beat ${ageLabel} ago, ${unfinished} unfinished ${unfinished === 1 ? 'task' : 'tasks'}${utilSummary} — Click to inspect blockers`
         : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${utilSummary}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
     timePill.setAttribute('aria-label', replaying
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
-      : ended ? `Ended · ${finalResult}`
+      : ended ? `${finished ? 'Finished' : 'Ended'} · ${finalResult}`
       : complete ? completionHint
+      : quiet ? `${quietWord}${quietNote ? `. ${quiet.state === 'finished' ? 'Left: ' : ''}${quietNote}` : ''}. ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`
       : isStalled
         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
         : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
-    const stats = ended && num(shownTotal) === 0 ? ''
+    const stats = finished || (ended && num(shownTotal) === 0) ? ''
       : '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
         '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
     timePill.innerHTML = '<span class="tp-step">' + where + '</span>' + stats;
@@ -1453,11 +1487,22 @@ function scopedSnapRaw(snap) {
 function swarmTabMeta(sw) {
   const sum = sw.stage?.summary;
   const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
+  if (ended && sw.stage?.endSummary?.finished === true) return 'Finished';
   if (ended) return Number(sum?.total) > 0 ? `Ended · ${Number(sum.done) || 0}/${Number(sum.total)}` : 'Ended';
   if (Number(sum?.total) > 0) return `${Number(sum.done) || 0}/${Number(sum.total)}`;
   const n = (sw.model?.agents || sw.stage?.agents || []).length;
   return `${n} agent${n === 1 ? '' : 's'}`;
 }
+let tabPointerDown = false;
+let tabsRenderPending = false;
+function releaseTabPointer() {
+  if (!tabPointerDown) return;
+  tabPointerDown = false;
+  // After the click event of this release has been delivered to the button that was pressed.
+  setTimeout(() => { if (tabsRenderPending && !tabPointerDown) { tabsRenderPending = false; renderSwarmTabs(); } }, 0);
+}
+swarmTabsEl?.addEventListener?.('pointerdown', () => { tabPointerDown = true; });
+for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener?.(type, releaseTabPointer);
 function renderSwarmTabs(snap = latestRawSnap) {
   if (!swarmTabsEl) return;
   const list = visibleTabs(snap);
@@ -1484,6 +1529,9 @@ function renderSwarmTabs(snap = latestRawSnap) {
     + '<div class="swarm-tab-tools">'
     + `<button type="button" data-tab-menu="open" class="swarm-tab-tool" aria-label="Find and reorder swarms" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
     + `<button type="button" data-tab-menu="archived" class="swarm-tab-tool" aria-haspopup="dialog">Archived (${archived})</button></div>`;
+  // Replacing the bar while a button in it is held down removes that button, and the browser then drops the
+  // click (press and release must land on the same element). The new markup waits for the release.
+  if (tabPointerDown) { tabsRenderPending = true; return; }
   if (swarmTabsEl.innerHTML !== markup) {
     swarmTabsEl.innerHTML = markup;
     if (focused) {

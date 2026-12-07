@@ -53,6 +53,9 @@ export function weeklyCapacity(capacity) {
     source: text(capacity?.source),
     observedAt: text(capacity?.observedAt),
     reason: text(capacity?.reason),
+    // R14: the limit error named no reset time; the bird is held until `heldUntil` and then tried again.
+    resetUnknown: capacity?.resetUnknown === true,
+    heldUntil: text(capacity?.heldUntil),
     fiveHourPct: Number.isFinite(capacity?.fiveHourRemainingPct) && capacity.fiveHourRemainingPct >= 0
       && capacity.fiveHourRemainingPct <= 100 ? capacity.fiveHourRemainingPct : null,
   };
@@ -62,7 +65,7 @@ const STALE_CAPACITY_MS = 6 * 60 * 60 * 1000;
 const HARNESS_BY_VARIANT = Object.freeze({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' });
 
 export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
-  const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct } = weeklyCapacity(capacity);
+  const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct, resetUnknown, heldUntil } = weeklyCapacity(capacity);
   const harness = text(provider) || HARNESS_BY_VARIANT[variant] || 'the harness';
   const ageMs = now - Date.parse(observedAt);
   const stale = pct !== null && Number.isFinite(ageMs) && ageMs > STALE_CAPACITY_MS;
@@ -80,7 +83,10 @@ export function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.
     // clock; the date too when the reset is six days or more away, where a weekday alone could be misread).
     // What is left of other windows follows.
     const far = resetAhead && reset - now >= 6 * 24 * 60 * 60 * 1000;
-    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}` : '';
+    const held = Date.parse(heldUntil);
+    // No reset time in the error: say so, and until when the bird is held before it is tried again. None is invented.
+    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}`
+      : resetUnknown ? `reset time unknown${Number.isFinite(held) && held > now ? `, held until ${new Date(held).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` : '';
     const weekly = pct === null ? '' : pct === 0 ? 'Weekly limit reached' : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
     const name = text(provider) || HARNESS_BY_VARIANT[variant];
     return [`Out of ${name ? `${name} ` : ''}capacity`, when, fiveHourPct === 0 ? fiveHour : '', weekly, from].filter(Boolean).join(' · ');
@@ -495,6 +501,9 @@ export const CARD_LANES = Object.freeze(['todo','doing','review','done']);
 const LANE_LABELS = { todo:'To do',doing:'Doing',review:'Review',done:'Done' };
 const BADGE_LABELS = { '?':'Asking for input — needs reply','!':'Changes requested — issue found','⇄':'In handoff — awaiting review','✓':'Independently verified' };
 const BADGE_CUES = { '?':'💬 Needs input','!':'⚠️ Changes requested','⇄':'⇄ In handoff','✓':'✓ Verified' };
+// R4: a "!" on a card that still waits for its verdict (or its merge) is the owner's own report of an open
+// issue. Nobody asked for changes, so it does not say so and carries no warning.
+const OPEN_ISSUE = Object.freeze({ label:'Owner reported an open issue — waiting for a verdict', cue:'! Open issue' });
 /** An archive keeps its newest 50 entries plus the true total, so the renderer counts every
  * entry and shows the latest ones even when the adapter sent more than are kept. */
 function archived(key,value,map,keep){
@@ -508,7 +517,7 @@ function normalizeFocus(opts) {
   const closed=c.lane==='closed';
   const lane=closed||CARD_LANES.includes(c.lane)?c.lane:null;
   const progress=!closed&&Number.isFinite(c.progress)?Math.max(0,Math.min(100,Math.round(c.progress))):null;
-  return {cardId:id,title:(text(c.label)||text(c.title)).slice(0,120)||id,lane,badge:!closed&&Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,progress,
+  return {cardId:id,title:(text(c.label)||text(c.title)).slice(0,120)||id,lane,badge:!closed&&Object.hasOwn(BADGE_LABELS,c.badge)?c.badge:null,openIssue:!closed&&c.badge==='!'&&(c.waitingOn==='review'||c.waitingOn==='merge'),progress,
     provenance:isRecord(c.provenance)?c.provenance:null,freshness:isRecord(c.freshness)?c.freshness:null,
     what:text(c.what),next:text(c.next),
     closedAs:closed?(c.closedAs==='not-started'?'not-started':'unverified'):null,
@@ -535,7 +544,7 @@ function renderFocus(f, model, now) {
   const next=f.next?`<p class="sb-caption">${esc(f.next)}</p>`:'';
   // Archive: newest last, the latest 5 shown; older entries are counted, never dropped silently.
   const archive=(label,list,body,total=list.length)=>list.length?`<div class="sb-cf-archive"><span class="sb-caption">${label} (${total})${total>5?` · latest 5`:''}</span><ul>${list.slice(-5).map(x=>`<li><strong>${who(x.by)}:</strong> ${esc(body(x))}</li>`).join('')}</ul></div>`:'';
-  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(BADGE_LABELS[f.badge])}">${esc(BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div>${closed?`<p class="sb-caption">Closed · ${f.closedAs==='not-started'?'not started':'unverified'}</p>`:`<ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}`}${details}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${origin}${next}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
+  return `<section class="sb-card-focus" aria-label="Focused card"><div class="sb-cf-head"><strong>${esc(f.title)}</strong>${f.badge?` <span class="sb-cf-badge" data-badge="${esc(f.badge)}" title="${esc(f.openIssue?OPEN_ISSUE.label:BADGE_LABELS[f.badge])}">${esc(f.openIssue?OPEN_ISSUE.cue:BADGE_CUES[f.badge]||f.badge)}</span>`:''}${f.thread?` <span class="sb-caption">#${esc(f.thread)}</span>`:''}${f.progress!==null?` <span class="sb-caption">${f.progress}%</span>`:''}<button type="button" class="sb-cf-clear" data-action="clear-card" data-focus="clear-card" aria-label="Clear card focus">×</button></div>${closed?`<p class="sb-caption">Closed · ${f.closedAs==='not-started'?'not started':'unverified'}</p>`:`<ol class="sb-cf-stages">${discs}</ol>${at<0?`<p class="sb-caption">${f.absent?'Not on the board at this point.':f.cancelled?'Cancelled: retired from the board.':'Lane not reported.'}</p>`:''}`}${details}${status.length?`<p class="sb-caption">${status.join(' · ')}</p>`:''}${origin}${next}${f.ideaBasinRisk?'<p class="sb-ams-warn">Idea-basin risk: backtrack and propose a new candidate.</p>':''}${archive('Candidates',f.candidates,x=>x.summary,f.candidatesTotal)}${archive('Objections',f.objections,x=>x.reason,f.objectionsTotal)}</section>`;
 }
 
 // One stream over every agent's thread. A message held by several agents appears once (by id, or

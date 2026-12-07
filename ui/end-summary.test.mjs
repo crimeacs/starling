@@ -3,7 +3,7 @@
 // Run: node --test ui/end-summary.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { END_SUMMARY_CSS, renderEndSummary } from './end-summary.mjs';
+import { END_SUMMARY_CSS, mountEndSummary, renderEndSummary } from './end-summary.mjs';
 import { boardFacts, mechanicalSummary } from '../bridge/end-summary.mjs';
 import { buildDemoSnapshot, compileFixture, loadFixture } from '../bridge/demo-server.mjs';
 
@@ -127,9 +127,16 @@ test('the switch and More carry their state', () => {
   assert.match(open, /data-view="cards" data-expanded="true"/);
   assert.match(open, /aria-expanded="true" aria-label="Show less of the summary"><span>Less<\/span>/);
   assert.match(open, /data-es-view="cards" aria-pressed="true">Cards</);
-  // Two lines a part until More is pressed: the clamp is in the stylesheet, lifted only when expanded.
-  assert.match(END_SUMMARY_CSS, /\.es-text\{[^}]*-webkit-line-clamp:2/);
-  assert.match(END_SUMMARY_CSS, /\.es\[data-expanded=true\] \.es-text\{[^}]*line-clamp:none/);
+  // R11: a sentence is never cut. Nothing in the stylesheet clamps a line or puts an ellipsis into
+  // a part; a well that is too small drops the chips, then runs the labels in, then scrolls.
+  assert.doesNotMatch(END_SUMMARY_CSS, /line-clamp/);
+  assert.doesNotMatch(END_SUMMARY_CSS, /\.es-text\{[^}]*(?:overflow:hidden|text-overflow)/);
+  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="2"\] \.es-chips,[^{]*\{display:none\}/);
+  // At the last level the well takes the height of its text, past the board's frame, so "Do next" needs no scroll
+  // inside the card (a phone); it scrolls only when the window is shorter than the text.
+  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="0"\]\{z-index:12;height:auto!important;max-height:calc\(100vh - var\(--es-top,200px\) - 96px\);overflow-y:auto/);
+  // COUNTERFACTUAL: at every other level the well keeps the board's height.
+  for (const level of ['1', '2', '3']) assert.doesNotMatch(END_SUMMARY_CSS, new RegExp(`\\.es\\[data-fit="${level}"\\]\\{[^}]*height:auto`));
 });
 
 test('one next action is a sentence, several are numbered; the footer says what it cost', () => {
@@ -147,12 +154,89 @@ test('a board where most cards closed unverified reads as such', () => {
   const html = renderEndSummary(mechanicalSummary(boardFacts({ board, goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }), { expanded: true });
   assert.match(html, /data-tone="plain"[^>]*>From the board · no bird wrote this</);
   assert.match(html, />8 of 10 not verified</);
-  assert.match(html, /2 of 10 cards were verified \(Card 1, Card 2\); 7 closed unverified, 1 never started\./);
-  assert.match(html, /does not show it met: 8 of 10 cards have no accepted verdict/);
+  assert.match(html, />Not finished: the release is only partly verified\.</);
+  assert.match(html, />Do not rely on it yet: 7 cards delivered without a verdict, 1 card never started\.</);
+  // Eight names do not fit one line: Starling's own list of them is in the foot.
+  assert.match(html, /<footer class="es-foot"><p>Not verified, 8 of 10 cards: Card 3, Card 4, Card 5, Card 6, Card 7, Card 8, Card 9 \(closed unverified\); Card 10 \(never started\)\.<\/p>/);
   // COUNTERFACTUAL: the same board fully judged says so and raises no amber.
   const all = renderEndSummary(mechanicalSummary(boardFacts({ board: board.map(c => ({ ...c, lane: 'done', judgedBy: 'r/jori', closedAs: undefined })), goal: 'Ship the release' }), { swarm: 'release', endedAt: '2026-12-06T10:00:00Z' }));
-  assert.match(all, /All 10 cards were verified/);
+  assert.match(all, />Shipped, pending the combined check: the release\.</);
   assert.ok(!all.includes('es-open') && !all.includes('never started'));
+});
+
+test('R11: the delivered file is on the card under line one, as a path a click copies', () => {
+  const path = '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
+  const html = renderEndSummary(base({ deliverable: { path, eventId: 31989 } }));
+  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span><span class="es-dir">/<wbr>srv/<wbr>decks/<wbr>acme/<wbr></span><span class="es-short" aria-hidden="true">…/</span>Jo_<wbr>Doe_<wbr>New_<wbr>Hire_<wbr>IntroSlide.pptx</span><i>Copy path</i></button></dd>`));
+  // A long name breaks after "/" or "_" (a <wbr> after each), not inside a word; the text and what a click copies are unchanged.
+  assert.equal(html.match(/data-es-copy="([^"]*)"/)[1], path);
+  assert.equal(html.match(/<button type="button" class="es-file"[^>]*>.*?<span>(.*?)<\/span><i>/)[1].replace(/<[^>]+>/g, '').replace('…/', ''), path);
+  // COUNTERFACTUAL: a name with neither mark has no break to offer.
+  assert.doesNotMatch(renderEndSummary(base({ deliverable: { path: 'report.md' } })), /<wbr>/);
+  // A narrow card (a phone) gives the folder up for "…/", so the file's name is not pushed onto a third line; a click still copies
+  // the whole path and "More" shows it. COUNTERFACTUAL: on a wide card the folder is shown and the mark is not.
+  const narrow = END_SUMMARY_CSS.slice(END_SUMMARY_CSS.indexOf('@container (max-width:460px){'));
+  const wide = END_SUMMARY_CSS.slice(0, END_SUMMARY_CSS.indexOf('@container (max-width:460px){'));
+  assert.ok(narrow.includes('.es-dir{display:none}') && narrow.includes('.es-short{display:inline}') && narrow.includes('.es[data-expanded=true] .es-dir{display:inline}'));
+  assert.ok(wide.includes('.es-short{display:none}') && !wide.includes('.es-dir{display:none}'));
+  // A file with no folder has nothing to give up.
+  assert.match(renderEndSummary(base({ deliverable: { path: 'report.md' } })), /<span>report\.md<\/span><i>Copy path<\/i>/);
+  assert.match(renderEndSummary(base({ deliverable: { path } }), { copied: true }), /<i>Copied<\/i>/);
+  // The path is Starling's, never markup: what a bird posted is escaped.
+  assert.match(renderEndSummary(base({ deliverable: { path: 'a"><img src=x>.md' } })), /data-es-copy="a&quot;&gt;&lt;img src=x&gt;\.md"/);
+  // COUNTERFACTUAL: a summary with no delivered file has no such button.
+  for (const deliverable of [null, undefined, {}, { path: '  ' }]) assert.ok(!renderEndSummary(base({ deliverable })).includes('es-file'), JSON.stringify(deliverable));
+  // The click copies the path and says so; nothing else on the panel changes.
+  const copied = [];
+  const listeners = {};
+  const host = { hidden: true, innerHTML: '', firstElementChild: null, addEventListener: (name, fn) => { listeners[name] = fn; } };
+  const doc = { createElement: tag => (tag === 'style' ? { textContent: '' } : host), head: { appendChild() {} }, body: { appendChild() {} } };
+  const win = { addEventListener() {}, navigator: { clipboard: { writeText: text => { copied.push(text); return Promise.resolve(); } } }, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame() {}, cancelAnimationFrame() {} };
+  const panel = mountEndSummary({ stage: {}, canvas: {}, doc, win });
+  panel.update({ lifecycle: { state: 'ended' }, endSummary: base({ deliverable: { path } }), summary: { total: 4 } }, { swarmId: 's' });
+  assert.match(host.innerHTML, /<i>Copy path<\/i>/);
+  listeners.click({ target: { closest: () => ({ dataset: { esCopy: path } }) } });
+  return Promise.resolve().then(() => Promise.resolve()).then(() => {
+    assert.deepEqual(copied, [path]);
+    assert.match(host.innerHTML, /<i>Copied<\/i>/);
+    assert.deepEqual(panel.state(), { view: 'summary', expanded: false, visible: true });
+  });
+});
+
+test('R11: a finished summary does not argue with itself: the open count and the other citations are under "More"', () => {
+  const evidence = [
+    { kind: 'verdict', ref: 31989, ok: true, delivery: true, text: '@judge accepted version 9b' },
+    { kind: 'verdict', ref: 30007, ok: true, text: '@judge accepted Candidate v7', card: 'v7' },
+    { kind: 'receipt', ref: 28638, ok: true, text: 'Journey map · signed off without a judge', card: 'r3' },
+  ];
+  const done = base({ finished: true, evidence, facts: { cards: { total: 10, verified: 8 } }, notVerified: 'Earlier work not verified, 2 cards from before the accepted version: A (closed unverified); B (never started).' });
+  const head = html => html.slice(0, html.indexOf('<dl class="es-parts">'));
+  const count = (html, text) => html.split(text).length - 1;
+  const closed = renderEndSummary(done);
+  // In the head: no amber count. By default one chip: the accept of the delivered file.
+  assert.ok(!head(closed).includes('es-open'));
+  assert.equal(count(closed, 'class="es-chip"'), 1);
+  assert.match(closed, /<div class="es-chips"><span class="es-chip" data-ok="true"[^>]*>.*?<span>@judge accepted version 9b<\/span><i>#31989<\/i><\/span><\/div>/);
+  // Under "More": the count as earlier work, the names, and every citation, the delivery's first.
+  const open = renderEndSummary(done, { expanded: true });
+  assert.ok(!head(open).includes('es-open'));
+  assert.match(open, /<footer class="es-foot"><p><span class="es-open" title="[^"]*">.*?Earlier work not verified: 2 cards<\/span><\/p><p>Earlier work not verified, 2 cards from before the accepted version: /);
+  assert.equal(count(open, 'class="es-chip"'), 3);
+  assert.ok(open.indexOf('accepted version 9b') < open.indexOf('accepted Candidate v7'));
+  // COUNTERFACTUAL: the same summary not finished (no accept, or work after it) keeps the amber count in the head and shows every chip.
+  const doubt = renderEndSummary({ ...done, finished: false, evidence: evidence.map(({ delivery, ...row }) => row) });
+  assert.match(head(doubt), /<span class="es-open" title="[^"]*">.*?2 of 10 not verified<\/span>/);
+  assert.equal(count(doubt, 'class="es-chip"'), 3);
+  assert.ok(!renderEndSummary({ ...done, finished: false }, { expanded: true }).includes('Earlier work not verified: 2 cards'));
+  // The count is the summary's own (`facts.open`): a card the accept of the delivery covers is not in it.
+  const covered = renderEndSummary({ ...done, facts: { ...done.facts, open: 1 }, notVerified: 'Earlier work not verified, 1 card from before the accepted version: B (never started).' }, { expanded: true });
+  assert.ok(covered.includes('Earlier work not verified: 1 card</span>') && !covered.includes('2 cards'));
+  assert.ok(!renderEndSummary({ ...done, facts: { ...done.facts, open: 0 }, notVerified: null }, { expanded: true }).includes('es-open'), 'nothing left open: no amber at all');
+  assert.ok(head(renderEndSummary({ ...done, finished: false, facts: { ...done.facts, open: 1 } })).includes('1 of 10 not verified'));
+  // COUNTERFACTUAL: a summary stored before the field has the board's count.
+  assert.ok(renderEndSummary(done, { expanded: true }).includes('Earlier work not verified: 2 cards'));
+  // COUNTERFACTUAL: finished with nothing left open has no such chip at all.
+  assert.ok(!renderEndSummary({ ...done, facts: { cards: { total: 10, verified: 10 } }, notVerified: null }, { expanded: true }).includes('es-open'));
 });
 
 test('./starling demo --ended ends on a summary whose citations resolve in the recording', () => {

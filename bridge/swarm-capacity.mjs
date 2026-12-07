@@ -131,10 +131,14 @@ export function createCodexCapacityReader() {
     }
     return { limits: limits || carried?.limits || null, outcome: outcome || carried?.outcome || null };
   });
-  return (transcriptPath, now = Date.now()) => {
+  const read = (transcriptPath, now = Date.now()) => {
     const found = tail(transcriptPath);
     return found ? codexCapacity(found, now) : UNKNOWN;
   };
+  // R14: how this bird's latest finished turn ended, { limited, at }, or null when it has finished none. A turn
+  // that ended without the limit error is what says the account works again (bridge/harness-capacity.mjs).
+  read.lastTurn = transcriptPath => tail(transcriptPath)?.outcome || null;
+  return read;
 }
 
 const CLAUDE_ERROR_SOURCE = 'Claude Code usage limit error';
@@ -163,11 +167,14 @@ export function createClaudeTranscriptCapacityReader() {
     }
     return carried || null;
   });
-  return (transcriptPath, now = Date.now()) => {
+  const read = (transcriptPath, now = Date.now()) => {
     const outcome = tail(transcriptPath);
     if (!outcome?.limited || (outcome.resetsAt && Date.parse(outcome.resetsAt) <= now)) return UNKNOWN;
     return { state: 'exhausted', weeklyRemainingPct: null, resetsAt: outcome.resetsAt, observedAt: outcome.at, source: CLAUDE_ERROR_SOURCE };
   };
+  // R14: the latest assistant record, { limited, at }, or null.
+  read.lastTurn = transcriptPath => tail(transcriptPath) || null;
+  return read;
 }
 
 export const CLAUDE_NO_SUBSCRIPTION = 'Claude Code reports limits only for claude.ai subscription logins';
@@ -262,6 +269,12 @@ export function createClaudeCapacityReader(dir) {
     if (!useOther) return ownCapacity;
     const other = claudeLimitsCapacity(freshest.record, now, { otherSession: true });
     return other.state === 'unknown' ? ownCapacity : other;
+  };
+  // R14: the login a session's own record names, or null. Limits are kept per login (bridge/harness-capacity.mjs).
+  read.accountOf = (sessionId, now = Date.now()) => {
+    scan(now);
+    const account = sessionId ? records.get(String(sessionId))?.record?.account : null;
+    return typeof account === 'string' && /^[0-9a-f]{64}$/.test(account) ? account : null;
   };
   // A session with no record of its own (a lead Starling did not launch), whose account key was recorded
   // in its own environment: the freshest record of that same account, marked as another session's.

@@ -131,7 +131,7 @@ const blockedRow = (extra = {}) => ({ name: 'linden-demo', base_name: 'demo', to
 const asked = (id, minutesAgo, data = {}) => ({ id, type: 'status', instance: 'demo', ts: at(minutesAgo).replace('T', ' ').replace(/\.\d+Z$/, ''),
   data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'cd /private/tmp/final && rm -rf build...', ...data } });
 
-test('a bird on a permission prompt: the lead is told what was asked after 20 s, the bird cannot work after 5 min', () => {
+test('a bird on a permission prompt: the lead is told what was asked after 20 s, the bird cannot work after 2 min', () => {
   const entry = swarm([bird('demo', 'blocked'), bird('lead', 'active'), bird('kite')], [card('post-7', 'doing', 'demo', { title: 'Slide anatomy' })]);
   const read = (roster, events, now = NOW) => approvalBlocks(entry, { roster, events, lead: 'lead', now });
 
@@ -147,6 +147,7 @@ test('a bird on a permission prompt: the lead is told what was asked after 20 s,
   assert.equal(due.since, NOW - 60000);
   const late = read([blockedRow()], [asked(27006, 6)])[0];
   assert.equal(late.unable, true);
+  assert.deepEqual([read([blockedRow()], [asked(27006, 1.9)])[0].unable, read([blockedRow()], [asked(27006, 2.1)])[0].unable], [false, true], 'two minutes of grace');
   assert.equal(approvalUnable([due]).size, 0);
   assert.deepEqual([...approvalUnable([late])], [['linden/demo', { cause: 'approval', since: NOW - 360000, reason: 'Bash: cd /private/tmp/final && rm -rf build...' }]]);
   // A newer status that is not a prompt in the window: the roster row still says blocked, so it is listed without the detail.
@@ -163,7 +164,7 @@ test('a bird on a permission prompt: the lead is told what was asked after 20 s,
   assert.match(question, /^@demo is waiting on a question to the user/);
   assert.match(question, /\nAsked for: AskUserQuestion\n/);
   assert.equal(APPROVAL_NOTICE_AFTER_MS, 20000);
-  assert.equal(APPROVAL_GRACE_MS, 300000);
+  assert.equal(APPROVAL_GRACE_MS, 120000);
 });
 
 test('a bird still on a prompt after the grace: its card is offered to any free bird, and withdrawn when it works again', t => {
@@ -343,7 +344,7 @@ test('osprey note: a bird with a person at its terminal is reported, and its car
   assert.doesNotMatch(text, /offers its open cards/);
   const headless = read(blockedRow());
   assert.equal(headless.unable, true);
-  assert.match(approvalNotice(headless, entry, { now: NOW }), /\nIf it still waits 5 min after it was asked, Starling offers its open cards to the other birds\.$/);
+  assert.match(approvalNotice(headless, entry, { now: NOW }), /\nIf it still waits 2 min after it was asked, Starling offers its open cards to the other birds\.$/);
 });
 
 test('osprey 3: one quiet spell is one key and a true duration after the dispatch has left the window', () => {

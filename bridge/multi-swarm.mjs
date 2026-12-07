@@ -5,7 +5,7 @@
  * or multiple `--swarm <id>` sessions in the same workspace) to run concurrently on one Starling bus without mixing
  * leads, goals, Kanban boards, flocks, or broadcasts.
  */
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { execHcomFastAsync, execHcomFastSync } from './hcom-fast.mjs';
@@ -78,14 +78,47 @@ export function homeRoomFile(rootDir, runtimeDir) {
   return resolve(home?.roomFile || join(home?.directory || rootDir, 'PROJECT_ROOM.md'));
 }
 
+/**
+ * hcom lets a name be claimed again only from the folder that made it, and says which folder that is:
+ * "Refusing to reclaim 'plover': latest identity used directory '<folder>' but current session is '<here>'".
+ * A bird of a swarm with its own folder was named from that folder (`./starling spawn --swarm x` runs there),
+ * while Starling claims from wherever the CLI or the bridge runs. Returns that folder when hcom's refusal names
+ * one that exists, else null.
+ */
+export function reclaimFolder(err) {
+  const folder = /Refusing to reclaim '[^'\n]*': latest identity used directory '([^'\n]+)' but current session is/
+    .exec(`${err?.stderr ?? ''}\n${err?.stdout ?? ''}\n${err?.message ?? ''}`)?.[1];
+  if (!folder) return null;
+  try { return statSync(folder).isDirectory() ? folder : null; } catch { return null; }
+}
+
 export function claimLeadInbox(runtimeDir, handle) {
   // A claim needs piped stdin and must not inherit the invoking harness's tag or session.
-  execHcomFastSync(['start', '--as', handle], {
+  const claim = folder => execHcomFastSync(['start', '--as', handle], {
     env: { PATH: process.env.PATH, HCOM_DIR: join(runtimeDir, 'hcom-state') },
     input: '',
     stdio: 'pipe',
     timeout: 2000,
+    ...(folder ? { cwd: folder } : {}),
   });
+  try {
+    claim();
+  } catch (err) {
+    const folder = reclaimFolder(err);
+    if (!folder) throw err;
+    claim(folder);
+  }
+}
+
+/** The same claim without blocking, for the bridge's re-join of a bound name that is gone from the roster. */
+export async function claimInboxAsync(handle, opts = {}) {
+  try {
+    return await execHcomFastAsync(['start', '--as', handle], opts);
+  } catch (err) {
+    const folder = reclaimFolder(err);
+    if (!folder) throw err;
+    return execHcomFastAsync(['start', '--as', handle], { ...opts, cwd: folder });
+  }
 }
 
 export async function sendWithLeadInbox(runtimeDir, args, { env } = {}) {
@@ -106,7 +139,18 @@ export async function sendWithLeadInbox(runtimeDir, args, { env } = {}) {
     const handles = missing[1].split(', ').map(target => leads.get(target.slice(1).toLowerCase()));
     if (handles.some(handle => !handle)) throw err;
 
-    for (const handle of new Set(handles)) claimLeadInbox(runtimeDir, handle);
+    for (const handle of new Set(handles)) {
+      try {
+        claimLeadInbox(runtimeDir, handle);
+      } catch (claimErr) {
+        // Say what happened, not hcom's line alone: the lead sent a task and reads a refusal about a folder.
+        const said = String(claimErr.stderr || claimErr.stdout || claimErr.message || '').split('\n').map(line => line.trim()).filter(Boolean).at(-1) || 'no reason given';
+        const failure = new Error(`@${handle}'s hcom inbox has lapsed and could not be claimed again: ${said.replace(/^Error:\s*/, '').replace(/\.$/, '')}. Nothing was sent.`);
+        failure.code = 1; // as a failed hcom command reads to the callers of this function
+        failure.stderr = `Error: ${failure.message}\n`;
+        throw failure;
+      }
+    }
     return execHcomFastAsync(args, { env });
   }
 }

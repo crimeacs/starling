@@ -229,6 +229,12 @@ test('R1 label: a bird that is out of capacity says so first, then when it reset
   assert.match(label, /^Out of Codex capacity · resets Thu 3:28\sAM · /, 'in the viewer\'s own clock, no zone suffix');
   assert.equal(weeklyCapacityLabel({ capacity: { ...kira, resetsAt: null }, variant: 'jade' }, now),
     'Out of Codex capacity · From Codex usage limit error · 10m ago', 'no reset known: none invented; harness from the plumage');
+  // R14 item 4: the frame marked it "reset time unknown" and holds the bird for an hour from the error.
+  const heldUntil = new Date(now + 50 * 60 * 1000).toISOString();
+  assert.equal(weeklyCapacityLabel({ capacity: { ...kira, resetsAt: null, resetUnknown: true, heldUntil }, provider: 'Codex' }, now),
+    `Out of Codex capacity · reset time unknown, held until ${new Date(heldUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · From Codex usage limit error · 10m ago`);
+  assert.equal(weeklyCapacityLabel({ capacity: { ...kira, resetUnknown: true, heldUntil }, provider: 'Codex' }, now),
+    `Out of Codex capacity · resets ${at(kira.resetsAt)} · From Codex usage limit error · 10m ago`, 'a known reset time is what is shown');
   assert.equal(weeklyCapacityLabel({ capacity: kira, provider: 'Codex' }, Date.parse(kira.resetsAt) + 1),
     'Out of Codex capacity · From Codex usage limit error · 3d ago', 'a reset that has passed is not shown as coming');
   // A reset a week or more away needs its date: a weekday alone would read as this week.

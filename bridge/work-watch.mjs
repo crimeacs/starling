@@ -1,4 +1,4 @@
-// R7 (founder, 2026-12-06, swarm linden: "why is this agent idling instead of working in parallel?").
+// R7 (founder, 2026-12-06, another swarm: "why is this agent idling instead of working in parallel?").
 // Three reasons a bird sat idle while the board said its work was assigned, and what Starling says now:
 //
 //   undelivered  the assignment has not reached the bird (bridge/agy-relay.mjs keeps the records): the card
@@ -18,13 +18,14 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleOf } from './swarm-work.mjs';
+import { IDLE_END_AFTER_MS } from './swarm-quiet.mjs';
 
 // A prompt someone is answering clears within seconds. One that stands for 20 s is waiting for nobody.
 export const APPROVAL_NOTICE_AFTER_MS = 20 * 1000;
-// Five minutes for the lead to read the notice and answer the prompt (a lead's own turn is often a few
-// minutes long) before the bird's cards are offered to others. An unclaimed offer is withdrawn when the
-// bird works again.
-export const APPROVAL_GRACE_MS = 5 * 60 * 1000;
+// Two minutes, then the bird's cards are offered to its peers (R8, lead's decision 2026-12-06: the founder's
+// rule is that a stuck bird is dealt with inside the swarm, and nobody can answer a headless bird's prompt,
+// so there is little to wait for). An unclaimed offer is withdrawn when the bird works again.
+export const APPROVAL_GRACE_MS = 2 * 60 * 1000;
 // Measured on this machine's journal, 2026-12-06: 637 gaps between consecutive dispatches of 5 leads have
 // median 0.7 min, p75 3.4 min, p90 9.7 min, p95 17 min. A lead silent for 10 minutes is outside nine in ten
 // of its own gaps. It is also the goal clock's IDLE_CAP_MS, the point where a bird counts as silent.
@@ -169,6 +170,32 @@ export function approvalNotice(block, entry, { now = Date.now() } = {}) {
   ].join('\n');
 }
 
+/**
+ * R14 item 6: birds whose launch failed. hcom started a process for the name and it exited before it joined or
+ * was ready; the adapter marks such a bird `rawState: 'launch_failed'` and puts hcom's reason in its detail.
+ * A name no process is bound to (an Antigravity peer's inbox) is not one of them. The lead is not its own report.
+ */
+export function failedLaunches(entry, { lead = '' } = {}) {
+  return (entry?.stage?.agents || []).filter(agent => agent?.id && agent.rawState === 'launch_failed' && handleOf(agent.id) !== lead)
+    .map(agent => ({ agentId: agent.id, handle: handleOf(agent.id), provider: agent.provider || '',
+      // One launch, one notice: the row's birth time is the launch; a new launch under the same name is a new row.
+      key: `${entry.id}:${handleOf(agent.id)}:${agent.incarnation ?? 'row'}`,
+      // The detail ends with the row's age, and for a spawned bird its model: neither is the reason.
+      why: String(agent.stateDetail || '').replace(/^Launch failed:\s*/, '').replace(/ · status age \d+s(?: · .*)?$/, '') || 'no reason recorded' }));
+}
+
+/** What the lead is told, once, about a bird that never started. */
+export function launchFailedNotice(failure, entry) {
+  const cards = (entry?.stage?.board || []).filter(card => card && !card.workType && OPEN.has(card.lane) && holds(card, failure.agentId));
+  return [
+    `@${failure.handle}${failure.provider ? ` (${failure.provider})` : ''} did not start: its launch failed.`,
+    `hcom says: ${failure.why}`,
+    'It never ran: it has read nothing that was sent to it and it will not answer.',
+    cards.length ? `It holds: ${cards.map(card => `"${cardTitle(card)}" [${card.lane}]`).join(', ')}. Give ${cards.length === 1 ? 'that card' : 'those cards'} to a bird that is running.` : 'It holds no open card.',
+    `Start another bird with: ./starling spawn <claude|codex|antigravity> --swarm ${entry.id}`,
+  ].join('\n');
+}
+
 /** approvalBlocks past the grace, as reconcileTakeovers' `unable` entries. */
 export const approvalUnable = blocks => new Map(blocks.filter(block => block.unable).map(block => [block.agentId, {
   cause: 'approval', since: block.since, reason: `${block.tool || 'a prompt'}${block.detail ? `: ${clip(block.detail, 160)}` : ''}`,
@@ -195,6 +222,11 @@ export function lastLeadDispatch(events = [], workers = [], lead = '') {
  * @param unable    agentId -> reason, for birds that cannot work (their cards wait whatever their state)
  * @returns { key, quietFor, atLeast, free: [handle], cards: [{ id, title, lane, thread, owner, why }], queue: [{ id, title, type, why }], unstarted: [{ handle, title, thread, quietFor }] } | null
  */
+/** The part of the free-birds notice's key that names the lead's quiet spell: its last dispatch, or the goal's start. */
+export function idleSpellKey(lastDispatch) {
+  return String(lastDispatch && Number.isFinite(ms(lastDispatch.at)) ? lastDispatch.id ?? 'start' : 'start');
+}
+
 export function idleCapacity(entry, { workers = [], requests = [], events = [], lead = '', unable = new Map(), now = Date.now(), after = IDLE_NUDGE_AFTER_MS, lastDispatch } = {}) {
   const stage = entry?.stage;
   if (!stage) return null;
@@ -255,7 +287,7 @@ export function idleCapacity(entry, { workers = [], requests = [], events = [], 
   // No dispatch known and no event of this swarm in the window: how long the lead has been quiet is not known, and
   // the goal's age is not it. The nudge is still due; it gives no duration.
   const measured = Boolean(dispatch) || Number.isFinite(oldest);
-  return { key: String(dispatch?.id ?? 'start'), quietFor: measured && Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
+  return { key: idleSpellKey(dispatch), quietFor: measured && Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
     free: free.map(worker => worker.handle), cards, queue, unstarted };
 }
 
@@ -275,6 +307,8 @@ export function idleNotice(idle, entry) {
       `- @${item.handle}: "${item.title}"${item.thread ? ` #${item.thread}` : ''}${item.quietFor === null ? '' : `, untouched for ${minutes(item.quietFor)}`}`));
   }
   lines.push(`Give the waiting work to a free bird, or say on this thread why it should wait. Starling says this once; it speaks again only after your next dispatch in swarm ${entry.id} is followed by another quiet spell.`);
+  // R10: a lead that has told the rider the goal is done often forgets to end the swarm.
+  lines.push(`If the goal is done, run ./starling end --swarm ${entry.id}. A swarm nobody works on reads "Finished?" on the board and ends by itself after ${minutes(IDLE_END_AFTER_MS)} of quiet.`);
   return lines.join('\n');
 }
 
@@ -292,18 +326,30 @@ export function createNoticeLedger(runtimeDir, { now = Date.now, keepMs = 7 * 24
     catch (err) { if (err.code !== 'ENOENT') console.error('[starling-work] notice ledger unreadable, starting empty:', err.message); told = new Map(); }
     return told;
   };
+  const save = map => {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(map), null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  };
   return {
     // Asked every frame, from memory. A claim reads the file again: the file, not this process, is the record.
     has: key => load().has(key),
+    // When a key was written (ISO), or null.
+    at: key => load().get(key) || null,
     claim(key) {
       const map = load(true);
       if (map.has(key)) return false;
       for (const [old, at] of map) if (now() - Date.parse(at) > keepMs) map.delete(old);
       map.set(key, new Date(now()).toISOString());
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(Object.fromEntries(map), null, 2) + '\n', { mode: 0o600 });
-      renameSync(tmp, file);
+      save(map);
       return true;
+    },
+    // What became of a claimed notice (it was sent, it arrived, it failed): written when that is known, under
+    // a key of its own. A claim says "do not send this again"; only a mark says "this was said".
+    mark(key) {
+      const map = load(true);
+      map.set(key, new Date(now()).toISOString());
+      save(map);
     },
   };
 }

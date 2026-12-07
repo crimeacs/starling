@@ -372,7 +372,7 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
 console.log('PHANTOM_CARDS_OK');
 
 // Starling's own help request (sender starling-work) already has its work card; the message is not a second
-// card showing '[starling-work:<id>] Help request ...' (founder report, orchard 2026-12-06).
+// card showing '[starling-work:<id>] Help request ...' (founder report, 2026-12-06).
 {
   const text = '[starling-work:6c67ec54-4ddb-49ff-808b-3adf3f4a3587] Help request Requested by @hone in swarm film. @hone shows Working but has sent nothing for 20 min. Open help request: check on @hone.';
   const cards = board([message(23661, 'starling-work', text, 'judge', { intent: 'request', thread: 'work-6c67ec54' })]);

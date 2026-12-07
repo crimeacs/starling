@@ -16,7 +16,7 @@ test('verify reruns a suite that only timed out and marks it slow; real failures
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-verify-slow-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
-    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs']) {
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/runnable.mjs']) {
     mkdirSync(join(fixture, dirname(path)), { recursive: true });
     copyFileSync(join(root, path), join(fixture, path));
   }

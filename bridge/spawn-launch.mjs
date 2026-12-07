@@ -15,6 +15,67 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { homeRoomFile } from './multi-swarm.mjs';
+
+/**
+ * R15: what every new bird starts with. The numbered lines under "## How a bird works" in
+ * templates/COLLABORATOR_BRIEF.md, read at launch so the template is the only copy. '' when the template or the
+ * section is missing: a bird then starts as it did before, and the launch is never stopped for it.
+ */
+export function birdNotes(root, { read = readFileSync } = {}) {
+  let text = '';
+  try { text = String(read(join(root, 'templates', 'COLLABORATOR_BRIEF.md'), 'utf-8')); } catch { return ''; }
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex(line => /^## How a bird works\s*$/.test(line));
+  if (start < 0) return '';
+  const body = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^## /.test(line)) break;
+    if (/^\d+\. /.test(line)) body.push(line);
+  }
+  return body.length ? `How a bird works in a Starling swarm:\n${body.join('\n')}` : '';
+}
+
+/**
+ * The environment of an hcom launch. hcom appends HCOM_NOTES once to the context a new Claude Code or Codex
+ * session starts with (its documented per-launch form); notes the caller already set are kept, ours go after.
+ */
+export function launchEnv(root, env = process.env) {
+  const notes = [env.HCOM_NOTES, birdNotes(root)].filter(Boolean).join('\n\n');
+  return notes ? { ...env, HCOM_NOTES: notes } : { ...env };
+}
+
+/** The first prompt of an Antigravity bird: who it is, where the room is, how to send, and how a bird works. */
+export function antigravityBootstrapPrompt({ name, root, hcomEnv, room = null }) {
+  // A swarm with its own folder has its own room file there; in a public clone with no root PROJECT_ROOM.md,
+  // the home swarm resolves via homeRoomFile(root, join(root, 'runtime')).
+  const roomPath = room && existsSync(join(room, 'PROJECT_ROOM.md'))
+    ? join(room, 'PROJECT_ROOM.md')
+    : existsSync(join(root, 'PROJECT_ROOM.md'))
+      ? join(root, 'PROJECT_ROOM.md')
+      : homeRoomFile(root, join(root, 'runtime'));
+  return [
+    `You are '${name}', an official Google Antigravity collaborator in workspace ${root}.`,
+    `Read ${roomPath} first for the shared goal, file ownership, and acceptance check.`,
+    `When you receive a room message, reply or send requests to peers using:`,
+    `${hcomEnv} hcom send --name ${name} --json --thread <thread> --reply-to <event_id> --intent <request|inform|ack> @<peer> -- "<message>"`,
+    `Never wrap Antigravity in third-party harnesses and never run 'hcom listen' on another peer's inbox; use your native Antigravity tools and invoke_subagent freely.`,
+    ...[birdNotes(root)].filter(Boolean),
+  ].join('\n');
+}
+
+/**
+ * What `bridge/spawn-official-antigravity.mjs` is run with, and how that script reads it. One pair, used by the
+ * three places that start an Antigravity bird (`up`, `spawn`, the board's "add a bird"), so each hands on the
+ * folder of the swarm the bird joins: its PROJECT_ROOM.md is the room the first prompt names.
+ */
+export function antigravitySpawnArgv({ root, name, model, room = null }) {
+  return [join(root, 'bridge', 'spawn-official-antigravity.mjs'), name, model, ...(room ? [room] : [])];
+}
+
+export function antigravitySpawnInput(argv) {
+  return { name: (argv[2] || '').trim().toLowerCase(), model: (argv[3] || 'flash').trim(), room: argv[4] ? resolve(argv[4]) : null };
+}
 
 /** Claude Code's trust question (old and new wording) and Codex's. */
 export const TRUST_PROMPT_RE = /Do you trust the (?:files|contents) (?:in|of) this (?:folder|directory)|trust this folder and its repository|Yes, I trust this folder/i;
@@ -255,6 +316,20 @@ export function planWorktree({ swarmDir, codeRoot, gitTop = gitMainTop }) {
   if (!repo) throw new Error(`--worktree needs a git checkout: neither ${swarmDir} nor ${codeRoot} is in a git repository.`);
   const room = realOrResolved(swarmDir);
   return { repo, room: room === repo ? null : room };
+}
+
+/**
+ * What `up` prints before it opens an Antigravity conversation (R17). A peer nobody asked for is a new
+ * conversation in the rider's own Antigravity app: `up` starts one by default once the bridge knows the app,
+ * so a swarm's first `up` starts none and its second one does. The line says why, what it makes, how to start
+ * without it and how to take it out again. `asked`: the rider passed --antigravity N.
+ */
+export function antigravityPeerNotice({ name, model = 'flash', asked = false, swarm = '' } = {}) {
+  const what = `@${name}, a new conversation in your Antigravity app (model ${model})`;
+  if (asked) return `Starting the Antigravity peer you asked for: ${what}.`;
+  const stop = `./starling stop @${name}${swarm ? ` --swarm ${swarm}` : ''}`;
+  return `Antigravity is open on this machine, so this swarm gets one Antigravity peer by default: ${what}.\n`
+    + `  Start without it: add --antigravity 0. Take it out again: ${stop} (the conversation stays in the app).`;
 }
 
 /** `up` without --dir keeps a registered swarm's directory; only a new swarm defaults to the root. */

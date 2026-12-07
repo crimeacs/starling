@@ -152,7 +152,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   const checksAccepted = s.drawn.checks;
   const tip = s.hover('Parser');
   assert.ok(tip.includes('Done ✓'), `accepted card: hover pill, got ${JSON.stringify(tip)}`);
-  assert.ok(tip.some(t => t.includes('Judged: judge')) && tip.some(t => t.includes('1 counterfactual')), 'accepted card: judge and counterfactual count on hover');
+  assert.ok(tip.some(t => t.includes('Judged: @judge')) && tip.some(t => t.includes('1 counterfactual')), 'accepted card: judge and counterfactual count on hover');
   const meta = s.click('Parser');
   assert.equal(meta.cardId, 'gate');
   assert.equal(meta.card.badge, '✓', 'a recorded acceptance still carries ✓ to the host');
@@ -195,7 +195,7 @@ const board = (...cards) => ({ agents: [], board: cards });
 
   s.update(board(card({ lane: 'doing', objections: [objection(3, 'retry sends twice')] })));
   tip = s.hover('Parser');
-  assert.ok(tip.some(t => t.startsWith('Objection from judge: retry sends twice')), `no candidate on record: the latest objection is current: ${JSON.stringify(tip)}`);
+  assert.ok(tip.some(t => t.startsWith('Objection from @judge: retry sends twice')), `no candidate on record: the latest objection is current: ${JSON.stringify(tip)}`);
   s.leave();
 
   s.update(board(card({ lane: 'doing', ideaBasinRisk: true })));
@@ -214,10 +214,10 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.equal(hintOf({ objections: [{}] }), null, 'an empty record is not a rejection');
   assert.equal(hintOf({ objections: junk }), null, 'entries without a reason describe nothing');
   assert.equal(hintOf({ ideaBasinRisk: true, objections: [[], {}] }), 'Idea-basin risk · Propose a fresh CANDIDATE', 'the risk flag stands, but invalid entries are not counted');
-  assert.equal(hintOf({ objections: [{ by: 'room/judge', reason: 'REJECT', seq: 2 }] }), 'Rejected by judge · Click to inspect', 'a recorded bare verdict is still a rejection');
+  assert.equal(hintOf({ objections: [{ by: 'room/judge', reason: 'REJECT', seq: 2 }] }), 'Rejected by @judge · Click to inspect', 'a recorded bare verdict is still a rejection');
   assert.ok(hintOf({ ideaBasinRisk: true, objections: [...junk, objection(6, 'duplicate'), {}, objection(7, 'missing rows')] })
     .startsWith('Idea-basin risk (2 rejections)'), 'two real records among junk count as two');
-  assert.equal(hintOf({ candidates: [{ seq: 9 }, [], 'second'], objections: [objection(3, 'missing rows')] }), 'Objection from judge: missing rows',
+  assert.equal(hintOf({ candidates: [{ seq: 9 }, [], 'second'], objections: [objection(3, 'missing rows')] }), 'Objection from @judge: missing rows',
     'a candidate entry with no summary answers nothing');
   for (const counterfactuals of [2.7, -1, '3', true, Infinity]) {
     s.update(board(card({ lane: 'review', counterfactuals })));
@@ -318,11 +318,70 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.ok(revTip.includes('👀 Reviewing Candidate') && revTip.includes('Bridge Sync') && revTip.includes('Click bird to inspect review thread & proof'), revTip);
   s.leave();
 
-  // Hovering the header attention pill names the stuck cards and why they wait.
-  const attnBadge = s.at('⚠️');
-  const attnTip = s.hoverAt(attnBadge.x, attnBadge.y).join(' | ');
-  assert.ok(attnTip.includes('⚠️ Needs Attention') && attnTip.includes('Project (needs reply)') && attnTip.includes('Bridge (changes requested)'), attnTip);
+  // R4: cards that wait on a bird are the swarm's queue, in plain ink: no warning cue, no "Needs
+  // Attention". Its hover counts the queue and names the cards by their own titles, not their tags.
+  assert.ok(!s.texts().includes('⚠️'), `no warning for cards a bird handles: ${s.texts().join(' | ')}`);
+  const headerFigures = st => {
+    const slash = st.at('/');
+    return st.words.filter(w => Math.abs(w.y - slash.y) < 0.01 && /^\d$/.test(w.text)).sort((a, b) => a.x - b.x);
+  };
+  const queueFigure = headerFigures(s)[0];
+  assert.equal(queueFigure.text, '2', 'the queue counter sits left of done/total');
+  const queueTip = s.hoverAt(queueFigure.x, queueFigure.y - 4).join(' ');   // wrapped lines read as one text
+  assert.ok(queueTip.includes('Waiting in the swarm') && queueTip.includes('2 waiting'), queueTip);
+  assert.ok(queueTip.includes('1 waiting for a reply · 1 being fixed'), queueTip);
+  assert.ok(queueTip.includes('Project Setup (needs reply) Bridge Sync (changes requested)'), queueTip);
+  assert.ok(!queueTip.includes('Needs Attention') && !queueTip.includes('⚠️'), queueTip);
+  assert.equal(s.canvas.style.cursor, 'pointer');
+  s.clickAt(queueFigure.x, queueFigure.y - 4);
+  assert.deepEqual(s.stage.focus(), { queue: true }, 'a click narrows the board to the swarm queue');
+  s.clickAt(queueFigure.x, queueFigure.y - 4);
+  assert.equal(s.stage.focus(), null);
   s.leave();
+
+  // Reviews are counted by who holds them; an accepted head waits for its merge; a "!" the owner
+  // raised on a card that waits for a verdict is not a request for changes.
+  const reviewing = mount({
+    agents: flockModel.agents,
+    board: [
+      { id: 'r1', title: 'Share List', label: 'EDIT-E r2 fixes', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/rowan', awaitingId: 'room/rowan',
+        review: { state: 'with', reviewer: 'rowan', item: 'i1' } },
+      { id: 'r2', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '!', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/rowan', awaitingId: 'room/rowan' },
+      { id: 'r3', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/lead', review: { state: 'queued', item: 'i3' } },
+      { id: 'r4', title: 'Contributing', lane: 'review', badge: null, waitingOn: 'merge', ownerId: 'agy', reviewerId: 'room/rowan' },
+    ],
+  });
+  assert.ok(!reviewing.texts().includes('⚠️'), 'four cards in review raise no warning');
+  const reviewFigure = headerFigures(reviewing)[0];
+  assert.equal(reviewFigure.text, '4');
+  const reviewTip = reviewing.hoverAt(reviewFigure.x, reviewFigure.y - 4).join(' ');
+  assert.ok(reviewTip.includes('4 in review · 2 with @rowan · 1 unassigned · 1 accepted, waiting for the merge'), reviewTip);
+  assert.ok(reviewTip.includes('EDIT-E r2 fixes (in review) Drop rider alert issue (in review) Templates (in review) · +1 more'), reviewTip);
+  assert.ok(!reviewTip.includes('changes requested'), reviewTip);
+  reviewing.stage.destroy();
+
+  // The warning is the rider's: a Rider card, and a review no bird can take. It says what to decide.
+  const riders = mount({
+    agents: flockModel.agents,
+    board: [
+      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', detail: 'Publish the launch post now, or hold it until the film is cut and link the film from it?', label: 'Publish now or after the film?', requestedBy: 'bree', lane: 'todo', badge: '?', ownerId: null },
+      { id: 's1', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy',
+        review: { state: 'stuck', reason: 'capacity', text: 'Every bird that could judge "Drop rider alert issue" is out of capacity until Thu 03:28 (@cato, @rowan).', decide: 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.' } },
+      { id: 'q1', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'rev-bird' },
+    ],
+  });
+  const warn = riders.at('⚠️');
+  const [queueCount, riderCount] = headerFigures(riders);
+  assert.deepEqual([queueCount.text, riderCount.text], ['1', '2'], 'one card with a bird, two for the rider');
+  const riderTip = riders.hoverAt(warn.x, warn.y).join(' ');
+  assert.ok(riderTip.includes('⚠️ Your decision') && riderTip.includes('2 for you'), riderTip);
+  assert.ok(riderTip.includes('@bree asks you: Publish the launch post now, or hold it until the film is cut and link the film from it?'), `the question is shown whole: ${riderTip}`);
+  assert.ok(riderTip.includes('is out of capacity until Thu 03:28 (@cato, @rowan). Wait for the reset, add a bird on another provider or ask @lead for the verdict.'), riderTip);
+  assert.ok(!riderTip.includes('Needs Attention'), riderTip);
+  riders.clickAt(warn.x, warn.y);
+  assert.deepEqual(riders.stage.focus(), { rider: true });
+  riders.leave();
+  riders.stage.destroy();
 
   // Replay isolation + hostile inputs: replay does not borrow live openRequests, and {'toString':null} never throws.
   const hostile = '{"toString":null}';
@@ -691,6 +750,40 @@ const board = (...cards) => ({ agents: [], board: cards });
     if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); }
     assert.equal(stage.murmurate('infinity'), 'infinity');
     assert.equal(events.at(-1).reason, 'Manual preview');
+
+    // 7g. R1/R4: a bird out of capacity whose open card a peer is asked to take over is the swarm's
+    //     to handle: no rider nudge. Without the takeover, or with no bird left to take it, it nudges.
+    const settle = () => { fakeNow += 60_000; if (nextFrame) { const f = nextFrame; nextFrame = null; f(fakeNow); } };
+    const held = [{ id: 't9', title: 'Slice Z', lane: 'doing', ownerId: 'c2', progress: 40 }];
+    const out = ids => baseAgents.map(a => (ids.includes(a.id)
+      ? { ...a, ...(a.id === 'c2' ? { state: 'blocked', stateDetail: 'Out of Claude Code capacity' } : {}), capacity: { state: 'exhausted' } } : a));
+    const takeover = { requests: [{ id: 'w1', state: 'open', takeover: { agentId: 'c2', sessionId: 's', cardId: 't9' } }] };
+    const calm = () => { settle(); stage.update({ agents: baseAgents, board: held, room: { goal: 'Brand new campaign in initially empty room' } }); settle(); };
+    const stars = () => events.filter(e => e.figure === 'star' && /Human input needed/.test(e.reason)).length;
+    calm();
+    const before = stars();
+    stage.update({ agents: out(['c2']), board: held, work: takeover, room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before, 'out of capacity with its card taken over: no call on the rider');
+    calm();
+    stage.update({ agents: out(['c2']), board: held, work: { requests: [{ ...takeover.requests[0], state: 'done', takeover: { ...takeover.requests[0].takeover, endedAt: 'x' } }] },
+      room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before + 1, 'a held card nobody is asked to take still calls on the rider');
+    calm();
+    stage.update({ agents: out(['lead', 'c1', 'c2', 'c3', 'c4']), board: held, work: takeover, room: { goal: 'Brand new campaign in initially empty room' } });
+    assert.equal(stars(), before + 2, 'no bird left that can take the work: the rider has to know');
+    // 7h. R4: a judge out of capacity owes a verdict, not the card. Once that review is back in the
+    //     swarm's queue it needs nothing from the rider; a review no bird can take does.
+    const owed = review => [{ id: 't10', title: 'Slice Y', lane: 'review', ownerId: 'c1', awaitingId: 'c2', reviewerId: 'c2', waitingOn: 'review', head: 'abc1234', progress: 90, ...(review ? { review } : {}) }];
+    const show = review => stage.update({ agents: out(['c2']), board: owed(review), room: { goal: 'Brand new campaign in initially empty room' } });
+    calm();
+    show({ state: 'queued', item: 'r1' });
+    assert.equal(stars(), before + 2, 'the review is in the queue: no call on the rider');
+    calm();
+    show({ state: 'with', reviewer: 'c3', item: 'r1' });
+    assert.equal(stars(), before + 2, 'another bird has the invitation: no call on the rider');
+    calm();
+    show(null);
+    assert.equal(stars(), before + 3, 'a verdict nobody else is asked for still calls on the rider');
     stage.destroy();
   } finally {
     performance.now = origPerfNow;
@@ -883,6 +976,22 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.ok(!tip.some(t => /Backtrack|Idea-basin risk|Awaiting independent|Done ✓/.test(t)));
   assert.equal(s.click('Budget').card.closedAs, 'unverified');
   s.leave();
+
+  // R11: a swarm whose delivery was accepted with nothing worked on after is headed "Finished",
+  // with no share of cards beside it (the summary says what was left open, as earlier work).
+  s.update({ ...ended, endSummary: { finished: true } });
+  assert.ok(s.texts().includes('Finished'), 'the finished board says so');
+  assert.ok(!s.texts().includes('Ended') && !s.texts().includes('33% verified'), 'and not "Ended · 33% verified"');
+  // The counter's figures are drawn one by one: its "/" is on the board only when "1/3" is.
+  assert.ok(!s.texts().includes('/'), 'nor the count of cards');
+  // COUNTERFACTUAL: a summary that is not finished keeps the count.
+  s.update({ ...ended, endSummary: { finished: false } });
+  assert.ok(s.texts().includes('Ended') && s.texts().includes('33% verified') && s.texts().includes('/') && !s.texts().includes('Finished'));
+  // Replay shows the board as it was: never "Finished".
+  s.update({ ...ended, endSummary: { finished: true } }, { replay: true, resetEdges: true,
+    timelineEvent: { seq: 3, boardAt: model.board, ams: model.ams, summary: { total: 3, done: 1, review: 1, todo: 1, doing: 0, blocked: 1, pct: 62 } } });
+  assert.ok(!s.texts().includes('Finished') && s.texts().includes('/'), 'a replay keeps its counter');
+  s.update(ended);
 
   s.update(ended, { replay: true, resetEdges: true,
     timelineEvent: { seq: 4, boardAt: model.board, ams: model.ams, summary: { total: 3, done: 1, review: 1, todo: 1, doing: 0, blocked: 1, pct: 62 } } });
@@ -1092,6 +1201,181 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.leave();
 
   s.stage.destroy();
+}
+
+// R8: a help card says who has it. Asked and not answered yet: "asked @x · 2m" and no owner line, never
+// "Owner: Unclaimed · Waiting on reply". Taken: the owner and "@x is on it".
+{
+  const birds = [
+    { id: 'room/owner', name: 'Owner', variant: 'jade', state: 'active' },
+    { id: 'room/kite', name: 'Kite', variant: 'rust', state: 'listening' },
+  ];
+  const help = over => ({ id: 'work-1', workType: 'help', title: 'Help for demo', label: 'Help · @demo', thread: 'help-demo', requestedBy: 'demo',
+    lane: 'todo', badge: '?', ownerId: null, detail: '@demo is blocked on the export step', ...over });
+  const s = mount({ agents: birds, board: [help({ awaitingId: 'room/kite', askedHandle: 'kite', next: 'asked @kite · 2m' })] });
+  let tip = s.hover('Help · @demo');
+  let line = tip.join(' | ');
+  assert.ok(tip.includes('asked @kite · 2m'), `the asked bird and how long ago: ${line}`);
+  assert.doesNotMatch(line, /Unclaimed|Owner:|Waiting on reply/, `no "Owner: Unclaimed · Waiting on reply": ${line}`);
+  s.leave();
+  // The asked bird is not on the stage (the lead in another harness): its handle still shows.
+  s.update({ agents: birds, board: [help({ awaitingId: null, askedHandle: 'lead', next: 'asked @lead · 0m' })] });
+  line = s.hover('Help · @demo').join(' | ');
+  assert.match(line, /asked @lead · 0m/, line);
+  assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
+  s.leave();
+  // Taken.
+  s.update({ agents: birds, board: [help({ lane: 'doing', badge: null, ownerId: 'room/kite', next: '@kite is on it · subagent', said: '"Spawned one; it reads the log"' })] });
+  tip = s.hover('Help · @demo');
+  line = tip.join(' | ');
+  // The tooltip wraps a long line; read it as one.
+  assert.ok(tip.some(t => /^Owner: @kite\b/.test(t)) && line.replace(/ \| /g, ' ').includes('@kite is on it · subagent · "Spawned one; it reads the log"'), `the owner, and its own words after the status: ${line}`);
+  s.leave();
+  // No bird was asked yet: nothing is claimed about one.
+  s.update({ agents: birds, board: [help({ next: 'looking for a bird' })] });
+  line = s.hover('Help · @demo').join(' | ');
+  assert.match(line, /Owner: Unclaimed/, line);
+  assert.match(line, /looking for a bird/, line);
+  s.leave();
+  s.stage.destroy();
+}
+
+// R12: a working swarm looks like it is working. The hover names birds by the handle people type (@aldo),
+// never by the harness's running number ("Claude Code #4"); a rework says who has to change what, for whom;
+// a card is live when the bridge found a working bird on it; the lead says what it waits for.
+{
+  const now = Date.now();
+  const ago = minutes => new Date(now - minutes * 60000).toISOString();
+  const lead = waiting => ({ id: 'room/claudelead', name: 'Claude Code', provider: 'Claude Code', variant: 'copper', state: 'listening', isLead: true,
+    ...(waiting ? { waiting } : {}) });
+  const birds = waiting => [lead(waiting),
+    { id: 'room/aldo', name: 'Claude Code #3', provider: 'Claude Code', variant: 'jade', state: 'active', liveActivity: 'Bash: replay the day' },
+    { id: 'room/cato', name: 'Claude Code #2', provider: 'Claude Code', variant: 'cobalt', state: 'listening' },
+    { id: 'room/jude', name: 'Claude Code #4', provider: 'Claude Code', variant: 'rust', state: 'listening' }];
+  const source = (id, from) => ({ provenance: { kind: 'message', id, label: `Message #${id} from @${from}`, href: `/api/source?swarm=starling&event=${id}` } });
+  const rework = card({ id: 'post-30929', title: 'Pause fixes', label: 'Pause fixes', thread: 'dock-a', lane: 'doing', waitingOn: 'rework', badge: '!',
+    ownerId: 'room/aldo', reviewerId: 'room/jude', awaitingId: 'room/aldo', reworkCount: 1, next: 'Changes requested by @jude · @aldo to fix',
+    objections: [{ by: 'room/jude', reason: 'the pause is not restored', seq: 5 }], ...source(30929, 'claudelead'),
+    freshness: { lastEventId: 33480, lastEventAt: ago(2), live: true, liveBy: 'room/aldo' } });
+  // In Review, neither its owner nor its judge is working; the bridge found a working bird of the card on its thread.
+  const onThread = card({ id: 'post-27401', title: 'Executor fixes', label: 'Executor fixes', thread: 'dock-c', lane: 'review', waitingOn: 'review',
+    ownerId: 'room/cato', reviewerId: 'room/jude', awaitingId: 'room/jude', next: "Waiting for @jude's verdict", ...source(27401, 'claudelead'),
+    freshness: { lastEventId: 33700, lastEventAt: ago(3), live: true, liveBy: 'room/aldo' } });
+  const accepted = card({ id: 'post-33472', title: 'Delta check', label: 'Delta check', thread: 'dock-b', lane: 'done', badge: '✓',
+    ownerId: 'room/cato', reviewerId: 'room/jude', judgedBy: 'room/jude', verifiedBy: 'room/jude', ...source(33472, 'claudelead'),
+    freshness: { lastEventId: 33830, lastEventAt: ago(13), live: false } });
+  const waiting = { on: [{ handle: 'aldo', requestId: 33486, since: ago(27) }], lastSentAt: ago(27), reportsSince: 6 };
+  const s = mount({ agents: birds(waiting), board: [rework, onThread, accepted] });
+
+  // Item 4: the lead that asked and waits says so on the stage, beside its name.
+  assert.ok(s.texts().includes('waiting on @aldo · 27m'), `the lead's line: ${JSON.stringify(s.texts())}`);
+
+  // Items 7, 8: who has to make the changes, for whom, by handle.
+  let line = s.hover('Pause fixes').join(' | ');
+  assert.match(line, /Owner: @aldo/, line);
+  assert.match(line, /Reviewer: @jude/, line);
+  assert.match(line, /Changes requested by @jude · @aldo to fix/, line);
+  assert.match(line, /Objection from @jude: the pause is not restored/, line);
+  assert.doesNotMatch(line, /Claude Code/, `no harness display name in a card's hover: ${line}`);
+  s.leave();
+
+  // Item 3: not "Idle now (no agent active)" while a bird of the swarm works on the card's thread; it is named.
+  line = s.hover('Executor fixes').join(' | ');
+  assert.match(line, /🟢 Live now \(@aldo/, line);
+  assert.doesNotMatch(line, /Idle now|no agent active|Claude Code/, line);
+  s.leave();
+
+  line = s.hover('Delta check').join(' | ');
+  assert.match(line, /Owner: @cato/, line);
+  assert.match(line, /Judged: @jude/, line);
+  assert.doesNotMatch(line, /Claude Code/, line);
+  s.leave();
+
+  // Counterfactual: the same card with no bird found on it is still idle.
+  s.update({ agents: birds(waiting), board: [rework, { ...onThread, freshness: { ...onThread.freshness, live: false, liveBy: undefined } }, accepted] });
+  line = s.hover('Executor fixes').join(' | ');
+  assert.match(line, /⏸ Idle now \(no agent active\)/, line);
+  s.leave();
+
+  // A report on the lead's request waits for the lead to read it. The lead is not judging it: no "Reviewing
+  // Candidate", no "Independently verifying" on the lead (seen in the render of the slice, 2026-12-06).
+  const reported = card({ id: 'post-33212', title: 'Exact deploy runbook', label: 'Exact deploy runbook', thread: 'dock-c', lane: 'review', waitingOn: 'review',
+    ownerId: 'room/cato', reviewerId: 'room/claudelead', awaitingId: 'room/claudelead', next: 'Reported · waiting for @claudelead', replay: { report: 33828 },
+    ...source(33212, 'claudelead'), freshness: { lastEventId: 33828, lastEventAt: ago(23), live: false } });
+  const birdTips = () => { const tips = s.drawn.birds.map(bird => { const tip = s.hoverAt(bird.x, bird.y).join(' | '); s.leave(); return tip; }); return tips.join(' || '); };
+  s.update({ agents: birds(waiting), board: [rework, reported, accepted] });
+  let tips = birdTips();
+  assert.doesNotMatch(tips, /Reviewing Candidate|Independently verifying/, `a report is not a review by the lead: ${tips}`);
+  assert.match(tips, /Report to read/, `the lead has a report to read: ${tips}`);
+  assert.doesNotMatch(tips, /Assigned · Idle/, `a report to read is not an assignment the lead sits on: ${tips}`);
+  assert.match(tips, /Waiting on @aldo · 27m/, `the lead still says what it waits for: ${tips}`);
+  line = s.hover('Exact deploy runbook').join(' | ');
+  assert.match(line, /Reported · waiting for @claudelead/, line);
+  s.leave();
+  // Counterfactual: the same card handed in for a verdict makes its reviewer a reviewing bird.
+  s.update({ agents: birds(waiting), board: [rework, { ...reported, replay: {}, next: "Waiting for @claudelead's verdict" }, accepted] });
+  tips = birdTips();
+  assert.match(tips, /Reviewing Candidate/, `a real review still shows: ${tips}`);
+
+  // The lead's note to several birds has no single owner, and it is not unowned: the hover says who has it
+  // (lead #38707: it read "Owner: Unclaimed").
+  const note = card({ id: 'post-36506', title: 'Waiting for the lead', label: 'Waiting for the lead', thread: 'dock-a', lane: 'todo', ownerId: null,
+    sentTo: ['room/aldo', 'room/cato'], next: 'Sent to @aldo, @cato', ...source(36506, 'claudelead'), freshness: { lastEventId: 36506, lastEventAt: ago(4), live: false } });
+  s.update({ agents: birds(waiting), board: [rework, note, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Sent to @aldo, @cato/, line);
+  assert.doesNotMatch(line, /Unclaimed/, `a note two birds have is not unclaimed: ${line}`);
+  assert.equal(line.match(/Sent to @aldo, @cato/g).length, 1, `said once: ${line}`);
+  s.leave();
+  // With another status line (one of them answered), the birds are still named where the owner would be.
+  s.update({ agents: birds(waiting), board: [rework, { ...note, next: 'Not started' }, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Sent to @aldo, @cato/, line);
+  assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
+  s.leave();
+  // Counterfactual: the same card with no named birds is unclaimed, as before.
+  s.update({ agents: birds(waiting), board: [rework, { ...note, sentTo: undefined, next: 'Not started · nobody assigned' }, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Owner: Unclaimed/, line);
+  s.leave();
+
+  // Every bird it asked has answered and none is working: when it last wrote, and what came back since.
+  s.update({ agents: birds({ on: [], lastSentAt: ago(27), reportsSince: 6 }), board: [rework, onThread, accepted] });
+  assert.ok(s.texts().includes('last message 27m ago · 6 reports since'), JSON.stringify(s.texts()));
+  assert.ok(!s.texts().some(text => /^waiting on /.test(text)), 'nobody to wait for: no "waiting on"');
+  // A lead that never wrote to this swarm's birds says nothing about waiting.
+  s.update({ agents: birds(null), board: [rework, onThread, accepted] });
+  assert.ok(!s.texts().some(text => /^(waiting on|last message) /.test(text)), JSON.stringify(s.texts()));
+  s.stage.destroy();
+}
+
+// R14 item 6: a bird whose launch failed is drawn, grounded, and its hover says "Launch failed" and why.
+// A name no process has joined under (an Antigravity peer's inbox before it connects) is not drawn at all.
+{
+  const kelp = { id: 'room/kelp', name: 'Kelp', provider: 'Claude Code', state: 'listening', variant: 'cobalt' };
+  const smoke = { id: 'room/smoke', name: 'Smoke', provider: 'Codex', state: 'inactive', rawState: 'launch_failed', variant: 'jade',
+    stateDetail: 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s · model gpt-5-codex' };
+  const fern = { id: 'room/fern', name: 'Fern', provider: 'AD-HOC', state: 'inactive', rawState: 'inactive',
+    stateDetail: 'Not connected yet: no process has joined hcom under this name · status age 300s' };
+  const one = mount({ agents: [kelp, fern], board: [] });
+  const alone = one.drawn.birds.length;
+  assert.ok(alone > 0 && !one.texts().some(text => /fern/i.test(text)), `a name with no process is not on the wire: ${JSON.stringify(one.texts())}`);
+  assert.ok(!one.texts().includes('×'), 'and nothing is marked as failed');
+  one.stage.destroy();
+  const s = mount({ agents: [kelp, smoke, fern], board: [] });
+  assert.equal(s.drawn.birds.length, alone * 2, 'the failed launch is drawn beside the bird that runs; the name with no process still is not');
+  assert.ok(s.texts().some(text => /smoke/i.test(text)) && !s.texts().some(text => /fern/i.test(text)), JSON.stringify(s.texts()));
+  assert.equal(s.texts().filter(text => text === '×').length, 1, 'the failed launch carries the red "×" of a bird in error, not the look of a bird waiting');
+  const bird = s.drawn.birds.at(-1);
+  const tip = s.hoverAt(bird.x, bird.y).join(' ');
+  assert.match(tip, /Launch failed/, tip);
+  assert.match(tip, /Exited 5s after spawn before ready \(exit code 137\)/, tip);
+  assert.doesNotMatch(tip, /Launch failed:|status age|· model|Listening|Stalled|Inactive|Error|launch_failed/, tip);
+  s.stage.destroy();
+  // In a replay of an earlier moment the row's present state says nothing: it is left out, as before.
+  const replay = mount({ agents: [kelp, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });
+  assert.equal(replay.drawn.birds.length, alone);
+  replay.stage.destroy();
 }
 
 console.log('FLOCK_STAGE_OK');

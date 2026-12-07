@@ -188,6 +188,21 @@ test('a bird rebound to another conversation is not this message\'s: no send, no
   assert.deepEqual(relay.list(), []);
 });
 
+test('R10: a lead\'s conversation takes no peer message, and takes Starling\'s own notice to the lead once', async t => {
+  const f = fixture(t);
+  f.setBindings({ lead9: { conversationId: 'conv-1', relayIncoming: false, role: 'lead' } });
+  const relay = f.make();
+  const peer = f.job(11, { key: '11:lead9', recipient: 'lead9', incarnation: undefined });
+  assert.equal(await relay.deliver(peer), 'skipped', 'a bird\'s message stays out of the rider\'s conversation');
+  assert.equal(f.calls().length, 0);
+  const notice = f.job(12, { key: '12:lead9', recipient: 'lead9', incarnation: undefined, asLead: true });
+  assert.equal(await relay.deliver(notice), 'delivered');
+  assert.equal(await relay.deliver(notice), 'delivered', 'handed in again: not sent again');
+  assert.equal(f.calls().length, 1);
+  assert.equal(f.conversation().length, 1);
+  assert.deepEqual(relay.list(), []);
+});
+
 test('messages to one conversation keep their order while the first is retried', async t => {
   const f = fixture(t, { fail: 2 });
   const relay = f.make();

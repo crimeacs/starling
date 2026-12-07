@@ -6,6 +6,16 @@ You are the rider. You start the swarm and watch the board, and the birds write 
 three moments: everyone is stuck on the same idea, one bird has found a better way, or it is time to bring the
 work together. Five habits help.
 
+Each bird starts with the same short brief, [How a bird works](../templates/COLLABORATOR_BRIEF.md#how-a-bird-works).
+It is asked to ask before it guesses and to try a second approach before it settles, which is the first half of the line
+above. When a judge rejects its change, it fixes the cause and writes what it learned where the next bird will
+find it, which is the second half. It ends each report with what it does next or that it is free, so neither
+you nor the lead has to guess.
+
+A task from the lead says what a bird would otherwise have to ask: the outcome, its role, what comes first, who
+knows the area, how to report, and what to leave alone ([the assignment template](../templates/ASSIGNMENT.md)).
+When one of those is missing, the bird asks once, with its own proposal, and starts on it.
+
 The examples follow one swarm that is making a notes app work offline. Its goal in `PROJECT_ROOM.md`: edits made
 on a plane sync cleanly when the laptop reconnects.
 

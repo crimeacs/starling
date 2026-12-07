@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const code = join(fixture, 'checkout');
   mkdirSync(join(code, 'bridge'), { recursive: true });
-  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs', 'bridge/agy-ls.mjs']) {
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs', 'bridge/agy-ls.mjs', 'bridge/runnable.mjs']) {
     copyFileSync(join(root, path), join(code, path));
   }
   const cli = (...args) => exec(process.execPath, ['starling', ...args], {
@@ -101,6 +101,15 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
       await invalid([group, action, '--bad-flag'], /Unknown option "--bad-flag"/);
     });
   }
+  probes.push(async () => {
+    // `ams` alone is its usage. It used to print a telemetry panel about a swarm that a fresh clone does not have.
+    const bare = await cli('ams');
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(bare.stderr, '');
+    assert.equal(bare.stdout, (await cli('ams', '--help')).stdout);
+    assert.doesNotMatch(bare.stdout, /Telemetry|Active phase/);
+    await invalid(['ams', '--', 'stray words'], /Missing ams action/);
+  });
   for (let i = 0; i < probes.length; i += 6) await Promise.all(probes.slice(i, i + 6).map(probe => probe()));
   assert.equal(existsSync(join(code, 'runtime')), false, 'help and invalid arguments never initialize a runtime');
 });
@@ -239,13 +248,202 @@ test('bare status retains its default behavior and prints a single CLI lead labe
   }
 });
 
+// Release, heron #40302 item 3: status printed "Claude Code | copper" (the harness and the bird's colour). A lead
+// that read it dispatched to @copper: "No active agent for @copper. Available: repo-soda". The line starts with
+// the name a dispatch takes.
+test('status prints each bird\'s @handle, the name dispatch takes', async t => {
+  const { fixture } = cliFixture(t);
+  const agents = [
+    { id: 'starling-repo/soda', name: 'Claude Code', state: 'listening', variant: 'copper', children: [] },
+    { id: 'starling-repo/kiva', name: 'Codex', state: 'active', variant: 'jade', children: null, modelBadge: 'gpt-5-codex', task: 'Write the parser' },
+    { id: 'starling-repo/claudelead', name: 'Claude Code', state: 'active', variant: 'copper', children: [] },
+  ];
+  const server = createHttpServer((_req, response) => {
+    response.end(JSON.stringify({ lead: { provider: 'CLI', displayName: 'CLI (Terminal)' }, cursor: 7, model: { agents } }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  const { stdout } = await exec(process.execPath, ['starling', 'status'], { cwd: fixture, env });
+  const birds = stdout.split('\n').filter(line => line.startsWith('  - '));
+  assert.deepEqual(birds.map(line => line.split('|')[0].trim().split(/\s{2,}/)), [
+    ['- @soda', 'Claude Code'], ['- @kiva', 'Codex'], ['- @claudelead', 'Claude Code'],
+  ], stdout);
+  // What the line said before is still there, after the handle.
+  assert.match(birds[1], /^  - @kiva\s+Codex\s+\| state=active\s+\| jade\s+\| children:unknown\s+\| model=gpt-5-codex \| task: Write the parser$/);
+  assert.match(birds[0], /\| state=listening \| copper \| 0 subagents\s*$/);
+  // The columns line up: every handle column is as wide as the longest handle.
+  assert.equal(new Set(birds.map(line => line.indexOf(line.split(/\s{2,}/)[1], 4))).size, 1, stdout);
+  // A bird with no id (an older bridge) prints as before, with no "@undefined".
+  assert.doesNotMatch(stdout, /undefined/);
+});
+
+// Release, heron #40302 item 2: only `up` knew the folder. From a user's repo, "starling board --url" and
+// "starling ask --human" went to the home swarm, every later command needed --swarm, and dispatch had none.
+// A command run from a swarm's folder, or from a folder inside it, means that swarm when --swarm is absent.
+test('a command run from a swarm\'s folder uses that swarm; dispatch takes --swarm', async t => {
+  const { fixture } = cliFixture(t);
+  // `end` reads the swarm's state through the bridge's own modules.
+  for (const folder of ['bridge', 'adapter', 'ui']) cpSync(join(root, folder), join(fixture, folder), { recursive: true, filter: source => !/\.(png|gif|html)$/.test(source) });
+  writeFileSync(join(fixture, 'runtime/bridge-ipc.token'), 'fixture-token\n');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'starling-user-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const repo = join(home, 'code', 'myapp');
+  const deep = join(repo, 'src', 'ui');
+  const twin = join(home, 'twin');
+  const elsewhere = join(home, 'elsewhere');
+  // Inside the Starling checkout: a swarm's folder, a folder inside it, and a folder that is no swarm's.
+  const inside = join(fixture, 'work', 'notes');
+  for (const path of [deep, twin, elsewhere, join(repo, 'vendor', 'lib'), join(inside, 'drafts'), join(fixture, 'work', 'other')]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({ swarms: {
+    myapp: { id: 'myapp', directory: repo, lead: { handle: 'atlas' } }, // a lead with no roster row and no inbox name
+    lib: { id: 'lib', directory: join(repo, 'vendor', 'lib') },
+    twina: { id: 'twina', directory: twin }, twinb: { id: 'twinb', directory: twin },
+    // As on the machine that builds Starling: swarms started with no folder of their own sit on the checkout.
+    manage: { id: 'manage', directory: fixture }, edit: { id: 'edit', directory: fixture },
+    notes: { id: 'notes', directory: inside },
+  } }));
+  // An Antigravity peer of myapp: it has no roster row, the app's session record says whose it is.
+  writeFileSync(join(fixture, 'runtime/antigravity-sessions.json'), JSON.stringify({ tern: { conversationId: 'c-tern', swarm: 'myapp' } }));
+  // The roster: two birds of myapp, one of lib, a home bird, and nobody named @copper.
+  const roster = [
+    { name: 'myapp-soda', base_name: 'soda', tag: 'myapp', tool: 'claude', status: 'listening', session_id: 's1' },
+    { name: 'myapp-kiva', base_name: 'kiva', tag: 'myapp', tool: 'codex', status: 'active', session_id: 's2' },
+    { name: 'lib-rill', base_name: 'rill', tag: 'lib', tool: 'codex', status: 'listening', session_id: 's3' },
+    { name: 'receiver', base_name: 'receiver', tool: 'codex', status: 'listening', session_id: 's4' },
+  ];
+  const callsPath = join(fixture, 'hcom-calls.jsonl');
+  writeFileSync(join(fixture, 'runtime/hcom-env.sh'), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n');
+if (args[2] === '--help') { console.log('--instance-name <name>'); process.exit(0); }
+const named = args.includes('--instance-name') ? args[args.indexOf('--instance-name') + 1] : 'romi';
+console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
+  : args[1] === '1' ? { action: 'launch', launched: 1, failed: 0, names: [named], batch_id: 'b1', errors: [], readiness: { status: 'ready', ready: 1 } }
+    : { ok: true, delivered_to: ['receiver'], event_id: 21 }));
+`, { mode: 0o755 });
+  const seen = [];
+  const server = createHttpServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const url = new URL(req.url, 'http://127.0.0.1');
+    seen.push({ method: req.method, path: url.pathname, swarm: url.searchParams.get('swarm'), body: text ? JSON.parse(text) : null });
+    if (url.pathname === '/api/swarm-tabs') return res.end(JSON.stringify({ ok: true, swarms: ['starling', 'myapp', 'lib', 'twina', 'twinb', 'notes'].map(id => ({ id })) }));
+    if (url.pathname === '/api/snapshot') return res.end(JSON.stringify({ cursor: 7, lead: { provider: 'CLI' }, model: { agents: [] }, stage: { work: { requests: [] } } }));
+    return res.end(JSON.stringify({ ok: true, event_id: 21, delivered_to: [] }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(server.address().port) };
+  const cli = async (cwd, ...args) => {
+    seen.length = 0;
+    const result = await exec(process.execPath, [join(fixture, 'starling'), ...args], { cwd, env, encoding: 'utf8', timeout: 20000 })
+      .then(ok => ({ ...ok, status: 0 }), error => ({ stdout: error.stdout || '', stderr: error.stderr || '', status: error.code }));
+    return { ...result, seen: [...seen] };
+  };
+  const swarmOf = result => result.seen.find(request => request.path === '/api/snapshot')?.swarm ?? null;
+  const posted = (result, path) => result.seen.filter(request => request.method === 'POST' && request.path === path).map(request => request.body);
+
+  // board: the folder, a folder inside it, the nearest of two nested swarm folders, and --swarm over all of them.
+  const board = async (cwd, ...args) => {
+    const shown = await cli(cwd, 'board', '--url', ...args);
+    assert.match(shown.stdout, /^http/, `board --url in ${cwd}: ${shown.stderr}`);
+    return new URL(shown.stdout.trim().split('\n')[0]).searchParams.get('swarm') || 'starling';
+  };
+  assert.equal(await board(repo), 'myapp');
+  // The folder decided, so the command says which swarm it took, once, where a wrong pick is seen.
+  const said = result => result.stderr.split('\n').filter(line => /taken from the folder/.test(line));
+  assert.deepEqual(said(await cli(deep, 'board', '--url')), [`Swarm "myapp": taken from the folder ${repo}. Pass --swarm <id> for another.`]);
+  assert.deepEqual(said(await cli(deep, 'board', '--url', '--swarm', 'myapp')), [], 'nothing to say when --swarm said it');
+  assert.equal(await board(deep), 'myapp', 'a folder inside the swarm\'s folder');
+  assert.equal(await board(join(repo, 'vendor', 'lib')), 'lib', 'the nearest ancestor that is a swarm\'s folder');
+  assert.equal(await board(repo, '--swarm', 'lib'), 'lib', '--swarm wins');
+  assert.equal(await board(elsewhere), 'starling', 'a folder that is no swarm\'s: the home swarm, as before');
+  // The checkout is the home swarm's folder, whatever else is registered on it: a bird in a worktree or in
+  // any folder of the checkout that is no swarm's reads the home swarm, as before, and is not asked to choose.
+  assert.equal(await board(fixture), 'starling', 'the Starling checkout: the home swarm, as before');
+  assert.equal(await board(join(fixture, 'work', 'other')), 'starling');
+  assert.equal(await board(join(fixture, 'bridge')), 'starling');
+  assert.equal(await board(join(inside, 'drafts')), 'notes', 'a swarm\'s folder inside the checkout');
+  assert.equal((await cli(fixture, 'work', 'list')).stderr, '', 'two swarms on the checkout: no question, no notice');
+  // Two swarms registered on one folder: the command asks, it does not pick.
+  const two = await cli(twin, 'board', '--url');
+  assert.notEqual(two.status, 0);
+  assert.match(two.stderr, /2 swarms use this folder \(twina, twinb\)\. Say which with --swarm <id>\./);
+  assert.equal(two.stdout, '');
+  assert.equal(await board(twin, '--swarm', 'twinb'), 'twinb');
+
+  // status, bare starling, work.
+  assert.equal(swarmOf(await cli(deep, 'status', '--json')), 'myapp');
+  assert.equal(swarmOf(await cli(deep)), 'myapp');
+  assert.equal(swarmOf(await cli(elsewhere, 'status', '--json')), null);
+  assert.equal(swarmOf(await cli(deep, 'work', 'list')), 'myapp');
+  assert.equal(swarmOf(await cli(elsewhere, 'work', 'list')), 'starling');
+  assert.deepEqual(posted(await cli(deep, 'work', 'add', '--', 'Write the parser'), '/api/swarms/myapp/work').map(body => [body.action, body.type, body.body]), [['add', 'backlog', 'Write the parser']]);
+
+  // ask: a rider alert and a help request go to the folder's swarm; from elsewhere a plain ask is the broadcast it was.
+  assert.deepEqual(posted(await cli(deep, 'ask', '--human', '--', 'Which licence?'), '/api/swarms/myapp/work').map(body => [body.type, body.body]), [['human', 'Which licence?']]);
+  assert.deepEqual(posted(await cli(deep, 'ask', '--', 'Who knows the build?'), '/api/swarms/myapp/work').map(body => [body.type, body.body]), [['help', 'Who knows the build?']]);
+  const broadcast = await cli(elsewhere, 'ask', '--', 'Who knows the build?');
+  assert.deepEqual(posted(broadcast, '/api/fast-send').map(body => [body.broadcast, body.body]), [[true, 'OPEN HELP REQUEST: Who knows the build?']]);
+  assert.equal(broadcast.seen.some(request => /\/work$/.test(request.path)), false);
+
+  // end: from the folder it needs no --swarm (it reads that swarm's state first); from elsewhere it still asks for one.
+  const ended = await cli(deep, 'end', '--reason', 'done');
+  assert.doesNotMatch(ended.stderr, /Missing swarm id|Usage: \S*starling end/);
+  assert.equal(swarmOf(ended), 'myapp');
+  assert.equal(said(ended).length, 1, 'said once, though the command asks the folder twice');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(fixture, 'runtime/swarm-ends.json'), 'utf-8')).swarms || {}), ['myapp'], ended.stderr);
+  const noSwarm = await cli(elsewhere, 'end', '--reason', 'done');
+  assert.match(noSwarm.stderr, /Missing swarm id\. Pass --swarm <id>, or run it from the swarm's folder\./);
+  assert.equal(noSwarm.seen.length, 0);
+
+  // spawn: the folder's swarm gives the tag and the folder the bird works in.
+  writeFileSync(callsPath, '');
+  await cli(deep, 'spawn', 'codex', '--name', 'mend');
+  const launch = readFileSync(callsPath, 'utf-8').trim().split('\n').map(JSON.parse).find(args => args[1] === '1');
+  const valueAfter = flag => (launch.includes(flag) ? launch[launch.indexOf(flag) + 1] : undefined);
+  assert.deepEqual([launch[2], valueAfter('--tag'), valueAfter('--dir'), valueAfter('--instance-name')], ['codex', 'myapp', repo, 'mend']);
+
+  // dispatch: inside a swarm a handle means that swarm's bird, sent by its full hcom name.
+  const sent = result => posted(result, '/api/fast-send').map(body => body.targets);
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '@soda', '--', 'Read the parser')), [['myapp-soda']]);
+  assert.deepEqual(sent(await cli(elsewhere, 'dispatch', '--swarm', 'lib', '@rill', '--', 'Read the parser')), [['lib-rill']]);
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '--swarm', 'lib', '@rill', '@lib-rill', '--', 'Read the parser')), [['lib-rill']], '--swarm wins; a full name is the same bird');
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '@atlas', '--intent', 'inform', '--', 'Done')), [['atlas']], 'the swarm\'s lead is one of its own');
+  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'lib', '@atlas', '--', 'x')).stderr, /@atlas is not a bird of swarm "lib"/, 'and nobody in another swarm');
+  // A lead inbox is no swarm's bird and every bird may write to it: 19 birds on the building machine work in
+  // their swarm's folder and report to @claudelead from there.
+  assert.deepEqual(sent(await cli(join(inside, 'drafts'), 'dispatch', '@claudelead', '@codexlead', '--intent', 'inform', '--', 'Done')), [['claudelead', 'codexlead']]);
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '@tern', '--', 'Read the parser')), [['tern']], 'an Antigravity peer of the swarm');
+  // What heron did: the colour read as a name. Refused with the swarm's own birds; nothing is sent.
+  const copper = await cli(deep, 'dispatch', '@soda', '@copper', '--', 'Read the parser');
+  assert.notEqual(copper.status, 0);
+  assert.match(copper.stderr, /@copper is not a bird of swarm "myapp"\. Its birds: @kiva \(Codex\), @soda \(Claude Code\), @tern \(Antigravity\); its lead: @atlas\. For a bird of another swarm, name that swarm: --swarm <id>\./);
+  assert.deepEqual(sent(copper), []);
+  // Another swarm's bird is not this swarm's, by either name.
+  assert.match((await cli(deep, 'dispatch', '@lib-rill', '--', 'x')).stderr, /@lib-rill is not a bird of swarm "myapp"/);
+  assert.match((await cli(deep, 'dispatch', '@rill', '--', 'x')).stderr, /@rill is not a bird of swarm "myapp"/);
+  assert.match((await cli(deep, 'dispatch', '@receiver', '--', 'x')).stderr, /@receiver is not a bird of swarm "myapp"/);
+  // A swarm with no bird says how to start one. An unknown swarm is refused.
+  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'twina', '@soda', '--', 'x')).stderr, /@soda is not a bird of swarm "twina"\. It has no birds yet: start one with \/\S+\/starling spawn <claude\|codex\|antigravity> --swarm twina\./,
+    'the command is named so that it runs from the folder it was typed in (bridge/runnable.mjs)');
+  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'nosuch', '@soda', '--', 'x')).stderr, /Unknown swarm id: nosuch/);
+  // With no swarm (the checkout, or a folder that is no swarm's) dispatch sends the handle as typed, as before.
+  assert.deepEqual(sent(await cli(elsewhere, 'dispatch', '@soda', '--', 'Read the parser')), [['soda']]);
+  assert.deepEqual(sent(await cli(fixture, 'dispatch', '@receiver', '--', 'Read the parser')), [['receiver']]);
+  assert.deepEqual(sent(await cli(join(fixture, 'bridge'), 'dispatch', '@soda', '@receiver', '--', 'Read the parser')), [['soda', 'receiver']]);
+  // The home swarm can be named like any other.
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '--swarm', 'starling', '@receiver', '--', 'Read the parser')), [['receiver']]);
+});
+
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   mkdirSync(join(fixture, 'bridge'));
   mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
   for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
-    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs']) {
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs', 'bridge/runnable.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
   writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh
@@ -303,6 +501,56 @@ test('dispatch with a task points the assignee at the assignment template', t =>
   const sent = calls().find(args => args[1] === 'send');
   assert.match(sent.at(-1), /\[task: Reconnect events\] Find duplicate events\./);
   assert.ok(sent.at(-1).includes(join(fixture, 'templates', 'ASSIGNMENT.md')));
+});
+
+test('(R16) a new task with no "Outcome:" line is sent as written and its lead reads one line of advice on stderr', t => {
+  const { fixture, calls } = cliFixture(t);
+  const go = (...args) => spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '@receiver', ...args], {
+    cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' },
+  });
+  const sends = () => calls().filter(args => args[1] === 'send');
+  const ADVICE = /^advice: this task has no "Outcome:" line \(what is true when the slice is done, and by when\); also missing: Role:, Report as:\. It was sent as written\. The six lines a bird needs: .*templates\/ASSIGNMENT\.md\n$/;
+
+  const bare = go('--task', 'Reconnect events', '--', 'Find duplicate events.');
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.equal(JSON.parse(bare.stdout).event_id, 21, 'stdout is still the receipt alone');
+  assert.match(bare.stderr, ADVICE);
+  assert.equal(sends().length, 1, 'advice, not a refusal: the task went out');
+  assert.match(sends()[0].at(-1), /\[task: Reconnect events\] Find duplicate events\./);
+  assert.doesNotMatch(sends()[0].at(-1), /advice:/, 'the bird is not sent the advice');
+  // The template is named by its full path: the lead may run dispatch from any folder.
+  assert.match(bare.stderr, new RegExp(`The six lines a bird needs: /.*${basename(fixture)}/templates/ASSIGNMENT\\.md\\n$`));
+  // Only the message is read: a title that says "Outcome:" does not make the message say it.
+  const titled = go('--task', 'Outcome: fewer duplicates', '--', 'Find duplicate events.');
+  assert.match(titled.stderr, ADVICE);
+
+  // COUNTERFACTUAL: the same task with an Outcome line gets no advice, whatever else it leaves out.
+  const said = go('--task', 'Reconnect events', '--', 'Outcome: a test that reproduces the duplicate, today. Find duplicate events.');
+  assert.equal(said.status, 0, said.stderr);
+  assert.equal(said.stderr, '');
+  // Only a new task is advised: a message without --task, a reply and a note are not assignments.
+  for (const args of [['--', 'Find duplicate events.'], ['--task', 'Reconnect events', '--reply-to', '7', '--', 'Find duplicate events.'],
+    ['--task', 'Reconnect events', '--intent', 'inform', '--', 'Find duplicate events.']]) {
+    const quiet = go(...args);
+    assert.equal(quiet.status, 0, quiet.stderr);
+    assert.equal(quiet.stderr, '', args.join(' '));
+  }
+  assert.equal(sends().length, 6);
+
+  // A checkout without the module (an older bridge folder) still sends, and says nothing.
+  rmSync(join(fixture, 'bridge', 'assignment.mjs'));
+  const old = go('--task', 'Reconnect events', '--', 'Find duplicate events.');
+  assert.equal(old.status, 0, old.stderr);
+  assert.equal(old.stderr, '');
+  assert.equal(sends().length, 7);
+
+  // `dispatch --help` names the six labels under the usage line.
+  const help = spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
+  assert.match(help.stdout, /^Usage: \.\/starling dispatch .*\nA task \(--task\) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: \(templates\/ASSIGNMENT\.md\)\n$/);
+  // COUNTERFACTUAL: that line belongs to dispatch; another command's help does not carry it.
+  const other = spawnSync(process.execPath, [join(fixture, 'starling'), 'handoff', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
+  assert.match(other.stdout, /^Usage: \.\/starling handoff /);
+  assert.doesNotMatch(other.stdout, /A task \(--task\) says/);
 });
 
 test('a bird\'s root request never makes it the home lead; a lead\'s own request still does (L1)', t => {

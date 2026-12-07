@@ -1,5 +1,58 @@
 # Changelog
 
+## v0.1.2 (2026-12-07)
+
+### Changed
+
+- A task says what a bird would otherwise have to ask. `templates/ASSIGNMENT.md` is six labelled lines: `Outcome:`, `Role:`, `First:`, `Ask:`, `Report as:`, `Not yours:`. `./starling dispatch --task` sends a task with no `Outcome:` line as written and prints one line of advice; `./starling dispatch --help` names the six. A bird whose task leaves out the outcome, its role or what comes first asks once, with its proposal, and starts on it. A free bird says so and what it could take; one that holds too much asks what comes first.
+- `./install.sh` no longer runs the full test suite. It runs a smoke check that takes a few seconds (hcom answers, the board serves the demo swarm), then `./starling doctor`. `./install.sh --verify` runs the full suite and prints each suite as it finishes; `--no-verify` skips both. `./starling verify --smoke` runs the smoke check on its own.
+- `./starling verify` prints each suite as it finishes instead of all of them at the end.
+- `./starling ams` with no arguments prints its usage. The telemetry panel is `./starling ams status`.
+- The README, the Show HN draft and the X thread describe the benchmark pilot as what it was: one run per setup, no win for the swarm, and a comparison that is not yet fair.
+- A swarm with nobody working and nothing in flight no longer reads "Stalled": it reads "Idle", then "Finished? idle 12m" after ten minutes with what is left ("1 card never started, 1 never judged"), and ends by itself after 45 quiet minutes with a summary written from the board. A new dispatch reopens it. Tell it sooner with `./starling end`.
+- When a bird is stuck, help is asked for in order: a free bird, then a busy bird (which can use a subagent), then the lead. One request per stall.
+- An automatic review request is handed out once per commit, and it no longer makes a second card on the board.
+- A swarm whose birds have all reported, while the lead has not answered them, says so above the board, where a stall would be said, in a calm line: "Waiting for lead (@lead) · 35m · All 6 birds have reported · 12 reports unread". The pill reads "Waiting for lead · 35m". The board no longer blames a bird for a card it has delivered: a card counts as delivered when its owner's last message on it is a CANDIDATE, or another bird accepted that candidate, and nobody sent it back. After 10 minutes Starling tells the lead once in its hcom inbox, with the count and the oldest report, and the line then says "@lead was told in its inbox at 22:08Z". It says so only after the message was sent. A bridge started with `STARLING_LEAD_NUDGE_RELAY=1` also writes that notice, and Starling's other notices to the lead (free birds, a bird on a permission prompt, a takeover, an offer that reached nobody, a bird that did not start), into an Antigravity lead's conversation; this is off by default. The copy in the conversation says "tell the rider" where the inbox copy says to run `./starling end`.
+- An end record lists the birds tied to the goal: its members, and any bird that wrote on a thread of one of the board's cards while the goal ran. A card such a bird wrote on closes as "not verified", not "never started".
+- The summary on an ended board answers the goal first. Line one says what was delivered, its state and who accepted it ("Finished: the intro slide (IntroSlide.pptx, version 9), accepted by @judge."), read from the candidate and verdict messages in the journal, never from a count of cards. The delivered file's path is on the card, and the board is headed "Finished" when that file was accepted and nothing was worked on after. See [The ended board](docs/end-summary.md).
+- A bird-written summary is asked for in the same structure and is refused when line one is a count, in figures or in the common words ("8/10 verified", "80% of the board", "most of the cards", "eight of ten cards"), or does not name the delivered file.
+- When the ended board is headed "Finished", the swarm's tab and the bar under the stage say "Finished" too. On a phone the end card grows to show all four lines without a scroll inside it.
+- Work by birds the swarm does not list counts toward its summary when they wrote on a thread of one of its cards.
+- No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then grows past the board to the height of its text.
+- The README starts from the agent you already have open: one block each for Claude Code, Codex, Antigravity and a terminal, then what you will see. Each has a guide in `docs/guides/` that says which steps were run and which were not. The list of related projects moved to `docs/related-projects.md` and the full story behind the help board to `docs/help-board.md`.
+- The `starling-swarm` skill tells a lead where to run: `starling` from your repo, with folder inference across commands and `--swarm` when acting from outside (including `dispatch --swarm`). It also says where `runtime/hcom-env.sh` is when the lead works in your repo, that `status` prints `@handle`, and that a lead asks you before it adds `--trust`.
+- A test checks the commands and flags the README and the guides show (`validation/docs-commands.test.mjs`): each command line against that command's usage line, a flag named alone against every usage line and the installer's flags, and the harness word of `spawn`. It does not check prose or a flag's value.
+- The README's GIF starts where the work starts: the first 9.2 seconds, in which the board was still empty, are cut. It is 18 seconds and 4.4 MB (was 27 seconds and 7.5 MB); the frames that remain are unchanged.
+- The installer no longer links the skill into `~/.gemini/config/skills`: Antigravity finds it in `~/.agents/skills`, the link Codex uses. A link an older install made there is removed when it points at this checkout, and left alone otherwise.
+- A command Starling shows you runs from the folder you are in. `./starling`, `./runtime/hcom-env.sh` and `./install.sh` exist only in the Starling folder, so a message Starling sends to a lead or a bird, a new bird's first notes, the end card's note and whatever the CLI prints when it is run from another folder now say `starling` (when that name on your `PATH` is this checkout) or the file's full path. Run from the Starling folder, the CLI prints `./starling` as before. The board's own hints ("All work done · ./starling end") are unchanged.
+- `./starling up` says what it is about to open before it starts an Antigravity peer nobody asked for: the peer's name, that it is a new conversation in your Antigravity app, how to start without it (`--antigravity 0`) and how to take it out again. The first `up` after a fresh install starts no such peer, because the bridge has not found the app yet; every later `up` does, for a new swarm too, unless Antigravity leads or the swarm already has one.
+
+### Fixed
+
+- A task sent to an Antigravity bird of a swarm that has its own folder is delivered. Before, in the minutes between `./starling spawn antigravity --swarm <id>` and the bird's first message, and whenever its hcom name lapsed, `./starling dispatch` answered "Refusing to reclaim '<bird>': latest identity used directory …" and nothing was sent. If the name still cannot be claimed, the error says so and that nothing was sent.
+- An Antigravity bird started for a swarm with its own folder, by `./starling up`, `./starling spawn` or the board's "add a bird", is told to read that swarm's `PROJECT_ROOM.md`, not the checkout's.
+- A takeover or help request whose offer could not be sent is tried again on the next pass. Before, the bird was recorded as "asked, no answer" for a message that never left. If no bird has been reached after a minute, the lead is told why and what to run.
+- A bird's plain completion report ("Done." and a sentence) keeps its card in Review until verified instead of retiring as answered; progress updates, start acknowledgements, standing instructions, and non-task notices keep live boards accurate without opening duplicate or phantom cards.
+- A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
+- Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
+- A test report that negates a pass ("None of the tests pass") is no longer read as passing.
+- A bird inside one long call no longer gets a help card as "stuck" at ten minutes. A call is one step for Starling, however long it runs: a wait in `hcom listen 595`, or a run of test suites that Claude Code ends at ten minutes, crossed the limit by seconds before the bird's next step. A bird waiting in `hcom listen N` is now given its N seconds and two minutes (at most 30 minutes are believed); a bird in any other shell command, 12 minutes. A message delivered to the bird during the call does not shorten that time. A bird that hangs past that still gets the card.
+
+### What was not verified
+
+- Starting a swarm from inside Codex and from inside Antigravity was not run in those apps, and neither was the `/starling-swarm` command inside Claude Code. The `starling` commands those starts run were tested from a shell.
+- The full `./install.sh --verify` has not passed in one run on this machine (busy with the swarms that built it; suites with time limits pass when run alone).
+- Linux is untested.
+
+### Known limits
+
+- "Finished?" needs to know the lead's turn is over. A lead whose state cannot be read (an Antigravity lead with the app closed) keeps the swarm at "Stalled", or at "Waiting for lead" when its birds have reported; neither ends by itself. So does a card left in Doing that its owner has not delivered, and a claimed work item nobody released.
+- "Waiting for lead" counts the reports since the lead's last message in the swarm. A lead that read them and wrote nothing still reads as waited for, and is told once. If its turn is over and it does nothing, the swarm ends by itself after the same 45 quiet minutes. A lead in an Antigravity conversation does not read its hcom inbox by itself, so with the default setting it sees the notice only when it looks there.
+- Two swarms that use the same thread name in the same hours see each other's messages on that thread, and so each other's work in the end summary; a bird whose card is not on the board is not listed in the goal's tied-birds list.
+- For a goal that names no file, Starling's own summary cannot name what was delivered; a bird-written one can.
+- A single shell command that runs longer than 12 minutes still reads as a stuck bird (a Codex bird can run one): Starling cannot tell it from a hang. Run it in the background and wait with `hcom listen N`.
+- Deferred to `v0.1.3`: first-click "Close tab" edge fix (`bird/dipper-r8`) and additional R4 edge-case refinements (`bird/pipit`; `main` keeps the safe R4 behavior).
+
 ## v0.1.1 (2026-12-06)
 
 ### Added

@@ -119,6 +119,10 @@ const msg = (id, min, thread) => ({ id, type: 'message', instance: 'lead', ts: a
     db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(8, at(7), 'status', 'z', JSON.stringify({ status: 'active', context: 'deliver:lead' }));
     history.refresh();
     assert.equal(history.lastAt('z', { skipDeliveries: true }), Date.parse(at(5)), 'notification delivery cannot clear a stall');
+    assert.deepEqual(history.last('z', { skipDeliveries: true }), { at: Date.parse(at(5)), context: 'tool:Bash', detail: 'git commit -m x', clipped: true },
+      'the bird\'s own last step, with what it is and its text: a delivery after it does not hide it');
+    assert.deepEqual(history.last('z'), { at: Date.parse(at(7)), context: 'deliver:lead', detail: '', clipped: true }, 'of any kind: the delivery');
+    assert.equal(history.last('nobody', { skipDeliveries: true }), null);
     assert.equal(history.lastActiveAt('z'), Date.parse(at(5)), 'deliver:<peer> is not work');
     assert.equal(history.workingSince('z'), Date.parse(at(1)), 'the initial Working transition survives later activity and delivery');
     assert.deepEqual(history.eventsFor(['z']).events.at(-2).data, { status: 'active', context: 'tool:Bash', detail: 'git commit -m x' });
@@ -127,6 +131,10 @@ const msg = (id, min, thread) => ({ id, type: 'message', instance: 'lead', ts: a
     history.refresh();
     assert.equal(history.workingSince('tern'), Date.parse(at(40)), 'delivery out of Listening starts a new Working period');
     assert.equal(history.lastAt('tern', { skipDeliveries: true }), Date.parse(at(0)));
+    assert.deepEqual(history.last('tern', { skipDeliveries: true }), { at: Date.parse(at(0)), context: '', detail: '', clipped: true }, 'a status with no context or text');
+    db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(11, at(41), 'status', 'clip', JSON.stringify({ status: 'active', context: 'tool:Bash', detail: `${'x'.repeat(150)}; hcom listen 1500 --name clip` }));
+    history.refresh();
+    assert.equal(history.last('clip', { skipDeliveries: true }).detail, `${'x'.repeat(150)}; hcom lis`, 'the text is the first 160 characters');
     assert.ok(Number.isNaN(history.lastActiveAt('tern')), 'the newly Working bird has not actually worked yet');
     db.exec('DELETE FROM events'); add(1, 20, 'a', 'active'); add(2, 22, 'a', 'listening');
     history.refresh();

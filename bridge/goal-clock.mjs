@@ -76,6 +76,16 @@ export function createStatusHistory(dbPath, { DatabaseSync = null } = {}) {
       const event = skipDeliveries ? list?.findLast(row => !/^deliver:/.test(row.data.context || '')) : list?.at(-1);
       return event?.ms ?? NaN;
     },
+    /**
+     * This instance's last status event: its time (ms), what it is (context) and its text (detail, the first 160
+     * characters). The journal window drops status events first, so at a busy journal's size this is the only
+     * record of what the bird's own last step was once a delivery has replaced it in the roster row.
+     */
+    last(instance, { skipDeliveries = false } = {}) {
+      const list = byInstance.get(String(instance));
+      const event = skipDeliveries ? list?.findLast(row => !/^deliver:/.test(row.data.context || '')) : list?.at(-1);
+      return event ? { at: event.ms, context: event.data.context || '', detail: event.data.detail || '', clipped: true } : null;
+    },
     workingSince(instance) { return workingStarts.get(String(instance)) ?? NaN; },
     /** Time (ms) this instance last reported working (status active), or NaN. "deliver:<peer>"
      * only says a message arrived for it: that is not work. */
