@@ -40,3 +40,11 @@ C. A test that every command and flag in README and the guides exists (`./starli
 Not yours: the other session's uncommitted README paragraph in the root checkout (work from committed main).
 CANDIDATE first on thread release-readme: the README outline with the three "start from your agent" blocks
 written out, and your findings for point 4. Then build; a judge who did not write it runs every command.
+
+## Founder's wording for the opening (2026-12-07)
+Not "Starling runs several coding agents on one goal". The founder's line: Starling "allows running several
+coding agents to pursue a common goal together (aka swarm riding)". Keep its three points in sentence one: you
+run them (Starling lets you; it is not the actor), a common goal pursued together, and the name "swarm riding"
+introduced there. You may tighten the grammar ("lets you run several coding agents on one shared goal, together:
+swarm riding"); show the founder's line and yours side by side in the CANDIDATE. Use the same opening in the
+repo description, the guides' first lines and the launch posts.
