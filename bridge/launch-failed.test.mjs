@@ -24,6 +24,7 @@ const bird = (handle, state, extra = {}) => ({ id: id(handle), sessionId: `${han
 const smoke = (extra = {}) => bird('smoke', 'inactive', { sessionId: null, rawState: 'launch_failed', provider: 'Codex',
   stateDetail: 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s', ...extra });
 const falcon = () => bird('falcon', 'inactive', { sessionId: null, provider: 'AD-HOC', stateDetail: 'Not connected yet: no process has joined hcom under this name · status age 300s' });
+const bird2 = handle => bird(handle, 'active', { provider: 'Codex' });
 const CARD = { id: 'post-1', lane: 'todo', ownerId: id('smoke'), title: 'Dissect the slide template', thread: 'pptx-dissect' };
 const row = (handle, tool, status, transcript_path = null) => ({ tag: SWARM, base_name: handle, name: `${SWARM}-${handle}`, tool, session_id: `${handle}-session`, status, transcript_path });
 // A Codex turn that ended on the usage limit, as in bridge/takeover-board.test.mjs.
@@ -83,7 +84,7 @@ test('R14 item 6: the lead is told once that a bird did not start, with hcom\'s 
   assert.equal(w.launches().length, 2);
 });
 
-test('R14 item 6: the notice names the card as the journal has it, also when the page shows it waiting for a free bird', async t => {
+test('R14 item 6: a failed launch whose harness is out of capacity still says that it never started, and why', async t => {
   // The bird's harness is out of capacity as well: the page moves its Doing card to To do with no owner (item 3).
   // The lead still reads which card the bird holds. (Here the bird's own transcript says it is out; in life the
   // record of its harness does, for a bird that never ran.)
@@ -93,6 +94,17 @@ test('R14 item 6: the notice names the card as the journal has it, also when the
   const entry = await w.frame(flock(smoke({ sessionId: 'smoke-session' })), { board: [{ ...CARD, lane: 'doing' }], roster: [row('smoke', 'codex', 'inactive', transcript)] });
   const shown = entry.stage.board.find(card => card.id === CARD.id);
   assert.deepEqual([shown.lane, shown.ownerId], ['todo', null], 'the page shows the card waiting');
+  // The bird is not rewritten to "blocked, Out of Codex capacity" (found by the restart simulation with an invented launch).
+  const bird = entry.stage.agents.find(agent => agent.id === id('smoke'));
+  assert.deepEqual([bird.state, bird.rawState, bird.capacity.state], ['inactive', 'launch_failed', 'exhausted']);
+  assert.match(bird.stateDetail, /^Launch failed: exited 5s after spawn before ready \(exit code 137\)/);
+  assert.match(w.launches()[0].body, /\nhcom says: exited 5s after spawn before ready \(exit code 137\)\n/);
+  // A bird that did start and is out of capacity reads as before.
+  const volu = join(w.runtimeDir, 'volu.jsonl');
+  writeFileSync(volu, limitedTurn());
+  const next = await w.frame(flock(bird2('volu')), { roster: [row('volu', 'codex', 'active', volu)] });
+  const out = next.stage.agents.find(agent => agent.id === id('volu'));
+  assert.deepEqual([out.state, out.stateDetail], ['blocked', 'Out of Codex capacity']);
   assert.match(w.launches()[0].body, /\nIt holds: "Dissect the slide template" \[doing\]\. Give that card to a bird that is running\.\n/);
 });
 

@@ -243,9 +243,10 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const tier = modelTier(agent.model);
       // Out of capacity is a state of its own, whatever the harness last reported (a Codex bird that hit its
       // limit can still read Working): the bird is blocked, and the detail says on what.
+      // R14 item 6: not a bird whose launch failed. It never ran; it keeps saying that, and why.
       const fields = {
         capacity, ...(tier ? { modelTier: tier } : {}),
-        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness]
+        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness] && agent.rawState !== 'launch_failed'
           ? { state: 'blocked', stateDetail: `Out of ${PROVIDER_NAMES[harness]} capacity` } : {}),
       };
       byId.set(agent.id, fields);
