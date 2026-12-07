@@ -49,7 +49,7 @@ import { readCodexNativeChildren } from './codex-children.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
-import { boardFacts, mechanicalSummary } from './end-summary.mjs';
+import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
   execHcomFastAsync,
@@ -170,7 +170,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-review-queue-v74';
+const UI_VERSION = 'fable-answer-first-v75';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -204,6 +204,27 @@ function lookupEventMeta(gen, eventId, ramById) {
   if (sqliteEventMetaCache.size >= 4096) sqliteEventMetaCache.delete(sqliteEventMetaCache.keys().next().value);
   sqliteEventMetaCache.set(cacheKey, found || false);
   return found;
+}
+
+// R11: the delivery of an ended swarm (the last candidate that names the goal's file, and the
+// verdict on it), read once per end from the swarm's journal. Null when the journal shows none.
+const endDeliveries = new Map();
+function endDelivery(desc, record, board, goal) {
+  const key = `${desc.id}|${record?.endedAt || ''}`;
+  if (endDeliveries.has(key)) return endDeliveries.get(key);
+  let delivery = null;
+  try {
+    delivery = deliveryOf({ events: desc.events, goal: record?.goal || goal, board, goalStartedAt: record?.goalStartedAt, endedAt: record?.endedAt, swarm: desc.id });
+    if (delivery?.file) {
+      const found = [delivery.file, ...[desc.directory, ROOT].filter(Boolean).map(folder => join(folder, delivery.file))].find(path => path.startsWith('/') && existsSync(path));
+      if (found) delivery = { ...delivery, path: found };
+    }
+  } catch (err) {
+    console.error('[end-summary] delivery warning:', err?.message || err);
+  }
+  if (endDeliveries.size > 64) endDeliveries.clear();
+  endDeliveries.set(key, delivery);
+  return delivery;
 }
 
 function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
@@ -2135,14 +2156,21 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   if (swarmEnded) {
     stage.board = lifeRes.board;
     stage.summary = visualBeatsMod.summarizeBoardProgress(lifeRes.board);
-    // R6: the four-part end summary. `./starling end` and `./starling summary` store it on the end
-    // record; a swarm that ended by itself (every bird stopped) gets Starling's own, from the board.
+    // R6: the four-part end summary. `./starling end` and `./starling summary` store a bird's on the
+    // end record. Starling's own is built here from the frozen board (R11): for a swarm that ended by
+    // itself (every bird stopped) nobody was there to ask, and the note says how a bird still can.
     try {
-      stage.endSummary = lifeRes.record?.endSummary
-        || mechanicalSummary(boardFacts({ board: lifeRes.board, goal: rawGoalForEnd }), {
-          swarm: desc.id, endedAt: lifeRes.record?.endedAt || null,
-          note: lifeRes.record?.source === 'idle' ? IDLE_END_NOTE : 'No bird was running when the swarm ended; Starling wrote this from the board.',
-        });
+      // The note says why nobody was asked: the swarm ended by itself after its quiet period (R10), or
+      // every bird had stopped. Either way a bird of the swarm can still write the summary.
+      const template = `./starling summary --swarm ${desc.id} --template`;
+      stage.endSummary = summaryOfRecord({ ...lifeRes.record, swarm: desc.id, board: lifeRes.board }, {
+        goal: rawGoalForEnd,
+        // What was delivered, read from the swarm's journal, for a record whose facts do not hold
+        // it (a swarm the bridge ended, or one ended before R11). `./starling end` keeps its own.
+        delivery: lifeRes.record?.endFacts?.delivery === undefined ? endDelivery(desc, lifeRes.record, lifeRes.board, rawGoalForEnd) : undefined,
+        note: lifeRes.record?.source === 'idle' ? `${IDLE_END_NOTE} A bird of the swarm can still write the summary: ${template}`
+          : `Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ${template}`,
+      });
     } catch (err) {
       console.error('[end-summary] warning:', err?.message || err);
     }

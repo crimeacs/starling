@@ -1047,6 +1047,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let agents = [];
   let rawBoardCards = [];
   let stageEnded = false;
+  // R11: the goal's file was accepted and nothing was worked on after: the ended board says so, not a count.
+  let stageFinished = false;
   let boardLanes = LANES;
   let explicitSummary = null;
   let hiddenCards = 0;
@@ -1863,6 +1865,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     const wasEnded = stageEnded;
     stageEnded = !replay && model?.lifecycle?.state === 'ended';
+    stageFinished = stageEnded && model?.endSummary?.finished === true;
     boardLanes = stageEnded ? SETTLED_LANES : LANES;
 
     const effectiveRoom = replay ? timelineEvent?.room : (timelineEvent?.room ?? model?.room);
@@ -2968,9 +2971,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (stageEnded) {
       ctx.font = `700 24px ${FONT_UI}`;
       ctx.textAlign = 'left';
-      ctx.fillText('Ended', headerX, baseY);
-      headerWidth = ctx.measureText('Ended').width;
-      if (sum.total > 0) {
+      const title = stageFinished ? 'Finished' : 'Ended';
+      ctx.fillText(title, headerX, baseY);
+      headerWidth = ctx.measureText(title).width;
+      // A finished swarm is not "80% verified": what was left open is earlier work, under the summary's "More".
+      if (sum.total > 0 && !stageFinished) {
         const share = `${dispPct}% verified`;
         ctx.font = `600 12px ${FONT_UI}`;
         ctx.fillStyle = t.ink2;
@@ -2992,11 +2997,18 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const doneRightEdge = rx;
     ctx.font = `700 15px ${FONT_NUM}`;
     ctx.fillStyle = t.ink;
-    const fracW = drawFigures(ctx, `${sum.done}/${sum.total}`, rx, baseY - 1, 'right');
-    rx -= fracW + 13;
-    const allDone = sum.total > 0 && sum.done === sum.total;
-    drawStageGlyph(ctx, rx, baseY - 6.5, 7, 'done', allDone || sum.done > 0 ? t.ink : t.ink3, t.board);
-    doneFracZone = { x0: rx - 10, x1: doneRightEdge + 4, y0: baseY - 19, y1: baseY + 5 };
+    if (stageFinished) {
+      // The tick alone: the count of cards is under "Cards" and "More".
+      drawStageGlyph(ctx, rx - 7, baseY - 6.5, 7, 'done', t.ink, t.board);
+      doneFracZone = null;
+      rx -= 14;
+    } else {
+      const fracW = drawFigures(ctx, `${sum.done}/${sum.total}`, rx, baseY - 1, 'right');
+      rx -= fracW + 13;
+      const allDone = sum.total > 0 && sum.done === sum.total;
+      drawStageGlyph(ctx, rx, baseY - 6.5, 7, 'done', allDone || sum.done > 0 ? t.ink : t.ink3, t.board);
+      doneFracZone = { x0: rx - 10, x1: doneRightEdge + 4, y0: baseY - 19, y1: baseY + 5 };
+    }
     rx -= 22;
     stuckZone = null;
     queueZone = null;
@@ -3050,7 +3062,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       ctx.font = `600 11px ${FONT_UI}`;
       const dotW = ams.risk ? 10 : 0;
       const pw = Math.ceil(ctx.measureText(ams.title).width) + 20 + dotW;
-      const x1 = (queueZone ? queueZone.x0 + 6 : stuckZone ? stuckZone.x0 + 6 : doneFracZone.x0 + 3) - 12; // 12px clear of the next glyph
+      const x1 = (queueZone ? queueZone.x0 + 6 : stuckZone ? stuckZone.x0 + 6 : doneFracZone ? doneFracZone.x0 + 3 : rx + 22) - 12; // 12px clear of the next glyph
       const x0 = x1 - pw;
       if (x0 >= pctZone.x1 + 6) {
         const cy = baseY - 6.5;
