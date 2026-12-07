@@ -91,8 +91,7 @@ Run in the swarm's folder, or with `--swarm myapp`, `dispatch` checks that `@sod
 for any other name it sends nothing and lists the birds (*not run*). `--wait` holds until the bird replies and
 prints the reply as JSON. Two toy tasks came back in 66 and 35 seconds.
 
-The task becomes a card in To do, and a report that opens with `DONE:` moves it to Review.
-<!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
+The task becomes a card in To do, and a report moves it to Review.
 
 To queue work for whichever bird is free:
 

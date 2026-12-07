@@ -72,7 +72,6 @@ A task says what is true when it is done and how to report, as labelled lines
 
 The board is at `http://127.0.0.1:4399/?swarm=myapp`. Codex opens it in its built-in browser when it has one,
 and in your default browser otherwise (*not run*). Each task is a card; a report moves it to Review.
-<!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
 
 ## Add or stop a bird
 

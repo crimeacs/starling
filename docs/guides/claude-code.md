@@ -74,7 +74,6 @@ The reply came back to `claudelead` through `--wait` in 35 seconds for a toy tas
 
 The board is at `http://127.0.0.1:4399/?swarm=myapp`. Claude Code opens it in Chrome when its Chrome tool is
 connected, and in your default browser otherwise (*not run*). Each task is a card; a report moves it to Review.
-<!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
 
 Claude Code waits for the birds with `starling wait`. When its turn ends the birds keep working, and their
 reports wait for it: say "check the swarm" to pick them up (*not run*).
@@ -115,7 +114,3 @@ your repo. If the shell does not find it, add `~/.local/bin` to your `PATH` and 
 
 `/starling-swarm` is not in the list. The link is missing: run `./install.sh` again in the Starling folder. If
 you set `CLAUDE_CONFIG_DIR`, the installer links the skill there.
-
-The work is done and the board is empty. A bird that reports in plain words loses its card today. Ask for
-reports that open with `DONE:`, as the dispatch above does.
-<!-- R17 depends: remove this entry once a plain "Done." report keeps its card (wren). -->

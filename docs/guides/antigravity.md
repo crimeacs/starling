@@ -75,7 +75,6 @@ A task says what is true when it is done and how to report, as labelled lines
 
 Antigravity opens the board in the app's side pane and puts the link in its reply:
 `http://127.0.0.1:4399/?swarm=myapp` (*not run*). Each task is a card; a report moves it to Review.
-<!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
 
 ## Add or stop a bird
 
