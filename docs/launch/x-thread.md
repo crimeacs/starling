@@ -5,8 +5,9 @@ Attach the board GIF (`docs/assets/board.gif`) to post 1. Each post is under 280
 **1/**
 Let agents try things their own way. When one figures something out, help the others build on it.
 
-Starling lets you run several coding agents on one goal, together: real Claude Code and Codex sessions, plus
-Antigravity through Google's official app. That is swarm riding.
+Starling lets you run several coding agents on one goal, working together. We call that swarm riding.
+
+Claude Code, Codex and Antigravity (in Google's own app), on your machine.
 
 [board GIF]
 
