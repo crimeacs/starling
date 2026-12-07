@@ -114,10 +114,12 @@ a.es-chip:hover,button.es-chip:hover{border-color:var(--ink2)}
 `;
 
 // The path as shown: whole on a wide card; on a narrow one its folder gives way to "…/" (the
-// whole path is still what a click copies, and "More" shows it).
+// whole path is still what a click copies, and "More" shows it). A line breaks after "/" or "_",
+// and inside a word only when one stretch between them is longer than the line.
 function fileLabel(path) {
   const cut = path.lastIndexOf('/') + 1;
-  return cut > 1 ? `<span class="es-dir">${esc(path.slice(0, cut))}</span><span class="es-short" aria-hidden="true">…/</span>${esc(path.slice(cut))}` : esc(path);
+  const text = part => esc(part).replace(/[/_]/g, mark => mark + '<wbr>');
+  return cut > 1 ? `<span class="es-dir">${text(path.slice(0, cut))}</span><span class="es-short" aria-hidden="true">…/</span>${text(path.slice(cut))}` : text(path);
 }
 
 function chip(e) {

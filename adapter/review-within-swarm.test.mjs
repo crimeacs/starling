@@ -770,6 +770,8 @@ rule('a verdict that answers a judge request no card owns counts on the one wait
     const task = say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
     say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words, all three checks exit 0.\n\nsha256\n- docs/blog/short-essay.md 80a9d7de43fbaeb79bb5df179e81a61401d3a5ad786d6d3f715c24ebbe38fbaf', { thread: 'distill', replyTo: task, intent: 'ack' });
     // The lead's first judge request names the file by its full path: it gets a card of its own, with no owner (as on main).
+    // The path must stay a full one (with a relative path the request seats its judge on the card and the REJECT case
+    // below fails, as on main ac73973), and must not be under a home folder (validation/home-paths).
     say('lead', 'vire', '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: /srv/starling/docs/blog/short-essay.md]\n[artifact-sha256: 80a9d7de43fbaeb79bb5df179e81a61401d3a5ad786d6d3f715c24ebbe38fbaf]\nDecisive & Counterfactual Check: node check-1000w.mjs\nYou are an independent outside Judge (zero overlap with #distill contributors).', { thread: 'distill', intent: 'request' });
     const gate = say('lead', 'vire', `[task: Outside judge + counterfactual on the short essay] [phase: judge] INDEPENDENT OUTSIDE JUDGE GATE on docs/blog/short-essay.md (sha256 80a9d7de…, synthesized by @wick in #${task + 1}; you have zero authorship on this synthesis). Read it cold and verify every claim.`, { thread: 'distill', intent: 'request' });
     const item = say('starling-work', 'sable', `[starling-work:c662e213-c6ef-4390-a9c5-1b88d2f47e81] Backlog assignment
@@ -801,6 +803,126 @@ You have zero contributor overlap with this card. Read the artifact/diff cold, r
 // swarmblog, 2026-12-06 (lead #38199): the lead fanned an explore round out to three writers. rafa's
 // #37614 and vero's #37604 came back as CANDIDATEs, and the review queue would have invited a judge
 // for each. A proposal waits for the lead's choice; the chosen one is reviewed once built and handed in.
+// osprey's judging of a92268a (#38946) and the lead's answer (#38967).
+rule('an explore round ends on its card when a judge is asked for the proposal, or when the asker has answered and a new head comes for judging', () => {
+  const explore = say => say('lead', 'wick', '[task: Opening of the essay] [phase: explore] Try an opening your own way and come back with a CANDIDATE.', { thread: 'opening', intent: 'request' });
+  const propose = (say, task) => say('wick', 'lead', 'CANDIDATE: bird/wick aaaaaaa, the opening starts on the wire.', { thread: 'opening', replyTo: task, intent: 'ack' });
+  // The lead asks a judge for the proposal: it is a review from then on, on the card and in its text.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    propose(say, task);
+    assert.equal(cardOf(board(events), task).proposal, true);
+    const asks = say('lead', 'vire', '[phase: judge] [task: Judge the opening] Judge bird/wick aaaaaaa against the brief.', { thread: 'opening-judge', intent: 'request' });
+    let card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, card.waitingOn, Boolean(card.proposal), card.next], ['review', 'review', false, "Waiting for @vire's verdict"]);
+    say('vire', 'lead', 'VERDICT: REJECT — bird/wick aaaaaaa: the first paragraph explains before it shows.', { thread: 'opening-judge', replyTo: asks });
+    say('wick', 'vire', 'For judging: bird/wick bbbbbbb, the first paragraph shows first.', { thread: 'opening', replyTo: task });
+    card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, card.waitingOn, card.head, Boolean(card.proposal)], ['review', 'review', 'bbbbbbb', false], 'the rework goes to the judge, not back to a choice');
+    say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick bbbbbbb.', { thread: 'opening-judge', replyTo: asks });
+    card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, Boolean(card.proposal)], ['done', false], 'a judged card is no proposal');
+  }
+  // The asker's own verdict on a proposal settles it: a judged card is no proposal either.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'VERDICT: ACCEPT — bird/wick aaaaaaa. This is the opening.', { thread: 'opening', replyTo: first });
+    const card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, Boolean(card.proposal)], ['done', false]);
+  }
+  // The asker answers in plain words and the bird hands in a new head for judging: built work, reviewed.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'This one. Tighten the last sentence and hand it in.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'For judging: bird/wick bbbbbbb, the last sentence is tightened.', { thread: 'opening', replyTo: task });
+    const card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, card.waitingOn, card.head, Boolean(card.proposal)], ['review', 'review', 'bbbbbbb', false]);
+    assert.doesNotMatch(card.next, /Proposal/);
+    // The round is over on this card: what follows is reviewed too.
+    say('wick', 'lead', 'CANDIDATE: bird/wick ccccccc, one typo fixed.', { thread: 'opening', replyTo: task });
+    assert.deepEqual([cardOf(board(events), task).head, Boolean(cardOf(board(events), task).proposal)], ['ccccccc', false]);
+  }
+  // The answer may come on the thread with no reply-to.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    propose(say, task);
+    say('lead', 'wick', 'This one. Tighten the last sentence and hand it in.', { thread: 'opening' });
+    say('wick', 'lead', 'Tightened; bird/wick bbbbbbb is ready for review.', { thread: 'opening', replyTo: task });
+    assert.equal(Boolean(cardOf(board(events), task).proposal), false);
+  }
+  // Each of the three conditions is needed. No answer from the asker: still a proposal.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    propose(say, task);
+    say('wick', 'lead', 'For judging: bird/wick bbbbbbb, a second try.', { thread: 'opening', replyTo: task });
+    assert.equal(cardOf(board(events), task).proposal, true, 'the asker has not answered');
+  }
+  // An answer from a bird that did not ask is not the asker's.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('tarn', 'wick', 'I like this one.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'For judging: bird/wick bbbbbbb, a second try.', { thread: 'opening', replyTo: task });
+    assert.equal(cardOf(board(events), task).proposal, true, 'a peer is not the asker');
+  }
+  // The asker's words to another bird about the proposal are no answer to its owner.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'tarn', 'tarn, read this one next to yours.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'For judging: bird/wick bbbbbbb, a second try.', { thread: 'opening', replyTo: task });
+    assert.equal(cardOf(board(events), task).proposal, true, 'the asker wrote to another bird');
+  }
+  // The words that ask for a judge count in the first line or on the line that names the head, not elsewhere.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'This one. Tighten the last sentence and hand it in.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'CANDIDATE: bird/wick bbbbbbb, a variant with a shorter ending.\n\nThe first one was sent for review of its opening only.', { thread: 'opening', replyTo: task });
+    assert.equal(cardOf(board(events), task).proposal, true, 'the words are about something else');
+    say('lead', 'wick', 'The shorter ending, then.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'The ending is shorter now.\n\nbird/wick ccccccc is ready for review.', { thread: 'opening', replyTo: task });
+    assert.deepEqual([cardOf(board(events), task).head, Boolean(cardOf(board(events), task).proposal)], ['ccccccc', false], 'on the line that names the head');
+  }
+  // In the first line, with the head named further down.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'This one. Tighten the last sentence and hand it in.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'For judging: the opening, with the last sentence tightened.\n\nThe head is bird/wick ddddddd.', { thread: 'opening', replyTo: task });
+    assert.deepEqual([cardOf(board(events), task).head, Boolean(cardOf(board(events), task).proposal)], ['ddddddd', false], 'in the first line');
+  }
+  // The same head again: nothing new was built.
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'Noted, I am still reading the other two.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'For judging: bird/wick aaaaaaa, as before.', { thread: 'opening', replyTo: task });
+    assert.equal(cardOf(board(events), task).proposal, true, 'no new head');
+  }
+  // A second candidate that does not ask for a judge is another proposal (the one real case, #5447 and #5565).
+  {
+    const { events, say } = journal();
+    const task = explore(say);
+    const first = propose(say, task);
+    say('lead', 'wick', 'The tiers are 100 to 1,000 and 10,000 to 50,000.', { thread: 'opening', replyTo: first });
+    say('wick', 'lead', 'CANDIDATE: bird/wick bbbbbbb, a second variant with the tiers.', { thread: 'opening', replyTo: task, intent: 'inform' });
+    assert.equal(cardOf(board(events), task).proposal, true, 'no words that ask for a judge');
+  }
+});
+
 rule('what comes back in an explore round is a proposal: it waits for the choice of whoever asked, not for a verdict', () => {
   const { events, say } = journal();
   const two = say('lead', 'wick', '[task: Anti-boredom rewrite 2: pure PG narrative momentum (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
@@ -823,8 +945,9 @@ rule('what comes back in an explore round is a proposal: it waits for the choice
   {
     const { events, say } = journal();
     const task = say('lead', 'wick', '[task: Title for the essay] Come back with options.', { thread: 'title', intent: 'request' });
-    say('wick', 'lead', '[phase: explore] CANDIDATE: three titles in work/blog/titles.md, my pick is the second.', { thread: 'title', replyTo: task, intent: 'ack' });
-    assert.equal(cardOf(board(events), task).proposal, true);
+    say('wick', 'lead', '[phase: explore] CANDIDATE: bird/wick aaaaaaa, three titles in work/blog/titles.md, my pick is the second.', { thread: 'title', replyTo: task, intent: 'ack' });
+    const card = cardOf(board(events), task);
+    assert.deepEqual([card.lane, card.waitingOn, card.proposal, card.next], ['review', 'review', true, "Proposal · waiting for @lead's choice"]);
   }
   // The owner's own request for ideas from a peer does not turn its card into an explore round.
   {
