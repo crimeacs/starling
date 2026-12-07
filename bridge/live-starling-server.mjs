@@ -50,6 +50,7 @@ import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
+import { journalBoard } from './swarm-work.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
   closeFastSqliteTailer,
@@ -171,7 +172,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-waiting-for-lead-v82';
+const UI_VERSION = 'fable-launch-failed-v84';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -2570,7 +2571,8 @@ function rememberSwarmMembers(entries, descriptors) {
       goalStartedAt: ep.startedAt || entry.goal?.startedAt || null,
       goalGen: Number.isInteger(ep.gen) ? ep.gen : 0,
       directory: entry.directory || null,
-      board: Array.isArray(entry.stage?.board) ? entry.stage.board : [],
+      // The journal's cards: what a swarm's end record is frozen from (the page's moved cards are for the page).
+      board: Array.isArray(entry.stage?.board) ? journalBoard(entry.stage.board) : [],
     });
   }
   pruneDirectoryAliases(seen);
