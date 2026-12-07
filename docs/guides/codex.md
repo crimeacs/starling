@@ -20,6 +20,14 @@ ls ~/.agents/skills/starling-swarm
 
 In Codex, `/skills` lists the skills it found (*not run*).
 
+The birds are Claude Code and Codex sessions, whichever agent leads. At least one of the two must be installed
+and logged in on this machine; `starling doctor` shows both.
+
+Claude Code asks once per folder whether to trust it, and a headless bird cannot answer. If you have never
+opened this repo in Claude Code, run `claude` there once and say yes, or tell Codex to add `--trust` to
+`starling up`. Until then no Claude Code bird starts, and if Codex is missing or out of capacity the swarm has
+no birds at all.
+
 ## Start a swarm on your repo
 
 Open Codex in the repo and type (*not run*):
@@ -46,12 +54,19 @@ Commit or stash first if that matters.
 ## Give it a goal
 
 The sentence you typed is the goal. Say what finished means and how to check it. Codex writes the goal and the
-check into `PROJECT_ROOM.md`, then hands each bird a task:
+check into `PROJECT_ROOM.md`, then hands each bird a task.
+
+`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
+`starling status --swarm myapp`. Look it up before the first task.
+<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
-  "Add the toggle component and its test. Run npm test. Open your report with DONE: and give the test result."
+  "Outcome: the toggle component and its test, with npm test passing. Report as: open with DONE: and give the test result."
 ```
+
+A task says what is true when it is done and how to report, as labelled lines
+([the template](../../templates/ASSIGNMENT.md)). Without an `Outcome:` line, `dispatch` prints one line of advice.
 
 ## Watch
 

@@ -6,28 +6,40 @@ Antigravity you ask for a swarm in one sentence, and Antigravity leads it from i
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party
 terminal or hooks, and the wrapper refuses to.
 
-Nobody has run this page with Antigravity as the lead yet. The `starling` commands are the ones in the
-[terminal guide](terminal.md), which were run. What the app does is read from Starling's code and marked
-*not run*. One thing was run: an Antigravity peer was started from a terminal and stopped again.
+Nobody has led a swarm from Antigravity with this page yet. The `starling` commands are the ones in the
+[terminal guide](terminal.md), which were run. An Antigravity session read this page and checked what it could
+without starting a swarm: where the app finds the skill, the wording of the prompt, and how Starling recognises
+the conversation that leads. The rest is read from Starling's code and marked *not run*. An Antigravity peer was
+also started from a terminal and stopped again.
 
 ## Before you start
 
 Install Starling once ([terminal guide](terminal.md#install-and-remove)). The installer links a skill named
-`starling-swarm` into `~/.gemini/config/skills`, and links `starling` into `~/.local/bin`.
+`starling-swarm` into `~/.agents/skills`, where Antigravity finds it, and links `starling` into `~/.local/bin`:
 
-Which folder the app reads global skills from is not verified. The installer uses `~/.gemini/config/skills`; a
-copy of Antigravity's documentation names `~/.gemini/antigravity/skills`. If the app does not list the skill,
-that is the first thing to check.
+```bash
+starling doctor
+ls ~/.agents/skills/starling-swarm
+```
+
+The birds are Claude Code and Codex sessions, whichever agent leads. At least one of the two must be installed
+and logged in on this machine; `starling doctor` shows both.
+
+Claude Code asks once per folder whether to trust it, and a headless bird cannot answer. If you have never
+opened this repo in Claude Code, run `claude` there once and say yes, or tell Antigravity to add `--trust` to
+`starling up`. Until then no Claude Code bird starts, and if Codex is missing or out of capacity the swarm has
+no birds at all.
 
 ## Start a swarm on your repo
 
-Open the repo as the workspace in the Antigravity app and type (*not run*):
+Open your repo in Antigravity and type:
 
 ```
 Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
 ```
 
-Antigravity reads the skill and runs, in your repo:
+Antigravity has no slash command for a skill; the sentence names it. Antigravity reads the skill and runs, in
+your repo (*not run*):
 
 ```bash
 starling models --task "add a dark mode toggle, persisted, with tests"
@@ -37,7 +49,7 @@ starling board --swarm myapp --url
 
 `up` names the swarm after the folder (`myapp` for `~/code/myapp`), starts one Claude Code bird and one Codex
 bird, and records the conversation you are typing in as the lead. It starts no second Antigravity conversation
-when Antigravity leads (*not run*).
+when Antigravity leads: the app sets `ANTIGRAVITY_CONVERSATION_ID` in the session, and `up` reads it (*not run*).
 
 `up` writes a `PROJECT_ROOM.md` into your repo, and the birds edit your working tree on the branch you are on.
 Commit or stash first if that matters.
@@ -45,12 +57,19 @@ Commit or stash first if that matters.
 ## Give it a goal
 
 The sentence you typed is the goal. Say what finished means and how to check it. Antigravity writes the goal and
-the check into `PROJECT_ROOM.md`, then hands each bird a task:
+the check into `PROJECT_ROOM.md`, then hands each bird a task.
+
+`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
+`starling status --swarm myapp`. Look it up before the first task.
+<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
-  "Add the toggle component and its test. Run npm test. Open your report with DONE: and give the test result."
+  "Outcome: the toggle component and its test, with npm test passing. Report as: open with DONE: and give the test result."
 ```
+
+A task says what is true when it is done and how to report, as labelled lines
+([the template](../../templates/ASSIGNMENT.md)). Without an `Outcome:` line, `dispatch` prints one line of advice.
 
 ## Watch
 
@@ -102,10 +121,11 @@ The board then shows the end card: what was delivered, its state, where it is an
 
 None of these has been seen with Antigravity as the lead; they are the three most likely from reading the code.
 
-The app does not list `starling-swarm`. See the two folders under "Before you start".
+The app does not find `starling-swarm`. Check `ls ~/.agents/skills/starling-swarm`; if it is missing, run
+`./install.sh` again in the Starling folder.
 
-`Could not spawn an Antigravity peer`: the app is closed, or Starling's record of where it listens is stale.
-Open the app and run `starling doctor`.
+`Could not spawn an Antigravity peer`: the app is closed, or the board has not found it yet. Open the app and
+run `starling up` again. `starling doctor` checks only that Antigravity's `agentapi` is installed.
 
 A conversation you did not expect appears in the app. A `starling up` without `--antigravity 0` started a peer.
 Stop it as above.

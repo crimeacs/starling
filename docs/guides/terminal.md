@@ -72,8 +72,11 @@ A bird's handle is the name under it on the board. `starling status --swarm myap
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
-  "Add the toggle component and its test. Run npm test. Open your report with DONE: and give the test result."
+  "Outcome: the toggle component and its test, with npm test passing. Report as: open with DONE: and give the test result."
 ```
+
+A task says what is true when it is done and how to report, as labelled lines
+([the template](../../templates/ASSIGNMENT.md)). Without an `Outcome:` line, `dispatch` prints one line of advice.
 
 `dispatch` takes no `--swarm`: the handle finds the bird. `--wait` holds until the bird replies and prints the
 reply as JSON. Two toy tasks came back in 66 and 35 seconds.

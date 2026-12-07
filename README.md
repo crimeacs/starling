@@ -22,7 +22,7 @@ git clone https://github.com/crimeacs/starling.git starling && cd starling
 ```
 
 Watch the lead agent split the goal into cards, one agent ask for help and another answer, and a judge reject a
-change and then approve the fix. The replay lasts about a minute and loops. Ctrl-C stops it.
+change, then approve the fix. The replay lasts about a minute and loops. Ctrl-C stops it.
 
 ## Install
 
@@ -43,7 +43,7 @@ delete those links and this folder.
 
 ## Start from your agent
 
-Open the agent you already use in the repo you want changed, and ask for a swarm. The agent you ask
+Open your agent in the repo you want changed and ask for a swarm. The agent you ask
 becomes the lead: it starts the swarm for that folder, opens the board, splits the goal into cards and hands
 them to the birds. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](docs/guides/codex.md),
 [Antigravity](docs/guides/antigravity.md), [terminal](docs/guides/terminal.md).
@@ -60,15 +60,17 @@ them to the birds. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](do
 Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
 ```
 
-`/skills` shows that the skill is installed.
+`/skills` lists the skill.
 
 ### Antigravity
 
-Open the repo as the workspace in Google's app and type the Codex sentence.
+Open your repo in Google's Antigravity app and type:
+
+```
+Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
+```
 
 ### A terminal
-
-You lead by hand:
 
 ```bash
 cd ~/code/myapp

@@ -23,6 +23,9 @@ ls ~/.claude/skills/starling-swarm
 You have already told Claude Code that it may trust this repo, the first time you opened it there. The birds
 need the same answer, and they get it from yours.
 
+The birds are Claude Code and Codex sessions, whichever agent leads. At least one of the two must be installed
+and logged in on this machine; `starling doctor` shows both.
+
 ## Start a swarm on your repo
 
 Open Claude Code in the repo and type (*not run*):
@@ -51,12 +54,19 @@ Commit or stash first if that matters.
 
 The sentence after `/starling-swarm` is the goal. Say what finished means and how to check it: "dark mode
 toggle, persisted across reloads, `npm test` passes" gives the lead something to hold the birds to. Claude Code
-writes the goal and the check into `PROJECT_ROOM.md`, then hands each bird a task:
+writes the goal and the check into `PROJECT_ROOM.md`, then hands each bird a task.
+
+`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
+`starling status --swarm myapp`. Look it up before the first task.
+<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
-  "Add the toggle component and its test. Run npm test. Open your report with DONE: and give the test result."
+  "Outcome: the toggle component and its test, with npm test passing. Report as: open with DONE: and give the test result."
 ```
+
+A task says what is true when it is done and how to report, as labelled lines
+([the template](../../templates/ASSIGNMENT.md)). Without an `Outcome:` line, `dispatch` prints one line of advice.
 
 The reply came back to `claudelead` through `--wait` in 35 seconds for a toy task.
 
