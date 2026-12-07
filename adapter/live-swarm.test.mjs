@@ -3,7 +3,7 @@
 // "Idle now (no agent active)", "Changes requested", while a bird worked and a judge had accepted.
 // Run: node adapter/live-swarm.test.mjs
 import assert from 'node:assert/strict';
-import { classifyMessageBeat, distillBoardCards, distillVisualBeats } from './visual-beats.mjs';
+import { classifyMessageBeat, distillBoardCards, distillVisualBeats, summarizeBoardProgress } from './visual-beats.mjs';
 import { cardIsLive, leadWaiting, leadLine } from './live-state.mjs';
 import { agents, events, idByHandle, NOW } from './r12-live-swarm.fixture.mjs';
 
@@ -472,11 +472,11 @@ rule(16, () => {
   const journal = [
     say(36029, "claudelead", ["dipper"], "request", "[task: R14: plan approved] Approved, with your defaults (60 min for an unknown reset; board rule + takeover is the guard for raw hcom send). Order: item 5 first (why takeover dcfa82e2 was offered to nobody, and the fix), since the founder is watching that board now; report that alone as soon as you know the cause, before building the rest."),
     say(36385, "dipper", ["ibis", "claudelead"], "request", "R14 item 5, the fix, for judging on its own: bird/dipper-r8 1a6a241 (one commit on main 5a4ac0e; 5 files, +263/-31). Items 1 to 4 and 6 are not in it; I build them next on the same branch.\n\nWhat changed\n1. An offer that was not sent is not the bird's three minutes. The bridge's send to a worker now answers \"refused, nothing sent\" when the roster cannot be read (it threw before, and the scheduler has to take a thrown …", 36029),
-    say(36411, "claudelead", ["ibis"], "request", "[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: bridge/orchestration.mjs]\n[artifact-sha256: b046580b0dfeb437da45771e36e53db4e3805913b8a6d7b80161309e5c568dad]\nDecisive & Counterfactual Check: node bridge/help-ladder.test.mjs; node --test validation/orchestration.test.mjs alone; own counterfactual on the five rules; replay on the real bainbio work journal that kestrel would have been asked within a minute; restart simulation sends nothing new\nYou are an independent outside Judge (zero overlap with #release-capacity contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:\n- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR\n- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).\nbird/dipper-r8 1a6a241 (R14 item 5 only: an unsent offer is retried, unconfirmed send reopens at 30 s, lead told at 60 s; dipper #36385, cause #36114). Disk is tight: one archive copy, remove it after. VERDICT with sha."),
+    say(36411, "claudelead", ["ibis"], "request", "[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: bridge/orchestration.mjs]\n[artifact-sha256: b046580b0dfeb437da45771e36e53db4e3805913b8a6d7b80161309e5c568dad]\nDecisive & Counterfactual Check: node bridge/help-ladder.test.mjs; node --test validation/orchestration.test.mjs alone; own counterfactual on the five rules; replay on the real orchard work journal that linden would have been asked within a minute; restart simulation sends nothing new\nYou are an independent outside Judge (zero overlap with #release-capacity contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:\n- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR\n- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).\nbird/dipper-r8 1a6a241 (R14 item 5 only: an unsent offer is retried, unconfirmed send reopens at 30 s, lead told at 60 s; dipper #36385, cause #36114). Disk is tight: one archive copy, remove it after. VERDICT with sha."),
     say(36713, "ibis", ["dipper", "claudelead"], "inform", "VERDICT: ACCEPT — bird/dipper-r8 1a6a241 (R14 item 5 only)\n\nIt does what item 5 asks on the real case, a restart sends nothing new, and the suites pass. Two bridge lines that make it live are held by no test, and three behaviours differ from main in rare cases; both lists are below for dipper's …", 36411),
     say(36771, "claudelead", ["pipit", "dipper", "lark", "wren"], "request", "[task: R14 item 5 merged; next commit] bird/dipper-r8 1a6a241 is on main as 7ae2838 and live (ibis ACCEPT #36713). dipper, next commit before items 1-4 and 6: ibis's six uncaught mutants as rules (especially the two bridge lines: claimOverdueOffers in the frame and canRun passed to the schedule), and the three cases where head is worse than main: a bird whose sends keep failing is given up after N tries and the ladder moves on; the lead as last rung failing becomes a Rider card; no second copy when the journal confirms late. pipit, lark, wren: you all touch the lines around the schedule call in bridge/orchestration.mjs; merge main before your next hand-in and keep those two lines."),
     say(37157, "dipper", ["ibis", "claudelead"], "request", "READY for judging: bird/dipper-r8 4a0da5d (R14 item 5, second commit 9622fbd, merged with main 1b3dd16). Answers ibis #36713 and lead #36771. Items 1-4 and 6 are not in it.\n\nWHAT CHANGED (3 files, +221/-47 against 1a6a241: bridge/swarm-work.mjs, bridge/orchestration.mjs one line, bridge/help-ladder.test.mjs)\nA send can now end three ways besides \"delivered\":\n1. Refused, not about the bird (the roster could not be …", 36771),
-    say(37174, "claudelead", ["ibis"], "request", "[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: bridge/swarm-work.mjs]\n[artifact-sha256: 6aecb1095f9b684d77709bf5cd1abcb2d6e6d8988a0983b503f9af0ca30436e3]\nDecisive & Counterfactual Check: node bridge/help-ladder.test.mjs; orchestration alone; your replay scripts on the bainbio takeover; your three 'different from main' cases; restart simulation\nYou are an independent outside Judge (zero overlap with #release-capacity contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:\n- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR\n- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).\nbird/dipper-r8 4a0da5d (second commit of R14 item 5, dipper #37157, answers your #36713). Delta only against 1a6a241. One archive copy, remove after. VERDICT with sha."),
+    say(37174, "claudelead", ["ibis"], "request", "[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n[artifact: bridge/swarm-work.mjs]\n[artifact-sha256: 6aecb1095f9b684d77709bf5cd1abcb2d6e6d8988a0983b503f9af0ca30436e3]\nDecisive & Counterfactual Check: node bridge/help-ladder.test.mjs; orchestration alone; your replay scripts on the orchard takeover; your three 'different from main' cases; restart simulation\nYou are an independent outside Judge (zero overlap with #release-capacity contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:\n- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR\n- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).\nbird/dipper-r8 4a0da5d (second commit of R14 item 5, dipper #37157, answers your #36713). Delta only against 1a6a241. One archive copy, remove after. VERDICT with sha."),
     say(37326, "ibis", ["dipper", "claudelead"], "inform", "VERDICT: ACCEPT — bird/dipper-r8 4a0da5d (R14 item 5, second commit 9622fbd merged with main 1b3dd16; delta against 1a6a241)\n\nMY THREE \"DIFFERENT FROM MAIN\" CASES (#36713), same scenes through dipper's world() harness, 20 minutes, a pass every 10 s\n- Sends to one bird keep failing (the send throws, …", 37174),
     say(37400, "claudelead", ["pipit", "dipper", "heron", "lark", "wren"], "request", "[task: dipper-r8 4a0da5d merged] bird/dipper-r8 4a0da5d is on main and live (ibis ACCEPT #37326). Founder decision just now: the next public push (v0.1.2) WAITS for board accuracy (wren R12), the end card (heron R11) and the capacity check (dipper R14 items 1-4, 6). So those three are the release path: hand in as soon as your rules and renders hold, smallest complete slice first. wren: ibis #37350 has one more live case for you (an old card reading 'Changes requested by @ibis' after ibis's ACCEPT). Merge main first."),
     say(37410, "dipper", ["claudelead"], "ack", "dipper: R14 in three hand-ins, smallest first. (1) items 1, 2, 4: the capacity record per harness account, spawn/up/dispatch refusals with --force, doctor/models/status lines, the SKILL.md lines; built, its rules pass here, now red-on-main evidence, mutants and suites. (2) item 3, the board. (3) item 6, the failed launch. ibis's two uncaught mutants of #37326 go into (1) as rules.", 37400),
@@ -553,7 +553,7 @@ rule(17, () => {
   const answered = distillBoardCards({ room: null, agents, events: reply, idByHandle, leadId, maxCards: 1000 }).find(c => key(c) === 'post-26981');
   assert.deepEqual([answered.lane, answered.head, answered.updatedSeq], ['review', '4c4c4c4', 27300]);
   // Control: with no newer request from the lead, a later message that names the file is filed on the request's card, as before.
-  const only = [journal[0], say(27741, 'cato', ['claudelead'], 'inform', 'Status of tools/watch/executor.py: half of it is written down.')];
+  const only = [journal[0], say(27741, 'cato', ['claudelead'], 'inform', 'The restart path in tools/watch/executor.py still fails on a two-day log.')];
   assert.equal(distillBoardCards({ room: null, agents, events: only, idByHandle, leadId, maxCards: 1000 }).find(c => key(c) === 'post-26981').updatedSeq, 27741);
 });
 
@@ -862,6 +862,177 @@ rule(25, () => {
   const toTwo = { ...request, data: { ...request.data, delivered_to: ['cato', 'dune'], mentions: ['cato', 'dune'], text: '[task: Step 1 is installed] ' + request.data.text } };
   const onNote = boardOf([toTwo, answer('Noted: step 1 on the host. Cash status: the floor flag is on bird/cato c39e618 (51 tests pass).')]).find(c => key(c) === 'post-42140');
   assert.deepEqual([onNote.lane, onNote.head ?? null], ['review', 'c39e618']);
+});
+
+// ---- Founder, 2026-12-07 00:40Z: "looks done, but the bar says active" (cases a, b, e, f and #40528).
+// A scrubbed slice in harbor shapes: ids, senders, recipients, intents, reply links and threads; every text
+// written in neutral words with the opening shape of its original.
+const live = (() => {
+  const say = (seq, time, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: `2026-12-0${seq < 34700 ? 6 : 7}T${time}.000000+00:00`,
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread,
+      ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  return [
+    // e: a standing instruction to the judge. Nothing answers it and nothing ever will.
+    say(30008, '18:24:00', 'claudelead', ['jude'], 'dock-judge', 'request', 'Owner request: stop judging one at a time. From now on hand each submission to a child agent of its own, from a fresh clone with the full judge brief. You keep the verdicts.'),
+    // a: a research slice. The bird says it started, then reports on it for five hours, citing the request.
+    say(34563, '21:36:00', 'claudelead', ['dune'], 'dock-d', 'request', '@dune new bounded archive slice from the owner (read-only, public archive only, no writes on main). Question: do latencies recover after a spike? One table, one page.'),
+    say(34662, '21:41:00', 'dune', ['claudelead'], 'dock-d', 'inform', 'Started #34563 (the latency slice). One process, public endpoints, cached. Plan, set before any row is read: the sample is the closed records of four groups.', 34563),
+    say(36383, '22:52:00', 'dune', ['claudelead'], 'dock-d', 'inform', "Disk-full hit my fetch for #34563 at about 22:40 UTC: 'No space left on device' while it wrote its throttle file. The disk now shows space again; the fetch resumes from its cache."),
+    // The judge answers a later request of the lead (it is working; e is not what it is on).
+    say(37900, '23:30:00', 'claudelead', ['jude'], 'dock-judge', 'request', '@jude which of your queue is oldest? One line.'),
+    say(37910, '23:31:00', 'jude', ['claudelead'], 'dock-judge', 'inform', 'The oldest is the scorer delta, two hours.', 37900),
+    // b: follow-up work. The bird acknowledges; two minutes later the lead reorders (another task first, this one after).
+    say(37944, '23:33:00', 'claudelead', ['aldo'], 'dock-a', 'request', '@aldo the judge accepted the worker for staging. I will do one more restart, not two: finish the screen first, then fix the judge\'s open items 1-4 on the follow-ups branch.'),
+    say(37969, '23:34:00', 'aldo', ['claudelead'], 'dock-a', 'ack', 'Understood. The screen is done and with the judge. Starting items 1 to 4 on the follow-ups branch now; then the resubmission and the runbook delta.', 37944),
+    say(37981, '23:35:00', 'claudelead', ['aldo'], 'dock-a', 'request', '@aldo the count finding is the best lead of the day. Priority change: the count study first, the lock follow-ups after. Build it on a new branch off main, staging only.'),
+    say(38025, '23:37:00', 'aldo', ['claudelead'], 'dock-a', 'ack', 'Understood: the count study first on a new branch off main, the lock follow-ups after. Order of work: (1) widen the poller, (2) the replay, (3) the staging scorer.', 37981),
+    say(38195, '23:45:00', 'aldo', ['claudelead'], 'dock-a', 'inform', '@claudelead count-study progress (#37981), nothing to decide yet.\n\nDone:\n- The poller is running on this machine, six public routes, each read under a deadline.\n- The branch stands at bird/aldo 0a02a35, not handed in yet.'),
+    say(38305, '23:50:00', 'dune', ['claudelead'], 'dock-d', 'inform', '#34563 progress: listing done. One change to the sample, made on counts and titles before any row was read: daily series are left out.'),
+    say(39322, '00:22:00', 'aldo', ['claudelead'], 'dock-a', 'inform', 'aldo progress on #37944 (lock follow-ups, judge items 1-4): code and unit tests written on the follow-ups branch, not committed yet; 60 tests pass (was 51). 1) the cancel answer is read: an item leaves the queue only when the host confirms; before, it failed silently.'),
+    // f: a correction from another swarm's lead (the same lead identity), sent with a task tag. It says what it is.
+    say(39450, '00:27:00', 'claudelead', ['jude'], 'dock-c', 'request', "[task: Dock notice #38889 names the wrong head: do not merge on it] From the other swarm's lead: a correction to a notice it sent, not a task for you. The notice named a commit you never judged. No reply needed to me."),
+    say(39457, '00:28:00', 'jude', ['claudelead'], 'dock-c', 'inform', 'For the record on Dock notice #38889: I have NOT accepted that commit. My verdicts cover the scorer branch only. Nothing is broken on my side.', 39450),
+    say(39634, '00:33:00', 'dune', ['claudelead'], 'dock-d', 'inform', '#34563 progress: fetch at record 2863 of 6704. Fetch healthy, about 65 min left, then the tape for the spike entries. The analysis runs on the partial cache without errors.'),
+  ];
+})();
+const liveBoard = (upTo = Infinity, limit = 1000) => distillBoardCards({ room: null, agents, events: live.filter(e => e.id <= upTo), idByHandle, leadId, maxCards: limit });
+const liveCard = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
+
+// 26. A report is not a cancellation (lead #40528, heron #40512; toy-swarm-journal.jsonl #5/#13 and #25/#31).
+// A bird did the task and answered in plain words ("Done. node --test: …"); the card closed as "Answered · nothing
+// left", and the swarm ended 0 of 0. Only a pure question is answered by its answer.
+rule(26, () => {
+  const say = (seq, from, to, thread, intent, text, replyTo = 0, kind = 'instance') => ({ id: seq, type: 'message', instance: kind === 'external' ? `ext_${from}` : from, ts: `2026-12-07T01:00:${String(seq % 60).padStart(2, '0')}.000000+00:00`,
+    data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: kind, intent, text, thread, ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+  const toy = [
+    say(5, 'operator', ['cato'], 'subtract', 'request', 'Add subtract(a, b) to add.mjs and a test file that checks add and subtract. Run node --test. Reply with the test output line and the files you changed.', 0, 'external'),
+    say(13, 'cato', [], 'subtract', 'ack', 'Reply to operator request #5 (operator is not an addressable agent, so sending on the thread). Done. node --test: "tests 2 / pass 2 / fail 0". Files changed: add.mjs, add.test.mjs (new). Not committed.', 5),
+    say(25, 'claudelead', ['cato'], 'multiply', 'request', '[task: Add multiply] Add multiply(a, b) to add.mjs with a test in add.test.mjs. Run node --test. Reply with the result line.'),
+    say(31, 'cato', ['claudelead'], 'multiply', 'ack', 'Done. node --test result: "tests 3 / pass 3 / fail 0". Changed: add.mjs, add.test.mjs. No sha: nothing is committed, the changes sit in the working tree.', 25),
+  ];
+  const at = (seq, list = toy) => distillBoardCards({ room: null, agents, events: list.filter(e => e.id <= seq), idByHandle, leadId, maxCards: 10 });
+  assert.deepEqual(faceOf(at(5), 5), ['todo', 'cato', 'Not started · assigned to @cato']);
+  assert.deepEqual(faceOf(at(13), 5), ['review', 'cato', 'Reported · waiting for whoever asked']);
+  assert.deepEqual(faceOf(at(31), 25), ['review', 'cato', 'Reported · waiting for @claudelead']);
+  const end = summarizeBoardProgress(at(31));
+  assert.deepEqual([end.total, end.review], [2, 2], 'both tasks are on the board and counted');
+  assert.ok(at(31).every(c => !c.needsReviewer), 'a report waits for the one who asked: no outside judge is sent to it');
+  for (const text of ['Done. node --test result: 4 pass, 0 fail.', 'done. 4 pass, 0 fail.', 'Done', 'Done! 4 pass.', 'Done - multiply is in add.mjs, 4 pass.', 'Added multiply and its test; node --test: "tests 3 / pass 3 / fail 0".', 'Multiply is in add.mjs and its test passes.', 'Finished: multiply and its test are in.']) {
+    const edited = toy.map(e => e.id === 31 ? { ...e, data: { ...e.data, text } } : e);
+    assert.deepEqual(faceOf(at(31, edited), 25), ['review', 'cato', 'Reported · waiting for @claudelead'], text);
+  }
+  assert.equal(summarizeBoardProgress(at(31, toy.map(e => e.id === 31 ? { ...e, data: { ...e.data, text: 'DONE: multiply is in add.mjs, 4 pass.' } } : e))).total, 2);
+  // Controls. A start announcement opens Doing (never Review); a reply asking back stays To do.
+  const starts = toy.map(e => e.id === 31 ? { ...e, data: { ...e.data, text: 'Done reading the brief; I start on it now.' } } : e);
+  assert.equal(faceOf(at(31, starts), 25)?.[0], 'doing');
+  const asksBack = toy.map(e => e.id === 31 ? { ...e, data: { ...e.data, text: 'There are two add.mjs files. Which one do you mean?' } } : e);
+  assert.deepEqual(faceOf(at(31, asksBack), 25), ['todo', 'cato', 'Not started · assigned to @cato']);
+  // A question is answered by its answer, with or without "Done": it leaves no open card.
+  const question = toy.map(e => e.id === 25 ? { ...e, data: { ...e.data, text: '@cato which test covers add.mjs? One line.' } } : e.id === 31 ? { ...e, data: { ...e.data, text: 'Done. Yes: add.test.mjs, three tests.' } } : e);
+  assert.deepEqual(faceOf(at(25, question), 25), ['todo', 'cato', 'Not started · assigned to @cato']);
+  assert.deepEqual(faceOf(at(31, question), 25), ['cancelled', 'cato', 'Answered · nothing left']);
+  // The same question with a task tag is work: its answer stays on the board.
+  const tagged = question.map(e => e.id === 25 ? { ...e, data: { ...e.data, text: '[task: Find the test] @cato which test covers add.mjs? One line.' } } : e);
+  assert.deepEqual(faceOf(at(31, tagged), 25), ['review', 'cato', 'Reported · waiting for @claudelead']);
+  // A decline is neither a report nor work in flight: the request is answered, as before.
+  const declined = toy.map(e => e.id === 31 ? { ...e, data: { ...e.data, text: 'Nothing to do here: multiply is already in add.mjs on main.' } } : e);
+  assert.deepEqual(faceOf(at(31, declined), 25), ['cancelled', 'cato', 'Answered · nothing left']);
+  // A verdict from the one who asked closes a report as Done.
+  const accepted = [...toy, say(40, 'claudelead', ['cato'], 'multiply', 'inform', 'VERDICT: ACCEPT. I ran node --test here: 3 pass.', 31)];
+  assert.equal(faceOf(at(40, accepted), 25)[0], 'done');
+});
+
+// 27. Work in flight (case a): "Started #34563" and headed reports ("#34563 progress: …", "dune progress on #34563")
+// keep the request in Doing, held by that bird, without opening a second card.
+rule(27, () => {
+  const kind = seq => classifyMessageBeat(live.find(e => e.id === seq), { idByHandle }).beatKind;
+  assert.deepEqual([34662, 38305, 39634].map(kind), ['progress', 'progress', 'progress']);
+  assert.equal(kind(36383), 'sync', 'a note about its fetch is a note');
+  assert.deepEqual(liveCard(liveBoard(34563), 34563), ['todo', 'dune', 'Not started · assigned to @dune']);
+  for (const seq of [34662, 36383, 38305, 39634]) assert.deepEqual(liveCard(liveBoard(seq), 34563), ['doing', 'dune', 'In progress · @dune'], `a after #${seq}`);
+  assert.equal(liveBoard().find(c => key(c) === 'post-34563').updatedSeq, 39634, 'its last report is its last move');
+  // Alternate progress heading shapes that cite the request id with no reply link.
+  const request = said(50110, 'claudelead', ['cato'], 'dock-a', 'request', '@cato new bounded archive slice: test whether latencies recover after a spike. Read-only on the host.');
+  const face = text => faceOf(boardOf([request, said(50190, 'cato', ['claudelead'], 'dock-a', 'inform', text)]), 50110);
+  const expected = ['doing', 'cato', 'In progress · @cato'];
+  for (const text of ['Progress: [records] item 2863/6704, rows so far 385827. Fetch healthy, no errors.',
+    '#50110 progress: [records] item 2863/6704, rows so far 385827. Fetch healthy, no errors.',
+    'cato progress on #50110 (records): 2863 of 6704 items fetched, no errors.',
+    '@claudelead latency progress (#50110), nothing to decide yet. Done: the fetch for 2863 of 6704 items.']) {
+    assert.deepEqual(face(text), expected, text);
+  }
+});
+
+// 28. Work in flight across reordered tasks (case b): "Understood. Starting … now" moves the request to Doing;
+// a report naming an earlier request by id ("aldo progress on #37944") revives it into Doing even after the lead
+// moved the bird on, while another report citing the newer request ("(#50230): built") reports it.
+rule(28, () => {
+  const kind = seq => classifyMessageBeat(live.find(e => e.id === seq), { idByHandle }).beatKind;
+  assert.deepEqual([37969, 38025].map(kind), ['progress', 'progress'], 'an acknowledgement that says the work starts takes the task');
+  assert.deepEqual([38195, 39322].map(kind), ['progress', 'progress'], 'a report headed "<what> progress" is progress, whatever its words ("failed silently")');
+  assert.deepEqual(liveCard(liveBoard(37969), 37944), ['doing', 'aldo', 'In progress · @aldo']);
+  assert.deepEqual(liveCard(liveBoard(37981), 37981), ['todo', 'aldo', 'Not started · assigned to @aldo']);
+  for (const seq of [38025, 38195, 39322]) assert.deepEqual(liveCard(liveBoard(seq), 37981), ['doing', 'aldo', 'In progress · @aldo'], `the newer request after #${seq}`);
+  assert.equal(liveBoard(38195).find(c => key(c) === 'post-37944').lane, 'cancelled', 'the lead moved the bird on; until the bird reports on it again');
+  assert.deepEqual(liveCard(liveBoard(39322), 37944), ['doing', 'aldo', 'In progress · @aldo'], 'the report names #37944: that request is in flight again');
+  const tenLive = liveBoard(Infinity, 10);
+  assert.deepEqual(tenLive.filter(c => c.lane === 'doing').map(c => `${key(c)} ${String(c.ownerId).split('/').pop()}`).sort(), ['post-34563 dune', 'post-37944 aldo', 'post-37981 aldo']);
+  // Built/reported by cited id on the newer request alongside revived progress on the older one.
+  const first = said(50210, 'claudelead', ['cato'], 'dock-b', 'request', '@cato judge ACCEPT on the lock follow-ups. I will do one more restart, not two: finish the four lock follow-ups first, then tell me.');
+  const ack1 = said(50215, 'cato', ['claudelead'], 'dock-b', 'ack', 'Understood. Starting the four follow-ups now.', 50210);
+  const second = said(50230, 'claudelead', ['cato'], 'dock-b', 'request', '@cato the count finding is the best lead of the day. Build the count staging worker on a branch of its own.');
+  const ack2 = said(50235, 'cato', ['claudelead'], 'dock-b', 'ack', 'Understood: the count worker first on its own branch, the follow-ups after.', 50230);
+  const built = said(50290, 'cato', ['claudelead'], 'dock-b', 'inform', '@claudelead count worker (#50230): built and with @jude. Nothing is deployed.');
+  const progress = said(50320, 'cato', ['claudelead'], 'dock-b', 'inform', 'cato progress on #50210 (lock follow-ups, items 1-4): code and unit tests done for 2 of 4.');
+  const cards = boardOf([first, ack1, second, ack2, built, progress]);
+  assert.equal(faceOf(cards, 50210)?.[0], 'doing');
+  assert.equal(faceOf(cards, 50230)?.[0], 'review');
+  assert.equal(summarizeBoardProgress(cards).total, 2);
+  // Controls. A reply that answers a pure question retires it; no later progress keeps rule 17 replacement.
+  assert.deepEqual(liveCard(liveBoard(37910), 37900), ['cancelled', 'jude', 'Answered · nothing left']);
+  assert.equal(faceOf(boardOf([first, ack1, second, ack2]), 50210)?.[0], 'cancelled');
+  // A progress report that names no request goes to the bird's open card on the thread (rule 6), not to a retired one.
+  const unnamed = live.map(e => e.id === 39322 ? { ...e, data: { ...e.data, text: e.data.text.replace(' on #37944', '') } } : e);
+  const plain = distillBoardCards({ room: null, agents, events: unnamed, idByHandle, leadId, maxCards: 1000 });
+  assert.equal(plain.find(c => key(c) === 'post-37944').lane, 'cancelled');
+  assert.equal(plain.find(c => key(c) === 'post-37981').updatedSeq, 39322);
+  // A bird's report that names another bird's request moves nothing of that bird's: it goes to its own open card.
+  const other = live.map(e => e.id === 39322 ? { ...e, data: { ...e.data, text: e.data.text.replace('#37944', '#34563') } } : e);
+  const crossed = distillBoardCards({ room: null, agents, events: other.filter(e => e.id <= 39322), idByHandle, leadId, maxCards: 1000 });
+  assert.deepEqual([crossed.find(c => key(c) === 'post-34563').updatedSeq, crossed.find(c => key(c) === 'post-37981').updatedSeq], [38305, 39322]);
+  // An acknowledgement on a thread with no card of the bird's opens none ("Understood" is no title).
+  const stray = [live.find(e => e.id === 37900), { ...live.find(e => e.id === 37969), data: { ...live.find(e => e.id === 37969).data, from: 'cato', reply_to: '37900', reply_to_local: 37900, thread: 'dock-judge' }, instance: 'cato' }];
+  assert.deepEqual(distillBoardCards({ room: null, agents, events: stray, idByHandle, leadId, maxCards: 1000 }).map(key), ['post-37900']);
+});
+
+// 29. Case e (#30008): a standing instruction opens no card and never sits in To do for hours.
+rule(29, () => {
+  assert.equal(liveBoard().find(c => key(c) === 'post-30008'), undefined, 'no card for #30008');
+  const texts = [
+    'Owner request: stop judging serially. From now on take two submissions at a time, each in a fresh clone.',
+    '@jude standing instruction from the owner: never judge from a worktree again. Always judge from a fresh archive.',
+    '@jude from now on put the commit id in the first line of every verdict.',
+  ];
+  for (const [i, text] of texts.entries()) {
+    assert.deepEqual(boardOf([said(50300 + i, 'claudelead', ['jude'], 'dock-judge', 'request', text)]).filter(open), [], text);
+  }
+  // Control: a plain piece of work for the same bird is a card.
+  assert.equal(faceOf(boardOf([said(50310, 'claudelead', ['jude'], 'dock-judge', 'request', '@jude rerun the replay check on the lock branch and tell me the two numbers.')]), 50310)?.[0], 'todo');
+});
+
+// 30. Case f (#39450, #39457): a message that says it is not a task or that no reply is needed opens no card,
+// even when tagged with [task: …].
+rule(30, () => {
+  const end = liveBoard();
+  assert.equal(end.find(c => key(c) === 'post-39450'), undefined, 'no card for the correction');
+  assert.ok(end.every(c => c.updatedSeq !== 39457), "the judge's answer moves no card");
+  const body = "From the other swarm's lead: a correction to a message it sent, not a task for you. The notice names c39e618; your verdict accepted bird/tide-floor 7d1e2aa. Please tell your lead not to run that merge on your name. No reply needed to me.";
+  const note = said(50450, 'claudelead', ['jude'], 'dock-c', 'request', `[task: Dock notice #50389 names the wrong head: do not merge c39e618 on it] ${body}`);
+  const record = said(50457, 'jude', ['claudelead'], 'dock-c', 'inform', 'For the record on notice #50389: I have NOT accepted c39e618. My verdict was on bird/tide-floor 7d1e2aa.', 50450);
+  assert.deepEqual(boardOf([note]).filter(open), [], 'the note alone');
+  assert.deepEqual(boardOf([note, record]).filter(open), [], "with the bird's answer for the record");
+  // Control: the same tag on a real task is a card.
+  assert.equal(faceOf(boardOf([said(50460, 'claudelead', ['jude'], 'dock-c', 'request', '[task: Recheck the head of notice #50389] Rerun the merge check on 7d1e2aa and send the verdict.')]), 50460)?.[0], 'todo');
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }

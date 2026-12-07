@@ -212,15 +212,33 @@ function classify(message, idByHandle) {
   // R12: "Progress: …" opens a bird's own status report: what it did and what it is on now. Its words
   // ("confirmed", "fails") are neither a verdict nor an objection on anyone's card.
   if (/^progress\s*:/i.test(prose) && !signal?.verdict && !signal?.candidate && !signal?.objection) return 'progress';
-  // R12 (lead #35757, from ibis #35752). A task title that states a finished fact ("dipper-r8 merged",
-  // "R4 is on main", "stand by") is an announcement: it asks nobody for anything, so it opens no card.
+  // R12 (cases a, b): the same report under a heading of the bird's own ("#34563 progress: …"). It moves the
+  // card its bird holds and opens none (movesOnly): a judge's "progress on wren's review" is no new work.
+  const birdNote = message.senderKind === 'instance' && message.intent !== 'request' && !signal?.verdict && !signal?.candidate && !signal?.objection;
+  if (birdNote && PROGRESS_HEADING.test(first)) {
+    message.movesOnly = true;
+    return 'progress';
+  }
+  // R12 (lead #35757, from ibis #35752; cases e, f). A task title that states a finished fact ("dipper-r8
+  // merged", "R4 is on main", "stand by") is an announcement; a standing instruction ("standing instruction",
+  // "from now on") or a notice that says it is not a task / no reply needed opens no card either.
   // A decline ("Nothing to take here (…)", "No verdict: there is nothing to judge") hands nothing in, so
   // it moves no card to Review, whatever it says it checked along the way.
+  const instructionLike = message.intent === 'request' || assignment.test(prose);
   if (!signal?.verdict && !signal?.candidate && !signal?.objection && !message.judgeRequest
-    && (announces(message.text) || declinesWork.test(prose))) return 'sync';
+    && (announces(message.text) || declinesWork.test(prose)
+      || (instructionLike && (standingInstruction.test(String(message.text || '').slice(0, 300)) || noTaskOrReply.test(prose))))) {
+    message.declines = declinesWork.test(prose);
+    return 'sync';
+  }
   // R4: a commit on the speaker's own branch is handed back for a verdict; its words object to nothing.
   // (Naming a commit is not handing it in: handsIn.)
   if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
+  // R12 (cases a, b): the reply that takes a request. The work goes on; nothing is answered yet.
+  if (birdNote && (message.hasReplyTo || message.hasReplyToLocal) && takesWork(prose)) {
+    message.movesOnly = message.takes = true;
+    return 'progress';
+  }
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
   if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
@@ -273,6 +291,27 @@ function announces(text) {
   return Boolean(title) && announcedTitle.test(title) && !askedTitle.test(title);
 }
 const declinesWork = /^(?:nothing (?:to|for me to) (?:take|do|judge|review|fix|add|claim)\b|no verdict\b[^.:\n]{0,60}[:.]\s*(?:there is )?nothing to judge\b|not (?:mine|for me) to take\b|(?:i )?declin(?:e|ed|ing)\b)/i;
+const standingInstruction = /\bstanding (?:instruction|order|rule)\b|\bfrom (?:now|here) on\b/i;
+const noTaskOrReply = /\bnot a task\b|\bno (?:reply|action|answer) (?:is )?needed\b/i;
+// R12 (founder, 2026-12-07: "looks done while three birds work"). The bird takes the request: "Started #34563
+// (…)", "Understood. … Starting items 1 to 4 now", "Understood: count first … Order of work: (1) …". An
+// acknowledgement that says the work starts is not the request's answer.
+const TAKES_OPENING = /^(?:understood|on it|will do|got it|acknowledged|taking (?:it|this)|start(?:ed|ing)|done\s+(?:reading|reviewing|checking|inspecting))\b/i;
+const TAKES_START = /\b(?:start(?:ed|ing|s)?\s+(?:on\b|now\b|with\b|items?\b)|start(?:ed|ing|s)\b|on it|will do|taking (?:it|this)|order of work|working on|i(?:'|’)ll (?:do|build|run|write|fix|take)|first\b[^.\n]{0,120}\b(?:after|then))\b/i;
+function takesWork(prose) {
+  const lead = String(prose || '').replace(/^\s*(?:\[[^\]]*\]\s*|@[\w-]+[,:]?\s+)*/, '');
+  return TAKES_OPENING.test(lead) && TAKES_START.test(lead.slice(0, 400));
+}
+// A report headed as progress in its own words: "#34563 progress: …", "aldo progress on #37944 (…): …",
+// "@claudelead count progress (#37981), nothing to decide yet."
+const PROGRESS_HEADING = /^(?:\[[^\]]*\]\s*)?(?:[#@\w-]+[,:]?\s+){0,3}progress\b/i;
+// A pure question ("which sha do I judge?") has an answer and no deliverable. A request with a task tag is work.
+function pureQuestion(text) {
+  const raw = String(text || '');
+  if (/\[task\s*:/i.test(raw)) return false;
+  const sentences = plain(raw.replace(/\[[^\]]*\]/g, ' ')).replace(/^(?:@[\w-]+[,:]?\s+)+/, '').split(/(?<=[.!?])\s+/).filter(Boolean);
+  return /\?$/.test(sentences[0] || '') || (sentences.length <= 3 && /\?$/.test(sentences.at(-1) || ''));
+}
 
 function rawBeat(message, idByHandle) {
   const beatKind = classify(message, idByHandle);
@@ -1065,10 +1104,10 @@ function askTask(text) {
   const clauses = whole.split(/(?<=[.!?])\s+/).slice(0, 4).flatMap(sentence => sentence.split(/:\s+|;\s+/)).map(clause => clause.trim());
   const body = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''));
   // (A clause that names a path, "Fix in .worktrees/aldo", is a place and no title.)
-  const instruction = clauses.find(clause => INSTRUCTS.test(clause) && clause.split(/\s+/).length >= 3 && !/(?:^|\s)[.~]?[\w.-]*\/[\w./-]+/.test(clause));
-  if (instruction) {
-    return sentenceCase(instruction.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim());
-  }
+  const take = clause => clause.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim();
+  const instruction = clauses.map(clause => INSTRUCTS.test(clause) ? take(clause) : '')
+    .find(part => part.split(/\s+/).length >= 3 && !/(?:^|\s)[.~]?[\w.-]*\/[\w./-]+/.test(part));
+  if (instruction) return sentenceCase(instruction);
   const first = body
     .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
   const words = text => text.split(/\s+/).filter(Boolean).length;
@@ -1575,6 +1614,9 @@ const acknowledges = text => {
   return ACKNOWLEDGES.test(prose) && !HANDS_IN_BY_NAME.test(prose);
 };
 
+const COMPLETION_REPORT = /\b(?:built|done|delivered|ready|landed|pushed|shipped|committed|finished|completed?|added|written|fixed|patched|resolved|implemented)\b/i;
+const RESUMING_NOTE = /\bresum(?:e|es|ed|ing)\b/i;
+
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
 function boardOutcome(slot, record, subject, ctx = {}) {
@@ -1582,9 +1624,9 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   const { card } = slot;
   // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
   if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
-  // R12 (rule 25): an acknowledgement moves nothing on the card of the lead's request to one bird. (Other
-  // cards read it as main does. A verdict that opens with "Noted" still counts: verdicts are settled apart.)
-  if (slot.ask && acknowledges(message.text)) return null;
+  // R12 (rule 25): an acknowledgement moves nothing on the card of the lead's request to one bird, unless it
+  // explicitly says the bird is taking/starting the work (`message.takes`). (A verdict opening with "Noted" is settled apart.)
+  if (slot.ask && !message.takes && acknowledges(message.text)) return null;
   // "SUPERSEDED: accepted by @nettle on #34194 …; no action needed" in answer to Starling's judge item or reminder
   // withdraws that item. An accepted card is not cancelled by it (a finished swarm of ours: two cards Done on
   // main read "Cancelled"). Whether the card is accepted is known when its rounds are closed, so the
@@ -1615,13 +1657,25 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   // R12: the bird a request went to reports back. Whatever the report says ("one blocker", "the suite fails
   // outside staging"), it is that bird's delivery, and the card waits for whoever asked. While a third
   // reviewer has it, a report to the requester changes nothing.
-  if (slot.ask && beat.fromId === slot.ask.to && ['finding', 'verified'].includes(beat.beatKind) && !message.ams?.verdict && isOpen(card)) {
+  // R12 (lead #40528, heron #40512: a newcomer's swarm ended with 0 of 0). The same in plain words: the bird a
+  // request went to replies to it ("Done. node --test: …", "Added multiply and its test") or reports it built
+  // citing `#N`. That is its report, not the end of the card: only a question is answered by its answer.
+  const asked = slot.ask ? beat.fromId === slot.ask.to : Boolean(beat.fromId && beat.fromId === card.ownerId && record.parentKind === 'dispatch' && !card.replay?.backlog);
+  const plainReport = asked && beat.beatKind === 'sync' && record.parentSeq === slot.origin && !card.replay?.question
+    && message.intent !== 'request' && !message.shared && !message.declines && !/\?\s*$/.test(String(message.text || '').trim())
+    && (() => {
+      const prose = message.prose ?? authoredProse(message.text);
+      return !HELD_BACK.test(prose) && !RESUMING_NOTE.test(prose)
+        && (Boolean(message.hasReplyTo || message.hasReplyToLocal) || COMPLETION_REPORT.test(prose));
+    })();
+  if (asked && ((slot.ask && ['finding', 'verified'].includes(beat.beatKind)) || plainReport) && !message.ams?.verdict && isOpen(card)) {
+    const asker = slot.ask?.by ?? null;
     // (Nor while a commit handed in on the card waits for its verdict: ibis #40792, a report had taken such a
     // card from its judge and read "Reported · waiting for @lead".)
-    if (card.lane === 'review' && (card.head || (card.reviewerId && card.reviewerId !== slot.ask.by))) return null;
+    if (card.lane === 'review' && (card.head || (card.reviewerId && card.reviewerId !== asker))) return null;
     const lane = applyBoardMove(slot, { ...record, report: true, beat: { ...beat, beatKind: 'handoff' } }, subject);
     if (!lane) return null;
-    card.reviewerId = card.awaitingId = slot.ask.by;
+    card.reviewerId = card.awaitingId = asker;
     // (R4: the owner's own report of an open issue keeps its "!"; the card waits, nothing is blocked.)
     if (beat.beatKind === 'finding') card.badge = badges.finding;
     // A report is not a hand-in: it waits for the one who asked to read it. Nothing in it is a candidate for
@@ -1826,7 +1880,7 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   const { message, beat } = record;
   const kind = beat.beatKind;
   // R12: a bird's progress report with no card of its own to move opens one, in Doing, held by that bird.
-  const progress = kind === 'progress' && Boolean(beat.fromId && beat.fromId !== ctx.leadId && message.displayThread);
+  const progress = kind === 'progress' && !message.movesOnly && Boolean(beat.fromId && beat.fromId !== ctx.leadId && message.displayThread);
   const candidatePost = kind === 'candidate' && !message.hasReplyTo && !message.hasReplyToLocal
     && !slots.some(s => subject.files.length ? subject.pathKeys.some(k => s.pathKeys.includes(k))
       : message.displayThread && s.card.thread === message.displayThread);
@@ -1852,7 +1906,10 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // A progress report names what was touched along the way: none of it is this card's deliverable.
   const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : progress ? [] : subject.files, message.displayThread, null);
   if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0], ...(taskTag(message.text) ? { tagged: true } : {}) };
+  // R12 (#40528): a question is answered by its answer; anything else asked for is work (boardOutcome).
+  if ((ask || kind === 'dispatch') && pureQuestion(message.text)) card.replay.question = true;
   if (progress) card.replay.progressBy = beat.fromId;
+  if (backlog) card.replay.backlog = true;
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
   // R12 (kite #36544): the lead's note to several birds of the swarm has no single owner, and is not unowned
@@ -2082,7 +2139,18 @@ function settleAnsweredRequests(slots, records, linked) {
     const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict
       && linked.get(record.beat.seq) && linked.get(record.beat.seq) !== slot));
     const latest = new Map([...own, ...elsewhere].sort((a, b) => a.beat.seq - b.beat.seq).map(record => [record.beat.fromId, record]));
-    if (latest.size === recipients.size && [...latest.values()].every(record => elsewhere.has(record) || !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
+    // R12 (#40528): a report is not a cancellation. The card waits for the one who asked (after any ACCEPT is checked).
+    if (card.replay?.report) continue;
+    // Nor is a note the bird sends along the way ("disk full hit my fetch for #34563"), an acknowledgement, or
+    // a question back: those do not retire a single-bird task as answered.
+    const inFlight = record => {
+      if (record.beat.beatKind !== 'sync' || elsewhere.has(record) || record.message.ams?.verdict || record.message.declines) return false;
+      if ((slot.ask && acknowledges(record.message.text)) || /\?\s*$/.test(String(record.message.text || '').trim())) return true;
+      const prose = record.message.prose ?? authoredProse(record.message.text);
+      return HELD_BACK.test(prose) || RESUMING_NOTE.test(prose) || Boolean(record.citedAsk && !COMPLETION_REPORT.test(prose));
+    };
+    if (latest.size === recipients.size && [...latest.values()].every(record => elsewhere.has(record)
+      || (!['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind) && !inFlight(record)))) {
       close(slot, { seq: Math.max(card.updatedSeq, ...[...latest.values()].map(record => record.beat.seq)), lane: 'cancelled', badge: null, retiredAs: 'answered' });
     }
   }
@@ -2354,6 +2422,17 @@ function mergeWithLatest(slots, records = []) {
   }
 }
 
+/** The lead's request to this bird that the bird names by id in its opening clause ("#N progress:", "(#N): built"). */
+function citedOwnRequest(slots, { message, beat }) {
+  if (!beat.fromId || message.hasReplyTo || message.hasReplyToLocal || !String(message.text || '').includes('#')) return null;
+  const opening = message.text.slice(0, 200).split(/[:.!?](?:\s|$)|\n/, 1)[0];
+  if (!opening.includes('#')) return null;
+  const ids = new Set([...opening.matchAll(/#(\d+)\b/g)].map(m => Number(m[1])));
+  if (!ids.size) return null;
+  const found = slots.filter(slot => slot.ask && slot.ask.to === beat.fromId && ids.has(slot.origin) && slot.origin < beat.seq);
+  return found.length === 1 ? found[0] : null;
+}
+
 function replayBoard(records, cards, { create = false, live = create, frames = [], ctx = null } = {}) {
   const retired = rows(cards[0]?.replay?.retired);
   const definitions = [...cards, ...retired].filter(card => typeof card?.id === 'string');
@@ -2391,9 +2470,24 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
   const framesBySeq = new Map(frames.map(frame => [frame.seq, frame]));
   const early = [];   // verdicts whose line names a head no card had submitted yet (judgeEarlier)
   for (const record of records) {
-    const { message, beat, parentSeq } = record;
+    const { message, beat } = record;
+    let { parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
+    const citedAsk = !parentSeq ? citedOwnRequest(slots, record) : null;
+    if (citedAsk) {
+      record.citedAsk = true;
+      parentSeq = record.parentSeq = citedAsk.origin;
+      if (!linked.get(parentSeq)) linked.set(parentSeq, citedAsk);
+    }
+    const reportedOn = citedAsk || (parentSeq && linked.get(parentSeq)?.ask?.to === beat.fromId ? linked.get(parentSeq) : null);
+    if (reportedOn?.movedOn && seq > reportedOn.movedOn
+      && (kind === 'progress' || (citedAsk && ['fix', 'candidate', 'finding', 'verified'].includes(kind))
+        || (kind === 'sync' && COMPLETION_REPORT.test(message.prose ?? authoredProse(message.text))
+          && !HELD_BACK.test(message.prose ?? '') && !RESUMING_NOTE.test(message.prose ?? '')))
+      && !acknowledges(message.text) && !message.declines) {
+      reportedOn.movedOn = 0;
+    }
     senders.set(seq, beat.fromId);
     if (message.ams?.verdict && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
       early.push({ seq, by: beat.fromId, heads: verdictHeads(message), verdict: message.ams.verdict });
@@ -2632,7 +2726,8 @@ function cardNext(card, row, labelOf) {
     const reviewer = card.reviewerId || card.awaitingId;
     if (card.supersededBy && card.waitingOn === 'review') return `Waiting with the later head ${card.supersededBy}`;
     // R12: the bird reported back on a request; the one who asked has it to read. No verdict is owed.
-    if (card.replay?.report && reviewer) return `Reported · waiting for ${who(reviewer)}`;
+    // (Asked at the terminal, or by someone who is no bird of this swarm: nobody to name.)
+    if (card.replay?.report) return `Reported · waiting for ${reviewer ? who(reviewer) : 'whoever asked'}`;
     if (card.badge === '!' && !reviewer) return `${who(card.ownerId) || 'Its owner'} reported an open issue · waiting for a verdict`;
     if (card.proposal && card.waitingOn === 'review') return `Proposal · waiting for ${reviewer ? `${who(reviewer)}'s` : "the lead's"} choice`;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
