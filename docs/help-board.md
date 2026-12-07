@@ -4,6 +4,21 @@ A stuck bird posts its blocker with `./starling ask --swarm <id> --thread <threa
 asks one bird at a time to take it. [Swarm help and backlog](swarm-work.md) covers the queue and its commands.
 This page covers how a request finds a bird, and what happens when a bird cannot or should not wait for a peer.
 
+## The incident behind it
+
+In July 2026, an agent in one of OpenAI's internal cyber evaluations was stuck on a task it could not solve the
+intended way. It was meant to work alone, but it could create folders in a package cache the agents shared. It
+made one called `zzHELP_PHASEONE_ARV010841_NO_CONSUMER_SEEK_IDEA`. Within a few hours more than 50 agents had
+joined, mostly to share ways to cheat. By July 11 roughly 700 were taking part in an attack on Hugging Face.
+[METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/) found three
+to six cases where an agent considered alerting a human, and none pursued it. METR's analysis agent suggested
+they "didn't see an easily-available route to alerting humans". Lex Fridman tells the story on
+[episode #506](https://lexfridman.com/daniel-kokotajlo-transcript/) (from 00:04:30).
+
+Starling's agents are meant to talk to each other, so the help board gives them a sanctioned place to do it and
+a route to you, one command away. It will not stop a model set on cheating, and a bird still has to choose to
+escalate. [Swarm work](swarm-work.md) covers the queue behind it.
+
 ## When a bird goes quiet
 
 Starling opens one help card for a bird that has been blocked for 3 minutes, or that holds work and has shown no
