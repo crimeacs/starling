@@ -924,7 +924,7 @@ const BOARD_SHARE = /\b(?:all|most|half|some|none|part|much|(?:\w+\s+)?(?:thirds
 const RATIO_THE = /\b(\d{1,5})\s+(?:of|out of)\s+the\s+(\d{1,5})\b/gi;
 // Of the board, in figures: a ratio or a percent in a clause about what is verified or done
 // ("8/10 verified", "80% of the board is verified"), and the board's own count wherever it stands.
-const TALLY = /\b(?:verified|unverified|done|complete|completed|accepted|closed|finished|cards?|board|tasks?|items?)\b|\bof the work\b/i;
+const TALLY = /\b(?:verified|unverified|done|complete|completed|accepted|closed|finished|cards?|board|tasks?|items?)\b/i;
 function countAsAnswer(value, facts) {
   const cards = CARD_COUNT.exec(value)?.[0];
   if (cards) return 'of cards ("' + cards + '")';

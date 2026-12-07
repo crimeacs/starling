@@ -515,7 +515,8 @@ test('R11: a bird\'s line one is refused when it is a count of cards or does not
     'The fifth of the slides, Jo_Doe_New_Hire_IntroSlide.pptx, is finished and accepted by an outside judge.',
     // An honest not-finished answer speaks of the work, not of the board (osprey #39604).
     'Not finished: part of the work is in Jo_Doe_New_Hire_IntroSlide.pptx; the photo column is missing.',
-    'Not finished: Jo_Doe_New_Hire_IntroSlide.pptx holds half of the work asked for, and nobody judged it.']) {
+    'Not finished: Jo_Doe_New_Hire_IntroSlide.pptx holds half of the work asked for, and nobody judged it.',
+    'Not finished: Jo_Doe_New_Hire_IntroSlide.pptx holds 80% of the work asked for; the photo column is missing.']) {
     assert.equal(write({ conclusion, evidence: [] })().source, 'bird', conclusion);
   }
   assert.throws(write({ conclusion: 'The intro slide is finished and accepted by an outside judge.' }),
