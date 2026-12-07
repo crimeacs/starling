@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -28,6 +28,7 @@ function fixture(t, { board = false } = {}) {
     'bridge/harness-capacity.mjs',
   ];
   if (existsSync(join(source, 'bridge/agy-ls.mjs'))) paths.push('bridge/agy-ls.mjs');
+  if (existsSync(join(source, 'bridge/runnable.mjs'))) paths.push('bridge/runnable.mjs');
   for (const path of paths) {
     const target = join(checkout, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -47,7 +48,10 @@ function fixture(t, { board = false } = {}) {
     cwd: checkout, env, encoding: 'utf-8',
   });
   const cli = join(home, '.local/bin/starling');
-  const skills = ['.claude/skills', '.agents/skills', '.gemini/config/skills'].map(path => join(home, path, 'starling-swarm'));
+  // Claude Code reads ~/.claude/skills; Codex and Antigravity both read ~/.agents/skills.
+  const skills = ['.claude/skills', '.agents/skills'].map(path => join(home, path, 'starling-swarm'));
+  // Where installs up to v0.1.1 also linked the skill; Antigravity does not read it.
+  const oldSkill = join(home, '.gemini/config/skills/starling-swarm');
   // The installer as a newcomer runs it: no --no-verify. Resolves with its exit code, its output, and when each
   // chunk of it arrived (ms before the installer exited).
   const installAsTyped = (...args) => new Promise((resolve, reject) => {
@@ -79,7 +83,7 @@ function fixture(t, { board = false } = {}) {
     return names;
   };
   const suitesRan = () => (existsSync(ranLog) ? readFileSync(ranLog, 'utf8').trim().split('\n') : []);
-  return { root, checkout, home, project, env, install, installAsTyped, stubSuites, suitesRan, cli, skills };
+  return { root, checkout, home, project, env, install, installAsTyped, stubSuites, suitesRan, cli, skills, oldSkill };
 }
 
 test('install offers independent opt-outs and preserves a foreign command and skill', t => {
@@ -98,6 +102,47 @@ test('install offers independent opt-outs and preserves a foreign command and sk
   assert.equal(readFileSync(f.cli, 'utf8'), 'foreign command\n');
   assert.equal(readlinkSync(f.skills[0]), foreignSkill);
   for (const path of f.skills.slice(1)) assert.equal(realpathSync(path), join(f.checkout, '.agents/skills/starling-swarm'));
+});
+
+test('install makes no link in ~/.gemini/config/skills, and removes an older install\'s link there only when it is its own', t => {
+  const f = fixture(t);
+  const ours = join(f.checkout, '.agents/skills/starling-swarm');
+  const lstat = path => { try { return lstatSync(path); } catch { return null; } };
+
+  // A fresh install: two skill links, and nothing under ~/.gemini.
+  const fresh = f.install();
+  for (const path of f.skills) assert.equal(realpathSync(path), ours);
+  assert.equal(existsSync(join(f.home, '.gemini')), false, 'no folder is made for a link nothing reads');
+  assert.doesNotMatch(fresh, /\.gemini/);
+
+  // An older install's link, pointing at this checkout: --dry-run says so and leaves it; an install removes it.
+  mkdirSync(dirname(f.oldSkill), { recursive: true });
+  symlinkSync(ours, f.oldSkill);
+  assert.match(f.install('--dry-run'), /would remove .*\.gemini\/config\/skills\/starling-swarm/);
+  assert.equal(readlinkSync(f.oldSkill), ours);
+  // --no-skill touches no skill link, this one included.
+  f.install('--no-skill');
+  assert.equal(readlinkSync(f.oldSkill), ours);
+  assert.match(f.install(), /removed .*\.gemini\/config\/skills\/starling-swarm \(an older install's link that nothing reads\)/);
+  assert.equal(lstat(f.oldSkill), null);
+  assert.equal(existsSync(dirname(f.oldSkill)), true, 'the folder may hold other skills: it stays');
+  assert.equal(existsSync(join(ours, 'SKILL.md')), true, 'only the link went, not what it pointed at');
+  assert.doesNotMatch(f.install(), /\.gemini/, 'nothing to say the next time');
+
+  // Somebody else's: a link to another checkout (even a broken one), a real folder, a file. All stay, unmentioned.
+  const elsewhere = join(f.home, 'other-checkout/.agents/skills/starling-swarm');
+  symlinkSync(elsewhere, f.oldSkill);
+  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.equal(readlinkSync(f.oldSkill), elsewhere);
+  unlinkSync(f.oldSkill);
+  mkdirSync(f.oldSkill);
+  writeFileSync(join(f.oldSkill, 'SKILL.md'), 'mine\n');
+  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.equal(readFileSync(join(f.oldSkill, 'SKILL.md'), 'utf8'), 'mine\n');
+  rmSync(f.oldSkill, { recursive: true });
+  writeFileSync(f.oldSkill, 'a file\n');
+  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.equal(readFileSync(f.oldSkill, 'utf8'), 'a file\n');
 });
 
 // R13 B3: a first ./install.sh once sat silent for 16 minutes in the full suite and ended red on a timing failure.
@@ -196,7 +241,8 @@ test('the installed command resolves its checkout when called from another direc
 test('the installed skill carries its bird icon for Antigravity and Codex', t => {
   const f = fixture(t);
   f.install();
-  const [, codex, antigravity] = f.skills;
+  const [, codex] = f.skills;
+  const antigravity = codex; // one folder for both: ~/.agents/skills
 
   // Antigravity reads metadata.logo from the SKILL.md frontmatter: a path inside the skill folder, never absolute.
   const frontmatter = readFileSync(join(antigravity, 'SKILL.md'), 'utf8').match(/^---\n([\s\S]*?)\n---\n/)[1];

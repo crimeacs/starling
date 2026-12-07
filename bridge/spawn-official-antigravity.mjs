@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshLsCredentials } from './agy-ls.mjs';
+import { runnableText, starlingCommand } from './runnable.mjs';
 import { antigravityBootstrapPrompt, antigravitySpawnInput } from './spawn-launch.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,6 +62,8 @@ execFileSync(HCOM_ENV, ['hcom', 'start', '--as', name], { stdio: 'inherit' });
 // 2. Create official first-party Antigravity conversation via ConversationService
 // The prompt ends with "How a bird works" from templates/COLLABORATOR_BRIEF.md (R15), as an hcom bird's notes do.
 const bootstrapPrompt = antigravityBootstrapPrompt({ name, root: ROOT, hcomEnv: HCOM_ENV, room });
+// Its commands are named so that they run from the folder the bird works in (bridge/runnable.mjs).
+const firstPrompt = runnableText(bootstrapPrompt, { root: ROOT, cli: starlingCommand({ root: ROOT }) });
 
 const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/CreateConversation`, {
   method: 'POST',
@@ -74,7 +77,7 @@ const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/Crea
     title: `Starling Collaborator (${name})`,
     model,
     tags: ['starling-swarm', `hcom:${name}`],
-    prompt: [{ text: bootstrapPrompt }],
+    prompt: [{ text: firstPrompt }],
   }),
 });
 if (!res.ok) {

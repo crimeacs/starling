@@ -48,6 +48,7 @@ import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
+import { runnableSender, runnableText, starlingCommand } from './runnable.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
@@ -2209,7 +2210,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     try {
       // The note says why nobody was asked: the swarm ended by itself after its quiet period (R10), or
       // every bird had stopped. Either way a bird of the swarm can still write the summary.
-      const template = `./starling summary --swarm ${desc.id} --template`;
+      const template = runnableText(`./starling summary --swarm ${desc.id} --template`, RUNNABLE);
       stage.endSummary = summaryOfRecord({ ...lifeRes.record, swarm: desc.id, board: lifeRes.board }, {
         goal: rawGoalForEnd,
         // What was delivered, read from the swarm's journal, for a record whose facts do not hold
@@ -3354,7 +3355,12 @@ const STATIC_FILES = new Map([
   ['/ui/swarm-ui.css', [join(ROOT, 'ui', 'swarm-ui.css'), 'text/css; charset=utf-8']],
 ]);
 
-async function sendOrchestrationMessage({ target, sender, intent, thread, body, replyTo }) {
+// Every message Starling itself sends goes through this one function. Its reader may be a lead or a bird in the
+// swarm's own repo, where `./starling` does not exist: the body names what runs from any folder
+// (bridge/runnable.mjs).
+const RUNNABLE = { root: ROOT, cli: starlingCommand({ root: ROOT }) };
+const sendOrchestrationMessage = runnableSender(sendStarlingMessage, RUNNABLE);
+async function sendStarlingMessage({ target, sender, intent, thread, body, replyTo }) {
   const { stdout } = await sendWithLeadInbox(RUNTIME_DIR, [
     'send', '--from', sender, '--intent', intent, '--json', '--thread', thread,
     ...(replyTo ? ['--reply-to', String(replyTo)] : []),
@@ -3366,7 +3372,8 @@ async function sendOrchestrationMessage({ target, sender, intent, thread, body, 
 
 // R10: the one notice to a lead whose birds all wait for it: its hcom inbox, and its Antigravity
 // conversation only when the bridge was started with the switch that bridge/lead-notice.mjs names.
-const nudgeLeadWhereItReads = createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env) });
+// `formatPrompt` runs AFTER `forConversation` inside `createLeadNotice`, so `runnableText` never rewrites `./starling end` before conversation wording swaps to "tell the rider."
+const nudgeLeadWhereItReads = createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env), formatPrompt: body => runnableText(body, RUNNABLE) });
 
 const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,

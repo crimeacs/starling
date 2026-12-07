@@ -282,7 +282,7 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
     assert.doesNotMatch(source(file), /'spawn-official-antigravity\.mjs'\)/, `${file} builds the script's arguments nowhere else`);
   }
   assert.equal(cli.split("execFileSync(HCOM_ENV, ['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
-  assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: launch\.launchEnv\(ROOT\),/);
+  assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
   const bridge = source('bridge/live-starling-server.mjs');
   const launches = bridge.split(/\n\s+await execFileAsync\(\n\s+HCOM_ENV,\n/).slice(1).map(rest => rest.split(');')[0]);
   assert.equal(launches.length, 2, 'the bridge launches a Claude Code bird and a Codex bird');
@@ -416,7 +416,10 @@ echo 'Logged in using fixture' >&2
     assert.equal(r.launch, null, 'no bird launched');
     assert.match(r.out, /trust this folder/);
     assert.match(r.out, new RegExp(roomOut.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    assert.match(r.out, /\.\/starling spawn claude --model opus --swarm council --trust/);
+    // Run from another folder than the copy, with no `starling` on the PATH: the fix names the file, not
+    // `./starling`, which is not in the reader's folder (bridge/runnable.mjs).
+    assert.ok(r.out.includes(`  1. ${join(root, 'starling')} spawn claude --model opus --swarm council --trust\n`), r.out);
+    assert.doesNotMatch(r.out, /\.\/starling/);
     assert.doesNotMatch(r.out, /Command failed/);
     assert.equal(readFileSync(claudeJson, 'utf-8'), before, '~/.claude.json untouched');
   });
@@ -515,7 +518,10 @@ echo 'Logged in using fixture' >&2
       const r = starling(['spawn', harness, '--model', model, '--swarm', 'council']);
       assert.equal(r.status, 0, r.out);
       assert.equal(r.notes.length, 1, `one ${harness} launch`);
-      assert.equal(r.notes[0], `How a bird works in a Starling swarm:\n${want.join('\n')}`, harness);
+      // The bird works in the swarm's folder, where `./starling` is not: its notes name the CLI by its file
+      // (bridge/runnable.mjs; this copy has no `starling` on its PATH).
+      assert.ok(want.some(line => line.includes('`./starling ')), 'the brief is written with ./starling');
+      assert.equal(r.notes[0], `How a bird works in a Starling swarm:\n${want.join('\n').replaceAll('./starling', join(root, 'starling'))}`, harness);
     }
     const brief = join(root, 'templates', 'COLLABORATOR_BRIEF.md');
     renameSync(brief, `${brief}.away`);
