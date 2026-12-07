@@ -10,6 +10,12 @@ Starling opens one help card for a bird that has been blocked for 3 minutes, or 
 sign of life for 30 minutes. The card says who is stuck, on what, since when and what is known. The card closes
 when the bird moves again.
 
+A bird that shows Working and starts no new step for 10 minutes gets a card too. A step is a tool call (sending a
+message is one), and one long command is one step however long it runs. A bird that waits for a background job
+with `hcom listen N` has said how long it waits: it gets a card only two minutes after those N seconds are over
+(Starling believes at most 30 minutes). A foreground command that runs longer than 10 minutes still gets a card:
+run it in the background and wait with `hcom listen N`.
+
 One stall is one request. If the bridge restarts while the bird is still stuck, the same request comes back as it
 was, with the bird that has it and the birds already asked. A bird that is out of capacity and holds no card gets
 no request. Fledgling stalls appear in the stage's stall list.

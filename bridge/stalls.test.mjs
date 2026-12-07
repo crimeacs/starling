@@ -1,7 +1,7 @@
 // Item 14: stalls are surfaced on the stage, in plain words, oldest first.
 // Run: node bridge/stalls.test.mjs
 import assert from 'node:assert/strict';
-import { findStalls, STALL_AFTER_MS, ageText } from './stalls.mjs';
+import { declaredWaitMs, findStalls, newestStatus, STALL_AFTER_MS, ageText } from './stalls.mjs';
 import { noteWorkingStatus } from './goal-clock.mjs';
 
 const NOW = Date.parse('2026-12-05T04:00:00Z');
@@ -141,6 +141,49 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.equal(stalls[0].text, 'Handoff from Codex → Antigravity (#ams-kernel) is unacknowledged for 9h');
   assert.equal(stalls[1].card?.title, 'Covered card', '[starling-work:...] stripped from held card title too');
   assert.equal(stalls[2].text, 'Help request from @orion (#help-me) has waited 45m');
+}
+
+// 5. A bird that waits inside "hcom listen N" makes one status event, when the wait begins. The live case
+//    (three help cards on a bird whose fetch ran fine): listens of 595 and 598 seconds, the next status 2 to 5
+//    seconds past the ten-minute limit. A call that says how long it waits is silent only two minutes after
+//    that wait should have ended; everything else keeps the ten minutes.
+{
+  const listen = 'hcom listen 598 --name neon 2>&1 | tail -2 | cut -c1-300; tail -1 fetch.log';
+  const sec = s => NOW - s * 1000;
+  const check = (age, detail, extra = {}) => findStalls({ agents: [bird('neon', 'active')], now: NOW, lastStatusAt: () => sec(age),
+    workingSince: () => sec(3000), declaredWaitMs: () => declaredWaitMs(detail), ...extra }).map(stall => [stall.reason, stall.text]);
+  assert.deepEqual(check(602, listen), [], 'ten minutes and two seconds into a 598-second listen: the bird waits, as it said');
+  assert.deepEqual(check(605, listen), []);
+  assert.deepEqual(check(717, listen), [], 'up to two minutes after the wait should have ended');
+  assert.deepEqual(check(719, listen), [['silent', '@neon shows Working but has sent no sign of life for 11m']], 'a bird that hangs in its listen is still caught');
+  // Counterfactuals: the same age with a command that names no wait, and with no command known.
+  assert.equal(check(602, 'python3 -B fetch.py --stage candles')[0]?.[0], 'silent');
+  assert.equal(check(602, '')[0]?.[0], 'silent');
+  assert.equal(findStalls({ agents: [bird('neon', 'active')], now: NOW, lastStatusAt: () => sec(602), workingSince: () => sec(3000) })[0]?.reason, 'silent', 'no reader of waits: as before');
+  // Never earlier than the ten minutes: a short listen followed by a long turn is not silent at 60 s + 2 min.
+  assert.deepEqual(check(599, 'hcom listen 60 --name neon'), []);
+  assert.equal(check(601, 'hcom listen 60 --name neon')[0]?.[0], 'silent');
+  // A wait of a day does not hide a bird for a day: at most 30 minutes are believed.
+  assert.deepEqual(check(31 * 60, 'hcom listen 86400 --name neon'), []);
+  assert.equal(check(33 * 60, 'hcom listen 86400 --name neon')[0]?.[0], 'silent');
+  // A delivery that woke the bird after that call began ended the listen: the wait no longer counts.
+  assert.equal(check(700, listen, { workingSince: () => sec(601) })[0]?.[0], 'silent');
+  assert.deepEqual(check(700, listen, { workingSince: () => sec(599) }), []);
+
+  const wait = text => declaredWaitMs(text) / 1000;
+  assert.deepEqual([listen, 'hcom listen 595', './runtime/hcom-env.sh hcom listen 300 --name neon', 'cd repo && hcom listen --name neon --timeout 420',
+    'hcom listen --timeout=90', 'hcom listen 120; hcom listen 240'].map(wait), [598, 595, 300, 420, 90, 360]);
+  assert.deepEqual(['hcom listen', 'hcom listen --name neon', 'hcom send @lead -- listen 598', 'hcom events --last 598', 'echo hcom listening 598',
+    'python3 fetch.py 598', 'hcom listen --last 5 --name neon', '', null, undefined].map(wait), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'only a listen with a stated length');
+
+  // Which status is the bird's latest: the newest of what the database, the journal window and the roster say.
+  // Readers lag one another by a few seconds; within five seconds they speak of one status, and a reader
+  // that knows the command lends it to one that does not.
+  assert.deepEqual(newestStatus({ at: 1000, detail: 'python3 a.py' }, { at: 90000, detail: listen }, null), { at: 90000, detail: listen });
+  assert.deepEqual(newestStatus({ at: 88000, detail: listen }, { at: 90000, detail: '' }), { at: 90000, detail: listen }, 'the roster is two seconds ahead and has no text');
+  assert.deepEqual(newestStatus({ at: 80000, detail: listen }, { at: 90000, detail: '' }), { at: 90000, detail: '' }, 'ten seconds apart: another call, whose text is not known');
+  assert.deepEqual(newestStatus({ at: 89000, detail: listen }, { at: 90000, detail: 'python3 a.py' }), { at: 90000, detail: 'python3 a.py' }, 'the newest text wins');
+  assert.deepEqual(newestStatus(null, { at: NaN, detail: listen }, { at: undefined }), { at: -Infinity, detail: '' }, 'nothing known: no time, as before');
 }
 
 assert.equal(STALL_AFTER_MS, 30 * 60000, 'the Inspector calls an item stale after 30 minutes');
