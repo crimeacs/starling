@@ -11,7 +11,11 @@
  */
 
 // The label opens a line or a sentence: "Outcome: …", "… merged. Role: builder.", "[task: x] Outcome: …".
-const label = words => new RegExp(`(?:^|[\\n.;!?\\]]\\s*|^\\s+)(?:${words})\\s*:`, 'im');
+// Also as a list item, in emphasis, after a dash or an opening bracket, which is how a lead that follows a
+// template writes: "- Outcome: …", "1. Outcome: …", "**Outcome:** …", "**Outcome**: …", "… — Outcome: …",
+// "(Outcome: …". Not after a comma or a colon: that is how a sentence runs on ("My view, role: unclear").
+const OPENS = '(?:^|[.;!?\\](]|\\s[—–-])\\s*(?:(?:[-*•]|\\d+[.)])\\s+)?(?:\\*\\*|__|`)?';
+const label = words => new RegExp(`${OPENS}(?:${words})(?:\\*\\*|__|\`)?\\s*:`, 'im');
 
 export const ASSIGNMENT_SLOTS = [
   { key: 'outcome', name: 'Outcome', pattern: label('Outcome') },
