@@ -95,7 +95,7 @@ board has found it. It says so first:
 
 ```
 Antigravity is open on this machine, so this swarm gets one Antigravity peer by default: @myappagy1, a new conversation in your Antigravity app (model flash).
-  Start without it: add --antigravity 0. Take it out again: ./starling stop @myappagy1 --swarm myapp (the conversation stays in the app).
+  Start without it: add --antigravity 0. Take it out again: starling stop @myappagy1 --swarm myapp (the conversation stays in the app).
 ```
 
 The first `up` after a fresh install starts no such peer, because the board has not found the app yet. Every

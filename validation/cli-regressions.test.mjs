@@ -19,7 +19,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const code = join(fixture, 'checkout');
   mkdirSync(join(code, 'bridge'), { recursive: true });
-  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs', 'bridge/agy-ls.mjs']) {
+  for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/multi-swarm.mjs', 'bridge/agy-ls.mjs', 'bridge/runnable.mjs']) {
     copyFileSync(join(root, path), join(code, path));
   }
   const cli = (...args) => exec(process.execPath, ['starling', ...args], {
@@ -254,7 +254,7 @@ function cliFixture(t) {
   mkdirSync(join(fixture, 'bridge'));
   mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
   for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
-    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs']) {
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs', 'bridge/runnable.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
   writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh

@@ -28,6 +28,7 @@ function fixture(t, { board = false } = {}) {
     'bridge/harness-capacity.mjs',
   ];
   if (existsSync(join(source, 'bridge/agy-ls.mjs'))) paths.push('bridge/agy-ls.mjs');
+  if (existsSync(join(source, 'bridge/runnable.mjs'))) paths.push('bridge/runnable.mjs');
   for (const path of paths) {
     const target = join(checkout, path);
     mkdirSync(dirname(target), { recursive: true });

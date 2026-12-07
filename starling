@@ -55,6 +55,7 @@ import {
   readSqliteEventsFromPathSync,
 } from './bridge/hcom-fast.mjs';
 import { refreshLsCredentials } from './bridge/agy-ls.mjs';
+import { runnableOutput, runnableText, sameFolder, starlingCommand } from './bridge/runnable.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 const emitWarning = process.emitWarning;
@@ -99,6 +100,13 @@ function artifactDigestTag(spec) {
   return digests.length ? `[artifact-sha256: ${digests.join(', ')}]` : '';
 }
 const RUNTIME_DIR = join(ROOT, 'runtime');
+// `./starling` runs only from the Starling folder. Run from anywhere else, this CLI prints its own name, the hcom
+// wrapper and the installer in a form that runs there (bridge/runnable.mjs); a text it sends is changed where it
+// is sent, because the reader's folder is not known.
+const RUNNABLE = { root: ROOT, cli: starlingCommand({ root: ROOT }) };
+if (!sameFolder(process.cwd(), ROOT)) runnableOutput([process.stdout, process.stderr], RUNNABLE);
+// A new bird's notes name `./starling ask` and the like, and the bird works in the swarm's folder.
+const runnableNotes = env => (env.HCOM_NOTES ? { ...env, HCOM_NOTES: runnableText(env.HCOM_NOTES, RUNNABLE) } : env);
 const HCOM_ENV = join(RUNTIME_DIR, 'hcom-env.sh');
 const JOURNAL_FILE = join(RUNTIME_DIR, 'journal-stream.jsonl');
 const RECEIPTS_FILE = join(RUNTIME_DIR, 'send-receipts.jsonl');
@@ -2231,7 +2239,7 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   const here = [integrator, lead].find(handle => handle && handle === caller) || '';
   const to = here || [integrator, lead].find(handle => handle && reachable.has(handle))
     || es.pickWorkingAuthor({ reachable: [...reachable], board: record.board, swarm: swarmId, aliases });
-  const still = `A bird of the swarm still can: ./starling summary --swarm ${swarmId} --template`;
+  const still = runnableText(`A bird of the swarm still can: ./starling summary --swarm ${swarmId} --template`, RUNNABLE);
   // No author to ask means no bird summary, so nothing for an outside bird to check. A bird with a
   // branch of its own (merged or not) worked on the goal; and while a worked card names no owner
   // nobody is asked, because Starling would be guessing who is outside the goal.
@@ -2239,7 +2247,8 @@ async function writeEndSummary({ swarmId, record, snap, deliverTo = [], asHandle
   const judge = to ? es.pickOutsideJudge({ reachable: [...reachable], board: record.board, merges: facts.merges, unmerged: facts.unmerged, author: to, exclude: [lead, integrator, asHandle, ...tied], swarm: swarmId, aliases }) : '';
   // One wall-clock bound for the whole step: the author is asked first, the judge with what is left.
   const deadline = Date.now() + SUMMARY_ASK_MS;
-  const ask = async (target, body, label) => {
+  const ask = async (target, text, label) => {
+    const body = runnableText(text, RUNNABLE); // the reader may be in the swarm's own repo
     const left = deadline - Date.now();
     if (left < 200) throw new Error(`${label} had no time left of the ${Math.round(SUMMARY_ASK_MS / 1000)} s allowed`);
     // Reading git for the facts can take longer than the bridge keeps an idle connection open, and
@@ -2508,6 +2517,8 @@ async function cmdVerify(args) {
     // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
     ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
     // R17: every command and flag the README and the guides show has a usage line.
+    // R17: a command Starling shows runs from the folder its reader is in (bridge/runnable.mjs).
+    ['bridge/runnable.test.mjs', join(ROOT, 'bridge', 'runnable.test.mjs')],
     ...(existsSync(join(ROOT, 'validation', 'docs-commands.test.mjs'))
       ? [['validation/docs-commands.test.mjs', join(ROOT, 'validation', 'docs-commands.test.mjs'), 180000]]
       : []),
@@ -2964,7 +2975,7 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
   try {
     // R15: the bird starts with "How a bird works" (templates/COLLABORATOR_BRIEF.md), as hcom bootstrap notes.
     result = launch.parseLaunchJson(execFileSync(HCOM_ENV, ['hcom', ...argv], {
-      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'], env: launch.launchEnv(ROOT),
+      encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'], env: runnableNotes(launch.launchEnv(ROOT)),
     }));
   } catch (err) {
     const described = launch.describeHcomError(err);

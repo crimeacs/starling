@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -181,6 +181,9 @@ async function fixture(t, swarm, { allStopped = false, alive = ['tern'], outside
   const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: root, env, timeout: cliMs });
   return {
     root, runtime, hcomDir, eventsFile, env, sha, state, swarm, directory,
+    // A text that is stored or sent names the CLI so that it runs from any folder (bridge/runnable.mjs). This
+    // fixture has no `starling` on its PATH, so that is the file itself.
+    name: join(realpathSync(root), 'starling'),
     cli,
     run: async (...args) => JSON.parse((await cli(...args)).stdout),
     fails: async (...args) => { try { await cli(...args); } catch (err) { return String(err.stderr); } throw new Error(`expected ./starling ${args.join(' ')} to fail`); },
@@ -361,7 +364,7 @@ test('a swarm whose birds have all stopped gets the board summary, labelled, and
   assert.equal(s.source, 'board');
   assert.equal(s.statusLabel, 'From the board · no bird wrote this');
   // R11: a swarm ended by the bridge has nobody to ask. The note says so, and how a bird still writes it.
-  assert.equal(s.note, 'Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-gone --template');
+  assert.equal(s.note, 'Every bird had stopped when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ' + fx.name + ' summary --swarm fixture-gone --template');
   assert.equal(s.request ?? null, null);
   assert.equal(s.parts.conclusion, 'Not finished, and only partly verified: "Validate the research board".');
   assert.match(s.notVerified, /^Not verified, 8 of 10 cards/);
@@ -430,7 +433,7 @@ test('R11: who is asked to write it: the lead that ends its own swarm, in that c
   const nobody = (await idle.run('end', '--swarm', idle.swarm, '--reason', 'lead is away')).endSummary;
   assert.equal(nobody.request, null);
   assert.equal(nobody.statusLabel, 'From the board · no bird wrote this');
-  assert.equal(nobody.note, 'No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ./starling summary --swarm fixture-idle --template');
+  assert.equal(nobody.note, 'No lead, integrator or bird with verified work was listening when this swarm ended, so nobody was asked to write it. A bird of the swarm still can: ' + idle.name + ' summary --swarm fixture-idle --template');
   assert.equal(idle.sent().filter(ev => /^End summary/.test(ev.data.text)).length, 0);
 });
 
@@ -632,7 +635,7 @@ test('a failed or hanging request never blocks the end: the swarm ends with the 
   assert.equal(receipt.endSummary.source, 'board');
   assert.equal(receipt.endSummary.request, null);
   // The reason is what the transport said, not the failed command line with its path and whole message.
-  assert.equal(receipt.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ./starling summary --swarm fixture-fail --template');
+  assert.equal(receipt.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ' + fx.name + ' summary --swarm fixture-fail --template');
   assert.equal(receipt.endSummary.statusLabel, 'From the board · no bird wrote this');
   assert.match(receipt.endSummary.parts.conclusion, /^Not finished, and only partly verified: /);
   assert.equal((await fx.snapshot()).stage.lifecycle.state, 'ended');
@@ -677,7 +680,8 @@ test('at the end a running bird that did not work on the goal is asked to check,
   assert.equal(ask.data.intent, 'request');
   assert.equal(ask.data.thread, `${fx.swarm}-end`);
   assert.match(ask.data.text, /^End summary check wanted: swarm "fixture-out" has ended and @tern has been asked to write its summary\./);
-  assert.match(ask.data.text, /\.\/starling summary --swarm fixture-out --as wren --verdict accept -- "/);
+  assert.ok(ask.data.text.includes(`\n${fx.name} summary --swarm fixture-out --as wren --verdict accept -- "`), ask.data.text);
+  assert.doesNotMatch(ask.data.text, /\.\/starling/);
   // Exactly one bird is asked to check, and it is not the author or a bird that worked on the goal.
   assert.equal(checkAsks().length, 1);
   assert.ok(!fx.sent().some(ev => /^End summary/.test(ev.data.text) && ev.data.delivered_to.includes('moth')), 'moth is running but owns cards: never asked');
@@ -733,7 +737,7 @@ test('at the end a running bird that did not work on the goal is asked to check,
   const asksBefore = checkAsks().length;
   const noAuthor = await fx.run('end', '--swarm', fx.swarm, '--reason', 'author unreachable');
   assert.equal(noAuthor.endSummary.request, null);
-  assert.equal(noAuthor.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ./starling summary --swarm fixture-out --template');
+  assert.equal(noAuthor.endSummary.note, '@tern could not be asked (transport refused the message). A bird of the swarm still can: ' + fx.name + ' summary --swarm fixture-out --template');
   assert.equal(noAuthor.endSummary.checkRequest, null);
   assert.equal(checkAsks().length, asksBefore, 'the author is asked first; without one, the judge hears nothing');
 });
