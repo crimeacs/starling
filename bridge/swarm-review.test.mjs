@@ -420,6 +420,123 @@ rule('no merge command goes out while git has not said whether the accepted head
   assert.deepEqual(claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' }).map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
 });
 
+// The restart of 23:55:50Z on 2026-12-06: osprey had been invited 24 s before, the first frame after the start had
+// no answer from git, the item was closed as withdrawn and reopened one frame later with osprey shut out, and
+// ibis got a second invitation for the same head (#38782, #38858).
+rule('a restart leaves a review with its judge: while git has not answered, nothing is closed or handed on', async s => {
+  const { asked } = deliver(s);
+  s.setMerged(new Set());
+  s.frame();
+  await s.dispatch();
+  const state = () => s.frame().reviews.map(item => [item.state, item.assignedTo, item.review.outcome, item.excluded]);
+  assert.deepEqual(state(), [['claimed', 'vire', undefined, []]]);
+  s.setMerged(() => undefined);                       // the bridge just started: git has not answered
+  assert.deepEqual(state(), [['claimed', 'vire', undefined, []]], 'the first frame leaves the item with its judge');
+  assert.equal(s.card(asked).mergeUnknown, true);
+  s.setMerged(new Set());                             // git: not in main
+  assert.deepEqual(state(), [['claimed', 'vire', undefined, []]], 'and so does the frame after the answer');
+  await s.dispatch();
+  assert.equal(s.sent.length, 1, 'one invitation in all');
+  // The same for a review nobody has yet: it stays open, it is not closed and opened again.
+  const other = deliver(s, 'sable', '99d7ec4', 'edit-C', 'Copy-edit slice C');
+  s.workers.forEach(worker => { worker.state = 'active'; });
+  s.setMerged(new Set());
+  const open = () => s.frame().reviews.filter(item => item.review.head === '99d7ec4').map(item => [item.state, item.review.outcome, item.completedAt]);
+  assert.deepEqual(open(), [['open', undefined, undefined]]);
+  s.setMerged(() => undefined);
+  assert.deepEqual(open(), [['open', undefined, undefined]]);
+  assert.equal(s.card(other.asked).mergeUnknown, true);
+});
+
+// Live, 2026-12-07 00:01Z: the item for bird/pipit a92268a had been withdrawn (the board read a note of the
+// owner's as a hand-in to another bird), osprey then accepted the head, and the lead got no merge command.
+rule('a withdrawn item follows its card: a verdict at the same head still brings the merge command, or the REJECT', async s => {
+  const { asked } = deliver(s, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+  s.setMerged(new Set());
+  s.workers.forEach(worker => { worker.state = 'active'; });   // nobody free: the item waits in the queue
+  assert.deepEqual(s.frame().reviews.map(item => item.state), ['open']);
+  // The lead sends a judge by hand: the card is that judge's, the queue's item is withdrawn.
+  const judge = s.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
+  assert.deepEqual(s.frame().reviews.map(item => [item.state, item.review.outcome]), [['done', 'withdrawn']]);
+  s.say('vire', 'lead', 'VERDICT: ACCEPT — bird/wick 4a65840.', { thread: 'release-judge', replyTo: judge });
+  const held = s.frame();
+  assert.deepEqual([s.card(asked).lane, s.card(asked).waitingOn], ['review', 'merge']);
+  assert.deepEqual(held.reviews.map(item => [item.state, item.review.outcome, item.review.acceptedBy]), [['done', 'accepted', 'vire']]);
+  const notices = claimReviewNotices(s.store, s.entry, { events: s.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+  assert.match(notices[0].body, /\.\/starling git merge @wick --approved-by @vire --sha 4a65840$/);
+  // Nothing moves on the next frame: the journal is not written again.
+  const settled = s.store.load();
+  assert.equal(reconcileReviews(s.store, s.entry, settled, { workers: s.workers, events: s.events, lead: 'lead' }), settled);
+  // Rejected through the queue and then accepted by another bird at the same head: the latest verdict decides, and it needs its merge.
+  const turned = swarm();
+  try {
+    const first = deliver(turned, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+    turned.setMerged(new Set());
+    turned.frame();
+    await turned.dispatch();
+    const invitation = turned.events.at(-1).id;
+    turned.say('vire', ['wick', 'lead'], 'VERDICT: REJECT — bird/wick 4a65840: one rule is missing.', { thread: 'release-review', replyTo: invitation });
+    assert.deepEqual(turned.frame().reviews.map(item => [item.state, item.review.outcome]), [['done', 'rejected']]);
+    turned.say('tarn', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick 4a65840. The rule is there, in another file.', { thread: 'release-review' });
+    const after = turned.frame();
+    assert.deepEqual([turned.card(first.asked).lane, turned.card(first.asked).waitingOn], ['review', 'merge']);
+    assert.deepEqual(after.reviews.map(item => [item.state, item.review.outcome, item.review.acceptedBy, item.review.reject]), [['done', 'accepted', 'tarn', undefined]]);
+    const merge = claimReviewNotices(turned.store, turned.entry, { events: turned.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(merge.map(notice => [notice.kind, notice.target]), [['merge', 'sable']]);
+  } finally { turned.close(); }
+  // A REJECT the owner was not sent is passed on the same way.
+  const again = swarm();
+  try {
+    const second = deliver(again, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+    again.setMerged(new Set());
+    again.workers.forEach(worker => { worker.state = 'active'; });
+    again.frame();
+    const asks = again.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
+    again.frame();
+    const verdict = again.say('vire', 'lead', 'VERDICT: REJECT — bird/wick 4a65840: the queue invites twice after a restart.', { thread: 'release-judge', replyTo: asks });
+    const after = again.frame();
+    assert.deepEqual([again.card(second.asked).lane, again.card(second.asked).waitingOn], ['doing', 'rework']);
+    assert.deepEqual(after.reviews.map(item => [item.state, item.review.outcome, item.review.reject]), [['done', 'rejected', { by: 'vire', seq: verdict }]]);
+    const told = claimReviewNotices(again.store, again.entry, { events: again.events, integrator: 'sable', lead: 'lead', repoRoot: () => '/repo' });
+    assert.deepEqual(told.map(notice => [notice.kind, notice.target]), [['reject', 'wick']]);
+  } finally { again.close(); }
+  // Only a verdict on this hand-in moves the item: not the owner's own objection, not one from before the hand-in,
+  // not a card that is merely back in Doing. (The card is put in by hand: the board gives no such card today.)
+  const stale = swarm();
+  try {
+    const third = deliver(stale, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+    stale.setMerged(new Set());
+    stale.workers.forEach(worker => { worker.state = 'active'; });
+    stale.frame();
+    stale.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
+    stale.frame();
+    const card = stale.card(third.asked);
+    const options = { workers: stale.workers, events: stale.events, lead: 'lead' };
+    const withBoard = fields => {
+      stale.entry.stage.board = [{ ...card, lane: 'doing', waitingOn: 'rework', ...fields }];
+      return reconcileReviews(stale.store, stale.entry, stale.store.load(), options).filter(item => item.review).map(item => item.review.outcome);
+    };
+    assert.deepEqual(withBoard({ objections: [{ by: id('wick'), reason: 'my own doubt', seq: third.delivered + 5 }] }), ['withdrawn'], "the owner's own objection");
+    assert.deepEqual(withBoard({ objections: [{ by: id('vire'), reason: 'REJECT', seq: third.delivered - 1 }] }), ['withdrawn'], 'an objection from before this hand-in');
+    assert.deepEqual(withBoard({ objections: [] }), ['withdrawn'], 'back in Doing with no objection');
+    assert.deepEqual(withBoard({ waitingOn: null, objections: [{ by: id('vire'), reason: 'REJECT', seq: third.delivered + 5 }] }), ['withdrawn'], 'not waiting for rework');
+    assert.deepEqual(withBoard({ objections: [{ by: id('vire'), reason: 'REJECT', seq: third.delivered + 5 }] }), ['rejected']);
+  } finally { stale.close(); }
+  // Withdrawn because the card was cancelled or gone: nothing follows.
+  const gone = swarm();
+  try {
+    deliver(gone, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
+    gone.setMerged(new Set());
+    gone.workers.forEach(worker => { worker.state = 'active'; });
+    gone.frame();
+    const kept = gone.events.splice(0);
+    assert.deepEqual(gone.frame().reviews.map(item => [item.state, item.review.outcome]), [['done', 'withdrawn']]);
+    assert.deepEqual(gone.frame().reviews.map(item => [item.state, item.review.outcome]), [['done', 'withdrawn']]);
+    gone.events.push(...kept);
+  } finally { gone.close(); }
+});
+
 rule('a judge a person dispatched holds the card: no second, automated invitation', async s => {
   const { asked } = deliver(s, 'wick', '4a65840', 'release-review', 'R4 reviews within the swarm');
   s.say('lead', 'vire', '[phase: judge] [task: Judge R4] Judge bird/wick 4a65840 against base main 5257b35.', { thread: 'release-judge', intent: 'request' });
