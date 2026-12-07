@@ -38,11 +38,35 @@ test('R16: a label is read where a line or a sentence opens, in the forms a lead
   assert.deepEqual(assignmentSlots('[task: x] Outcome: a fix'), { ...NONE, outcome: true }, 'right after the tags');
   assert.deepEqual(assignmentSlots('outcome: a fix; priority: before the docs pass; who knows: @tarn; report: a sha'),
     { ...NONE, outcome: true, first: true, ask: true, report: true }, 'lower case, and the other names of First, Ask and Report as');
+  // As a list item, in emphasis, after a dash or an opening bracket (ibis #41277: a lead that follows a
+  // template writes lists, and was told "no Outcome: line" about a task that had one).
+  for (const form of ['- Outcome: a fix', '* Outcome: a fix', '• Outcome: a fix', '1. Outcome: a fix', '2) Outcome: a fix', '  - Outcome: a fix',
+    '**Outcome:** a fix', '**Outcome**: a fix', '__Outcome__: a fix', '`Outcome`: a fix', '- **Outcome:** a fix',
+    'Fix the reconnect — Outcome: a fix', 'Fix the reconnect - Outcome: a fix', 'Fix the reconnect (Outcome: a fix)']) {
+    assert.deepEqual(assignmentSlots(form), { ...NONE, outcome: true }, form);
+    assert.equal(assignmentAdvice(form), '', form);
+  }
+  assert.deepEqual(assignmentSlots('- **Outcome:** a fix\n- **Role:** builder\n- **First:** this\n- **Ask:** @tarn\n- **Report as:** a sha\n- **Not yours:** docs/'), ALL);
+  // COUNTERFACTUAL: after a comma or a colon, or joined to a word, it is still prose.
+  assert.deepEqual(assignmentSlots('My view, outcome: unclear. Note: role: none. The sub-outcome: nothing. A by-role: list.'), NONE);
   // COUNTERFACTUAL: the same words inside a sentence are prose, not a label.
   assert.deepEqual(assignmentSlots('The outcome: nobody knows. My role: unclear. Come first: no. I ask: why? Excellent report: thank you. It is not yours: fine.'), NONE);
   assert.deepEqual(assignmentSlots('[task: Launch report: acted on] kite is fixing B1.'), NONE, 'a task title that ends in "report:"');
   assert.deepEqual(assignmentSlots(''), NONE);
   assert.deepEqual(assignmentSlots(undefined), NONE);
+});
+
+test('R16: the lead\'s side is written down and the suite is run by verify', () => {
+  const skill = readFileSync(join(REPO, '.agents', 'skills', 'starling-swarm', 'SKILL.md'), 'utf-8');
+  // The dispatch example in the skill puts each label on its own line; sent as written, the three are read.
+  const example = /^\s*\.\/starling dispatch [^\n]*--task [^\n]* -- "(Outcome: [^"]*)"$/m.exec(skill)?.[1];
+  assert.ok(example, 'the skill shows a task dispatch with labelled lines');
+  assert.deepEqual(example.split('\n').map(line => /^\s*([A-Z][a-z ]+):/.exec(line)?.[1] ?? null), ['Outcome', 'Role', 'Report as', null]);
+  assert.deepEqual(assignmentSlots(example), { ...NONE, outcome: true, role: true, report: true });
+  // COUNTERFACTUAL: the same text run together on one line reads the first label only.
+  assert.deepEqual(assignmentSlots(example.replace(/\n\s*/g, ' ')), { ...NONE, outcome: true });
+  assert.match(skill, /asks once, with its proposal, and starts on it\. Answer yes, no or the change in the same turn; if you say nothing, it goes on as proposed\./);
+  assert.match(readFileSync(join(REPO, 'starling'), 'utf-8'), /\['bridge\/assignment\.test\.mjs', join\(ROOT, 'bridge', 'assignment\.test\.mjs'\)\]/, './starling verify runs this file');
 });
 
 test('R16: the advice is one line, names what else is missing, and is silent when the outcome is said', () => {

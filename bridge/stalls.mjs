@@ -53,7 +53,7 @@ const cardName = c => cleanTask(c.label) || cleanTask(c.title) || c.id;
 const holdsText = (who, held, still) => `${who} holds "${cardName(held[0])}"${held.length > 1 ? ` (+${held.length - 1} more)` : ''} and has not worked on anything for ${ageText(still)}`;
 
 /**
- * R10 (founder, 2026-12-06, swarmblog: the banner said '@gona holds "Sync deep-dive archive & companion" and
+ * R10 (founder, 2026-12-06, another swarm: the banner said '@gorse holds "Sync the archive" and
  * has not worked on anything for 35m' of a bird that had delivered the card 35 minutes before and whose work
  * a judge had accepted). A bird is not blamed for a card it has delivered: the card waits for whoever closes
  * it. `delivered` holds the ids of such cards (bridge/swarm-quiet.mjs, deliveredCards). A bird that also holds
