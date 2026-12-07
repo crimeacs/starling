@@ -152,6 +152,14 @@ When you tell the rider the goal is done, run `./starling end --swarm <slug>` in
 
 When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
 
+**Write the end summary.** `./starling end` asks you (the lead or the integrator) for the four lines the rider reads first on the ended board. If you ran `end` yourself, the request is in that command's output; otherwise it arrives as a message. Answer it with `./starling summary --swarm <slug> --conclusion "…" --means "…" --why "…" --next "…" --evidence verdict:#<event>`. Write it the way a partner writes the one page a client reads:
+1. **Conclusion:** the answer to the goal in the rider's words: what was delivered, its state, where it is. Name the file. Never a count of cards.
+2. **What it means:** what the rider can do with it now, and the one caveat that matters.
+3. **Why it holds:** at most three findings that do not overlap (what was accepted and by whom, what was tried and dropped, what is unverified), each cited with `--evidence`.
+4. **Do next:** decisions for the rider, each with the option you recommend and why, or "Nothing: it is done."
+
+Starling refuses a line one that is a count (of cards, or of what is verified: "8/10 verified", "80% of the board") or does not name the delivered file, and marks the summary "Unverified" when a citation does not resolve. `./starling summary --swarm <slug> --template` prints the request again. Details: `docs/end-summary.md`.
+
 ## 6. Git-Native Flight (Every Bird on Its Own Branch)
 Full design: `docs/git-flight.md`. Code + tests: `git/flight.mjs`, `git/flight.test.mjs`.
 - **Spawn writers into their own worktree:** `./starling spawn <claude|codex> --swarm <id> --name <handle> --worktree` -> branch `bird/<handle>` checked out in `.worktrees/<handle>`. The root checkout stays on `main`; the bridge and stage run from it. Never switch the root off `main`.
