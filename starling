@@ -119,8 +119,8 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 /**
  * The swarm a command means when --swarm is absent: the one whose directory is the folder the command was run
  * from, or the nearest folder above it. Only `up` knew the folder: from a user's repo every later command went to
- * the home swarm (heron #40302 item 2). '' when no swarm's folder is at or above here, and for the home swarm,
- * which is what a command means anyway. Two swarms registered on that folder: the command asks, it does not pick.
+ * the home swarm (heron #40302 item 2). '' when no swarm's folder is at or above here: the command means the
+ * home swarm, as before. Two swarms registered on that folder: the command asks, it does not pick.
  * The Starling checkout is the home swarm's folder whatever is registered on it (swarms started with no folder
  * of their own sit there, and every bird in a worktree is below it): the walk ends there with ''.
  * Says once on stderr which swarm the folder gave, so that a wrong pick is seen.
@@ -143,7 +143,6 @@ function swarmOfCwd() {
       throw new Error(`${ids.length} swarms use ${folder === here ? 'this folder' : `the folder ${folder}`} (${ids.sort().join(', ')}). Say which with --swarm <id>.`);
     }
     if (ids) {
-      if (ids[0] === 'starling') return '';
       if (!folderSwarmSaid) console.error(`Swarm "${ids[0]}": taken from the folder ${folder}. Pass --swarm <id> for another.`);
       folderSwarmSaid = true;
       return ids[0];
