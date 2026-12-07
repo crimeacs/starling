@@ -89,7 +89,7 @@ test('R14 item 6: the lead is told once that a bird did not start, with hcom\'s 
 
 test('R10: that a bird did not start is told through the lead\'s own sender, like Starling\'s other notices to the lead', async t => {
   const w = swarm(t, { leadSender: true });
-  await w.frame(flock(smoke(), falcon()));
+  await w.frame(flock(smoke(), fern()));
   assert.deepEqual(w.launches().map(message => [message.target, message.toLead]), [['lead', true]]);
 });
 
