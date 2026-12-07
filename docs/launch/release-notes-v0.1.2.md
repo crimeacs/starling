@@ -1,8 +1,5 @@
 # Starling v0.1.2
 
-Draft, written before the release was cut. The section "Not merged yet" names two changes that were not on
-the main branch when this was written. At the cut, move each one that was merged into "What changed since v0.1.1" and delete the section.
-
 Starling lets you run several coding agents on one goal, working together. We call that swarm riding. The agents
 are real Claude Code and Codex sessions on your machine, logged in as you, plus Antigravity through Google's
 official app. A board in your browser shows who is working, who needs help and what passed review.
@@ -74,22 +71,21 @@ command, and none when the verdict names another commit than the card's.
 For an Antigravity bird of a swarm that has its own folder, a task is delivered where it used to be refused, and
 the bird is told to read that swarm's `PROJECT_ROOM.md`.
 
-Smaller fixes: "Close tab" works on the first click, a report that says "None of the tests pass" is not read as
-a pass, `./starling ams` with no arguments prints its usage (the panel is `./starling ams status`), and pushing
-a release tag again replaces the hcom binaries.
+Smaller fixes: a report that says "None of the tests pass" is not read as a pass, `./starling ams` with no
+arguments prints its usage (the panel is `./starling ams status`), and pushing a release tag again replaces the
+hcom binaries.
+
+Board accuracy for live work and plain reports: a bird's plain report ("Done." and a sentence) keeps its card
+on the board instead of vanishing as a cancellation, while progress updates, start acknowledgements, and
+standing instructions keep in-flight work in Doing without opening duplicate or phantom cards.
+
+The README and a guide for each agent: the [README](../../README.md) starts from the agent you already have
+open, with step-by-step guides for Claude Code, Codex, Antigravity and a terminal. Every command Starling shows
+you runs from the folder you are in, `./install.sh` makes `~/.local/bin/starling`, `~/.claude/skills/starling-swarm`
+and `~/.agents/skills/starling-swarm`, and the README's GIF starts where the work starts.
 
 The README, the Show HN draft and the X thread describe the [benchmark pilot](../benchmark-results.md) as what it
 was: one run per setup, no win for the swarm, and a comparison that is not fair yet.
-
-## Not merged yet
-
-Board accuracy for a newcomer (NOT MERGED YET): a bird's plain report, "Done." and a sentence, keeps its card on
-the board. Today only a report that opens with `DONE:` or `HANDOFF:` does.
-
-The README and a guide for each agent (NOT MERGED YET): the README starts from the agent you already have open,
-with a guide each for Claude Code, Codex, Antigravity and a terminal. A command Starling shows you runs from the
-folder you are in. The installer makes three links outside its folder. The README's GIF starts where the work
-starts.
 
 ## What was not verified
 
