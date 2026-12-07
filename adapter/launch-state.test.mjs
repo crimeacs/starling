@@ -1,5 +1,5 @@
-// R14 item 6. The lead's reading of the founder's board (2026-12-06 22:15Z): "@falcon (Antigravity worker)
-// launch_failed". @falcon's launch had not failed: it was an Antigravity peer, and hcom marks every name no
+// R14 item 6. The lead's reading of the founder's board (2026-12-06 22:15Z): "@fern (Antigravity worker)
+// launch_failed". @fern's launch had not failed: it was an Antigravity peer, and hcom marks every name no
 // process of its own is bound to "launch_failed, exited before binding" about 30 s after the name is created.
 // A launch that did fail has a `life` event `launch_failed` with a reason. The two are told apart here.
 // Shapes after journal events #35844, #35850 (the peer) and #9895, #29734 (failed launches); names changed.
@@ -14,19 +14,19 @@ const row = (name, tool, extra = {}) => ({ name, base_name: name, tool, created_
   status_detail: 'exited before binding (observed after 34s)', status_age_seconds: 300, ...extra });
 const life = (id, instance, offset, data) => ({ id, type: 'life', instance, ts: at(offset), data });
 const status = (id, instance, offset, data) => ({ id, type: 'status', instance, ts: at(offset), data });
-const project = (roster, events) => projectHcomState({ roster, events, room: 'bain', observedAt: at(400) }).agents;
+const project = (roster, events) => projectHcomState({ roster, events, room: 'grove', observedAt: at(400) }).agents;
 const face = agent => [agent.state, agent.rawState, agent.stateDetail];
 
 test('R14 item 6: a name no hcom process is bound to reads "not connected yet", never launch_failed', () => {
   // The Antigravity peer's inbox: created by hand, marked 34 s later by a status event, no life launch_failed.
-  const [falcon] = project([row('falcon', 'adhoc')], [
-    life(35844, 'falcon', 0, { action: 'created', is_hcom_launched: false, status: 'listening' }),
-    status(35850, 'falcon', 34, { status: 'inactive', context: 'launch_failed', detail: 'exited before binding (observed after 34s)' }),
+  const [fern] = project([row('fern', 'adhoc')], [
+    life(35844, 'fern', 0, { action: 'created', is_hcom_launched: false, status: 'listening' }),
+    status(35850, 'fern', 34, { status: 'inactive', context: 'launch_failed', detail: 'exited before binding (observed after 34s)' }),
   ]);
-  assert.deepEqual(face(falcon), ['inactive', 'inactive', 'Not connected yet: no process has joined hcom under this name · status age 300s']);
-  assert.doesNotMatch(JSON.stringify(falcon), /launch_failed|exited before binding|Launch failed/i);
+  assert.deepEqual(face(fern), ['inactive', 'inactive', 'Not connected yet: no process has joined hcom under this name · status age 300s']);
+  assert.doesNotMatch(JSON.stringify(fern), /launch_failed|exited before binding|Launch failed/i);
   // The same with no event of it left in the window.
-  assert.deepEqual(face(project([row('falcon', 'adhoc')], [])[0]).slice(0, 2), ['inactive', 'inactive']);
+  assert.deepEqual(face(project([row('fern', 'adhoc')], [])[0]).slice(0, 2), ['inactive', 'inactive']);
 });
 
 test('R14 item 6: a launch that failed says so, with hcom\'s reason and what the process printed', () => {
@@ -53,11 +53,11 @@ test('R14 item 6: which event counts: the newest life event of the row\'s own ge
   assert.deepEqual(face(project([row('smoke', 'claude', { status_detail: 'exited 5s after spawn before ready (exit code 137)' })], [])[0]),
     ['inactive', 'launch_failed', 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s']);
   // An adhoc name that failed to launch once, long ago (an older generation of the name): not this row's failure.
-  const old = life(100, 'falcon', -500, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 1s after spawn before ready (exit code 1)' });
-  assert.deepEqual(face(project([row('falcon', 'adhoc')], [old])[0]).slice(0, 2), ['inactive', 'inactive']);
+  const old = life(100, 'fern', -500, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 1s after spawn before ready (exit code 1)' });
+  assert.deepEqual(face(project([row('fern', 'adhoc')], [old])[0]).slice(0, 2), ['inactive', 'inactive']);
   // A failed launch and then the name created anew by hand: the newest life event is the creation.
-  const again = [life(100, 'falcon', 1, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 1s' }), life(101, 'falcon', 60, { action: 'created', is_hcom_launched: false })];
-  assert.deepEqual(face(project([row('falcon', 'adhoc')], again)[0]).slice(0, 2), ['inactive', 'inactive']);
+  const again = [life(100, 'fern', 1, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 1s' }), life(101, 'fern', 60, { action: 'created', is_hcom_launched: false })];
+  assert.deepEqual(face(project([row('fern', 'adhoc')], again)[0]).slice(0, 2), ['inactive', 'inactive']);
   // A failed launch that was then stopped is a bird that left: it is not marked (and so is neither drawn nor reported).
   const stopped = project([row('smoke', 'claude')], [
     life(1, 'smoke', 5, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 5s after spawn before ready (exit code 137)' }),
