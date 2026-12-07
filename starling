@@ -2575,6 +2575,8 @@ async function cmdVerify(args) {
     // R10: a swarm nobody works on reads idle, "Finished?" or waiting for the rider, and ends by itself after the grace.
     ['bridge/swarm-quiet.test.mjs', join(ROOT, 'bridge', 'swarm-quiet.test.mjs')],
     ['bridge/lead-notice.test.mjs', join(ROOT, 'bridge', 'lead-notice.test.mjs')],
+    // The same notice through a real bridge on fakes: switched on it enters the lead's conversation once, otherwise never.
+    ['validation/lead-notice-relay.test.mjs', join(ROOT, 'validation', 'lead-notice-relay.test.mjs'), 240000],
     // R8: who is asked for help and in what order, silence and refusal, the Rider card when nobody can, no control tag on a card.
     ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
     // R14: capacity is kept per harness account on this machine, until its reset time or a clean turn after it.
