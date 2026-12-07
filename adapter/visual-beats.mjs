@@ -1028,8 +1028,22 @@ function reviewedSlot(slots, { message, beat }, parent, ctx) {
 }
 
 // "@aldo give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
+// (ibis #40792 C.) What it asks for comes first: "… I will do one more restart, not two: finish the screen first
+// (…), then fix …" reads "Finish the screen first", not "Judge ACCEPT". With no instruction in its opening
+// sentences: its first sentence, up to its first bracket.
+const ASK_VERBS = 'add|build|check|compare|continue|create|cut|do|draft|drop|find|finish|fix|give|hand|hold|implement|investigate|keep|list|make|measure|merge|move|pick|prepare|put|read|rebase|remove|rename|render|replay|report|rerun|review|rewrite|run|send|ship|start|stop|take|tell|test|trace|update|use|verify|wait|write';
+const INSTRUCTS = new RegExp(`^(?:(?:please|now|then|next|first|so|and)[,:]?\\s+)*(?:${ASK_VERBS})\\b`, 'i');
+const NEXT_INSTRUCTION = new RegExp(`\\s*[(\\[]|,?\\s+(?:then|and)\\s+(?=(?:${ASK_VERBS})\\b)|[.!?]$`, 'i');
 function askTask(text) {
-  const first = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''))
+  const whole = String(text || '').replace(/\[(?:phase|artifact|deliverable|task|thread|files?)\s*:[^\]]*\]/gi, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
+  const clauses = whole.split(/(?<=[.!?])\s+/).slice(0, 4).flatMap(sentence => sentence.split(/:\s+|;\s+/)).map(clause => clause.trim());
+  const body = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''));
+  const instruction = clauses.find(clause => INSTRUCTS.test(clause) && clause.split(/\s+/).length >= 3);
+  if (instruction) {
+    return sentenceCase(instruction.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim());
+  }
+  const first = body.split(/\s*[([]/)[0]
     .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
   const words = text => text.split(/\s+/).filter(Boolean).length;
   const clause = first.split(/:\s+|\s+[—–]\s+|;\s+/)[0];
@@ -1049,13 +1063,18 @@ function progressTask(text) {
 
 // What a review request reviews, in the requester's words. Starling's own item says: for "<title>".
 // `./starling ams judge` puts the requester's line after its template: "@author Subject: summary".
+function requesterLine(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const end = lines.findLastIndex(line => /^\s*-\s*'VERDICT:/.test(line) || /\breturn an explicit verdict\b/i.test(line));
+  return end < 0 ? '' : lines.slice(end + 1).map(line => line.trim()).find(line => line && !/^\[[^\]]*\]$/.test(line)) || '';
+}
+/** The requester names the work to its author: "@author Subject: summary". Any other line is a sentence, not a name. */
+const addressedSubject = text => /^(?:@[\w-]+[,:]?\s+)+([^:.!?()[\]\/\\]{3,60}):\s/.exec(requesterLine(text))?.[1].trim() || '';
 function judgeSubject(text) {
   const quoted = /\bJUDGE REVIEW\b[^\n]*?\bfor\s+"([^"\n]{3,80})"/i.exec(String(text || ''))?.[1];
   if (quoted && !/^\[?starling-work:/i.test(quoted)) return quoted.trim();
-  const lines = String(text || '').split(/\r?\n/);
-  const end = lines.findLastIndex(line => /^\s*-\s*'VERDICT:/.test(line) || /\breturn an explicit verdict\b/i.test(line));
-  if (end < 0) return '';
-  const own = lines.slice(end + 1).map(line => line.trim()).find(line => line && !/^\[[^\]]*\]$/.test(line)) || '';
+  const own = requesterLine(text);
+  if (!own) return '';
   const said = own.replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
   const subject = /^([^:.!?]{3,60}):\s/.exec(said)?.[1] || said.split(/(?<=[.!?])\s+/)[0];
   return clipWords(subject.replace(/[.\s]+$/, ''), 80);
@@ -2474,7 +2493,14 @@ function cardWhat(slot, records, row) {
     // The requester's line names the work when it is words of its own: two or more, no path, not a bare count ("Two items").
     const said = judgeSubject(message.text);
     const names = said.split(/\s+/).length >= 2 && !/[\/\\]/.test(said) && !/^(?:\d+|two|three|four|both|several|some|all)\s+\w+$/i.test(said);
-    const subjectLine = reviewed || (names ? said : '') || (plainFile ? '' : file) || said || file || threadName(message.displayThread);
+    // No title worse than main's (ibis #40792 C: "Benchmark results" read "Line 106 (and nice-to-haves line").
+    // The task; then the name the requester gave the work to its author ("@author Subject: summary"); then a
+    // file that names its work, then the thread, as on main. Any other line of the requester's is a sentence:
+    // it stands in only for a file named like every other, and for a thread named by an id or by nothing.
+    const quoted = /\bJUDGE REVIEW\b[^\n]*?\bfor\s+"/i.test(message.text) && names ? said : '';
+    const given = addressedSubject(message.text);
+    const subjectLine = reviewed || quoted || (given.split(/\s+/).length >= 2 ? given : '') || (plainFile ? '' : file)
+      || (plainFile && names ? said : '') || threadName(message.displayThread) || (names ? said : '') || file || said;
     return clipWords(subjectLine ? `Independent review of ${subjectLine}` : `Review asked by ${who(beat.fromId) || '@' + plain(message.from)}`, 140);
   }
   if (beat.beatKind === 'candidate' && !task) return clipWords(`Proposal: ${plainLine(message.ams?.candidate || message.text)}`, 140);

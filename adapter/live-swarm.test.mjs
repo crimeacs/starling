@@ -616,5 +616,38 @@ rule(20, () => {
   assert.deepEqual(faceOf(boardOf([plainTask, note]), 39869), ['cancelled', 'aldo', 'Answered · nothing left']);
 });
 
+// 21. No title worse than main's (C). A review request is named by its task, then by a file that names its
+// work, then by its thread; the requester's own line only replaces a file named like every other ("Readme")
+// or a thread named by an id. On ab97480 the requester's line came first: "Benchmark results" read "Line 106
+// (and nice-to-haves line", "Arm z swarm" read "STRICT BENCHMARK JUDGE RULES (Arm". The lead's untagged
+// request is named by what it asks for: its first instruction, else its first sentence up to a bracket.
+rule(21, () => {
+  const judgeRequest = (thread, artifact, line) => said(32811, 'claudelead', ['jude'], thread, 'request', [
+    '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)', `[artifact: ${artifact}]`,
+    'Decisive & Counterfactual Check: rerun the check script.',
+    `You are an independent outside Judge (zero overlap with #${thread} contributors). Read the artifact cold and return an explicit verdict:`,
+    "- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR", "- 'VERDICT: REJECT — <concrete objection>' (if flawed).", line].join('\n'));
+  const title = (...event) => boardOf(event)[0].label;
+  assert.equal(title(judgeRequest('final-gate', 'docs/benchmark-results.md', 'Line 106 (and nice-to-haves line 12) are fixed: the table now has both runs.')), 'Benchmark results');
+  assert.equal(title(judgeRequest('arm-z-swarm', 'work/bench/arms/arm-z', 'STRICT BENCHMARK JUDGE RULES (Arm Z): no credit for a test that is skipped.')), 'Arm z swarm');
+  assert.equal(title(judgeRequest('film-cut-v2', 'film/review/judge-cut/', "Final-cut review 'Swarm Riding': one of the two cuts has one planted mistake.")), 'Film cut v2');
+  // The founder's case stays: a file named like every other gives way to the requester's own words (rule 5) …
+  assert.equal(title(judgeRequest('dock-a', 'docs/area-d/README.md', '@aldo Pause fixes: the limit holds after a restart. Reply VERDICT.')), 'Pause fixes');
+  // … but not to a branch name: then the thread names the work.
+  assert.equal(title(judgeRequest('release-launch', 'README.md', '@aldo bird/aldo 1a2b3c4: the quickstart as a newcomer runs it.')), 'Release launch');
+  // A thread named by an id is never a title (item 6): the requester's line, as before.
+  assert.equal(title(judgeRequest('work-8a114b3b', 'README.md', '@aldo Pause fixes: the limit holds after a restart.')), 'Pause fixes');
+
+  const ask = text => title(said(37944, 'claudelead', ['aldo'], 'dock-a', 'request', text));
+  // The task tag is the title when there is one.
+  assert.equal(ask('[task: R17: the opening line] Noted. Put both lines side by side in the candidate.'), 'R17 the opening line');
+  // Without one: the first instruction, not the context before it.
+  assert.equal(ask('@aldo judge ACCEPT #37925 on dd44b5f for the dry run. I will do one more restart, not two: finish the screen first (that is the open question), then fix the open items.'), 'Finish the screen first');
+  assert.equal(ask('@aldo good work on the race. Next slice while the judge has your branch: compare the two tables and send me the difference.'), 'Compare the two tables');
+  assert.equal(ask('Owner request: stop judging serially. Hand each submission to a child of its own.'), 'Stop judging serially');
+  // No instruction in it: the first sentence, up to its first bracket.
+  assert.equal(ask('@aldo new bounded research slice from the owner (read-only, public data only, no orders). Source: an account of one trade.'), 'New bounded research slice');
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');
