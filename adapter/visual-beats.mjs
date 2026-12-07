@@ -1496,6 +1496,14 @@ function applyBoardMove(slot, record, subject) {
       if (card.lane === 'review' || withdrawn) card.reworkCount++;
       lane = 'doing';
       waitingOn = 'rework';
+      // R12: a judge sends its objection to the author. On a card nobody owns (the lead's judge request), the one
+      // bird it goes to besides whoever asked for the verdict has it to fix. Unowned, the card is To do
+      // "nobody assigned", and main's utilization pass gives it to the next free bird (the restart simulation,
+      // our own #41787: it would have handed the author's rework to someone else).
+      if (!card.ownerId) {
+        const authors = beat.toIds.filter(id => id !== beat.fromId && id !== slot.judgeAsker && !slot.judgeIds?.includes(id));
+        if (authors.length === 1) card.ownerId = authors[0];
+      }
       awaitingId = card.ownerId;
       slot.needsHandoff = true;
       slot.reviewSeq = beat.seq;

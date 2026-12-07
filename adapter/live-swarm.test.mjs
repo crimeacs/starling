@@ -819,5 +819,26 @@ rule(23, () => {
   assert.deepEqual(board(outline, []).filter(c => c.lane === 'doing').map(key), [], 'nothing reads In progress after the fix was sent');
 });
 
+// 24. Our own swarm, found by the restart simulation of this branch (2026-12-07 03:00Z): the lead's judge request
+// for a README (#41144) had no owner, the judge's REJECT (#41787) went to the author and the lead, and the card
+// read "Changes requested · nobody assigned" in To do. Main's utilization pass hands an unowned To do card to
+// the next free bird: after a restart it would have given the author's rework to someone else.
+rule(24, () => {
+  const request = said(41144, 'claudelead', ['jude'], 'guide', 'request', ['[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)', '[artifact: docs/guide.md]',
+    'Decisive & Counterfactual Check: every command in the guide runs.',
+    'You are an independent outside Judge (zero overlap with #guide contributors). Read the artifact cold and return an explicit verdict:',
+    "- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR", "- 'VERDICT: REJECT — <concrete objection>' (if flawed)."].join('\n'));
+  const reject = to => said(41787, 'jude', to, 'guide', 'ack', 'VERDICT: REJECT — two commands in the guide do not exist.\nCOUNTERFACTUAL: with the two lines cut every command runs.', 41144);
+  assert.deepEqual(faceOf(boardOf([request]), 41144), ['review', '', "Waiting for @jude's verdict"]);
+  // The objection goes to the author and to whoever asked for the verdict: the author has it to fix.
+  assert.deepEqual(faceOf(boardOf([request, reject(['aldo', 'claudelead'])]), 41144), ['doing', 'aldo', 'Changes requested by @jude · @aldo to fix']);
+  // Sent to the asker alone, or to two birds besides the asker, it names no author: nobody is assigned.
+  assert.deepEqual(faceOf(boardOf([request, reject(['claudelead'])]), 41144), ['todo', '', 'Changes requested by @jude · nobody assigned']);
+  assert.deepEqual(faceOf(boardOf([request, reject(['aldo', 'bree', 'claudelead'])]), 41144), ['todo', '', 'Changes requested by @jude · nobody assigned']);
+  // Nor is the other judge of a panel its author.
+  const panel = { ...request, data: { ...request.data, delivered_to: ['jude', 'bree'], mentions: ['jude', 'bree'] } };
+  assert.deepEqual(faceOf(boardOf([panel, reject(['bree', 'claudelead'])]), 41144), ['todo', '', 'Changes requested by @jude · nobody assigned']);
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');
