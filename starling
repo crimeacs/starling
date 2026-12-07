@@ -1401,6 +1401,16 @@ async function cmdDispatch(args) {
     waitTimeoutMs: opts.waitTimeoutMs,
   });
   console.log(JSON.stringify(out));
+  // R16: a new task that does not say its outcome is sent as written; its lead reads one line of advice
+  // on stderr (stdout stays the receipt). The bird is told to ask once when the outcome is missing.
+  // The task is already sent: advice that cannot be worked out is dropped, never an error.
+  if (opts.task && isRootDispatch) {
+    try {
+      const { assignmentAdvice } = await import('./bridge/assignment.mjs');
+      const advice = assignmentAdvice(opts.body, { template: join(ROOT, 'templates', 'ASSIGNMENT.md') });
+      if (advice) console.error(advice);
+    } catch {}
+  }
 }
 
 async function workRequest(swarm, body) {
@@ -2675,6 +2685,8 @@ async function cmdVerify(args) {
     ['bridge/takeover-board.test.mjs', join(ROOT, 'bridge', 'takeover-board.test.mjs')],
     ['adapter/launch-state.test.mjs', join(ROOT, 'adapter', 'launch-state.test.mjs')],
     ['bridge/launch-failed.test.mjs', join(ROOT, 'bridge', 'launch-failed.test.mjs')],
+    // R16: the six labelled lines of a task, and the advice for a task with no outcome.
+    ['bridge/assignment.test.mjs', join(ROOT, 'bridge', 'assignment.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
@@ -3761,7 +3773,8 @@ const CLI_COMMANDS = {
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
-  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target' }],
+  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
+    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
@@ -3917,7 +3930,7 @@ function validateInvocation([command = 'status', ...args]) {
     [hint, spec = {}] = group[action];
     tokens = [...before.slice(0, actionIndex), ...before.slice(actionIndex + 1)];
   }
-  if (wantsHelp) return { help: `Usage: ${usageLine(label, hint)}` };
+  if (wantsHelp) return { help: `Usage: ${usageLine(label, hint)}${spec.more ? `\n${spec.more}` : ''}` };
 
   const switches = optionWords(spec.switches);
   const values = optionWords(spec.values);
