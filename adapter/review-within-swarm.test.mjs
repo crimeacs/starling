@@ -719,7 +719,7 @@ Where it stands
 // nudge to resume is not a task with a card of its own: its card is the one it names.
 rule("Starling's nudge to resume a Doing card opens no card of its own; the reply lands on the card it names", () => {
   const { events, say } = journal();
-  const task = say('lead', 'wick', '[task: Field guide synthesis] [artifact: docs/blog/agentic-swarms.md] Rewrite it to the brief and post a CANDIDATE.', { thread: 'guide', intent: 'request' });
+  const task = say('lead', 'wick', '[task: Field guide synthesis] [artifact: notes/field-guide.md] Rewrite it to the brief and post a CANDIDATE.', { thread: 'guide', intent: 'request' });
   say('lead', 'tarn', '[task: Teaser for the guide] Write the teaser and post a CANDIDATE.', { thread: 'guide', intent: 'request' });
   const before = JSON.stringify({ ...cardOf(board(events), task), replay: undefined });
   const nudge = say('starling-work', 'wick', `[starling-work:5ff7391b-9b07-4f9a-97ea-a5c2cd2dc178] Backlog assignment

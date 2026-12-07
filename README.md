@@ -159,8 +159,7 @@ birds share what they learn, [Blind review](docs/blind-review.md) two optional r
 [End summary](docs/end-summary.md) the end card.
 
 The explore, commit and judge loop is inspired by
-[Agent Management Science](https://agent-sciences.org/blog/ams/); [What agentic swarms are](docs/blog/agentic-swarms.md)
-covers the research. [Related projects](docs/related-projects.md) lists four tools
+[Agent Management Science](https://agent-sciences.org/blog/ams/). [Related projects](docs/related-projects.md) lists four tools
 that may suit you better.
 
 ## Contributing

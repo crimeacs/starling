@@ -104,13 +104,13 @@ test('unmerged bird branches and a recorded combined check change what to do nex
 
 // The shape of another swarm when the founder read its ended board: ten verified cards, a goal
 // that names the thing and its file, cards that hold files, a lead that judged, a combined check.
-const BLOG_GOAL = "Write the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audience questions from https://t.me/nn_for_science/2756, grounded in how Starling actually works, plus a Russian Telegram teaser.";
+const BLOG_GOAL = "Write the blog post 'Offline Sync Notes' (notes/offline-sync.md) answering the 16 audience questions from https://example.com/posts/2756, grounded in how sync actually works, plus a short summary teaser.";
 function blogBoard() {
   const judged = (id, label, seq, extra = {}) => card(id, label, 'done', { judgedBy: 'starling-blog/lead', verifiedBy: 'starling-blog/lead', ownerId: 'starling-blog/linden', updatedSeq: seq, ...extra });
   const receipt = (id, label, seq, path) => card(id, label, 'done', { verifiedBy: 'room', ownerId: 'starling-blog/maple', updatedSeq: seq, ...(path ? { artifactCheck: { path, exists: true } } : {}) });
   return settleBoard([
     judged('post-32747.p5hr2sq2e4yp', 'Work 367e5e38', 32861, { what: 'Independent review of Work 367e5e38', deliverable: 'check.mjs' }),
-    judged('b2', 'Blog v5 bench', 32828, { deliverable: 'swarm-riding-for-dummies.md' }),
+    judged('b2', 'Blog v5 bench', 32828, { deliverable: 'offline-sync.md' }),
     judged('b3', 'Update repo benchmark docs', 32828, { deliverable: 'benchmark-results.md', artifactCheck: { path: 'docs/benchmark-results.md', exists: true } }),
     receipt('b4', 'Independent zero-arm audit', 32828, 'work/hardbench/audit.md'),
     receipt('b5', 'Run Arm x Arm y', 31514, 'work/hardbench/STAGE2-REPORT.md'),
@@ -127,13 +127,13 @@ const fourLines = s => [s.parts.conclusion, s.parts.means, s.parts.why, ...s.par
 
 test('R11: Starling\'s own summary names what was made and where it is, not a tally of cards', () => {
   const s = mechanicalSummary(blogFacts(), { swarm: 'blog' });
-  assert.equal(s.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(s.parts.conclusion, "Written: the blog post 'Offline Sync Notes' (notes/offline-sync.md).");
   assert.equal(s.parts.means, 'Ready to use; every part was verified and the whole was checked against the goal.');
   // "it" is the card that holds the file the goal names; the event is the one that verified it.
   assert.equal(s.parts.why, '@lead accepted it (#32828), one of 4 cards it accepted; @lead checked the whole goal; 6 were signed off without a judge.');
   assert.deepEqual(s.parts.next, ['Nothing: it is done.']);
   // The file is on the card as a path of its own, with the event that verified it.
-  assert.deepEqual(s.deliverable, { path: 'docs/blog/swarm-riding-for-dummies.md', eventId: 32828 });
+  assert.deepEqual(s.deliverable, { path: 'notes/offline-sync.md', eventId: 32828 });
   // What the founder was shown: a count of cards, a card id and a hash as the conclusion, "and 7 more".
   assert.doesNotMatch(s.parts.conclusion, /\bcards?\b|367e5e38|\d+ more/);
   assert.equal(s.notVerified, null);
@@ -148,7 +148,7 @@ test('R11: Starling\'s own summary names what was made and where it is, not a ta
   assert.equal(bare.deliverable, null);
   // COUNTERFACTUAL: with no combined check on record, nothing is called finished.
   const unchecked = mechanicalSummary(blogFacts({ check: null }), { swarm: 'blog' });
-  assert.equal(unchecked.parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(unchecked.parts.conclusion, "Written, pending the combined check: the blog post 'Offline Sync Notes' (notes/offline-sync.md).");
   assert.equal(unchecked.parts.next[0], 'Decide whether to run the combined check against the goal; recommended: yes, before you rely on the whole.');
 });
 
@@ -330,7 +330,7 @@ test('R11: a verdict is about the last version only when it comes after it and n
 
 test('R11: the thing is named by its noun, from the goal or the file, never by an adjective', () => {
   assert.equal(thingNoun('a standout Acme New Hire_IntroSlide.pptx', 'Jo_Doe_New_Hire_IntroSlide.pptx'), 'the intro slide');
-  assert.equal(thingNoun("the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md), plus a teaser", 'swarm-riding-for-dummies.md'), 'the blog post');
+  assert.equal(thingNoun("the blog post 'Offline Sync Notes' (notes/offline-sync.md), plus a teaser", 'offline-sync.md'), 'the blog post');
   assert.equal(thingNoun('the research report report-final.pdf', 'report-final.pdf'), 'the research report');
   assert.equal(thingNoun('a great new final quarterly deck q3.pptx', 'q3.pptx'), 'the deck');
   assert.equal(thingNoun('the slide deck in deck/q3.pptx', 'q3.pptx'), 'the slide deck');
@@ -338,8 +338,8 @@ test('R11: the thing is named by its noun, from the goal or the file, never by a
   assert.equal(thingNoun("the 'Report of the Year' in out/x.bin", 'x.bin'), '');
   assert.equal(thingNoun('a standout thing in out/x.bin', 'x.bin'), '');
   const line = (goal, file) => mechanicalSummary({ ...boardFacts({ board: [], goal }), delivery: { file, version: '2', candidate: { eventId: 5, by: 'moth' }, verdict: { eventId: 6, by: 'rook', accept: true }, earlier: 0, later: 0 } }).parts.conclusion;
-  assert.equal(line("Write the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md), plus a teaser", 'docs/blog/swarm-riding-for-dummies.md'),
-    "Finished: the blog post 'Swarm Riding for Dummies' (swarm-riding-for-dummies.md, version 2), accepted by @rook.");
+  assert.equal(line("Write the blog post 'Offline Sync Notes' (notes/offline-sync.md), plus a teaser", 'notes/offline-sync.md'),
+    "Finished: the blog post 'Offline Sync Notes' (offline-sync.md, version 2), accepted by @rook.");
   // COUNTERFACTUAL: no noun in the goal or the file: the file's name alone.
   assert.equal(line('Produce a standout out/x.bin', 'out/x.bin'), 'Finished: x.bin, version 2, accepted by @rook.');
 });
@@ -402,7 +402,7 @@ test('R11: every line of Starling\'s own summary is one whole sentence of at mos
 
 test('R11: the goal is restated only when every ask in it can be read', () => {
   const thing = goal => { const g = goalObject(goal); return g && [g.done, g.object, g.path]; };
-  assert.deepEqual(thing(BLOG_GOAL), ['Written', "the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audience questions, grounded in how Starling actually works, plus a Russian Telegram teaser", 'docs/blog/swarm-riding-for-dummies.md']);
+  assert.deepEqual(thing(BLOG_GOAL), ['Written', "the blog post 'Offline Sync Notes' (notes/offline-sync.md) answering the 16 audience questions, grounded in how sync actually works, plus a short summary teaser", 'notes/offline-sync.md']);
   assert.deepEqual(thing('Ship the release.'), ['Shipped', 'the release', '']);
   assert.deepEqual(thing('Build a fast, small parser'), ['Built', 'a fast, small parser', '']);
   assert.deepEqual(thing('Write the guide (see https://example.com/x) for new riders'), ['Written', 'the guide for new riders', '']);
@@ -426,12 +426,12 @@ test('R11: an old end record reads like a new one; a bird\'s summary is shown as
   const stale = { ...facts, verified: facts.verified.map(({ name, artifact, deliverable, ...rest }) => rest), members: ['linden', 'maple'] };
   const record = { swarm: 'blog', endedAt: '2026-12-06T20:30:00.644Z', goal: BLOG_GOAL, board, endSummary: old, endFacts: stale };
   const shown = summaryOfRecord(record);
-  assert.equal(shown.parts.conclusion, "Written: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(shown.parts.conclusion, "Written: the blog post 'Offline Sync Notes' (notes/offline-sync.md).");
   assert.deepEqual([shown.v, shown.note, shown.writtenAt, shown.endedAt], [2, old.note, old.writtenAt, record.endedAt]);
   assert.deepEqual(factsOfRecord(record).members, ['linden', 'maple']);
   assert.equal(factsOfRecord(record).merges.length, 2, 'what git said at the end is kept');
   // A swarm the bridge ended has no stored summary and no stored facts: the board alone is enough.
-  assert.equal(summaryOfRecord({ swarm: 'blog', goal: BLOG_GOAL, board }, { note: 'n' }).parts.conclusion, "Written, pending the combined check: the blog post 'Swarm Riding for Dummies' (docs/blog/swarm-riding-for-dummies.md).");
+  assert.equal(summaryOfRecord({ swarm: 'blog', goal: BLOG_GOAL, board }, { note: 'n' }).parts.conclusion, "Written, pending the combined check: the blog post 'Offline Sync Notes' (notes/offline-sync.md).");
   // COUNTERFACTUAL: a bird's summary is never rewritten.
   const bird = { ...old, source: 'bird', author: 'linden' };
   assert.equal(summaryOfRecord({ ...record, endSummary: bird }), bird);
@@ -468,7 +468,7 @@ test('R11: a bird\'s text is refused when a person could not read it', () => {
   assert.throws(write({ conclusion: 'Work 367e5e38 is done and on main.' }), /"Conclusion" names a card id, a hash or an event number \("367e5e38"\)/);
   assert.throws(write({ conclusion: 'The judge accepted it in #32861.' }), /names a card id, a hash or an event number \("#32861"\)/);
   assert.throws(write({ conclusion: 'Card post-32747.p5hr2sq2e4yp is verified.' }), /names a card id/);
-  assert.throws(write({ means: 'Goal: "Write the blog post \'Swarm Riding for Dummies\' (docs/blog/swarm-riding-for-dummies.md) answering the 16 audie…".' }), /"What it means" is cut off with an ellipsis/);
+  assert.throws(write({ means: 'Goal: "Write the blog post \'Offline Sync Notes\' (notes/offline-sync.md) answering the 16 audie…".' }), /"What it means" is cut off with an ellipsis/);
   assert.throws(write({ why: 'The judge accepted it and then...' }), /"Why it holds" is cut off/);
   assert.throws(write({ next: ['Use it, read the cards and 3 others.'] }), /"Do next" counts what it leaves out/);
   assert.throws(write({ why: `An outside judge accepted the script ${'after reading every line of it '.repeat(6)}and said so.` }), /"Why it holds" has a sentence of \d+ characters; keep each under 140/);
