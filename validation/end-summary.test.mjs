@@ -586,7 +586,7 @@ test('R11: the ended card answers the goal first: the delivered file, its accept
   assert.deepEqual(written.endSummary.deliverable, own.deliverable);
   assert.deepEqual((await fx.snapshot()).stage.endSummary.deliverable, own.deliverable);
 
-  // --- A record frozen before this (the real `bainintro` record): no delivery in its facts, Starling's own summary.
+  // --- A record frozen before this (a real record of another swarm): no delivery in its facts, Starling's own summary.
   const data = fx.ends();
   delete data.swarms[fx.swarm].endFacts.delivery;
   data.swarms[fx.swarm].endSummary = receipt.endSummary;
