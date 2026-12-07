@@ -1272,6 +1272,7 @@ export function takeoverBoard(board, requests, { agents = [], lead = null, entry
   // The store's own items (the frame's copies lack `excluded`), of this swarm and goal when `entry` says which.
   requests = (requests || []).filter(item => !entry || current(item, entry));
   const byId = new Map(board.map(card => [card.id, card]));
+  const birds = new Map(agents.filter(agent => agent?.id).map(agent => [agent.id, agent]));
   const moved = new Map();
   const hidden = new Set();
   for (const item of requests || []) {
@@ -1286,6 +1287,10 @@ export function takeoverBoard(board, requests, { agents = [], lead = null, entry
     if (!owned && !waits) continue;
     const rider = work.workType === 'human';
     const taker = !rider && work.lane === 'doing' && work.ownerId ? work.ownerId : null;
+    // The same bird, with capacity again, before anyone said yes: the card is its own (a takeover that is only
+    // on offer to a bird is withdrawn or answered by the rules that own it; both cards are shown as they are).
+    const bird = birds.get(agentId);
+    if (!taker && bird && (bird.sessionId ?? null) === (item.takeover.sessionId ?? null) && bird.capacity?.state !== 'exhausted') continue;
     const why = `@${handle} ran out of ${PROVIDER_NAMES[provider] || 'harness'} capacity`;
     const next = taker ? `@${handleOf(taker)} took this over: ${why}`
       : `waiting for a free bird: ${why}${rider ? ' · nobody in the swarm can take it' : work.next ? ` · ${work.next}` : ''}`;

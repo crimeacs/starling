@@ -162,6 +162,18 @@ test('R14 item 3: nobody can take it: the card says so and the Rider card stays;
   assert.equal(out[1], board[2], 'a card whose bird waits on a permission prompt is not this rule\'s');
   assert.equal(board[0].awaitingId, `${SWARM}/volu`, 'the board that came in is not changed');
   assert.equal(journalBoard(out), board, 'the board that came in, for every rule that decides something');
+  // @volu has capacity again (same session) while @kestrel is still only asked: the card is @volu's, and both
+  // cards are shown as they came in. A new session of @volu, or a @volu that left, did leave the card.
+  const volu = (capacity, sessionId = 's1') => [{ id: `${SWARM}/volu`, sessionId, capacity: { state: capacity } }];
+  const offered = [{ ...takeover('t1', 'c-review', 'volu', { sessionId: 's1' }) }];
+  assert.equal(takeoverBoard(board, offered, { agents: volu('available') }), board, 'back before anyone said yes');
+  assert.deepEqual(takeoverBoard(board, offered, { agents: volu('exhausted') })[0].awaitingId, `${SWARM}/kestrel`);
+  assert.deepEqual(takeoverBoard(board, offered, { agents: volu('available', 's2') })[0].awaitingId, `${SWARM}/kestrel`, 'another session of @volu does not have the first one\'s card');
+  assert.deepEqual(takeoverBoard(board, offered, { agents: [] })[0].awaitingId, `${SWARM}/kestrel`, 'a bird that left the swarm left the card');
+  // Once a bird has said it has it, the card is that bird's, whatever @volu's capacity is now.
+  const taken = board.map(item => item.id === 'work-t1' ? { ...item, lane: 'doing', ownerId: `${SWARM}/kestrel`, awaitingId: null, next: '@kestrel is on it' } : item);
+  assert.deepEqual(face(takeoverBoard(taken, offered, { agents: volu('available') })[0]),
+    ['review', `${SWARM}/milo`, `${SWARM}/kestrel`, '@kestrel took this over: @volu ran out of Codex capacity']);
   assert.equal(journalBoard(out.map(item => item))[0], board[0], 'a copy of the list still gives back the journal\'s cards');
   // Closed, ended, or with no card on the board: nothing moves.
   assert.equal(takeoverBoard(board, [{ ...takeover('t1', 'c-review', 'volu'), state: 'done' }]), board);
