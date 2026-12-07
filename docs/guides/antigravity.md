@@ -9,7 +9,7 @@ terminal or hooks, and the wrapper refuses to.
 Nobody has led a swarm from Antigravity with this page yet. The `starling` commands are the ones in the
 [terminal guide](terminal.md), which were run. An Antigravity session read this page and checked what it could
 without starting a swarm: where the app finds the skill, the wording of the prompt, and how Starling recognises
-the conversation that leads. The rest is read from Starling's code and marked *not run*. An Antigravity peer was
+the conversation that leads. The rest is written from reading Starling's code, not from a run, and is marked *not run*. An Antigravity peer was
 also started from a terminal and stopped again.
 
 ## Before you start
@@ -59,9 +59,11 @@ Commit or stash first if that matters.
 The sentence you typed is the goal. Say what finished means and how to check it. Antigravity writes the goal and
 the check into `PROJECT_ROOM.md`, then hands each bird a task.
 
-`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
-`starling status --swarm myapp`. Look it up before the first task.
-<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
+`@soda` stands for a bird's handle: the name under the bird on the board. Without the board,
+`starling status --swarm myapp --json` gives it: the part after `/` in each `agents[].id`
+(`starling-myapp/lilo` is `@lilo`). Plain `status` shows the harness and a colour word, which is not a handle.
+Look the handle up before the first task.
+<!-- R17 depends: when status prints the handle (dipper), say so here in place of the --json line. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
@@ -96,7 +98,8 @@ Antigravity is open on this machine, so this swarm gets one Antigravity peer by 
   Start without it: add --antigravity 0. Take it out again: ./starling stop @myappagy1 --swarm myapp (the conversation stays in the app).
 ```
 
-A swarm's first `up` starts no such peer, because the board is not running yet; a later one does. The peer is a
+The first `up` after a fresh install starts no such peer, because the board has not found the app yet. Every
+later `up` does, for a new swarm too, unless Antigravity leads or the swarm already has one. The peer is a
 new conversation in your app. `starling stop @myappagy1 --swarm myapp` takes it out of the swarm and leaves the
 conversation in the app's list, where you can delete it.
 

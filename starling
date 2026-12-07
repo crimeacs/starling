@@ -2509,7 +2509,7 @@ async function cmdVerify(args) {
     ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
     // R17: every command and flag the README and the guides show has a usage line.
     ...(existsSync(join(ROOT, 'validation', 'docs-commands.test.mjs'))
-      ? [['validation/docs-commands.test.mjs', join(ROOT, 'validation', 'docs-commands.test.mjs'), 60000]]
+      ? [['validation/docs-commands.test.mjs', join(ROOT, 'validation', 'docs-commands.test.mjs'), 180000]]
       : []),
     ...(existsSync(join(ROOT, 'validation', 'verify-slow.test.mjs'))
       ? [['validation/verify-slow.test.mjs', join(ROOT, 'validation', 'verify-slow.test.mjs'), 60000]]

@@ -21,7 +21,8 @@ git clone https://github.com/crimeacs/starling.git starling && cd starling
 The install took 14 seconds on a busy laptop. It downloads a verified binary of hcom, the message bus the birds
 talk over, from Starling's GitHub releases for macOS or Linux on arm64 or x86_64. If none matches, it builds hcom
 from source with Rust (`cargo`): about 11 minutes and 760 MB of disk. `./install.sh --verify` also runs the full
-test suite, which took 12 to 16 minutes on a busy laptop and can fail a suite on timing alone.
+test suite (*not run* for this page; earlier runs took 12 to 16 minutes on a busy laptop and can fail a suite on
+timing alone).
 
 Outside the Starling folder the installer makes four links: `~/.local/bin/starling`, and the `starling-swarm`
 skill in `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`. `./install.sh --no-link` and
@@ -50,7 +51,8 @@ Starling selected the current directory ~/code/myapp for swarm "myapp". Room: ~/
 Launching 1 Claude Code worker(s) [swarm=myapp, model=claude-opus-5-5, effort=medium]...
 ```
 
-It starts the board on `http://127.0.0.1:4399` if it is not running, one Claude Code bird and one Codex bird.
+It starts the board on `http://127.0.0.1:4399` if it is not running, then one Claude Code bird and one Codex bird.
+The run shown had no Codex bird: that account was out of capacity.
 `--codex 0` or `--claude 0` leaves a harness out. The bird was listening 20 seconds later. `--goal` is what
 "finished" means, and the board shows it at the top.
 
@@ -59,16 +61,21 @@ Three things to know before you run it:
 - `up` writes `PROJECT_ROOM.md` into your repo, and the birds edit your working tree on the branch you are on.
   Commit or stash first if that matters.
 - To choose the swarm's name, name the folder too: `starling up --swarm darkmode --dir . --goal "..."`.
-  `--swarm` without `--dir` puts a new swarm on the Starling folder, not on yours.
+  That form writes no `PROJECT_ROOM.md`. `--swarm` without `--dir` puts a new swarm on the Starling folder, not
+  on yours.
 - Only `up` reads the folder you are in. Give every later command `--swarm myapp`.
 
-With the Antigravity app open, a second `up` also starts one Antigravity peer, a new conversation in your app. It
-says so before it opens one. `--antigravity 0` starts without it.
+With the Antigravity app open, `up` also starts one Antigravity peer, a new conversation in your app. Only the
+first `up` after a fresh install does not, because the board has not found the app yet; every later one does,
+for a new swarm too, unless the swarm already has one. It says so before it opens one. `--antigravity 0` starts
+without it.
 
 ## Give it work
 
-A bird's handle is the name under it on the board. `starling status --swarm myapp` lists the birds too.
-<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
+A bird's handle is the name under it on the board. Without the board: `starling status --swarm myapp --json`,
+the part after `/` in each `agents[].id` (`starling-myapp/lilo` is `@lilo`). Plain `status` shows the harness and
+a colour word, which is not a handle.
+<!-- R17 depends: when status prints the handle (dipper), say so here in place of the --json line. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \
@@ -153,7 +160,7 @@ The end card also gives the cost. The run above, two toy tasks by one bird, read
 
 `starling --help` lists every command with a usage line. `ams`, `git`, `swarm` and `work` have actions of their
 own: `starling git --help` lists them, and `starling git merge --help` shows one. A usage line shows the common
-flags, not every flag. `starling verify` runs Starling's own test suite.
+flags, not every flag. `starling verify` runs Starling's own test suite (*not run* for this page).
 
 ## Troubleshooting
 

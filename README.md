@@ -18,11 +18,10 @@ The demo needs only Node and git, installs nothing and logs in to nothing:
 
 ```bash
 git clone https://github.com/crimeacs/starling.git starling && cd starling
-./starling demo        # the real board, replaying a scripted demo swarm: no logins, no build
+./starling demo        # replays a scripted swarm on the real board
 ```
 
-Watch the lead agent split the goal into cards, one agent ask for help and another answer, and a judge reject a
-change, then approve the fix. The replay lasts about a minute and loops. Ctrl-C stops it.
+The replay lasts about a minute and loops. Ctrl-C stops it.
 
 ## Install
 
@@ -35,18 +34,19 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ./starling doctor        # what is missing and how to fix it
 ```
 
-The installer downloads a verified binary of hcom, the message bus the birds talk over, or builds it with Rust
-when no binary fits your machine (about 11 minutes). Outside this folder it makes four links:
+The installer downloads a verified binary of hcom, or builds it with Rust when no binary fits your machine
+(about 11 minutes). Outside this folder it makes four links:
 `~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills`, `~/.agents/skills` and
 `~/.gemini/config/skills`. `--no-link` and `--no-skill` skip them. [To remove Starling](docs/guides/terminal.md#install-and-remove),
-delete those links and this folder.
+delete those links and this folder. If your shell does not find `starling`, add `~/.local/bin` to your `PATH`.
 
 ## Start from your agent
 
-Open your agent in the repo you want changed and ask for a swarm. The agent you ask
+Open your agent in the repo you want changed and ask for a swarm. That agent
 becomes the lead: it starts the swarm for that folder, opens the board, splits the goal into cards and hands
 them to the birds. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](docs/guides/codex.md),
-[Antigravity](docs/guides/antigravity.md), [terminal](docs/guides/terminal.md).
+[Antigravity](docs/guides/antigravity.md), [terminal](docs/guides/terminal.md). Only the terminal path has been
+run end to end; each guide says which steps were run.
 
 ### Claude Code
 
@@ -78,30 +78,33 @@ starling up --goal "Dark mode toggle, persisted, tested"    # names the swarm af
 starling board --swarm myapp                                # http://127.0.0.1:4399
 ```
 
-One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out.
+One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out. With the Antigravity
+app open, `up` also opens one new conversation in it and says so first; `--antigravity 0` leaves it out.
 `up` writes a `PROJECT_ROOM.md` into the folder, and the birds edit your working tree on the branch you are on
 unless a bird gets its own branch with `--worktree`.
 
-Claude Code asks once per folder whether to trust it, and a headless bird cannot answer. In a folder that is
-not trusted yet, Starling stops and says how to fix it: run `claude` there once, or pass `--trust`. Trust lets the
-folder's own settings and hooks run commands, so Starling never records it unless you ask.
+In a folder Claude Code does not trust yet, Starling leaves the Claude Code bird out and says how to fix it:
+run `claude` there once, or pass `--trust`. Trust lets the folder's own settings and hooks run commands, so
+Starling never records it unless you ask.
 
 ## What you will see
 
-The board shows each bird, coloured by harness, with what it is doing. Above the birds are the goal and the
-work as cards in four columns: To do, Doing, Review, Done. A card is done when a bird that did not write the
+The board shows the goal, each bird coloured by harness with what it is doing, and the work as cards in four
+columns: To do, Doing, Review, Done. A card is done when a bird that did not write the
 work accepts it.
 
 A stuck bird asks for help, and a free peer takes the request. When something needs you (a decision, a safety
 concern, suspected cheating), a bird raises a **Rider** card. It shows on the board and in
 `starling status --swarm myapp`, and no bird can claim it.
 
-To review before merging, a judge who did not build the change checks it with `starling ams judge`, and
-`starling git merge @c --approved-by @d --sha "<sha>"` merges that exact commit locally. `--worktree` is
-optional, `ams judge` has a `--force` override, and shell commands can bypass the merge workflow.
+To review before merging, a judge that did not build the change checks it with `starling ams judge`. Then
+`starling git merge @c --approved-by @d --sha "<sha>"` merges that exact commit locally, where `@c` built it
+and `@d` judged it. Nothing forces this: a bird has its own branch only if you spawn it with `--worktree`,
+`ams judge` has a `--force` override, and shell commands can bypass the merge workflow.
 
 `starling end --swarm myapp` ends the swarm. The board then shows the end card: what was delivered, whether a
-judge accepted it, where it is and what is left for you. The birds keep running until you stop them.
+judge accepted it, where it is and what is left for you. The birds keep running until you stop them:
+`starling stop @name --swarm myapp` stops one, and `starling down` stops the board.
 
 ## Limits
 
@@ -144,7 +147,7 @@ not stop a model set on cheating, and a bird still has to choose to escalate.
 ## How it works
 
 Birds talk over [hcom](https://github.com/aannoo/hcom) (MIT), a local message bus for coding agents, pinned and
-patched by `install.sh`. The bridge (`bridge/`) reads hcom's event log and projects it onto the board (`ui/`).
+patched by `install.sh`. The bridge (`bridge/`) reads hcom's event log and draws the board (`ui/`).
 The CLI (`./starling`) is a single Node file with no npm dependencies. State lives in `runtime/` and never leaves
 your machine.
 
@@ -152,11 +155,11 @@ your machine.
 ## More
 
 [Riding a swarm](docs/riding-a-swarm.md) is a guide to your part. [Git flight](docs/git-flight.md) explains
-the merge, [Swarm work](docs/swarm-work.md) the help queue and the backlog, [Findings](docs/findings.md) how
-birds share what they learn, [Blind review and judge panels](docs/blind-review.md) two optional review steps and
+the merge, [Swarm work](docs/swarm-work.md) the help queue and backlog, [Findings](docs/findings.md) how
+birds share what they learn, [Blind review](docs/blind-review.md) two optional review steps and
 [End summary](docs/end-summary.md) the end card.
 
-The loop of exploring apart, committing to one candidate and calling an outside judge is inspired by
+The explore, commit and judge loop is inspired by
 [Agent Management Science](https://agent-sciences.org/blog/ams/); [What agentic swarms are](docs/blog/agentic-swarms.md)
 covers the research. [Related projects](docs/related-projects.md) lists four tools
 that may suit you better.

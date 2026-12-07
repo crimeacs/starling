@@ -280,7 +280,9 @@ appendFileSync(${JSON.stringify(called)}, JSON.stringify({ args: process.argv.sl
   };
   const appKnown = () => writeFileSync(join(fixture, 'runtime', 'agy-ls-env.json'), JSON.stringify({ lsAddress: '127.0.0.1:1', csrfToken: 'fixture' }));
 
-  // A swarm's first `up`: the bridge has not found the app yet, so no peer is started and nothing is said.
+  // The first `up` after a fresh install: the bridge has not found the app yet (no runtime/agy-ls-env.json), so no
+  // peer is started and nothing is said. The record belongs to the install, not to a swarm: once it is there,
+  // every `up` starts a default peer, a new swarm's first one too.
   assert.doesNotMatch(await up(), /Antigravity/);
   assert.deepEqual(calls(), []);
 

@@ -56,9 +56,11 @@ The sentence after `/starling-swarm` is the goal. Say what finished means and ho
 toggle, persisted across reloads, `npm test` passes" gives the lead something to hold the birds to. Claude Code
 writes the goal and the check into `PROJECT_ROOM.md`, then hands each bird a task.
 
-`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
-`starling status --swarm myapp`. Look it up before the first task.
-<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
+`@soda` stands for a bird's handle: the name under the bird on the board. Without the board,
+`starling status --swarm myapp --json` gives it: the part after `/` in each `agents[].id`
+(`starling-myapp/lilo` is `@lilo`). Plain `status` shows the harness and a colour word, which is not a handle.
+Look the handle up before the first task.
+<!-- R17 depends: when status prints the handle (dipper), say so here in place of the --json line. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \

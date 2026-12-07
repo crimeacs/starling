@@ -5,7 +5,7 @@ you ask for a swarm in one sentence, and Codex leads it.
 
 Nobody has run this page inside Codex yet: the Codex account on the machine it was written on was out of
 capacity. The `starling` commands are the ones in the [terminal guide](terminal.md), which were run. What Codex
-itself does is read from Starling's code and from Codex's source, and is marked *not run*.
+itself does is written from reading Starling's code and Codex's source, not from a run, and is marked *not run*.
 
 ## Before you start
 
@@ -56,9 +56,11 @@ Commit or stash first if that matters.
 The sentence you typed is the goal. Say what finished means and how to check it. Codex writes the goal and the
 check into `PROJECT_ROOM.md`, then hands each bird a task.
 
-`@soda` stands for a bird's handle: the name under the bird on the board, also listed by
-`starling status --swarm myapp`. Look it up before the first task.
-<!-- R17 depends: status prints the handle (dipper). Today it prints the harness and a colour word. -->
+`@soda` stands for a bird's handle: the name under the bird on the board. Without the board,
+`starling status --swarm myapp --json` gives it: the part after `/` in each `agents[].id`
+(`starling-myapp/lilo` is `@lilo`). Plain `status` shows the harness and a colour word, which is not a handle.
+Look the handle up before the first task.
+<!-- R17 depends: when status prints the handle (dipper), say so here in place of the --json line. -->
 
 ```bash
 starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeout 600 -- \

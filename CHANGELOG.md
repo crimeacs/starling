@@ -21,8 +21,8 @@
 - No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then grows past the board to the height of its text.
 - The README starts from the agent you already have open: one block each for Claude Code, Codex, Antigravity and a terminal, then what you will see. Each has a guide in `docs/guides/` that says which steps were run and which were not. The list of related projects moved to `docs/related-projects.md` and the full story behind the help board to `docs/help-board.md`.
 - The `starling-swarm` skill tells a lead where to run: `starling` from your repo, where `up` takes the folder you are in, and `--swarm` on every later command. It also says where `runtime/hcom-env.sh` is when the lead works in your repo, and that a lead asks you before it adds `--trust`.
-- A test checks that every command and flag in the README and the guides has a usage line (`validation/docs-commands.test.mjs`).
-- `./starling up` says what it is about to open before it starts an Antigravity peer nobody asked for: the peer's name, that it is a new conversation in your Antigravity app, how to start without it (`--antigravity 0`) and how to take it out again. A swarm's first `up` starts no such peer and a later one does, once the bridge has found the app.
+- A test checks the commands and flags the README and the guides show (`validation/docs-commands.test.mjs`): each command line against that command's usage line, a flag named alone against every usage line and the installer's flags, and the harness word of `spawn`. It does not check prose or a flag's value.
+- `./starling up` says what it is about to open before it starts an Antigravity peer nobody asked for: the peer's name, that it is a new conversation in your Antigravity app, how to start without it (`--antigravity 0`) and how to take it out again. The first `up` after a fresh install starts no such peer, because the bridge has not found the app yet; every later `up` does, for a new swarm too, unless Antigravity leads or the swarm already has one.
 
 ### Fixed
 
