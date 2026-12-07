@@ -840,5 +840,29 @@ rule(24, () => {
   assert.deepEqual(faceOf(boardOf([panel, reject(['bree', 'claudelead'])]), 41144), ['todo', '', 'Changes requested by @jude · nobody assigned']);
 });
 
+// 25. A live swarm, found by the restart simulation of this branch (2026-12-07 03:00Z, #42146): a bird answered
+// the lead's request with "Noted: … I will …" and said, further down, where another piece of its work stands,
+// with a commit and its tests. Main's R4 reads a commit named with "pass" as handed in; on main that answer has
+// no card, on this branch the request is a card, so the card went to Review with that commit and the review
+// queue held an invitation for the next free bird. An acknowledgement hands nothing in.
+rule(25, () => {
+  const request = said(42140, 'claudelead', ['cato'], 'dock-c', 'request', '@cato step 1 is installed on the host per your runbook; the post-checks all match. Watch for the first timing row and add it to the bulletin. Carry on with the cash question.');
+  const answer = text => said(42146, 'cato', ['claudelead'], 'dock-c', 'ack', text, 42140);
+  const state = text => { const c = boardOf([request, answer(text)]).find(c => key(c) === 'post-42140'); return [c.lane, c.head ?? null, c.reviewerId ? 'reviewer' : null]; };
+  assert.deepEqual(state('Noted: step 1 on the host since 02:17Z. I will read the journal for the first timing row and add it to the bulletin. Cash status: the floor flag is on bird/tide-floor c39e618 (off by default; 11 new tests + the 40 existing pass, 13 of 14 mutants killed). Finding for the early exit: it skips every tick.'),
+    ['todo', null, null]);
+  // Controls: the same commit handed in is a hand-in, with or without "Noted" before it.
+  assert.deepEqual(state('Done: the floor flag is on bird/tide-floor c39e618, off by default; 51 tests pass.').slice(0, 2), ['review', 'c39e618']);
+  assert.deepEqual(state('Noted. The floor flag is fixed and handed in for judging: bird/tide-floor c39e618, 51 tests pass.').slice(0, 2), ['review', 'c39e618']);
+  // A verdict that opens with "Noted" is a verdict.
+  const handIn = answer('Done: the floor flag is on bird/tide-floor c39e618, off by default; 51 tests pass.');
+  const verdict = said(42200, 'jude', ['cato', 'claudelead'], 'dock-c', 'inform', 'Noted, and judged.\nVERDICT: ACCEPT — bird/tide-floor c39e618: the flag is off by default.\nCOUNTERFACTUAL: with the flag on the replay differs.', 42146);
+  assert.deepEqual(faceOf(boardOf([request, handIn, verdict]), 42140), ['done', 'cato', 'Done · verified by @jude']);
+  // Only on the lead's request to one bird. A note to two birds is no such card, and there main's reading stands.
+  const toTwo = { ...request, data: { ...request.data, delivered_to: ['cato', 'dune'], mentions: ['cato', 'dune'], text: '[task: Step 1 is installed] ' + request.data.text } };
+  const onNote = boardOf([toTwo, answer('Noted: step 1 on the host. Cash status: the floor flag is on bird/cato c39e618 (51 tests pass).')]).find(c => key(c) === 'post-42140');
+  assert.deepEqual([onNote.lane, onNote.head ?? null], ['review', 'c39e618']);
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');

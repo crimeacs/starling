@@ -1565,6 +1565,16 @@ function judgeEarlier(slot, early, seq) {
   Object.assign(slot, { acceptedSeq: verdict.seq, acceptedHeads: verdict.heads });
 }
 
+// R12: "Noted: … I will …" answers a request. Whatever commit it names further down ("status: the flag is on
+// bird/x c39e618, 51 tests pass") is told along the way and handed in nowhere: not when the message opens
+// with the acknowledgement and no sentence of it hands anything in by name.
+const ACKNOWLEDGES = /^(?:noted|ack(?:nowledged)?|understood|got it|ok(?:ay)?|will do|on it|roger|received)\b/i;
+const HANDS_IN_BY_NAME = /\bfor (?:judging|review|a verdict|merge)\b|\b(?:re)?submi(?:t|ssion)|\bhand(?:ed|ing|s)?[- ]?(?:it |this )?in\b|\bcandidate\b/i;
+const acknowledges = text => {
+  const prose = String(text || '').replace(/^\s*(?:\[[^\]]*\]\s*|@[\w-]+[,:]?\s+)*/, '');
+  return ACKNOWLEDGES.test(prose) && !HANDS_IN_BY_NAME.test(prose);
+};
+
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
 function boardOutcome(slot, record, subject, ctx = {}) {
@@ -1572,6 +1582,9 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   const { card } = slot;
   // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
   if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
+  // R12 (rule 25): an acknowledgement moves nothing on the card of the lead's request to one bird. (Other
+  // cards read it as main does. A verdict that opens with "Noted" still counts: verdicts are settled apart.)
+  if (slot.ask && acknowledges(message.text)) return null;
   // "SUPERSEDED: accepted by @nettle on #34194 …; no action needed" in answer to Starling's judge item or reminder
   // withdraws that item. An accepted card is not cancelled by it (a finished swarm of ours: two cards Done on
   // main read "Cancelled"). Whether the card is accepted is known when its rounds are closed, so the
