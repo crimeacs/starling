@@ -196,6 +196,11 @@ export function lastLeadDispatch(events = [], workers = [], lead = '') {
  * @param unable    agentId -> reason, for birds that cannot work (their cards wait whatever their state)
  * @returns { key, quietFor, atLeast, free: [handle], cards: [{ id, title, lane, thread, owner, why }], queue: [{ id, title, type, why }], unstarted: [{ handle, title, thread, quietFor }] } | null
  */
+/** The part of the free-birds notice's key that names the lead's quiet spell: its last dispatch, or the goal's start. */
+export function idleSpellKey(lastDispatch) {
+  return String(lastDispatch && Number.isFinite(ms(lastDispatch.at)) ? lastDispatch.id ?? 'start' : 'start');
+}
+
 export function idleCapacity(entry, { workers = [], requests = [], events = [], lead = '', unable = new Map(), now = Date.now(), after = IDLE_NUDGE_AFTER_MS, lastDispatch } = {}) {
   const stage = entry?.stage;
   if (!stage) return null;
@@ -256,7 +261,7 @@ export function idleCapacity(entry, { workers = [], requests = [], events = [], 
   // No dispatch known and no event of this swarm in the window: how long the lead has been quiet is not known, and
   // the goal's age is not it. The nudge is still due; it gives no duration.
   const measured = Boolean(dispatch) || Number.isFinite(oldest);
-  return { key: String(dispatch?.id ?? 'start'), quietFor: measured && Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
+  return { key: idleSpellKey(dispatch), quietFor: measured && Number.isFinite(quietSince) ? now - quietSince : null, atLeast,
     free: free.map(worker => worker.handle), cards, queue, unstarted };
 }
 
@@ -295,18 +300,30 @@ export function createNoticeLedger(runtimeDir, { now = Date.now, keepMs = 7 * 24
     catch (err) { if (err.code !== 'ENOENT') console.error('[starling-work] notice ledger unreadable, starting empty:', err.message); told = new Map(); }
     return told;
   };
+  const save = map => {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(map), null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  };
   return {
     // Asked every frame, from memory. A claim reads the file again: the file, not this process, is the record.
     has: key => load().has(key),
+    // When a key was written (ISO), or null.
+    at: key => load().get(key) || null,
     claim(key) {
       const map = load(true);
       if (map.has(key)) return false;
       for (const [old, at] of map) if (now() - Date.parse(at) > keepMs) map.delete(old);
       map.set(key, new Date(now()).toISOString());
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(Object.fromEntries(map), null, 2) + '\n', { mode: 0o600 });
-      renameSync(tmp, file);
+      save(map);
       return true;
+    },
+    // What became of a claimed notice (it was sent, it arrived, it failed): written when that is known, under
+    // a key of its own. A claim says "do not send this again"; only a mark says "this was said".
+    mark(key) {
+      const map = load(true);
+      map.set(key, new Date(now()).toISOString());
+      save(map);
     },
   };
 }

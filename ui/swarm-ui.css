@@ -57,6 +57,18 @@
   color: var(--amber);
 }
 .stage-stalls button:hover { background: var(--raised); color: var(--ink); }
+/* R10: a swarm that waits for its lead is not stalled. The same place, one calm line, nothing to click. */
+.stage-stalls[data-kind="waiting"] { border-color: var(--edge); max-width: min(calc(100vw - 40px), 920px); }
+.stage-stalls p {
+  margin: 0;
+  padding: 5px 9px;
+  color: var(--ink2);
+  font: 600 11.5px/1.35 system-ui, sans-serif;
+}
+.stage-stalls p::before {
+  content: '● ';
+  color: var(--ink3);
+}
 #open-inspector[data-stalls] {
   position: relative;
   border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
