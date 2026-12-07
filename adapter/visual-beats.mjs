@@ -1173,7 +1173,7 @@ function boardSlot(card, { historical = false } = {}) {
     resubmittedSeq: historical ? 0 : card.replay?.resubmittedSeq ?? 0,
     amsActive: !historical && Boolean(card.replay?.amsActive || card.candidates?.length || card.counterfactuals),
     judgeIds: !historical && Array.isArray(card.replay?.judgeIds) ? card.replay.judgeIds : null,
-    autoReview: !historical && Boolean(card.replay?.autoReview),
+    autoReview: !historical && Boolean(card.replay?.autoReview), citedSeat: !historical && Boolean(card.replay?.citedSeat),
     handedTo: !historical && Array.isArray(card.replay?.handedTo) ? card.replay.handedTo : null,
     submissionReviewers: historical ? null : Array.isArray(card.replay?.submissionReviewers) ? card.replay.submissionReviewers : previousAudience,
     reviewClaimants: historical ? [] : rows(card.replay?.reviewClaimants),
@@ -1318,7 +1318,9 @@ function applyBoardMove(slot, record, subject) {
   // Nor does the audience of the hand-in shut out a bird that was asked for this verdict by a judge
   // request no card owns (the lead's judge task, a judge item of main's utilization pass): lozi's essay
   // went to its lead, nano and muse were each asked to judge it, and neither ACCEPT counted (swarmblog #36935, #37000).
-  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
+  // (R12: nor does a judge seated by a request that only cites the hand-in. On main that request is a card of its
+  // own or none, so a bird another judge request asked still decided this card: pipit's rule of swarmblog #37000.)
+  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview || slot.citedSeat) ? null : slot.judgeIds ?? slot.submissionReviewers;
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
     if (message.authoredWork) addContributor(slot, beat.fromId);
@@ -1410,6 +1412,9 @@ function applyBoardMove(slot, record, subject) {
     if (submission) {
       if (message.judgeRequest) {
         slot.autoReview = Boolean(message.reviewRequest);
+        // R12: the request sits on this card because it cites the card's hand-in (rule 16), not because a person
+        // replied on the card. Its judge is seated; it is not the card's only judge (see `invited`).
+        slot.citedSeat = Boolean(record.cited);
         slot.judgeIds = beat.toIds;
         slot.judgeAsker = beat.fromId;
       } else if (kind === 'candidate' || slot.submissionReviewers) slot.submissionReviewers = beat.toIds;
@@ -2257,6 +2262,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     if (named.length || (unanchoredVerdict(record) && verdictTargets(slots, record).length) || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
       const cited = citedHandIn(record, linked, senders);
+      record.cited = Boolean(cited);
       const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), cited ? { ...ctx, cited } : ctx);
       if (slot) {
         linked.set(seq, slot);
@@ -2720,8 +2726,9 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, judgeAsker, resubmittedSeq }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, judgeAsker, resubmittedSeq, citedSeat }) => {
     if (judgeAsker) card.replay.judgeAsker = judgeAsker;
+    if (citedSeat) card.replay.citedSeat = true;
     if (resubmittedSeq) card.replay.resubmittedSeq = resubmittedSeq;
     // Still waiting at the delivery the verdict was about: the question is open.
     if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
