@@ -50,9 +50,10 @@ function swarm(t, { lead = 'lead', runtimeDir = scratch(t) } = {}) {
     runtimeDir, told,
     restart() { orch = make(); },
     async frame(agents, extra = {}) {
-      const { board = [{ ...CARD }], roster = [], ...rest } = extra;
+      const { board = [{ ...CARD }], roster = [], afterFrame = null, ...rest } = extra;
       const entry = { id: SWARM, goal: { startedAt: STARTED }, model: { agents: [] }, stage: { stalls: [], agents, board }, ...rest };
       orch.project([entry], [{ id: SWARM, events: [], roster: [row('kestrel', 'claude', 'listening'), ...roster] }], () => true);
+      afterFrame?.(entry);
       await delay(40);
       return entry;
     },
@@ -121,6 +122,10 @@ test('R14 item 6: who is not told, and about whom', async t => {
   const ended = swarm(t);
   await ended.frame(flock(smoke()), { ended: true });
   assert.equal(ended.launches().length, 0);
+  // A swarm that ends between the frame and the notice (the operator's Stop lands): nobody is told either.
+  const stopped = swarm(t);
+  await stopped.frame(flock(smoke()), { afterFrame: entry => { entry.ended = { endedAt: new Date().toISOString(), source: 'operator' }; } });
+  assert.equal(stopped.launches().length, 0);
   // A bird that is only inactive, in error, or not connected yet is not a failed launch.
   const quiet = swarm(t);
   await quiet.frame(flock(falcon(), bird('milo', 'inactive'), bird('zane', 'error', { stateDetail: 'Launch failed: looks like one, is not marked as one' })));
