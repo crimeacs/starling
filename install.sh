@@ -267,12 +267,29 @@ if [[ $LINK_CLI == 1 ]] && user_link "$ROOT/starling" "$HOME/.local/bin/starling
   esac
 fi
 
+# Removes a link an older install made, and only one that points at this checkout: a file, a folder or a link
+# to anywhere else is somebody else's and stays.
+old_link() {
+  local target="$1" destination="$2"
+  [[ -L "$destination" && "$(readlink "$destination")" == "$target" ]] || return 0
+  if [[ $DRY == 1 ]]; then
+    say "would remove $destination (an older install's link that nothing reads)"
+  elif rm -- "$destination"; then
+    ok "removed $destination (an older install's link that nothing reads)"
+  else
+    warn "could not remove $destination"
+  fi
+  return 0
+}
+
 if [[ $LINK_SKILL == 1 ]]; then
   skill="$ROOT/.agents/skills/starling-swarm"
   if [[ -f "$skill/SKILL.md" ]]; then
     user_link "$skill" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/starling-swarm" || true
     user_link "$skill" "$HOME/.agents/skills/starling-swarm" || true
-    user_link "$skill" "$HOME/.gemini/config/skills/starling-swarm" || true
+    # Antigravity finds a user's skills in ~/.agents/skills, the link above (seen from inside the app, R17).
+    # Installs up to v0.1.1 also linked ~/.gemini/config/skills, which the app does not read.
+    old_link "$skill" "$HOME/.gemini/config/skills/starling-swarm"
   else
     warn "starling-swarm skill missing at $skill"
   fi

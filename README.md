@@ -21,7 +21,7 @@ git clone https://github.com/crimeacs/starling.git starling && cd starling
 ./starling demo        # replays a scripted swarm on the real board
 ```
 
-The replay lasts about a minute and loops. Ctrl-C stops it.
+The replay loops after about a minute. Ctrl-C stops it.
 
 ## Install
 
@@ -31,20 +31,19 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 
 ```bash
 ./install.sh             # installs hcom, runs a smoke check: under a minute
-./starling doctor        # what is missing and how to fix it
+./starling doctor        # lists what is missing
 ```
 
-The installer downloads a verified binary of hcom, or builds it with Rust when no binary fits your machine
-(about 11 minutes). Outside this folder it makes four links:
-`~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills`, `~/.agents/skills` and
-`~/.gemini/config/skills`. `--no-link` and `--no-skill` skip them. [To remove Starling](docs/guides/terminal.md#install-and-remove),
+The installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
+(about 11 minutes). Outside this folder it makes three links:
+`~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
+`--no-link` and `--no-skill` skip them. [To remove Starling](docs/guides/terminal.md#install-and-remove),
 delete those links and this folder. If your shell does not find `starling`, add `~/.local/bin` to your `PATH`.
 
 ## Start from your agent
 
-Open your agent in the repo you want changed and ask for a swarm. That agent
-becomes the lead: it starts the swarm for that folder, opens the board, splits the goal into cards and hands
-them to the birds. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](docs/guides/codex.md),
+Open your agent in the repo you want changed and ask for a swarm. Your agent becomes the lead: it starts the swarm for the folder, opens the board, splits the goal into cards and hands
+them out. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](docs/guides/codex.md),
 [Antigravity](docs/guides/antigravity.md), [terminal](docs/guides/terminal.md). Only the terminal path has been
 run end to end; each guide says which steps were run.
 
@@ -79,9 +78,9 @@ starling board --swarm myapp                                # http://127.0.0.1:4
 ```
 
 One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out. With the Antigravity
-app open, `up` also opens one new conversation in it and says so first; `--antigravity 0` leaves it out.
+app open, `up` opens one new conversation in it and says so first; `--antigravity 0` leaves it out.
 `up` writes a `PROJECT_ROOM.md` into the folder, and the birds edit your working tree on the branch you are on
-unless a bird gets its own branch with `--worktree`.
+unless one gets its own branch with `--worktree`.
 
 In a folder Claude Code does not trust yet, Starling leaves the Claude Code bird out and says how to fix it:
 run `claude` there once, or pass `--trust`. Trust lets the folder's own settings and hooks run commands, so
@@ -94,15 +93,15 @@ columns: To do, Doing, Review, Done. A card is done when a bird that did not wri
 work accepts it.
 
 A stuck bird asks for help, and a free peer takes the request. When something needs you (a decision, a safety
-concern, suspected cheating), a bird raises a **Rider** card. It shows on the board and in
-`starling status --swarm myapp`, and no bird can claim it.
+concern, suspected cheating), a bird raises a **Rider** card. It is on the board and in
+`starling status --swarm myapp`; no bird can claim it.
 
-To review before merging, a judge that did not build the change checks it with `starling ams judge`. Then
+To review before merging, a judge that did not build the change checks it with `starling ams judge`.
 `starling git merge @c --approved-by @d --sha "<sha>"` merges that exact commit locally, where `@c` built it
 and `@d` judged it. Nothing forces this: a bird has its own branch only if you spawn it with `--worktree`,
 `ams judge` has a `--force` override, and shell commands can bypass the merge workflow.
 
-`starling end --swarm myapp` ends the swarm. The board then shows the end card: what was delivered, whether a
+`starling end --swarm myapp` ends the swarm and the board shows the end card: what was delivered, whether a
 judge accepted it, where it is and what is left for you. The birds keep running until you stop them:
 `starling stop @name --swarm myapp` stops one, and `starling down` stops the board.
 
@@ -154,7 +153,7 @@ your machine.
 
 ## More
 
-[Riding a swarm](docs/riding-a-swarm.md) is a guide to your part. [Git flight](docs/git-flight.md) explains
+[Riding a swarm](docs/riding-a-swarm.md) covers your part. [Git flight](docs/git-flight.md) explains
 the merge, [Swarm work](docs/swarm-work.md) the help queue and backlog, [Findings](docs/findings.md) how
 birds share what they learn, [Blind review](docs/blind-review.md) two optional review steps and
 [End summary](docs/end-summary.md) the end card.
