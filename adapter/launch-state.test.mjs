@@ -58,6 +58,12 @@ test('R14 item 6: which event counts: the newest life event of the row\'s own ge
   // A failed launch and then the name created anew by hand: the newest life event is the creation.
   const again = [life(100, 'falcon', 1, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 1s' }), life(101, 'falcon', 60, { action: 'created', is_hcom_launched: false })];
   assert.deepEqual(face(project([row('falcon', 'adhoc')], again)[0]).slice(0, 2), ['inactive', 'inactive']);
+  // A failed launch that was then stopped is a bird that left: it is not marked (and so is neither drawn nor reported).
+  const stopped = project([row('smoke', 'claude')], [
+    life(1, 'smoke', 5, { action: 'launch_failed', reason: 'exited_before_ready', detail: 'exited 5s after spawn before ready (exit code 137)' }),
+    life(2, 'smoke', 90, { action: 'stopped', by: 'lead', snapshot: { created_at: T0 } }),
+  ])[0];
+  assert.deepEqual([stopped.state, stopped.rawState], ['disconnected', 'inactive']);
   // A row with another context is not touched: its raw words stay.
   const blocked = project([row('polo', 'antigravity', { status: 'blocked', status_context: 'launch_blocked', status_detail: '' })],
     [life(1, 'polo', 1, { action: 'launch_blocked', status: 'blocked', detail: 'needs OAuth\n login' })])[0];

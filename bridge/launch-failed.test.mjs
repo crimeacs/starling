@@ -2,7 +2,7 @@
 // The adapter's side (which row is which) is adapter/launch-state.test.mjs.
 // Run: node --test bridge/launch-failed.test.mjs
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -25,7 +25,16 @@ const smoke = (extra = {}) => bird('smoke', 'inactive', { sessionId: null, rawSt
   stateDetail: 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s', ...extra });
 const falcon = () => bird('falcon', 'inactive', { sessionId: null, provider: 'AD-HOC', stateDetail: 'Not connected yet: no process has joined hcom under this name · status age 300s' });
 const CARD = { id: 'post-1', lane: 'todo', ownerId: id('smoke'), title: 'Dissect the slide template', thread: 'pptx-dissect' };
-const row = (handle, tool, status) => ({ tag: SWARM, base_name: handle, name: `${SWARM}-${handle}`, tool, session_id: `${handle}-session`, status });
+const row = (handle, tool, status, transcript_path = null) => ({ tag: SWARM, base_name: handle, name: `${SWARM}-${handle}`, tool, session_id: `${handle}-session`, status, transcript_path });
+// A Codex turn that ended on the usage limit, as in bridge/takeover-board.test.mjs.
+const codexLine = (timestamp, payload) => JSON.stringify({ timestamp, type: 'event_msg', payload });
+const retryStamp = date => date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  .replace(/^(\w{3} \d+),/, (_, day) => `${day}th,`).replace(/, (\d+:)/, ' $1');
+const limitedTurn = () => { const at = new Date(Date.now() - 120_000).toISOString(); return [
+  codexLine(at, { type: 'task_started', turn_id: 't' }),
+  codexLine(at, { type: 'task_complete', turn_id: 't', last_agent_message: null, error: { codex_error_info: 'usage_limit_exceeded',
+    message: `You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${retryStamp(new Date(Date.now() + 4 * 86400_000))}.` } }),
+].join('\n') + '\n'; };
 
 function swarm(t, { lead = 'lead', runtimeDir = scratch(t) } = {}) {
   const told = [];
@@ -40,8 +49,9 @@ function swarm(t, { lead = 'lead', runtimeDir = scratch(t) } = {}) {
     runtimeDir, told,
     restart() { orch = make(); },
     async frame(agents, extra = {}) {
-      const entry = { id: SWARM, goal: { startedAt: STARTED }, model: { agents: [] }, stage: { stalls: [], agents, board: [{ ...CARD }] }, ...extra };
-      orch.project([entry], [{ id: SWARM, events: [], roster: [row('kestrel', 'claude', 'listening')] }], () => true);
+      const { board = [{ ...CARD }], roster = [], ...rest } = extra;
+      const entry = { id: SWARM, goal: { startedAt: STARTED }, model: { agents: [] }, stage: { stalls: [], agents, board }, ...rest };
+      orch.project([entry], [{ id: SWARM, events: [], roster: [row('kestrel', 'claude', 'listening'), ...roster] }], () => true);
       await delay(40);
       return entry;
     },
@@ -71,6 +81,19 @@ test('R14 item 6: the lead is told once that a bird did not start, with hcom\'s 
   // The name is launched again and fails again: that is another launch.
   await w.frame(flock(smoke({ incarnation: 1796000900 })));
   assert.equal(w.launches().length, 2);
+});
+
+test('R14 item 6: the notice names the card as the journal has it, also when the page shows it waiting for a free bird', async t => {
+  // The bird's harness is out of capacity as well: the page moves its Doing card to To do with no owner (item 3).
+  // The lead still reads which card the bird holds. (Here the bird's own transcript says it is out; in life the
+  // record of its harness does, for a bird that never ran.)
+  const w = swarm(t);
+  const transcript = join(w.runtimeDir, 'smoke.jsonl');
+  writeFileSync(transcript, limitedTurn());
+  const entry = await w.frame(flock(smoke({ sessionId: 'smoke-session' })), { board: [{ ...CARD, lane: 'doing' }], roster: [row('smoke', 'codex', 'inactive', transcript)] });
+  const shown = entry.stage.board.find(card => card.id === CARD.id);
+  assert.deepEqual([shown.lane, shown.ownerId], ['todo', null], 'the page shows the card waiting');
+  assert.match(w.launches()[0].body, /\nIt holds: "Dissect the slide template" \[doing\]\. Give that card to a bird that is running\.\n/);
 });
 
 test('R14 item 6: who is not told, and about whom', async t => {

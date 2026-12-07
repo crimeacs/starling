@@ -4030,7 +4030,8 @@ function mountFlockStage(canvas, callbacks = {}) {
       const target = card.hidden ? null : currentCardPos(card, now);
       return { kind: state, x, y, r, target, emoji: CUE.reviewing };
     }
-    if (state === 'rework' || state === 'done' || (state === 'grounded' && agent.state === 'error')) {
+    // A bird in error and a bird that never started carry the red "×".
+    if (state === 'rework' || state === 'done' || (state === 'grounded' && (agent.state === 'error' || launchFailed(agent)))) {
       return { kind: state, x: x + size * 0.44, y: y - size * 0.42, r: 9, emoji: state === 'rework' ? CUE.attention : '' };
     }
     if (state === 'working') return { kind: state, x, y, r, ...toolCue(agent) };
