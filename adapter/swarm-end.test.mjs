@@ -245,25 +245,25 @@ const orbit = [
 
 // A tag swarm whose tagged rows were terminated keeps its identity: the remembered directory still
 // maps to it, so its surviving Antigravity lead (bound only by its session artifact) stays in
-// `mmofx` instead of re-forming as a directory-named swarm, and the remembered absent members'
+// `arborx` instead of re-forming as a directory-named swarm, and the remembered absent members'
 // journal stays with it.
 {
   const root = mkdtempSync(join(tmpdir(), 'starling-remember-'));
   const proj = mkdtempSync(join(tmpdir(), 'starling-proj-'));
   try {
     mkdirSync(join(root, 'runtime'), { recursive: true });
-    const sessions = { titanx: { conversationId: 'c-1', artifact: join(proj, 'AGENT_COORDINATION.md') } };
-    const events = [{ id: 5, type: 'message', instance: 'kirix', data: { from: 'kirix', intent: 'inform', delivered_to: ['titanx'], text: 'done' } }];
+    const sessions = { birch: { conversationId: 'c-1', artifact: join(proj, 'AGENT_COORDINATION.md') } };
+    const events = [{ id: 5, type: 'message', instance: 'cedar', data: { from: 'cedar', intent: 'inform', delivered_to: ['birch'], text: 'done' } }];
     const without = partitionSwarmSessions({ rootDir: root, runtimeDir: join(root, 'runtime'), roster: [], sessions, events });
-    assert.ok(!without.descriptors.some(d => d.id === 'mmofx'), 'control: without memory the lead re-forms under its directory name');
+    assert.ok(!without.descriptors.some(d => d.id === 'arborx'), 'control: without memory the lead re-forms under its directory name');
     const withMemory = partitionSwarmSessions({
       rootDir: root, runtimeDir: join(root, 'runtime'), roster: [], sessions, events,
-      remembered: { mmofx: { handles: ['kirix', 'sorax', 'titanx'], directory: proj } },
+      remembered: { arborx: { handles: ['cedar', 'rowan', 'birch'], directory: proj } },
     });
-    const mm = withMemory.descriptors.find(d => d.id === 'mmofx');
+    const mm = withMemory.descriptors.find(d => d.id === 'arborx');
     assert.ok(mm, 'remembered tag swarm keeps its id');
-    assert.ok(Object.keys(mm.sessions).includes('titanx'));
-    assert.equal(withMemory.handleToSwarm.get('kirix'), 'mmofx', 'a remembered terminated member stays with its swarm');
+    assert.ok(Object.keys(mm.sessions).includes('birch'));
+    assert.equal(withMemory.handleToSwarm.get('cedar'), 'arborx', 'a remembered terminated member stays with its swarm');
     assert.ok(mm.events.some(e => e.id === 5), 'its journal stays with the swarm');
   } finally {
     rmSync(root, { recursive: true, force: true });
