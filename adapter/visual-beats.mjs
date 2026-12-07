@@ -1063,7 +1063,7 @@ function archiveEvidence(slot, message, beat, subject) {
 }
 
 // The bird that asked for the work answers its own assignment with a verdict once the work is
-// delivered ("VERDICT: ACCEPT — re-run and verified by @nano"). It did not do the work, so that is a
+// delivered ("VERDICT: ACCEPT — re-run and verified by @nettle"). It did not do the work, so that is a
 // verdict on the card: before the delivery it is only a remark on the plan.
 const requesterVerdict = (slot, { message, beat, parentSeq, ownReviewReply }) => Boolean(ownReviewReply && message.ams?.verdict
   && !message.judgeRequest && beat.fromId && parentSeq && parentSeq === slot.origin && slot.submissionSeq > parentSeq
@@ -1126,8 +1126,8 @@ function applyBoardMove(slot, record, subject) {
   // Judges a person chose stay the only judges; an invitation Starling made on its own does not
   // shut out another outside bird that names the head.
   // Nor does the audience of the hand-in shut out a bird that was asked for this verdict by a judge
-  // request no card owns (the lead's judge task, a judge item of main's utilization pass): lozi's essay
-  // went to its lead, nano and muse were each asked to judge it, and neither ACCEPT counted (swarmblog #36935, #37000).
+  // request no card owns (the lead's judge task, a judge item of main's utilization pass): linden's essay
+  // went to its lead, nettle and maple were each asked to judge it, and neither ACCEPT counted (another swarm, #36935, #37000).
   const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
@@ -1378,7 +1378,7 @@ function judgeTargets(slots, record) {
 // A verdict that answers a message this swarm cannot see (a note to a bird of another swarm, an id
 // outside the bridge's window) has no parent to follow: it is read like one that replies to nothing.
 // So is one that answers a judge item no card owns (`record.unowned`, set in the replay): a work
-// item that asked for a verdict and named no head (bainintro #32369).
+// item that asked for a verdict and named no head (another swarm, #32369).
 const unanchoredVerdict = ({ message, beat, parentSeq, unowned }) => Boolean(message.ams?.verdict && beat.fromId && (!parentSeq || unowned)
   && (message.hasReplyTo || message.hasReplyToLocal));
 // A verdict with no head on its line and no parent this swarm can follow is "floating": the one card
@@ -1445,7 +1445,7 @@ function matchOrPost(slots, record, subject, parent) {
   // R4: nor does the utilization pass's nudge to resume a Doing card ('Resume active slice "<title>" (#thread)').
   // It joins the card it names, the open card of its recipient on that thread, so the owner's reply is that
   // card's delivery. As a card of its own it went to Review on the reply while the verdicts went to the
-  // real card, and a judge was invited for work already accepted (swarmblog #34619).
+  // real card, and a judge was invited for work already accepted (another swarm, #34619).
   if (resumeNudge(record.message)) {
     const thread = record.message.displayThread || '';
     return unique(slots.filter(slot => slot.card.thread === thread && record.beat.toIds.includes(slot.card.ownerId)
@@ -1472,7 +1472,7 @@ function matchOrPost(slots, record, subject, parent) {
   if (!newPost) return null;
   // Starling's own work messages. A help or takeover request already has its card (workCards): never a second
   // one from the message. The sender is known by name: in a live swarm starling-work is no bird on the stage,
-  // so beat.fromId is null there and a test of fromId alone never fired (R8; bainintro showed a card whose
+  // so beat.fromId is null there and a test of fromId alone never fired (R8; another swarm showed a card whose
   // face was "[starling-work:9d2d…"). A backlog assignment has no other card: it keeps this one, named by
   // the task and not by the envelope Starling put around it.
   const own = message.from === 'starling-work' || /(^|\/)starling-work$/.test(String(beat.fromId || ''));

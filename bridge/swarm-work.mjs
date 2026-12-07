@@ -381,7 +381,7 @@ export function reopenUndelivered(store, entry, eventIds) {
 
 // ---- R8 (founder, 2026-12-06): help that gets taken ----
 // A help request (a stuck bird, or a card whose bird cannot work) used to wait for a bird that was free in
-// every sense. In bainintro none was, for 30+ minutes, while busy birds and the lead could have spared a
+// every sense. In one swarm none was, for 30+ minutes, while busy birds and the lead could have spared a
 // subagent. Now one bird at a time is asked, in this order, never the bird that is stuck:
 //   free      a listening bird with capacity and no work in hand;
 //   subagent  a busy bird with capacity, asked to put a native subagent on it and keep its own work;
