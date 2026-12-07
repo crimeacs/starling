@@ -312,15 +312,15 @@ const STARLING_LEAD_NOTICE = /\[Starling #\d+ thread:[^\]\n]*\] to the lead:/;
  * Read latest planner activity from an Antigravity conversation transcript.jsonl.
  * `lastStep` / `lastStepAt` say how the conversation's last turn ended and when. A notice Starling itself
  * wrote into the conversation after that is passed over: a lead that had finished and does not answer the
- * notice has still finished, and the notice is no sign of work. `noticeAt` is the newest such notice's time.
+ * notice has still finished, and the notice is no sign of work. However many notices follow one another.
  */
 export function readAntigravityTranscriptActivity(convId) {
-  if (!convId || !/^[0-9a-f-]{8,}$/i.test(convId)) return { activity: '', subagentCalls: 0, lastStepMs: null, lastStep: null, lastStepAt: null, noticeAt: null };
+  if (!convId || !/^[0-9a-f-]{8,}$/i.test(convId)) return { activity: '', subagentCalls: 0, lastStepMs: null, lastStep: null, lastStepAt: null };
   const p = join(homedir(), '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
   let lastStepMs = null;
   try { lastStepMs = statSync(p).mtimeMs; } catch {}
   const text = readBoundedCached(p, 8 * 1024 * 1024);
-  if (!text) return { activity: '', subagentCalls: 0, lastStepMs, lastStep: null, lastStepAt: null, noticeAt: null };
+  if (!text) return { activity: '', subagentCalls: 0, lastStepMs, lastStep: null, lastStepAt: null };
   const lines = text.trim().split('\n');
   let activity = '';
   let subagentCalls = 0;
@@ -328,15 +328,11 @@ export function readAntigravityTranscriptActivity(convId) {
   // a tool call or its result is a turn cut short, and a message after the last answer was not read yet.
   let lastStep = null;
   let lastStepAt = null;
-  let noticeAt = null;
   const timeOf = step => typeof step?.created_at === 'string' && Number.isFinite(Date.parse(step.created_at)) ? step.created_at : null;
   try {
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 20); i--) {
+    for (let i = lines.length - 1; i >= 0; i--) {
       const step = JSON.parse(lines[i]);
-      if (step?.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string' && STARLING_LEAD_NOTICE.test(step.content)) {
-        noticeAt ??= timeOf(step);
-        continue;
-      }
+      if (step?.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string' && STARLING_LEAD_NOTICE.test(step.content)) continue;
       lastStep = step?.type === 'PLANNER_RESPONSE'
         ? (Array.isArray(step.tool_calls) && step.tool_calls.length ? 'tool' : step.content ? 'answer' : 'other')
         : step?.type === 'ERROR_MESSAGE' ? 'error'
@@ -362,5 +358,5 @@ export function readAntigravityTranscriptActivity(convId) {
       }
     } catch {}
   }
-  return { activity, subagentCalls, lastStepMs, lastStep, lastStepAt, noticeAt };
+  return { activity, subagentCalls, lastStepMs, lastStep, lastStepAt };
 }
