@@ -4,6 +4,7 @@
 
 ### Changed
 
+- A task says what a bird would otherwise have to ask. `templates/ASSIGNMENT.md` is six labelled lines: `Outcome:`, `Role:`, `First:`, `Ask:`, `Report as:`, `Not yours:`. `./starling dispatch --task` sends a task with no `Outcome:` line as written and prints one line of advice; `./starling dispatch --help` names the six. A bird whose task leaves out the outcome, its role or what comes first asks once, with its proposal, and starts on it. A free bird says so and what it could take; one that holds too much asks what comes first.
 - `./install.sh` no longer runs the full test suite. It runs a smoke check that takes a few seconds (hcom answers, the board serves the demo swarm), then `./starling doctor`. `./install.sh --verify` runs the full suite and prints each suite as it finishes; `--no-verify` skips both. `./starling verify --smoke` runs the smoke check on its own.
 - `./starling verify` prints each suite as it finishes instead of all of them at the end.
 - `./starling ams` with no arguments prints its usage. The telemetry panel is `./starling ams status`.
