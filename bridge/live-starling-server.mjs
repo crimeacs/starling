@@ -81,6 +81,7 @@ import {
   slugifySwarmId,
   rememberThreadOrigin,
   sendWithLeadInbox,
+  claimInboxAsync,
   swarmsForMessageEvent,
   upsertSwarmSession,
 } from './multi-swarm.mjs';
@@ -1531,7 +1532,7 @@ async function refreshRoster() {
       agyRejoinRunning = true;
       const env = { ...process.env };
       for (const k of Object.keys(env)) if (/^(CLAUDE|CLAUDECODE|CODEX_|ANTIGRAVITY_|HCOM_PROCESS_ID|HCOM_INSTANCE_NAME)/.test(k)) delete env[k];
-      Promise.allSettled(missing.map(h => execHcomFastAsync(['start', '--as', h], { timeout: 5000, env })))
+      Promise.allSettled(missing.map(h => claimInboxAsync(h, { timeout: 5000, env })))
         .finally(() => { agyRejoinRunning = false; cachedRosterAt = 0; });
     }
   }

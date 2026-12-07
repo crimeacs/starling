@@ -2915,7 +2915,7 @@ async function cmdSpawn(args) {
     const peerName = name || `agy${Math.random().toString(36).slice(2, 6)}`;
     const out = execFileSync(
       process.execPath,
-      [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel],
+      [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), peerName, chosenModel, roomDir || swarmDir],
       { cwd: directory, encoding: 'utf-8', timeout: 15000 },
     );
     if (swarmId) upsertSwarmSession(RUNTIME_DIR, { id: swarmId, directory: swarmDir, handles: [peerName.trim().toLowerCase()] });
