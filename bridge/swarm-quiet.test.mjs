@@ -189,10 +189,10 @@ test('6. edit: a lead that leads other live swarms and birds that are all gone r
   // The bridge gives a swarm every message its lead sends or receives. This lead leads two other live swarms:
   // their birds write to it and it writes to them, minutes ago. None of that is work in this swarm.
   const elsewhere = [
-    { id: 11, type: 'message', ts: at(6), data: { from: 'btjudge', delivered_to: ['claudelead'], text: 'VERDICT: ACCEPT' } },
+    { id: 11, type: 'message', ts: at(6), data: { from: 'stjudge', delivered_to: ['claudelead'], text: 'VERDICT: ACCEPT' } },
     { id: 12, type: 'message', ts: at(5), data: { from: 'claudelead', thread: 'st-econ', delivered_to: ['strat-econ'], text: 'merged' } },
     { id: 13, type: 'status', ts: at(4), instance: 'claudelead', data: { status: 'active', context: 'tool:Bash' } },
-    { id: 14, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
+    { id: 14, type: 'status', ts: at(3), instance: 'stjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 15, type: 'message', ts: at(2), data: { from: '[hcom-events]', delivered_to: ['claudelead'], text: 'heron went idle' } },
   ];
   const sign = extra => lastSignOfWork({ events: [...elsewhere, ...extra], board, agents, lead: 'claudelead', members: ['claudelead', 'vire'], swarm: 'prose' });
@@ -250,9 +250,9 @@ test('7. an idle end stays ended through heartbeats and deliveries, and reopens 
     // The lead's own hcom status says nothing about this swarm: a shared lead works elsewhere.
     { id: 9014, type: 'status', ts: at(3), instance: 'lead', data: { status: 'active', context: 'tool:Bash' } },
     // A lead that leads other swarms: their birds write to it and it answers them. Not this swarm's work.
-    { id: 9015, type: 'message', ts: at(3), data: { from: 'btjudge', delivered_to: ['lead'], text: 'VERDICT: ACCEPT' } },
+    { id: 9015, type: 'message', ts: at(3), data: { from: 'stjudge', delivered_to: ['lead'], text: 'VERDICT: ACCEPT' } },
     { id: 9016, type: 'message', ts: at(3), data: { from: 'lead', thread: 'st-econ', delivered_to: ['econ'], text: 'merged' } },
-    { id: 9017, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
+    { id: 9017, type: 'status', ts: at(3), instance: 'stjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 9018, type: 'message', ts: at(2), data: { from: 'lead', thread: 'slide-end', delivered_to: ['carto'], text: 'SWARM-END: done' } },
   ];
   assert.equal(resolve(after(...stay)).ended, true, 'a heartbeat, a delivery, Starling\'s own message, an end marker and the lead working in another swarm do not reopen it');
