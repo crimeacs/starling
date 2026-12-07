@@ -1043,7 +1043,7 @@ function askTask(text) {
   if (instruction) {
     return sentenceCase(instruction.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim());
   }
-  const first = body.split(/\s*[([]/)[0]
+  const first = body
     .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
   const words = text => text.split(/\s+/).filter(Boolean).length;
   const clause = first.split(/:\s+|\s+[—–]\s+|;\s+/)[0];
@@ -1317,8 +1317,6 @@ function applyBoardMove(slot, record, subject) {
   if (resumeNudge(message)) return null;
   if (card.lane === 'done' && message.judgeRequest && beat.toIds.length && beat.toIds.every(id => slot.contributors.has(id))) return null;
   if (kind === 'help' && card.lane !== 'todo' && card.lane !== 'doing') return null;
-  // R12: a progress report moves only a card its sender holds, and only one that is not delivered yet.
-  if (kind === 'progress' && (!beat.fromId || !['todo', 'doing'].includes(card.lane) || (card.ownerId && card.ownerId !== beat.fromId))) return null;
   // R4: Starling's invitation is for one head, while that head still waits for its verdict, and
   // never to a bird that worked on the card.
   if (message.reviewRequest) {
@@ -1565,7 +1563,9 @@ function boardOutcome(slot, record, subject, ctx = {}) {
   // outside staging"), it is that bird's delivery, and the card waits for whoever asked. While a third
   // reviewer has it, a report to the requester changes nothing.
   if (slot.ask && beat.fromId === slot.ask.to && ['finding', 'verified'].includes(beat.beatKind) && !message.ams?.verdict && isOpen(card)) {
-    if (card.lane === 'review' && card.reviewerId && card.reviewerId !== slot.ask.by) return null;
+    // (Nor while a commit handed in on the card waits for its verdict: ibis #40792, a report had taken such a
+    // card from its judge and read "Reported · waiting for @lead".)
+    if (card.lane === 'review' && (card.head || (card.reviewerId && card.reviewerId !== slot.ask.by))) return null;
     const lane = applyBoardMove(slot, { ...record, report: true, beat: { ...beat, beatKind: 'handoff' } }, subject);
     if (!lane) return null;
     card.reviewerId = card.awaitingId = slot.ask.by;
@@ -1748,7 +1748,7 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // opens no card and replaces nothing. (A lead that tags nothing: its requests replace each other, below.)
   if (ask && !taskTag(record.message.text)) {
     const task = slots.filter(slot => slot.ask?.tagged && !slot.movedOn && isOpen(slot.card) && slot.origin < record.beat.seq
-      && slot.ask.by === record.beat.fromId && slot.ask.to === record.beat.toIds[0] && slot.card.thread === record.message.displayThread)
+      && slot.ask.to === record.beat.toIds[0] && slot.card.thread === record.message.displayThread)
       .sort((a, b) => b.origin - a.origin)[0];
     if (task) return task;
   }
@@ -1760,7 +1760,7 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
       const holder = slot.ask?.to || slot.progressBy;
       // Not a card with a commit handed in or a verdict on it (R4): delivered work stays open until it is judged.
       if (!slot.movedOn && slot.origin && slot.origin < record.beat.seq && holder === record.beat.toIds[0]
-        && slot.card.thread === record.message.displayThread && (!slot.ask || slot.ask.by === record.beat.fromId)
+        && slot.card.thread === record.message.displayThread
         && !slot.card.head && !['rework', 'merge'].includes(slot.card.waitingOn)) slot.movedOn = record.beat.seq;
     }
   }

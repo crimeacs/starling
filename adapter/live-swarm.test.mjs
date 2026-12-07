@@ -13,6 +13,11 @@ const distill = (maxCards, extra = {}) => distillBoardCards({ room: null, agents
 const all = distill(1000);
 const ten = distill(10);
 const key = card => card.id.split('.')[0];
+// Shapes written for one rule: a message, the board of a list of them, and one card's lane, owner and status line.
+const said = (seq, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: `2026-12-06T12:${String(Math.floor(seq / 60) % 60).padStart(2, '0')}:${String(seq % 60).padStart(2, '0')}.000000+00:00`,
+  data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread, ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+const boardOf = (list, upTo = Infinity, limit = 1000) => distillBoardCards({ room: null, agents, events: list.filter(e => e.id <= upTo), idByHandle, leadId, maxCards: limit });
+const faceOf = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
 const rows = value => Array.isArray(value) ? value : [];
 const card = seq => all.find(c => key(c) === `post-${seq}`);
 const open = c => ['todo', 'doing', 'review'].includes(c.lane);
@@ -182,6 +187,18 @@ rule(7, () => {
   const stale = { ...event(33486), id: 20000, ts: '2026-12-06T09:00:00.000000+00:00', data: { ...event(33486).data, thread: 'dock-old', delivered_to: ['dune'], mentions: ['dune'] } };
   const withStale = distillBoardCards({ room: null, agents, events: [stale, ...events], idByHandle, leadId, maxCards: 3 });
   assert.equal(withStale.find(c => key(c) === 'post-20000'), undefined);
+  // With every seat in play: ten Done cards newer than the window keep an open card of long ago off the ten;
+  // it is counted as hidden and open, not lost.
+  const done = Array.from({ length: 10 }, (_, i) => [
+    said(30000 + i * 10, 'claudelead', ['jude'], `t${i}`, 'request', `[phase: judge] Judge @aldo's table ${i}. Reply VERDICT: ACCEPT or VERDICT: REJECT.`),
+    said(30001 + i * 10, 'jude', ['claudelead'], `t${i}`, 'inform', `VERDICT: ACCEPT — table ${i} checks out on a fresh clone.\nCOUNTERFACTUAL: with the old input the check goes red.`, 30000 + i * 10)]).flat();
+  const old = said(20000, 'claudelead', ['dune'], 'dock-old', 'request', '@dune give me the exact runbook for the host: files, order, checks.');
+  const full = boardOf([old, ...done], Infinity, 10);
+  assert.deepEqual([full.length, full.filter(c => c.lane === 'done').length, full.some(c => key(c) === 'post-20000')], [10, 10, false]);
+  assert.deepEqual(full.hidden, { count: 1, open: 1 });
+  // The same card within the window is seated before a Done card.
+  const recent = boardOf([{ ...old, id: 29990 }, ...done], Infinity, 10);
+  assert.ok(recent.some(c => key(c) === 'post-29990'));
 });
 
 // 8. Every card in Doing has an owner; nobody holding it means To do, "nobody assigned" (item 7).
@@ -409,6 +426,29 @@ rule(15, () => {
     assert.equal(task.next, 'Done · verified by @lozi');
     assert.ok(!board(items(cardId)).some(c => c.thread === 'work-17688f56' || c.thread === 'work-ce99202d'), 'no card is made of a nudge or of a judge item');
   }
+  // The reminder to the owner (#35552) is filed under its card and moves nothing on it.
+  const upTo = seq => distillBoardCards({ room: null, agents: flock, events: journal.filter(e => e.id <= seq), idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems: items(taskId) })
+    .filter(c => key(c) === 'post-35297').map(c => [c.lane, c.ownerId, c.reviewerId, c.next, c.updatedSeq]);
+  assert.deepEqual(upTo(35552), upTo(35389), 'the card reads the same after the reminder as before it');
+  // So is the pass's reminder to an idle judge ("this Review card is waiting on your verdict while you are
+  // idle"): no second review request, no fresher card (ibis #40792: no rule held this line).
+  const reminder = say(35560, 'starling-work', ['lozi'], 'work-aa11bb22', 'request', ['[starling-work:aa11bb22-0000-4000-8000-000000000001] Backlog assignment', 'Requested by @lead in swarm blog.',
+    'Complete independent Judge review for "Sync the archive page" (#sync-archive): this Review card is waiting on your verdict while you are idle.',
+    'Read the candidate artifact/diff cold, run the decisive check plus at least 1 counterfactual check, and post VERDICT: ACCEPT or VERDICT: REJECT + COUNTERFACTUAL: on #thread.',
+    tail('aa11bb22-0000-4000-8000-000000000001', 'lozi')].join('\n'));
+  const reminded = [...items(taskId), { id: 'aa11bb22-0000-4000-8000-000000000001', thread: 'work-aa11bb22', deliveryEventId: 35560, assignedTo: 'lozi', autoWork: { kind: 'resume', key: `resume:review:${taskId}:ce99202d`, cardId: taskId } }];
+  const withReminder = list => distillBoardCards({ room: null, agents: flock, events: list, idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems: reminded })
+    .filter(c => c.lane !== 'cancelled').map(c => [key(c), c.lane, c.ownerId, c.reviewerId, c.next, c.updatedSeq]);
+  const untilJudgeItem = journal.filter(e => e.id <= 35389);
+  assert.deepEqual(withReminder([...untilJudgeItem, reminder]), withReminder(untilJudgeItem), 'the card reads the same after the reminder to its judge');
+  // The judge's answer to the reminder, before its verdict, leaves the card with its owner and its judge
+  // (on our own board the reminder had made the judge the owner, and the note "an open issue" of its own).
+  const note = say(35565, 'lozi', ['lead'], 'work-aa11bb22', 'inform', 'One problem so far: the link check fails on the small layout in my clone. Verdict when I know whether that is the candidate or my setup.', 35560);
+  // Nor does a reminder to another bird make that bird the owner of a card still in To do (our own board:
+  // the lead's request to one bird, a reminder to a second, and the card read as the second bird's).
+  assert.deepEqual(withReminder([journal[0], reminder]).map(row => row.slice(0, 3).concat(row[5])), [['post-35297', 'todo', ids.get('gona'), 35297]]);
+  const noted = withReminder([...untilJudgeItem, reminder, note])[0];
+  assert.deepEqual([noted[0], noted[2], noted[3]], ['post-35297', ids.get('gona'), ids.get('lozi')], `the owner is still the author and the judge the judge: ${noted[4]}`);
   // Counterfactual: before the verdict the task waits for the judge Starling sent, by name.
   const waitingCards = distillBoardCards({ room: null, agents: flock, events: journal.slice(0, -1), idByHandle: ids, leadId: ids.get('lead'), maxCards: 1000, workItems: items(taskId) })
     .filter(c => c.lane !== 'cancelled');
@@ -460,6 +500,9 @@ rule(16, () => {
   assert.ok(!noHead(journal.find(event => event.id === 37174).data.text).includes('4a0da5d'), 'the rewritten request names no head');
   assert.deepEqual(state(at(37174, rewrite(noHead))), [['post-36029', 'review', 'dipper', "Waiting for @ibis's verdict"]], 'cited, no head: still the hand-in\'s card');
   assert.equal(at(37174, rewrite(text => noCitation(noHead(text)))).length, 2, 'no citation and no head: the judge request stands alone');
+  // A citation reaches only a hand-in of its own thread: the same request on another thread stands alone.
+  const elsewhere = journal.map(event => event.id === 37174 ? { ...event, data: { ...event.data, text: noHead(event.data.text), thread: 'release-other' } } : event);
+  assert.equal(at(37174, elsewhere).length, 2, 'cited from another thread: a card of its own');
 });
 
 // 17. A request the lead has replaced takes nothing new (found on the real journal once the slice carried
@@ -534,10 +577,7 @@ rule(18, () => {
 // ---- ibis's REJECT of ab97480 (#40792) and the lead's calls (#40805): no real board gets worse. The shapes
 // below are those of a finished swarm of the founder's (one thread per version of a slide: the lead names a
 // builder and a judge, the builder posts a candidate, the lead tells the judge it is ready), in neutral words.
-const said = (seq, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: `2026-12-06T12:${String(Math.floor(seq / 60) % 60).padStart(2, '0')}:${String(seq % 60).padStart(2, '0')}.000000+00:00`,
-  data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread, ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
-const boardOf = (list, upTo = Infinity, limit = 1000) => distillBoardCards({ room: null, agents, events: list.filter(e => e.id <= upTo), idByHandle, leadId, maxCards: limit });
-const faceOf = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
+
 
 // 19. The lead's plain request does not outlive its answer (A). On head ab97480 a finished swarm gained three
 // "Not started · assigned to @judge" cards: the judge's verdict had landed on the candidate's card of the
@@ -647,6 +687,50 @@ rule(21, () => {
   assert.equal(ask('Owner request: stop judging serially. Hand each submission to a child of its own.'), 'Stop judging serially');
   // No instruction in it: the first sentence, up to its first bracket.
   assert.equal(ask('@aldo new bounded research slice from the owner (read-only, public data only, no orders). Source: an account of one trade.'), 'New bounded research slice');
+});
+
+// 22. Lines of R12 that changed real cards and that no rule held (ibis's mutants on ab97480, #40792).
+rule(22, () => {
+  // A request with a commit handed in is not replaced by the lead's next request: the bird's next commit for
+  // it is filed on it, not on the new request and not nowhere.
+  const handedIn = [
+    said(26981, 'claudelead', ['cato'], 'dock-c', 'request', '@cato write down in tools/watch/executor.py how the day maximum is kept across a restart.'),
+    said(27100, 'cato', ['jude', 'claudelead'], 'dock-c', 'inform', 'Written down and handed in: bird/cato 1111aaa, the note in tools/watch/executor.py.', 26981),
+    said(27215, 'claudelead', ['cato'], 'dock-c', 'request', '@cato now list the three inputs the replay needs, one line each.'),
+    said(27300, 'cato', ['jude', 'claudelead'], 'dock-c', 'inform', 'Addendum to my hand-in: the same note with a worked example in tools/watch/executor.py, bird/cato 2222bbb.'),
+  ];
+  const first = boardOf(handedIn).find(c => key(c) === 'post-26981');
+  assert.deepEqual([first.lane, first.head, first.updatedSeq], ['review', '2222bbb', 27300]);
+  assert.deepEqual(faceOf(boardOf(handedIn), 27215), ['todo', 'cato', 'Not started · assigned to @cato']);
+
+  // A report to the one who asked leaves a card alone that a third bird is reviewing.
+  const judged = [
+    said(31403, 'claudelead', ['cato'], 'dock-c', 'request', '@cato make the downgrade rule a flag, off by default.'),
+    said(31878, 'cato', ['jude', 'claudelead'], 'dock-c', 'inform', 'The flag is in, off by default: bird/cato a7b2692, for judging.', 31403),
+    said(31900, 'cato', ['claudelead'], 'dock-c', 'inform', 'One thing I found on the way: the replay still fails on a two-day log. It is not part of the hand-in.', 31403),
+  ];
+  const before = boardOf(judged, 31878).find(c => key(c) === 'post-31403'), after = boardOf(judged).find(c => key(c) === 'post-31403');
+  assert.deepEqual([after.lane, after.reviewerId, after.next, Boolean(after.replay?.report)], [before.lane, before.reviewerId, before.next, false]);
+  assert.deepEqual([after.head, after.next], ['a7b2692', 'Delivered · waiting for an independent verdict']);
+
+  // A report waits for the one who asked, whoever else it was sent to.
+  const reported = [
+    said(27943, 'claudelead', ['aldo'], 'map', 'request', '[task: Render the map] @aldo render the nine stops and tell me what is off.'),
+    said(28226, 'aldo', ['bree', 'claudelead'], 'map', 'inform', 'Rendered. Two stops overlap at the small size and the legend fails the contrast check.', 27943),
+  ];
+  assert.deepEqual(faceOf(boardOf(reported), 27943), ['review', 'aldo', 'Reported · waiting for @claudelead']);
+
+  // What a bird tells someone else does not answer the lead's request to it.
+  const question = said(33212, 'claudelead', ['cato'], 'dock-c', 'request', '@cato which of the two runbooks is the one on the host? One line.');
+  const toJudge = said(33300, 'cato', ['jude'], 'dock-c', 'inform', 'For your review later: the host runs the second runbook.');
+  assert.deepEqual(faceOf(boardOf([question, toJudge]), 33212), ['todo', 'cato', 'Not started · assigned to @cato']);
+  const toLead = said(33300, 'cato', ['claudelead'], 'dock-c', 'inform', 'The host runs the second runbook.');
+  assert.deepEqual(faceOf(boardOf([question, toLead]), 33212), ['cancelled', 'cato', 'Answered · nothing left']);
+
+  // A row the room calls in progress with nobody named is To do (item 7), also when its state cites a message.
+  const room = { work: [{ task: 'Write the guide for the first run', state: 'in progress, see #27100', artifact: 'docs/guide.md' }] };
+  const row = distillBoardCards({ room, agents, events: handedIn, idByHandle, leadId, maxCards: 1000 }).find(c => /^(?:work|topic)-/.test(c.id));
+  assert.deepEqual([row.lane, row.ownerId, row.next], ['todo', null, 'In progress in the room · nobody assigned']);
 });
 
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
