@@ -58,3 +58,35 @@ had been working for 4m44s (spawning a judge and workers, editing PROJECT_ROOM.m
    ("Lead is setting up · 3 birds spawned · 4m"), birds just spawned read "ready", the clock counts from `up`.
    "Idle" needs a swarm that has had work. The Antigravity lead's state: use what the bridge can already read
    (agy trajectory / relay state); if it cannot be read, say "lead status not available", never "Idle".
+
+## Addition 2026-12-07 00:40Z: mmofstrat "looks done, but the bar says active" (founder, with a screenshot)
+
+The swarm is not done. Three birds are working and the board has no card for any of it, so the rider sees
+7/10, an empty Doing lane, two old Review cards and a 6-hour-stale To do. Snapshot:
+work/release/evidence/R12/live/mmofstrat-snapshot-0034Z.json (journal ids below are in the shared journal).
+
+Work in flight with no card
+a. #34563 lead -> @btecon, thread bt-econ, intent request: a new research slice. The thread's one card
+   ("Owner Decision", #28178) is Done, and the request opened nothing. btecon reports progress on it (#39634).
+b. #37944 lead -> @btwx, thread bt-wx, intent request: follow-up work after an ACCEPT. No card; btwx reports
+   progress (#39322).
+c. #39107 @btquake -> @btjudge, "RESUBMIT after REJECT #38582" at a new head 64885ab: the card "Fast Yes"
+   (#27401) stays Done, verified by @btjudge, although its last verdict is a REJECT and a new head waits for a
+   verdict. btjudge is judging it now (#39688).
+Cards that are wrong
+d. "Readme Work" (#30929) sits in Review waiting for @btjudge since #35077; btjudge's reply "No further change
+   needed" is filed as an objection.
+e. "Owner request: stop judging serially" (#30008) is a To do card "Not started", stale 6h. It is a standing
+   instruction to a judge; nothing will ever close it.
+f. My own correction to @btjudge (#39450, sent with --task from another swarm's lead) became a Review card
+   "Starling Work" on their board, and btjudge's answer an objection on it. A message from outside the swarm, and
+   one that says "not a task for you", should open no card. (Lead's mistake to send it with --task; the board
+   should still not do this.)
+g. Titles: "Owner Work", "Starling Work", "Readme Work", "Brti Work". The title should be the task's own first
+   words, not a word plus "Work".
+h. "hidden: 13, open: 2": two open cards the rider cannot see.
+Not R12, for the owner of the stuck-bird check: it opened three help cards (#37702, #39346, #39587) on @btecon
+while a long fetch ran and reported progress between waits (btcrypto's #39600).
+
+Checkable: replay this snapshot's journal on your head. Doing shows a, b; Review shows c waiting for @btjudge;
+d is Done; e and f are no cards; no card title ends in "Work"; hidden open is 0 or shown.

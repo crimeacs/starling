@@ -167,7 +167,12 @@ test('a board where most cards closed unverified reads as such', () => {
 test('R11: the delivered file is on the card under line one, as a path a click copies', () => {
   const path = '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
   const html = renderEndSummary(base({ deliverable: { path, eventId: 31989 } }));
-  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span><span class="es-dir">/srv/decks/acme/</span><span class="es-short" aria-hidden="true">…/</span>Jo_Doe_New_Hire_IntroSlide.pptx</span><i>Copy path</i></button></dd>`));
+  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span><span class="es-dir">/<wbr>srv/<wbr>decks/<wbr>acme/<wbr></span><span class="es-short" aria-hidden="true">…/</span>Jo_<wbr>Doe_<wbr>New_<wbr>Hire_<wbr>IntroSlide.pptx</span><i>Copy path</i></button></dd>`));
+  // A long name breaks after "/" or "_" (a <wbr> after each), not inside a word; the text and what a click copies are unchanged.
+  assert.equal(html.match(/data-es-copy="([^"]*)"/)[1], path);
+  assert.equal(html.match(/<button type="button" class="es-file"[^>]*>.*?<span>(.*?)<\/span><i>/)[1].replace(/<[^>]+>/g, '').replace('…/', ''), path);
+  // COUNTERFACTUAL: a name with neither mark has no break to offer.
+  assert.doesNotMatch(renderEndSummary(base({ deliverable: { path: 'report.md' } })), /<wbr>/);
   // A narrow card (a phone) gives the folder up for "…/", so the file's name is not pushed onto a third line; a click still copies
   // the whole path and "More" shows it. COUNTERFACTUAL: on a wide card the folder is shown and the mark is not.
   const narrow = END_SUMMARY_CSS.slice(END_SUMMARY_CSS.indexOf('@container (max-width:460px){'));
