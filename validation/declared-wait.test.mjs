@@ -19,6 +19,7 @@ const source = process.env.STARLING_STALL_TEST_SOURCE || fileURLToPath(new URL('
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 const LISTEN = (name, seconds = 598) => `hcom listen ${seconds} --name ${name} 2>&1 | tail -2 | cut -c1-300; tail -1 fetch.log`;
 const FETCH = 'python3 -B fetch.py --stage candles';
+const MENTION = 'hcom send @lead --intent inform -- "the fetch runs; hcom listen 1500 is how I wait; then the tape"';
 const SUITES = 'for f in validation/a.test.mjs validation/b.test.mjs; do node --test "$f" | tail -3; done';
 
 test('a bird inside a listen or one shell command is not stuck at ten minutes; one that hangs past its wait, or makes no call at all, is', async t => {
@@ -32,7 +33,9 @@ test('a bird inside a listen or one shell command is not stuck at ten minutes; o
   writeFileSync(join(root, 'PROJECT_ROOM.md'), '# Fixture\n\n## Goal\n\nFetch the candles.\n');
   writeFileSync(join(runtime, 'bin', 'hcom'), `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args[0] === 'list') console.log(require('node:fs').readFileSync(${JSON.stringify(rosterFile)}, 'utf8'));
+// As hcom does: a row's status age is counted when the list is asked for, so the status keeps its time.
+if (args[0] === 'list') console.log(JSON.stringify(JSON.parse(require('node:fs').readFileSync(${JSON.stringify(rosterFile)}, 'utf8'))
+  .map(({ status_at, ...row }) => ({ ...row, status_age_seconds: Math.floor((Date.now() - status_at) / 1000) }))));
 else if (args[0] === 'events' && args.includes('--follow')) setInterval(() => {}, 1000);
 else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
 `, { mode: 0o755 });
@@ -71,6 +74,10 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
     { name: 'opal', age: 730, stored: LISTEN('opal'), live: LISTEN('opal') },
     // Counterfactual: the bird took a prompt 10m02s ago and has made no call since.
     { name: 'moth', age: 602, stored: '', live: '', context: 'prompt' },
+    // Counterfactual (ibis #42499): the command only mentions a wait, in a message. 12m05s old, and nothing followed.
+    { name: 'tern', age: 725, stored: MENTION, live: MENTION },
+    // Counterfactual: the roster row shows a message delivered half a minute ago; the bird's own last call is 13m10s old.
+    { name: 'lynx', age: 790, stored: SUITES, live: '', rosterContext: 'deliver:lead', rosterAge: 30 },
   ];
   const status = (name, seconds, data) => put.run(id++, iso(seconds), 'status', name, JSON.stringify(data));
   for (const bird of birds) {
@@ -81,8 +88,8 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
     status(bird.name, 30, { status: 'active', context: 'deliver:lead' });
   }
   writeFileSync(rosterFile, JSON.stringify(birds.map(bird => ({
-    name: bird.name, base_name: bird.name, tool: 'claude', directory: root, status: 'active', status_context: bird.context || 'tool:Bash', status_detail: bird.live,
-    created_at: Math.floor((now - 3600000) / 1000), status_age_seconds: bird.age, session_id: `session-${bird.name}`,
+    name: bird.name, base_name: bird.name, tool: 'claude', directory: root, status: 'active', status_context: bird.rosterContext || bird.context || 'tool:Bash', status_detail: bird.live,
+    created_at: Math.floor((now - 3600000) / 1000), status_at: now - (bird.rosterAge ?? bird.age) * 1000, session_id: `session-${bird.name}`,
   }))));
 
   bridge = spawn(process.execPath, ['bridge/live-starling-server.mjs'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
@@ -90,7 +97,7 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
   let errors = '';
   bridge.stderr.on('data', data => { errors += data; });
   const lines = createInterface({ input: bridge.stdout });
-  const timer = setTimeout(() => bridge.kill('SIGTERM'), 8000);
+  const timer = setTimeout(() => bridge.kill('SIGTERM'), 20000);
   let up = false;
   for await (const line of lines) if (line.includes('"listening":')) { up = true; break; }
   clearTimeout(timer);
@@ -98,12 +105,22 @@ else if (args[0] === 'send') console.log('{"ok":true,"event_id":7000}');
   bridge.stdout.resume();
   assert.ok(up, `the bridge starts: ${errors}`);
 
-  const response = await fetch(`http://127.0.0.1:${port}/api/snapshot?refresh=1`, { signal: AbortSignal.timeout(6000) });
-  assert.equal(response.status, 200);
-  const { stage } = await response.json();
-  assert.equal(stage.agents.filter(agent => agent.state === 'active').length, 8, 'all eight birds show Working');
-  assert.deepEqual(stage.stalls.map(stall => [stall.name, stall.reason]), [['jade', 'silent'], ['opal', 'silent'], ['moth', 'silent']],
-    'the five birds inside their call are not stalls; the over-long command, the hang and the bird that makes no call are, oldest first');
-  assert.deepEqual(stage.work.requests.map(row => [row.requestedBy, row.type]).sort(), [['jade', 'help'], ['moth', 'help'], ['opal', 'help']],
-    'a help card for each real stall and none for a bird that waits');
+  const frame = async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/snapshot?refresh=1`, { signal: AbortSignal.timeout(6000) });
+    assert.equal(response.status, 200);
+    return (await response.json()).stage;
+  };
+  const check = (stage, when) => {
+    assert.equal(stage.agents.filter(agent => agent.state === 'active').length, 10, 'all ten birds show Working');
+    assert.deepEqual(stage.stalls.map(stall => [stall.name, stall.reason]),
+      [['jade', 'silent'], ['lynx', 'silent'], ['opal', 'silent'], ['tern', 'silent'], ['moth', 'silent']],
+      `${when}: the five birds inside their call are not stalls; the over-long command, the delivery, the hang, the mention and the bird that makes no call are, oldest first`);
+  };
+  const first = await frame();
+  check(first, 'first frame');
+  assert.deepEqual(first.work.requests.map(row => [row.requestedBy, row.type]).sort(),
+    [['jade', 'help'], ['lynx', 'help'], ['moth', 'help'], ['opal', 'help'], ['tern', 'help']], 'a help card for each real stall and none for a bird that waits');
+  // The first frame is built before the status database is read; later frames read it too. The same holds then.
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  check(await frame(), 'with the status database');
 });

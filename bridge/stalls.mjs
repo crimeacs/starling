@@ -27,7 +27,9 @@ const WAIT_BELIEVED_MS = 30 * 60 * 1000;
 // minutes, which is the silent limit itself: the bird's next step then comes seconds after the limit.
 const FOREGROUND_CALL_MS = 10 * 60 * 1000;
 // Status readers (database, journal window, roster) lag one another by seconds: this close, they speak of one status.
-const SAME_STATUS_MS = 5000;
+// The roster's time is the moment "hcom list" came back less a whole number of seconds, so it can be later than
+// the event's own time by the list's five-second limit and a second of rounding.
+const SAME_STATUS_MS = 10000;
 const OPEN = new Set(['todo', 'doing', 'review']);
 const RUNNING_CHILD = new Set(['launching', 'active', 'listening', 'blocked']);
 
@@ -86,10 +88,14 @@ function handoffAwaiting(h) {
  * How long a command says it waits, in ms: the stated lengths of its "hcom listen" calls (hcom listen 595,
  * hcom listen --timeout 595), added up. 0 when it names no wait: a listen without a length waits for a day
  * by default and says nothing about when the bird will be back.
+ * Only a listen the shell would run counts: at the start of a command (after ; & | ( or a new line, with or
+ * without Starling's hcom wrapper). Quoted text and everything from a here-document on are words about a wait:
+ * a message, an echo or a file that mentions one must not give a hung bird half an hour.
  */
 export function declaredWaitMs(detail) {
+  const run = String(detail ?? '').replace(/<<[\s\S]*$/, '').replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, ' ').replace(/['"][\s\S]*$/, '');
   let seconds = 0;
-  for (const [, rest] of String(detail ?? '').matchAll(/(?:^|[\s;&|(])hcom\s+listen(?=\s|$)([^;&|\n]*)/g)) {
+  for (const [, rest] of run.matchAll(/(?:^|[;&|(\n])\s*(?:\S*hcom-env\.sh\s+)?hcom\s+listen(?=\s|$)([^;&|)\n]*)/g)) {
     const stated = /(?:^|\s)--timeout(?:=|\s+)(\d{1,6})(?=\s|$)/.exec(rest) || /^\s+(\d{1,6})(?=\s|$)/.exec(rest);
     if (stated) seconds += Number(stated[1]);
   }
