@@ -167,7 +167,7 @@ test('switched on: the notice is written into the lead\'s own conversation once,
   // The conversation got the same text under Starling's header, through agentapi, once.
   const calls = toLead(bridge);
   assert.equal(calls.length, 1, JSON.stringify(calls));
-  assert.deepEqual(calls[0].args.slice(0, 4), ['send-message', `--title=Starling: your birds wait (#${sent[0].id})`, '--', 'conv-lead']);
+  assert.deepEqual(calls[0].args.slice(0, 4), ['send-message', `--title=Starling to the lead (#${sent[0].id})`, '--', 'conv-lead']);
   const prompt = calls[0].args.at(-1);
   assert.equal(prompt, `[Starling #${sent[0].id} thread:starling-lead] to the lead:\n${sent[0].data.text}`);
   assert.match(prompt, /\nAll 2 birds have reported in swarm starling and nobody is working: the swarm has waited for you for 1[45]m\.\n2 reports from your birds since your last message in the swarm are not answered \(#2 to #3\)\. The oldest is #2 from @neon on #deck-clean/);

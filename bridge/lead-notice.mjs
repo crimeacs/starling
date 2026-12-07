@@ -1,5 +1,6 @@
-// R10: the one notice to a lead whose birds all wait for it (bridge/orchestration.mjs decides when, once per
-// spell). It goes to the lead's hcom inbox like every notice. A lead in an Antigravity conversation does not
+// R10: what Starling tells a lead about its swarm: that its birds all wait for it, and R7's notices (free
+// birds, a bird on a prompt, a takeover, an offer that reached nobody). bridge/orchestration.mjs decides when,
+// each once. It goes to the lead's hcom inbox like every notice. A lead in an Antigravity conversation does not
 // read that inbox by itself (`relayIncoming: false` keeps its birds' messages out of the rider's
 // conversation), which is how twelve reports stayed unread for 35 minutes (swarmblog, 2026-12-06).
 //
@@ -8,6 +9,17 @@
 // there, and nobody has watched one real delivery yet. With it on, the relay engine sends it (retried, never
 // twice, recorded while undelivered) and the receipt carries `relay`, a promise of how that ended
 // ('delivered', 'failed' or 'skipped'). The board says "told in its conversation" only once it is 'delivered'.
+
+/**
+ * The text as it is written into a conversation. The free-birds notice (bridge/work-watch.mjs, idleNotice)
+ * tells a lead to run `./starling end` when the goal is done. That is right in an inbox a lead reads with
+ * its rider there; written into a conversation it would wake a lead agent with nobody there and tell it to
+ * end the swarm. There it says to tell the rider.
+ */
+export function forConversation(body) {
+  return String(body ?? '').replace(/If the goal is done, run \.\/starling end --swarm [\w.-]+\. /g, 'If the goal is done, tell the rider. ')
+    .replace(/If the goal is done, run \.\/starling end --swarm [\w.-]+\.$/gm, 'If the goal is done, tell the rider.');
+}
 
 /** The switch: on only when the variable is exactly "1". */
 export function leadNudgeRelayOn(env = process.env) {
@@ -32,7 +44,7 @@ export function createLeadNotice({ send, sessions = () => ({}), relay = null, re
     return { ...receipt, relay: relay.deliver({
       key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
       thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
-      title: `Starling: your birds wait (#${receipt.event_id})`, prompt: `${header}\n${message.body}`, marker: header, asLead: true,
+      title: `Starling to the lead (#${receipt.event_id})`, prompt: `${header}\n${forConversation(message.body)}`, marker: header, asLead: true,
     }) };
   };
 }

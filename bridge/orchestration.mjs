@@ -281,6 +281,14 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     if (marker) await remindIntegrator({ target, sender: 'starling-integration', intent: 'inform', thread, body });
   }
 
+  // What Starling tells the lead about its swarm (a takeover, an offer that reached nobody, a bird on a
+  // prompt, free birds, birds that wait) goes through `nudgeLead`: the lead's hcom inbox, and where the bridge
+  // is switched to it, the lead's own Antigravity conversation (bridge/lead-notice.mjs). Two kinds stay on
+  // plain `notify`: a notice to a bird, and "#id did not reach @x". The second must: if a notice to the lead
+  // could not be written into its conversation, saying so through that same conversation would fail again,
+  // and each failure would make the next notice.
+  const tellLead = nudgeLead || notify;
+
   // One message per takeover, on the card's thread. The journal is marked before the send, so a crash or
   // an ambiguous delivery never tells the lead twice; a failed send is logged, and the board still shows it.
   async function tellLeadOfTakeovers(entry, leadHandle) {
@@ -290,7 +298,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         : cause === 'approval' ? `Work offered: @${handle} still waits on a permission prompt nobody answered (${reason || 'no detail'}).`
         : `Work moved: @${handle} ran out of ${PROVIDER_NAMES[provider] || 'harness'} capacity${until ? ` and cannot work until ${until}` : ''}.`;
       const notOn = cause !== 'approval' && PROVIDER_NAMES[provider] ? ` that is not on ${PROVIDER_NAMES[provider]}` : '';
-      await notify({
+      await tellLead({
         target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread,
         body: [
           first,
@@ -317,7 +325,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   // R14 item 5: a help or takeover request that has reached no bird a minute after it was opened. One message.
   async function tellLeadOfOverdueOffers(entry, leadHandle) {
     for (const item of claimOverdueOffers(store, entry)) {
-      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread || `${entry.id}-help`,
+      await tellLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: item.thread || `${entry.id}-help`,
         body: overdueOfferNotice(item, { lead: leadHandle }) })
         .catch(err => console.error('[starling-work] could not tell the lead that an offer reached nobody:', err.message));
     }
@@ -338,10 +346,15 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const target = sender || (handlePattern.test(lead) ? lead : null);
       // `uncertain`: the send got no answer and the conversation did not settle it. The bird may have the
       // message, so the sender is not told to send it again or to give the work away.
-      const body = (record.uncertain
-        ? `#${record.eventId} may not have reached @${record.recipient}: ${record.reason}. Ask @${record.recipient} whether it has it before you send it again or assign another bird.`
-        : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
-        + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
+      // Starling's own notice to the lead, which the bridge also writes into the lead's conversation where it
+      // is switched to (bridge/lead-notice.mjs): there is nothing to re-send and no bird to assign.
+      const ownNotice = !sender && handlePattern.test(lead) && handleOf(record.recipient) === lead && handleOf(record.from) === 'starling-work';
+      const body = ownNotice
+        ? `Starling's notice #${record.eventId} ${record.uncertain ? 'may not have been' : 'could not be'} written into your conversation: ${record.reason}. It is in this inbox${threadPattern.test(record.thread) ? `, on #${record.thread}` : ''}.`
+        : (record.uncertain
+          ? `#${record.eventId} may not have reached @${record.recipient}: ${record.reason}. Ask @${record.recipient} whether it has it before you send it again or assign another bird.`
+          : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
+          + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
       if (!target || !notify) { console.error(`[starling-work] nobody to tell: ${body}`); continue; }
       await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
         thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body })
@@ -354,7 +367,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     for (const block of blocks) {
       if (!told.claim(`approval:${block.key}`)) continue;
       const card = (entry.stage.board || []).find(item => !item.workType && item.thread && (item.ownerId === block.agentId || item.awaitingId === block.agentId));
-      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: card?.thread || `${entry.id}-approval`,
+      await tellLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: card?.thread || `${entry.id}-approval`,
         body: approvalNotice(block, entry) })
         .catch(err => console.error(`[starling-work] could not tell the lead that @${block.handle} waits on a prompt:`, err.message));
     }
@@ -363,7 +376,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   // R7: free birds while work waits, said once per quiet spell of the lead.
   async function tellLeadOfIdle(entry, leadHandle, idle) {
     if (!told.claim(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) return;
-    await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-idle`, body: idleNotice(idle, entry) })
+    await tellLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-idle`, body: idleNotice(idle, entry) })
       .catch(err => console.error('[starling-work] could not tell the lead about idle birds:', err.message));
   }
 

@@ -1003,6 +1003,8 @@ test('R14 item 5: in the bridge: a ladder offer goes out although a newer frame 
       return { event_id: 40 + sent.length, delivered_to: [message.target] };
     },
     notify: async message => { notices.push(message); return { event_id: 900 + notices.length, delivered_to: [message.target] }; },
+    // R10: what Starling tells the lead goes through the lead's own sender (its inbox, and its conversation where switched on).
+    nudgeLead: async message => { notices.push({ ...message, toLead: true }); return { event_id: 900 + notices.length, delivered_to: [message.target] }; },
   });
   const store = createWorkStore(runtimeDir);
   const open = (id, createdAt) => store.mutate(all => {
@@ -1034,7 +1036,7 @@ test('R14 item 5: in the bridge: a ladder offer goes out although a newer frame 
     await settle();
   }
   const told = notices.filter(message => /^No offer delivered: /.test(message.body));
-  assert.deepEqual(told.map(message => [message.target, message.thread, message.intent]), [['lead', 'deck-2', 'inform']]);
+  assert.deepEqual(told.map(message => [message.target, message.thread, message.intent, message.toLead]), [['lead', 'deck-2', 'inform', true]]);
   assert.match(told[0].body, /^No offer delivered: the help request of @demo has reached no bird in 2 minutes\.\n/);
   assert.match(told[0].body, /--as lead$/);
 });
