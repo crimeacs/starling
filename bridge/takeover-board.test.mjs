@@ -226,3 +226,28 @@ test('R14 item 3: no Doing card is drawn under a bird that is out of capacity, a
   // No bird is out of capacity: the board is the one that came in.
   assert.equal(takeoverBoard(board, requests, { agents: agents.map(item => ({ ...item, capacity: { state: 'available' } })), lead: 'lead' }), board);
 });
+
+// From the judge round on b261978 (osprey #41112): the mutant that dropped this guard survived. An ended swarm's
+// board is its record. Nothing waits for a bird there, so its cards stay where the journal left them.
+test('R14 item 3: the board of a swarm that has ended is not moved, by either sign of the end', async t => {
+  const w = swarm(t);
+  const live = await w.frame();
+  assert.deepEqual([card(live).lane, card(live).ownerId ?? null, Boolean(card(live).takeover)], ['todo', null, true], 'while the swarm runs the card waits in To do');
+  const grounded = CARD.ownerId.split('/')[1];
+  const asEnded = extra => ({ id: SWARM, goal: { startedAt: STARTED }, model: { agents: [] }, ...(extra.entry || {}), stage: { stalls: [],
+    agents: [agent(grounded, 'active', 'Codex'), ...live.stage.agents.filter(item => item.id !== CARD.ownerId).map(item => agent(item.id.split('/')[1], 'listening'))],
+    board: [{ ...CARD }, { ...OTHER }], ...(extra.stage || {}) } });
+  const sentBefore = w.sent.length;
+  for (const [sign, extra] of [
+    ['the end record', { entry: { ended: { at: '2026-12-06T23:00:00Z', reason: 'done' } } }],
+    ['the lifecycle', { stage: { lifecycle: { state: 'ended' } } }],
+  ]) {
+    const ended = await w.frame(asEnded(extra));
+    assert.deepEqual(face(card(ended)), ['doing', CARD.ownerId, null, null], `${sign}: the card is where the journal has it`);
+    assert.equal(ended.stage.board.some(item => item.takeover), false, `${sign}: no card was moved`);
+    assert.equal(journalBoard(ended.stage.board), ended.stage.board, `${sign}: the board is the journal's board`);
+  }
+  assert.equal(w.sent.length, sentBefore, 'an ended swarm is offered nothing');
+  // The same swarm, running: the card is moved again.
+  assert.equal(card(await w.frame(asEnded({}))).lane, 'todo');
+});
