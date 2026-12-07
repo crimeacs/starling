@@ -695,7 +695,7 @@ export const IDLE_RESUME_AFTER_MS = 120_000;
  */
 export function reconcileBoardUtilization(store, entry, requests, {
   workers = [], events = [], lead = null, now = Date.now(),
-  graceMs = IDLE_STEAL_GRACE_MS, resumeAfterMs = IDLE_RESUME_AFTER_MS, reviews = true,
+  graceMs = IDLE_STEAL_GRACE_MS, resumeAfterMs = IDLE_RESUME_AFTER_MS, reviews = true, delivered = new Map(),
 } = {}) {
   const board = Array.isArray(entry.stage?.board) ? entry.stage.board : [];
   const openReqs = Array.isArray(entry.model?.room?.openRequests) ? entry.model.room.openRequests : [];
@@ -756,6 +756,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
       const holderId = card.lane === 'doing' ? card.ownerId : (card.reviewerId || card.awaitingId);
       const holder = handleOf(holderId);
       if (!holder || holder === lead || !idleByHandle.has(holder)) continue;
+      // R10: a bird that has delivered this card is not idle on it (bridge/swarm-quiet.mjs, deliveredCards).
+      if (card.lane === 'doing' && delivered.has(card.id)) continue;
       if (card.thread && coveredThreads.has(card.thread)) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < resumeAfterMs) continue;
