@@ -606,6 +606,8 @@ function renderTimelineScrubber(snap, activeIdx) {
     const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
     const replaying = replayMode && tl.length > 0;
     const ended = !replaying && stg.lifecycle?.state === 'ended';
+    // The board's head says "Finished" for an ended swarm whose delivery was accepted (endSummary.finished): so does this bar, without the count.
+    const finished = ended && stg.endSummary?.finished === true;
     const complete = !replaying && !ended && stg.lifecycle?.complete === true;
     const awaitingIntegration = !replaying && !ended && stg.lifecycle?.awaitingIntegration === true;
     const integrationHandle = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(stg.integrator?.handle || '') ? stg.integrator.handle : '';
@@ -657,6 +659,7 @@ function renderTimelineScrubber(snap, activeIdx) {
     const returnLabel = stg.lifecycle?.state === 'ended' ? 'Ended board' : LIVE_WORD;
     const where = replaying
       ? (replayTimer ? 'Replay ' + stepFrac : `Paused ${stepFrac} · ${returnLabel} ↩`)
+      : finished ? 'Finished'
       : ended ? 'Ended'
       : complete ? 'All work done · ./starling end'
       : awaitingIntegration ? pendingCheck
@@ -675,7 +678,7 @@ function renderTimelineScrubber(snap, activeIdx) {
       : 'No board cards';
     timePill.title = replaying
       ? `Replaying beat ${activeIdx + 1} of ${tl.length} (${num(shownPct)}%, ${num(shownDone)}/${num(shownTotal)} verified) · Return to ${returnLabel}`
-      : ended ? `Ended · ${finalResult}`
+      : ended ? `${finished ? 'Finished' : 'Ended'} · ${finalResult}`
       : complete || awaitingIntegration ? completionHint
       : quiet ? quietHint
       : isStalled
@@ -683,13 +686,13 @@ function renderTimelineScrubber(snap, activeIdx) {
         : `${LIVE_WORD === 'Live' ? 'Live stream' : 'Recorded replay'} — ${activeCount} active ${activeCount === 1 ? 'agent' : 'agents'}${utilSummary}${ageLabel ? ` · last beat ${ageLabel === 'now' ? 'just now' : ageLabel + ' ago'}` : ''} · ${num(shownPct)}% overall · ${num(shownDone)}/${num(shownTotal)} verified done · ${liveSum.review || 0} in review · ${liveSum.doing || 0} doing · ${liveSum.todo || 0} queued`;
     timePill.setAttribute('aria-label', replaying
       ? `Step ${activeIdx + 1} of ${tl.length}: ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Return to ${returnLabel}`
-      : ended ? `Ended · ${finalResult}`
+      : ended ? `${finished ? 'Finished' : 'Ended'} · ${finalResult}`
       : complete ? completionHint
       : quiet ? `${quietWord}${quiet.state === 'finished' && quietLeft ? `. Left: ${quietLeft}` : ''}. ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`
       : isStalled
         ? `Stalled ${ageLabel}: 0 active agents, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done. Inspect blockers`
         : `${LIVE_WORD}: ${activeCount} active, ${num(shownPct)}%, ${num(shownDone)} of ${num(shownTotal)} done`);
-    const stats = ended && num(shownTotal) === 0 ? ''
+    const stats = finished || (ended && num(shownTotal) === 0) ? ''
       : '<span class="tp-pct">' + num(shownPct) + '<i>%</i></span>' +
         '<span class="tp-done">' + ICONS.check + num(shownDone) + '/' + num(shownTotal) + '</span>';
     timePill.innerHTML = '<span class="tp-step">' + where + '</span>' + stats;
@@ -1473,6 +1476,7 @@ function scopedSnapRaw(snap) {
 function swarmTabMeta(sw) {
   const sum = sw.stage?.summary;
   const ended = sw.ended || sw.stage?.lifecycle?.state === 'ended';
+  if (ended && sw.stage?.endSummary?.finished === true) return 'Finished';
   if (ended) return Number(sum?.total) > 0 ? `Ended · ${Number(sum.done) || 0}/${Number(sum.total)}` : 'Ended';
   if (Number(sum?.total) > 0) return `${Number(sum.done) || 0}/${Number(sum.total)}`;
   const n = (sw.model?.agents || sw.stage?.agents || []).length;

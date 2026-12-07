@@ -860,6 +860,28 @@ test('ended stage and tab stay selected, and replay displays the earlier board w
   assert.equal(page.stageUpdates.at(-1).model.ams.phase, 'backtrack');
   page.api.exitReplay();
   assert.equal(page.stageUpdates.at(-1).model.lifecycle.state, 'ended');
+
+  // R11: when the end summary is marked finished (the delivery was accepted and nothing was worked on after), the
+  // board's head says "Finished" with no count. The replay bar and the tab say the same, not "Ended · 0/1".
+  const done = structuredClone(next);
+  done.swarms[1].stage.endSummary = { finished: true, source: 'board', parts: { conclusion: 'Finished: the report (report.md), accepted by @rook.' } };
+  page.send('snapshot', done);
+  assert.match(pill.innerHTML, /<span class="tp-step">Finished<\/span>$/, 'the bar says Finished and shows no percent or count');
+  assert.doesNotMatch(pill.innerHTML, /Ended|tp-pct|tp-done/);
+  assert.match(pill.title, /^Finished · 0 of 1 verified/, 'the count stays on hover');
+  assert.match(page.tabs.innerHTML, /<span class="swarm-tab-meta">Finished<\/span>/);
+  assert.doesNotMatch(page.tabs.innerHTML, /Ended · 0\/1/);
+  // In a replay of the same swarm the bar is a replay's, as before.
+  page.api.enterReplay(1);
+  assert.doesNotMatch(pill.innerHTML, /Finished/);
+  assert.match(pill.innerHTML, /tp-pct.*tp-done/, 'a replay keeps its percent and count');
+  page.api.exitReplay();
+  // COUNTERFACTUAL: the same snapshot with a summary that is not finished keeps "Ended" and its count.
+  done.swarms[1].stage.endSummary.finished = false;
+  page.send('snapshot', done);
+  assert.match(pill.innerHTML, /Ended/);
+  assert.match(pill.innerHTML, /tp-done/);
+  assert.match(page.tabs.innerHTML, /Ended · 0\/1/);
   assert.match(root.innerHTML, /Closed · unverified/);
   inspector.destroy();
 });
