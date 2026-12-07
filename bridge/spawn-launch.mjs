@@ -297,6 +297,20 @@ export function planWorktree({ swarmDir, codeRoot, gitTop = gitMainTop }) {
   return { repo, room: room === repo ? null : room };
 }
 
+/**
+ * What `up` prints before it opens an Antigravity conversation (R17). A peer nobody asked for is a new
+ * conversation in the rider's own Antigravity app: `up` starts one by default once the bridge knows the app,
+ * so a swarm's first `up` starts none and its second one does. The line says why, what it makes, how to start
+ * without it and how to take it out again. `asked`: the rider passed --antigravity N.
+ */
+export function antigravityPeerNotice({ name, model = 'flash', asked = false, swarm = '' } = {}) {
+  const what = `@${name}, a new conversation in your Antigravity app (model ${model})`;
+  if (asked) return `Starting the Antigravity peer you asked for: ${what}.`;
+  const stop = `./starling stop @${name}${swarm ? ` --swarm ${swarm}` : ''}`;
+  return `Antigravity is open on this machine, so this swarm gets one Antigravity peer by default: ${what}.\n`
+    + `  Start without it: add --antigravity 0. Take it out again: ${stop} (the conversation stays in the app).`;
+}
+
 /** `up` without --dir keeps a registered swarm's directory; only a new swarm defaults to the root. */
 export function upDirectory({ explicitDir = '', swarmId = '', swarms = {}, root, slugify = s => s }) {
   if (explicitDir) return resolve(explicitDir);

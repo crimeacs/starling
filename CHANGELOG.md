@@ -16,6 +16,7 @@
 - When the ended board is headed "Finished", the swarm's tab and the bar under the stage say "Finished" too. On a phone the end card grows to show all four lines without a scroll inside it.
 - Work by birds the swarm does not list counts toward its summary when they wrote on a thread of one of its cards.
 - No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then grows past the board to the height of its text.
+- `./starling up` says what it is about to open before it starts an Antigravity peer nobody asked for: the peer's name, that it is a new conversation in your Antigravity app, how to start without it (`--antigravity 0`) and how to take it out again. A swarm's first `up` starts no such peer and a later one does, once the bridge has found the app.
 
 ### Fixed
 

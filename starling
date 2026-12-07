@@ -845,7 +845,7 @@ async function cmdUp(args) {
   const { slugifySwarmId } = await import('./bridge/multi-swarm.mjs');
   const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
-  const { upDirectory } = await import('./bridge/spawn-launch.mjs');
+  const { antigravityPeerNotice, upDirectory } = await import('./bridge/spawn-launch.mjs');
   const cwd = process.cwd();
   const implicitDir = !explicitDir && !swarmId && cwd !== ROOT && !cwd.startsWith(`${ROOT}/`) ? cwd : '';
   const selectedDir = explicitDir || implicitDir;
@@ -1059,7 +1059,8 @@ async function cmdUp(args) {
   for (let i = 1; i <= effectiveWantAgy; i++) {
     const name = isSecondarySwarm ? `${effectiveSwarmId}agy${i}` : `agypeer${i}`;
     const chosenAgy = (!agyModel || agyModel === 'auto' ? autoRec.antigravity.model : agyModel) || 'flash';
-    console.log(`Spawning official Antigravity peer conversation (${name}, model=${chosenAgy})...`);
+    // Said before the conversation is opened, never after (R17).
+    console.log(antigravityPeerNotice({ name, model: chosenAgy, asked: wantAgy !== null, swarm: isSecondarySwarm ? effectiveSwarmId : '' }));
     try {
       execFileSync(process.execPath, [join(ROOT, 'bridge', 'spawn-official-antigravity.mjs'), name, chosenAgy], {
         stdio: 'ignore',

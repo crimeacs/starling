@@ -4,10 +4,10 @@
 // Everything here is a fixture: a copy of ./starling with a fake hcom that records its calls, fake `claude` and
 // `codex` binaries, and a runtime/harness-capacity.json written by the test. No bird is started.
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { HARNESS_CAPACITY_FILE, untilText } from '../bridge/harness-capacity.mjs';
+import { antigravityPeerNotice } from '../bridge/spawn-launch.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const exec = promisify(execFile);
@@ -246,3 +247,67 @@ test('R14: up refuses a bird count asked for on a harness that is out of capacit
   assert.doesNotMatch(plain.stdout, /out of capacity/);
   assert.equal(launches().at(-1), 'codex');
 });
+
+test('R17: up says what it is about to open before it starts an Antigravity peer nobody asked for', async t => {
+  const { fixture, env } = fixtureOf(t);
+  for (const path of ['adapter', 'bridge', 'ui']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  // The real script opens a conversation in the rider's own Antigravity app. The fixture's copy is replaced
+  // before any `up` runs: this one only writes down that it was called, with what, and what `up` had printed
+  // by then.
+  const called = join(fixture, 'agy-called.jsonl');
+  const printed = join(fixture, 'up-stdout.txt');
+  writeFileSync(join(fixture, 'bridge/spawn-official-antigravity.mjs'), `import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(called)}, JSON.stringify({ args: process.argv.slice(2), printedBefore: readFileSync(${JSON.stringify(printed)}, 'utf8') }) + '\\n');
+`);
+  const calls = () => (existsSync(called) ? readFileSync(called, 'utf-8').trim().split('\n').map(line => JSON.parse(line)) : []);
+  const directory = join(fixture, 'project');
+  mkdirSync(directory);
+  const server = createServer((req, response) => {
+    if (req.url === '/api/health') response.end(JSON.stringify({ ok: true, root: fixture }));
+    else { response.statusCode = 404; response.end('{}'); }
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  // stdout goes to a file, so the stand-in script can read what was printed before it was started. (The
+  // fixture bridge answers only /api/health, so `up` fails after its launches; that is not what is tested.)
+  const up = async (...args) => {
+    const out = openSync(printed, 'w');
+    const child = spawn(process.execPath, ['starling', 'up', '--swarm', 'darkmode', '--dir', directory, '--goal', 'Support dark mode', '--claude', '0', '--codex', '0', ...args],
+      { cwd: fixture, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: env.HOME, STARLING_PORT: String(server.address().port) }, stdio: ['ignore', out, 'ignore'], timeout: 20000 });
+    await once(child, 'close');
+    closeSync(out);
+    return readFileSync(printed, 'utf-8');
+  };
+  const appKnown = () => writeFileSync(join(fixture, 'runtime', 'agy-ls-env.json'), JSON.stringify({ lsAddress: '127.0.0.1:1', csrfToken: 'fixture' }));
+
+  // A swarm's first `up`: the bridge has not found the app yet, so no peer is started and nothing is said.
+  assert.doesNotMatch(await up(), /Antigravity/);
+  assert.deepEqual(calls(), []);
+
+  // The app is known and nobody passed --antigravity: one peer by default, and the line comes first.
+  appKnown();
+  const said = await up();
+  const [first] = calls();
+  assert.equal(calls().length, 1);
+  assert.equal(first.args[0], 'darkmodeagy1');
+  const notice = antigravityPeerNotice({ name: 'darkmodeagy1', model: first.args[1], swarm: 'darkmode' });
+  assert.equal(notice, `Antigravity is open on this machine, so this swarm gets one Antigravity peer by default: @darkmodeagy1, a new conversation in your Antigravity app (model ${first.args[1]}).\n`
+    + '  Start without it: add --antigravity 0. Take it out again: ./starling stop @darkmodeagy1 --swarm darkmode (the conversation stays in the app).');
+  assert.ok(said.includes(`${notice}\n`), said);
+  assert.ok(first.printedBefore.includes(`${notice}\n`), `the line was printed before the conversation was opened, not after: ${JSON.stringify(first.printedBefore)}`);
+
+  // COUNTERFACTUAL: the same machine with --antigravity 0 starts no peer and says nothing about one.
+  appKnown();
+  assert.doesNotMatch(await up('--antigravity', '0'), /Antigravity/);
+  assert.equal(calls().length, 1);
+
+  // A peer the rider asked for is announced too, in one line, without the "by default" advice.
+  appKnown();
+  const asked = await up('--antigravity', '1');
+  assert.equal(calls().length, 2);
+  assert.ok(asked.includes(`Starting the Antigravity peer you asked for: @darkmodeagy1, a new conversation in your Antigravity app (model ${calls()[1].args[1]}).\n`), asked);
+  assert.doesNotMatch(asked, /by default|--antigravity 0/);
+  // The home swarm's stop command names no swarm.
+  assert.ok(antigravityPeerNotice({ name: 'agypeer1' }).endsWith('Take it out again: ./starling stop @agypeer1 (the conversation stays in the app).'));
+});
+
