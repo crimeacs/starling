@@ -296,7 +296,7 @@ test('a command run from a swarm\'s folder uses that swarm; dispatch takes --swa
   const inside = join(fixture, 'work', 'notes');
   for (const path of [deep, twin, elsewhere, join(repo, 'vendor', 'lib'), join(inside, 'drafts'), join(fixture, 'work', 'other')]) mkdirSync(path, { recursive: true });
   writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({ swarms: {
-    myapp: { id: 'myapp', directory: repo, lead: { handle: 'bigboss' } },
+    myapp: { id: 'myapp', directory: repo, lead: { handle: 'atlas' } }, // a lead with no roster row and no inbox name
     lib: { id: 'lib', directory: join(repo, 'vendor', 'lib') },
     twina: { id: 'twina', directory: twin }, twinb: { id: 'twinb', directory: twin },
     // As on the machine that builds Starling: swarms started with no folder of their own sit on the checkout.
@@ -410,7 +410,8 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
   assert.deepEqual(sent(await cli(deep, 'dispatch', '@soda', '--', 'Read the parser')), [['myapp-soda']]);
   assert.deepEqual(sent(await cli(elsewhere, 'dispatch', '--swarm', 'lib', '@rill', '--', 'Read the parser')), [['lib-rill']]);
   assert.deepEqual(sent(await cli(deep, 'dispatch', '--swarm', 'lib', '@rill', '@lib-rill', '--', 'Read the parser')), [['lib-rill']], '--swarm wins; a full name is the same bird');
-  assert.deepEqual(sent(await cli(deep, 'dispatch', '@bigboss', '--intent', 'inform', '--', 'Done')), [['bigboss']], 'the swarm\'s lead is one of its own');
+  assert.deepEqual(sent(await cli(deep, 'dispatch', '@atlas', '--intent', 'inform', '--', 'Done')), [['atlas']], 'the swarm\'s lead is one of its own');
+  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'lib', '@atlas', '--', 'x')).stderr, /@atlas is not a bird of swarm "lib"/, 'and nobody in another swarm');
   // A lead inbox is no swarm's bird and every bird may write to it: 19 birds on the building machine work in
   // their swarm's folder and report to @claudelead from there.
   assert.deepEqual(sent(await cli(join(inside, 'drafts'), 'dispatch', '@claudelead', '@codexlead', '--intent', 'inform', '--', 'Done')), [['claudelead', 'codexlead']]);
@@ -418,7 +419,7 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
   // What heron did: the colour read as a name. Refused with the swarm's own birds; nothing is sent.
   const copper = await cli(deep, 'dispatch', '@soda', '@copper', '--', 'Read the parser');
   assert.notEqual(copper.status, 0);
-  assert.match(copper.stderr, /@copper is not a bird of swarm "myapp"\. Its birds: @kiva \(Codex\), @soda \(Claude Code\), @tern \(Antigravity\); its lead: @bigboss\. For a bird of another swarm, name that swarm: --swarm <id>\./);
+  assert.match(copper.stderr, /@copper is not a bird of swarm "myapp"\. Its birds: @kiva \(Codex\), @soda \(Claude Code\), @tern \(Antigravity\); its lead: @atlas\. For a bird of another swarm, name that swarm: --swarm <id>\./);
   assert.deepEqual(sent(copper), []);
   // Another swarm's bird is not this swarm's, by either name.
   assert.match((await cli(deep, 'dispatch', '@lib-rill', '--', 'x')).stderr, /@lib-rill is not a bird of swarm "myapp"/);
