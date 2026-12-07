@@ -531,5 +531,66 @@ rule(18, () => {
   assert.equal(label('[task: 4a0da5d] see the thread.', ['dipper']), 'Release Capacity');
 });
 
+// ---- ibis's REJECT of ab97480 (#40792) and the lead's calls (#40805): no real board gets worse. The shapes
+// below are those of a finished swarm of the founder's (one thread per version of a slide: the lead names a
+// builder and a judge, the builder posts a candidate, the lead tells the judge it is ready), in neutral words.
+const said = (seq, from, to, thread, intent, text, replyTo = 0) => ({ id: seq, type: 'message', instance: from, ts: `2026-12-06T12:${String(Math.floor(seq / 60) % 60).padStart(2, '0')}:${String(seq % 60).padStart(2, '0')}.000000+00:00`,
+  data: { from, delivered_to: to, mentions: to, scope: 'mentions', sender_kind: 'instance', intent, text, thread, ...(replyTo ? { reply_to: String(replyTo), reply_to_local: replyTo } : {}) } });
+const boardOf = (list, upTo = Infinity, limit = 1000) => distillBoardCards({ room: null, agents, events: list.filter(e => e.id <= upTo), idByHandle, leadId, maxCards: limit });
+const faceOf = (cards, seq) => { const c = cards.find(c => key(c) === `post-${seq}`); return c ? [c.lane, String(c.ownerId || '').split('/').pop(), c.next] : null; };
+
+// 19. The lead's plain request does not outlive its answer (A). On head ab97480 a finished swarm gained three
+// "Not started · assigned to @judge" cards: the judge's verdict had landed on the candidate's card of the
+// same thread, or the judge never took the request up and has answered the lead on later versions since.
+rule(19, () => {
+  const v7 = [
+    said(30327, 'claudelead', ['aldo', 'jude'], 'v7', 'request', '[task: Candidate v7, three columns] @aldo build it from the v6 file. @jude judges it when it is posted.'),
+    said(30539, 'aldo', ['claudelead', 'jude'], 'v7', 'request', 'CANDIDATE: v7 built. @jude @claudelead\n- slide-v7.pptx, three balanced columns. The render check passes on both sizes.', 30327),
+    said(30556, 'claudelead', ['jude'], 'v7', 'request', '@jude candidate v7 is posted. Judge it against the checklist and reply with a verdict line.'),
+    // (On the journal the review queue asked the judge once more, and the verdict is the reply to that.)
+    said(32290, 'claudelead', ['jude'], 'v7', 'request', '[phase: judge] Judge candidate v7 of @aldo from your own render of the file. Reply VERDICT: ACCEPT or VERDICT: REJECT with the item that fails.'),
+    said(32361, 'jude', ['claudelead', 'aldo'], 'v7', 'inform', 'VERDICT: ACCEPT — v7 passes the checklist on a fresh render.\nCOUNTERFACTUAL: the v6 file fails item 3, as it should.', 32290),
+  ];
+  assert.deepEqual(faceOf(boardOf(v7, 30556), 30556), ['todo', 'jude', 'Not started · assigned to @jude']);
+  const end = boardOf(v7);
+  assert.deepEqual(faceOf(end, 30327), ['done', 'aldo', 'Done · verified by @jude'], 'the verdict is on the card of the candidate');
+  assert.deepEqual(faceOf(end, 30556), ['cancelled', 'jude', 'Answered · nothing left'], 'and the request for it is answered');
+  // Controls. What another bird sends on the thread answers nothing; nor does what the judge sends someone else.
+  for (const [from, to] of [['aldo', ['claudelead', 'jude']], ['jude', ['aldo']]]) {
+    const other = v7.map(e => e.id === 32361 ? said(32361, from, to, 'v7', 'inform', 'The render of v7 is saved under out/ for whoever wants it.', 32290) : e);
+    assert.deepEqual(faceOf(boardOf(other), 30556), ['todo', 'jude', 'Not started · assigned to @jude'], `${from} to ${to}`);
+  }
+  // Never taken up: the judge said nothing on v4, the lead went on to v5 on a thread of its own, the judge
+  // answered there, and the board has moved on by more than its window of fresh work (1200 events).
+  const v4 = [
+    said(28968, 'claudelead', ['aldo'], 'v4', 'request', '[task: Build v4, no empty column] @aldo build it from the v3 file.'),
+    said(29048, 'aldo', ['claudelead', 'jude'], 'v4', 'request', 'CANDIDATE: v4 built. @jude @claudelead\n- slide-v4.pptx, no empty column.'),
+    said(29059, 'claudelead', ['jude'], 'v4', 'request', '@jude candidate v4 is ready! Judge it against the checklist and reply with a verdict line.'),
+    said(29645, 'claudelead', ['jude'], 'v5', 'request', '@jude v5 replaces v4. Judge v5 against the checklist and reply with a verdict line.'),
+    said(29700, 'jude', ['claudelead'], 'v5', 'inform', 'The checklist has nine items; v5 fails none that I can see so far. Verdict line follows when the render is done.', 29645),
+    said(31000, 'aldo', ['claudelead'], 'v9', 'inform', 'Note: the font file moved to assets/.'),
+  ];
+  assert.deepEqual(faceOf(boardOf(v4, 29700), 29059), ['todo', 'jude', 'Not started · assigned to @jude'], 'while the request is fresh it waits');
+  assert.deepEqual(faceOf(boardOf(v4), 29059), ['cancelled', 'jude', 'Not taken up · @jude has answered @claudelead since']);
+  assert.equal(boardOf(v4).find(c => key(c) === 'post-29059').retiredAs, 'not-taken');
+  // Controls: a judge that has answered nothing since may still be about to start; one that replied on the request took it.
+  assert.deepEqual(faceOf(boardOf(v4.filter(e => e.id !== 29700)), 29059), ['todo', 'jude', 'Not started · assigned to @jude']);
+  const asked = [...v4, said(29100, 'jude', ['claudelead'], 'v4', 'inform', 'Which checklist: the one of v3 or the new one?', 29059)].sort((x, y) => x.id - y.id);
+  assert.notEqual(boardOf(asked).find(c => key(c) === 'post-29059').retiredAs, 'not-taken');
+  // A candidate the named judge has accepted is not "waiting for a judge" (on main this card was retired as
+  // answered; ab97480 left it open for ever). The judge had acknowledged the request first and so held the card.
+  const v5 = [
+    said(29287, 'claudelead', ['aldo', 'jude'], 'v5', 'request', '[task: Candidate v5, picture first] @aldo build it. @jude judges it when it is posted.'),
+    said(29422, 'jude', ['claudelead'], 'v5', 'ack', 'Ready: the checklist and the render script are verified on v4.', 29287),
+    said(29600, 'aldo', ['claudelead', 'jude'], 'v5', 'request', 'CANDIDATE: v5 built. @jude @claudelead\n- slide-v5.pptx, the picture first.', 29287),
+    said(30036, 'jude', ['claudelead', 'aldo'], 'v5', 'inform', 'VERDICT: ACCEPT — v5 passes the checklist on a fresh render.\nCOUNTERFACTUAL: with the picture moved back, item 2 fails.', 29600),
+  ];
+  assert.equal(faceOf(boardOf(v5, 29600), 29287)[0], 'review', 'the candidate waits');
+  assert.ok(!['todo', 'doing', 'review'].includes(faceOf(boardOf(v5), 29287)[0]), `judged, so not open: ${faceOf(boardOf(v5), 29287)}`);
+  // Control: a candidate nobody has judged stays (rule 15); so does one the judge rejected.
+  const rejected = v5.map(e => e.id === 30036 ? said(30036, 'jude', ['claudelead', 'aldo'], 'v5', 'inform', 'VERDICT: REJECT — item 2 fails: the picture is clipped at the small size.', 29600) : e);
+  assert.ok(['todo', 'doing', 'review'].includes(faceOf(boardOf(rejected), 29287)[0]));
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');

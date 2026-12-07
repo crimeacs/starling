@@ -1892,6 +1892,29 @@ function settleAnsweredRequests(slots, records, linked) {
       close(slot, { seq: Math.max(card.updatedSeq, next), lane: 'cancelled', badge: null, retiredAs: slot.ask ? 'answered' : 'moved-on' });
       continue;
     }
+    // R12 (ibis #40792 A, lead #40805): the lead's plain request does not outlive its answer. A finished swarm
+    // had gained three "Not started · assigned to @judge" cards on ab97480.
+    if (slot.ask && card.lane === 'todo') {
+      const from = record => record.beat.seq > slot.origin && record.beat.fromId === slot.ask.to && record.beat.toIds.includes(slot.ask.by);
+      // Its bird answered the one who asked, and the answer is on another card of the thread (the verdict on
+      // the candidate's card): that card carries the work. Not the bird's answer to another request of the
+      // lead's, which says nothing about this one (rule 17: #31878 answers #31403, not #31416).
+      const elsewhere = records.find(record => from(record) && (record.message.displayThread || '') === (card.thread || '')
+        && linked.get(record.beat.seq) && linked.get(record.beat.seq) !== slot && !linked.get(record.beat.seq).ask);
+      if (elsewhere) {
+        close(slot, { seq: Math.max(card.updatedSeq, elsewhere.beat.seq), lane: 'cancelled', badge: null, retiredAs: 'answered' });
+        continue;
+      }
+      // Its bird never wrote on it, has answered the same asker on something later, and the board has moved on
+      // by more than its window of fresh work: nobody is about to start it ("stop judging one at a time",
+      // six hours in To do). Taken up later, it is a card again: the board is rebuilt from the journal.
+      const since = records.find(record => from(record) && linked.get(record.beat.seq) !== slot);
+      const touched = records.some(record => record.beat.seq > slot.origin && record.beat.fromId === slot.ask.to && linked.get(record.beat.seq) === slot);
+      if (since && !touched && (records.at(-1)?.beat.seq ?? 0) - slot.origin > FRESH_WINDOW) {
+        close(slot, { seq: card.updatedSeq, lane: 'cancelled', badge: null, retiredAs: 'not-taken' });
+        continue;
+      }
+    }
     const origin = bySeq.get(slot.origin);
     const kind = origin?.beat.beatKind;
     if (!origin || !(kind === 'dispatch' || kind === 'help' || kind === 'handoff' || origin.message.judgeRequest)) continue;
@@ -1945,9 +1968,12 @@ function settleAnsweredRequests(slots, records, linked) {
     // A card that waits for the judge the requester sent it to is not "answered, nothing left" (rule 16).
     if (card.lane === 'review' && slot.judgeIds?.length && card.reviewerId && slot.judgeIds.includes(card.reviewerId) && card.reviewerId !== slot.ask?.by) continue;
     // A CANDIDATE is delivered work too (R12 rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
-    if (own.some(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind)
+    const delivered = own.filter(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind)
       // (R4: nor is the work answered by its owner saying where its branch stands while holding it back.)
-      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message)))) continue;
+      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message))).at(-1);
+    // (Delivered work a named judge has given a verdict on since is not waiting for a judge: ibis #40792 A, v5.)
+    if (delivered && !ours.some(record => record.message.ams?.verdict && record.beat.seq > delivered.beat.seq
+      && record.beat.fromId !== delivered.beat.fromId && recipients.has(record.beat.fromId))) continue;
     // R4: a recipient's verdict that the replay placed on the card it judged (by its head) is this
     // request's answer all the same: "judge wick's head" is answered by the verdict, ACCEPT or REJECT.
     const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict
@@ -2474,6 +2500,7 @@ function cardNext(card, row, labelOf) {
     case 'cancelled':
       if (card.retiredAs === 'merged') return `Folded into "${labelOf(card.mergedInto) || 'another card'}"`;
       if (card.retiredAs === 'answered') return 'Answered · nothing left';
+      if (card.retiredAs === 'not-taken') return `Not taken up${card.ownerId ? ` · ${who(card.ownerId)} has answered ${who(card.replay?.ask?.by) || 'the lead'} since` : ''}`;
       if (card.retiredAs === 'moved-on') return 'Its bird moved on to a newer request';
       return /^superseded\b/i.test(state) ? 'Superseded' : 'Cancelled';
     case 'closed':
@@ -2603,10 +2630,12 @@ function compareCards(a, b) {
     || b.updatedSeq - a.updatedSeq || a.id.localeCompare(b.id);
 }
 
+/** How far behind the newest card a card still counts as fresh work (journal events). */
+const FRESH_WINDOW = 1200;
 function selectBoard(ranked, limit) {
   if (ranked.length <= limit) return ranked;
   // Lane diversity only boosts dated active-epoch cards; undated fallbacks or ancient orphan posts (>1200 events stale) yield to newer room work.
-  const fresh = c => c.updatedSeq > 0 && (!c.id.startsWith('post-') || (ranked[0]?.updatedSeq ?? 0) - c.updatedSeq <= 1200);
+  const fresh = c => c.updatedSeq > 0 && (!c.id.startsWith('post-') || (ranked[0]?.updatedSeq ?? 0) - c.updatedSeq <= FRESH_WINDOW);
   // R12: open work that moved lately is seated first, newest first; Done cards fill the seats that are left.
   const moving = ranked.filter(c => isOpen(c) && fresh(c));
   const representatives = new Set([ranked[0], ranked.find(c => c.badge === '?' && fresh(c))]);
