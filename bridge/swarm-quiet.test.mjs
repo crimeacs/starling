@@ -351,7 +351,7 @@ test('9. the quiet spell is remembered across frames and restarts, and a new sig
   // is the one idle notice the lead gets per quiet spell.
   assert.deepEqual(young.entry.stage.stalls, []);
   assert.deepEqual(createWorkStore(runtimeDir).load(), []);
-  assert.deepEqual(sent.map(m => [m.kind, m.target, m.thread]), [['notify', 'lead', 'slide-idle']]);
+  assert.deepEqual(sent.map(m => [m.kind, m.target, m.thread]), [['nudge', 'lead', 'slide-idle']], 'the free-birds notice goes the way every notice to the lead goes');
   const kept = JSON.parse(readFileSync(memoryFile, 'utf8'))['quiet:slide:' + START].since;
   // The window has moved on and holds no sign of work, and the cards carry no time: the memory still knows.
   const later = frame();
@@ -373,7 +373,7 @@ test('9. the quiet spell is remembered across frames and restarts, and a new sig
   await delay(30);
   // A working swarm is handed board work as before R10 (the unowned To do card goes to a free bird). The lead
   // is still told once per quiet spell, not once per frame.
-  assert.equal(sent.filter(m => m.kind === 'notify').length, 1, 'three more frames, and still only the one notice');
+  assert.equal(sent.filter(m => m.target === 'lead').length, 1, 'three more frames, and still only the one notice');
 });
 
 test('10. the one idle notice tells the lead how to end the swarm', () => {
@@ -837,7 +837,7 @@ test('20. one notice, not two: the lead that is told its birds wait is not also 
   // notice about free birds goes out as on main.
   const plain = await run(false);
   assert.equal(plain.state, 'lead');
-  assert.deepEqual(plain.toLead, [['notify', 'essay-idle']]);
+  assert.deepEqual(plain.toLead, [['nudge', 'essay-idle']]);
 });
 
 test('21. reports of one spell are kept together; Starling\'s own queue items are not "queued items never taken"', () => {
@@ -967,5 +967,29 @@ test('25. the lead that was told its birds wait is not told "birds are free" a f
   assert.deepEqual([told.states, told.dispatched], [['lead', null, null], 1], 'the card went to a free bird; the swarm works again');
   assert.deepEqual(told.toLead, [['nudge', 'essay-lead']], 'one notice in the lead\'s quiet spell, not two');
   // Counterfactual: no report waited, so the lead was never told its birds wait: the free-birds notice is its one notice.
-  assert.deepEqual((await run(false)).toLead, [['notify', 'essay-idle']]);
+  assert.deepEqual((await run(false)).toLead, [['nudge', 'essay-idle']]);
+});
+
+test('26. in the minutes before the lead is told its birds wait, it is not told "birds are free" first (ibis #40282)', async t => {
+  const run = async (reported, frames) => {
+    const h = harness(t, { swarm: 'essay' });
+    const states = [];
+    for (const quietMin of frames) {
+      const fx = essay(Date.now(), quietMin);
+      // A To do card Starling cannot hand out by itself: its owner has left the swarm. Six birds are free and
+      // the lead has not dispatched for more than ten minutes, so R7's free-birds notice is due.
+      fx.entry.stage.board.push(card('notes', 'todo', { label: 'Speaker notes', ownerId: 'e/gone', thread: 'essay-notes', freshness: { lastEventAt: new Date(Date.now() - 80 * 60000).toISOString() } }));
+      if (!reported) for (const ev of fx.events) if (ev.data.from !== 'lead') ev.data.delivered_to = ev.data.delivered_to.filter(name => name !== 'lead');
+      states.push((await essayFrame(h, fx, 80))?.state ?? null);
+    }
+    return { states, toLead: h.sent.filter(m => m.target === 'lead').map(m => [m.kind, m.thread]), dispatched: h.sent.filter(m => m.kind === 'dispatch').length };
+  };
+  const before = await run(true, [5, 6]);
+  assert.deepEqual([before.states, before.dispatched], [['lead', 'lead'], 0], 'nothing is handed out; the swarm waits for its lead');
+  assert.deepEqual(before.toLead, [], 'under ten quiet minutes the lead hears nothing yet');
+  // At ten minutes it hears one thing: that its birds wait.
+  assert.deepEqual((await run(true, [12, 13])).toLead, [['nudge', 'essay-lead']]);
+  // Counterfactual: no report waits for the lead. The free-birds notice is its one notice, and it goes out in the first frame.
+  const plain = await run(false, [5]);
+  assert.deepEqual(plain.toLead, [['nudge', 'essay-idle']]);
 });

@@ -37,13 +37,15 @@ const limitedTurn = () => { const at = new Date(Date.now() - 120_000).toISOStrin
     message: `You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${retryStamp(new Date(Date.now() + 4 * 86400_000))}.` } }),
 ].join('\n') + '\n'; };
 
-function swarm(t, { lead = 'lead', runtimeDir = scratch(t) } = {}) {
+function swarm(t, { lead = 'lead', runtimeDir = scratch(t), leadSender = false } = {}) {
   const told = [];
   const make = () => createOrchestration({
     runtimeDir, getNativeStatus: () => null, refresh: () => {},
     getRegistry: () => ({ swarms: lead ? { [SWARM]: { lead: { handle: lead } } } : {} }),
     dispatch: async message => ({ event_id: 1, delivered_to: [message.target] }),
     notify: async message => { told.push(message); return { event_id: 2, delivered_to: [message.target] }; },
+    // R10: a bridge hands over the lead's own sender (its inbox, and its conversation where that is switched on).
+    ...(leadSender ? { nudgeLead: async message => { told.push({ ...message, toLead: true }); return { event_id: 3, delivered_to: [message.target] }; } } : {}),
   });
   let orch = make();
   return {
@@ -83,6 +85,12 @@ test('R14 item 6: the lead is told once that a bird did not start, with hcom\'s 
   // The name is launched again and fails again: that is another launch.
   await w.frame(flock(smoke({ incarnation: 1796000900 })));
   assert.equal(w.launches().length, 2);
+});
+
+test('R10: that a bird did not start is told through the lead\'s own sender, like Starling\'s other notices to the lead', async t => {
+  const w = swarm(t, { leadSender: true });
+  await w.frame(flock(smoke(), falcon()));
+  assert.deepEqual(w.launches().map(message => [message.target, message.toLead]), [['lead', true]]);
 });
 
 test('R14 item 6: a failed launch whose harness is out of capacity still says that it never started, and why', async t => {
