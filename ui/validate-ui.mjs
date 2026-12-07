@@ -874,6 +874,7 @@ test('ended stage and tab stay selected, and replay displays the earlier board w
   // In a replay of the same swarm the bar is a replay's, as before.
   page.api.enterReplay(1);
   assert.doesNotMatch(pill.innerHTML, /Finished/);
+  assert.match(pill.innerHTML, /tp-pct.*tp-done/, 'a replay keeps its percent and count');
   page.api.exitReplay();
   // COUNTERFACTUAL: the same snapshot with a summary that is not finished keeps "Ended" and its count.
   done.swarms[1].stage.endSummary.finished = false;
