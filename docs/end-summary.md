@@ -54,7 +54,7 @@ cites its evidence with `--evidence verdict:#<event>`, `test:#<event>`, `commit:
 
 Starling checks every citation against the journal and git. It refuses a summary when:
 
-- line one is a count, in any form: "8 of 10 cards were verified", "most of the cards", "8/10 verified",
+- line one is a count, in figures or in the common words: "8 of 10 cards were verified", "most of the cards", "8/10 verified",
   "80% of the board is verified". A figure about the thing itself ("30% smaller") is not a count,
 - line one does not name the delivered file, when the journal or the goal names one,
 - line one names a card id, a hash or an event number in place of the thing,
@@ -75,6 +75,10 @@ It may write the summary. It cannot be the outside check of it, because it worke
 - A card with no thread ties nobody, so work handed over without a card thread is not counted.
 - A tied bird's merge into main inside the goal's window is counted even if it was made for its own swarm.
 - For a goal that names no file, only a bird-written summary can name what was delivered.
+- A count spelled out in number words ("eight of ten cards were verified") is not recognised as a count.
+- Only the line that states the verdict is read for a version. "I have not opened v2" on the next line is not.
+- A card of other work on the candidate's thread, last touched between the candidate and the verdict, is treated
+  as judged by that verdict.
 - A verdict line that names no version and gives no hash counts for the last version posted before it on the
   thread. Starling cannot tell which version the judge opened.
 - A verdict line that mentions an earlier version before the one it judges ("unlike v9, v9b opens") is read as
