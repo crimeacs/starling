@@ -8,7 +8,7 @@ import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { borrowedCapacity, createHarnessCapacityStore, groundedUntil, harnessKey, UNKNOWN_RESET_MS } from './harness-capacity.mjs';
 import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards, journalBoard, takeoverBoard } from './swarm-work.mjs';
-import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
+import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch, failedLaunches, launchFailedNotice } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
@@ -359,6 +359,16 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     }
   }
 
+  // R14 item 6: a bird whose launch failed never ran. The lead hears it once per launch.
+  async function tellLeadOfFailedLaunches(entry, leadHandle, failures) {
+    for (const failure of failures) {
+      if (!told.claim(`launch:${failure.key}`)) continue;
+      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-launch`,
+        body: launchFailedNotice(failure, { ...entry, stage: { ...entry.stage, board: journalBoard(entry.stage.board || []) } }) })
+        .catch(err => console.error(`[starling-work] could not tell the lead that @${failure.handle} did not start:`, err.message));
+    }
+  }
+
   // R7: free birds while work waits, said once per quiet spell of the lead.
   async function tellLeadOfIdle(entry, leadHandle, idle) {
     if (!told.claim(`idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}`)) return;
@@ -492,6 +502,13 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           queueMicrotask(() => {
             if (canRun(entry) && isCurrent()) tellLeadOfApprovals(entry, leadHandle, untold)
               .catch(err => console.error('[starling-work] could not report a waiting prompt:', err.message));
+          });
+        }
+        const unstarted = failedLaunches(entry, { lead: leadHandle }).filter(failure => !told.has(`launch:${failure.key}`));
+        if (notify && handlePattern.test(leadHandle) && unstarted.length) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfFailedLaunches(entry, leadHandle, unstarted)
+              .catch(err => console.error('[starling-work] could not report a failed launch:', err.message));
           });
         }
         if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'

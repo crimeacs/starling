@@ -1240,4 +1240,31 @@ const board = (...cards) => ({ agents: [], board: cards });
   s.stage.destroy();
 }
 
+// R14 item 6: a bird whose launch failed is drawn, grounded, and its hover says "Launch failed" and why.
+// A name no process has joined under (an Antigravity peer's inbox before it connects) is not drawn at all.
+{
+  const kestrel = { id: 'room/kestrel', name: 'Kestrel', provider: 'Claude Code', state: 'listening', variant: 'cobalt' };
+  const smoke = { id: 'room/smoke', name: 'Smoke', provider: 'Codex', state: 'inactive', rawState: 'launch_failed', variant: 'jade',
+    stateDetail: 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s · model gpt-5-codex' };
+  const falcon = { id: 'room/falcon', name: 'Falcon', provider: 'AD-HOC', state: 'inactive', rawState: 'inactive',
+    stateDetail: 'Not connected yet: no process has joined hcom under this name · status age 300s' };
+  const one = mount({ agents: [kestrel, falcon], board: [] });
+  const alone = one.drawn.birds.length;
+  assert.ok(alone > 0 && !one.texts().some(text => /falcon/i.test(text)), `a name with no process is not on the wire: ${JSON.stringify(one.texts())}`);
+  one.stage.destroy();
+  const s = mount({ agents: [kestrel, smoke, falcon], board: [] });
+  assert.equal(s.drawn.birds.length, alone * 2, 'the failed launch is drawn beside the bird that runs; the name with no process still is not');
+  assert.ok(s.texts().some(text => /smoke/i.test(text)) && !s.texts().some(text => /falcon/i.test(text)), JSON.stringify(s.texts()));
+  const bird = s.drawn.birds.at(-1);
+  const tip = s.hoverAt(bird.x, bird.y).join(' ');
+  assert.match(tip, /Launch failed/, tip);
+  assert.match(tip, /exited 5s after spawn before ready \(exit code 137\)/, tip);
+  assert.doesNotMatch(tip, /status age|· model|Listening|Stalled|Inactive|Error|launch_failed/, tip);
+  s.stage.destroy();
+  // In a replay of an earlier moment the row's present state says nothing: it is left out, as before.
+  const replay = mount({ agents: [kestrel, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });
+  assert.equal(replay.drawn.birds.length, alone);
+  replay.stage.destroy();
+}
+
 console.log('FLOCK_STAGE_OK');

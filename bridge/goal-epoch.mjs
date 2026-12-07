@@ -318,6 +318,9 @@ export function filterStageAgentsForEpoch(stageAgents, {
     filteredOuter = stageAgents.filter(a => {
       if (a.isLead) return true;
       if (a.state === 'active' || a.state === 'launching' || a.state === 'blocked') return true;
+      // R14 item 6: a bird whose launch failed never spoke and may be on no list. It stays, so that it is shown
+      // as failed and the lead hears of it; a launch that failed before this goal began is not this goal's.
+      if (a.rawState === 'launch_failed' && !(Number.isFinite(epochStartMs) && Number.isFinite(a.incarnation) && a.incarnation * 1000 < epochStartMs)) return true;
       if (Array.isArray(a.children) && a.children.some(c => c && (c.state === 'active' || c.state === 'launching'))) return true;
       if (boardAgentIds.has(a.id)) return true;
       const raw = (rawNameById.get(a.id) || String(a.id || '').split('/').pop() || '').toLowerCase();
