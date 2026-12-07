@@ -13,6 +13,10 @@
 - An automatic review request is handed out once per commit, and it no longer makes a second card on the board.
 - A swarm whose birds have all reported, while the lead has not answered them, says so above the board, where a stall would be said, in a calm line: "Waiting for lead (@lead) · 35m · All 6 birds have reported · 12 reports unread". The pill reads "Waiting for lead · 35m". The board no longer blames a bird for a card it has delivered: a card counts as delivered when its owner's last message on it is a CANDIDATE, or another bird accepted that candidate, and nobody sent it back. After 10 minutes Starling tells the lead once in its hcom inbox, with the count and the oldest report, and the line then says "@lead was told in its inbox at 22:08Z". It says so only after the message was sent. A bridge started with `STARLING_LEAD_NUDGE_RELAY=1` also writes that one notice into an Antigravity lead's conversation; this is off by default.
 - An end record lists the birds tied to the goal: its members, and any bird that wrote on a thread of one of the board's cards while the goal ran. A card such a bird wrote on closes as "not verified", not "never started".
+- The summary on an ended board answers the goal first. Line one says what was delivered, its state and who accepted it ("Finished: the intro slide (IntroSlide.pptx, version 9), accepted by @judge."), read from the candidate and verdict messages in the journal, never from a count of cards. The delivered file's path is on the card, and the board is headed "Finished" when that file was accepted and nothing was worked on after. See [The ended board](docs/end-summary.md).
+- A bird-written summary is asked for in the same structure and is refused when line one is a count (of cards, or of what is verified, in words, as a ratio or as a percent) or does not name the delivered file.
+- Work by birds the swarm does not list counts toward its summary when they wrote on a thread of one of its cards.
+- No line of the summary is cut off on a small board; the panel drops its chips, then its labels, then scrolls.
 
 ### Fixed
 
@@ -20,6 +24,12 @@
 - "Close tab" on the board works on the first click.
 - A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
 - Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
+- A test report that negates a pass ("None of the tests pass") is no longer read as passing.
+
+### Known limits
+
+- Two swarms that use the same thread name in the same hours see each other's messages on that thread, and so each other's work in the end summary.
+- For a goal that names no file, Starling's own summary cannot name what was delivered; a bird-written one can.
 
 ### Known limits
 
