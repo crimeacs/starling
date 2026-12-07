@@ -111,10 +111,12 @@ test('R14 item 3: the card of a bird that is out of capacity waits in To do for 
 });
 
 test('R14 item 3: the same frame projected twice keeps an open takeover open; the bird that is back before anyone took it has its card again', async t => {
-  const w = swarm(t, { others: [['milo', 'active']], lead: null });
+  // No other bird and no lead: the takeover stays open, which is the state the withdrawal rule acts on.
+  const w = swarm(t, { others: [], lead: null });
   const first = await w.frame();
   assert.deepEqual(face(card(first)).slice(0, 2), ['todo', null]);
   const open = w.takeover();
+  assert.equal(open.state, 'open');
   // The board this frame wrote is read again by the next pass over the same object.
   const again = await w.frame(first);
   assert.deepEqual([w.takeover().id, w.takeover().takeover.endedAt ?? null, w.store.load().filter(row => row.takeover).length], [open.id, null, 1]);
@@ -147,10 +149,14 @@ test('R14 item 3: nobody can take it: the card says so and the Rider card stays;
     { id: 'work-t1', workType: 'help', lane: 'todo', ownerId: null, awaitingId: `${SWARM}/kestrel`, askedHandle: 'kestrel', next: 'asked @kestrel · 1m', label: 'Takeover · @volu', thread: 'deck' },
     { id: 'c-prompt', lane: 'doing', ownerId: `${SWARM}/wren`, title: 'Export', thread: 'export' },
     { id: 'work-t2', workType: 'help', lane: 'todo', ownerId: null, next: 'looking for a bird', label: 'Takeover · @wren', thread: 'export' },
+    // @volu no longer holds this one (the journal gave it to @milo since): its takeover is about to be withdrawn.
+    { id: 'c-moved-on', lane: 'doing', ownerId: `${SWARM}/milo`, title: 'Notes', thread: 'notes' },
+    { id: 'work-t3', workType: 'help', lane: 'todo', ownerId: null, next: 'looking for a bird', label: 'Takeover · @volu', thread: 'notes' },
   ];
   const takeover = (id, cardId, handle, extra = {}) => ({ id, state: 'open', takeover: { agentId: `${SWARM}/${handle}`, handle, provider: 'codex', cardId, ...extra } });
-  const out = takeoverBoard(board, [takeover('t1', 'c-review', 'volu'), takeover('t2', 'c-prompt', 'wren', { cause: 'approval', reason: 'Bash' })]);
-  assert.deepEqual(out.map(item => item.id), ['c-review', 'c-prompt', 'work-t2'], 'the capacity takeover\'s own card is left out; a takeover for another cause keeps its card');
+  const out = takeoverBoard(board, [takeover('t1', 'c-review', 'volu'), takeover('t2', 'c-prompt', 'wren', { cause: 'approval', reason: 'Bash' }), takeover('t3', 'c-moved-on', 'volu')]);
+  assert.deepEqual(out.map(item => item.id), ['c-review', 'c-prompt', 'work-t2', 'c-moved-on', 'work-t3'], 'the capacity takeover\'s own card is left out; a takeover for another cause keeps its card');
+  assert.deepEqual([out[3], out[4]], [board[4], board[5]], 'a card the grounded bird does not hold is not touched');
   assert.deepEqual(face(out[0]), ['review', `${SWARM}/milo`, `${SWARM}/kestrel`, 'waiting for a free bird: @volu ran out of Codex capacity · asked @kestrel · 1m'],
     '@milo still owns it; it now waits on the bird that was asked, not on @volu');
   assert.equal(out[1], board[2], 'a card whose bird waits on a permission prompt is not this rule\'s');
@@ -176,22 +182,31 @@ test('R14 item 3: no Doing card is drawn under a bird that is out of capacity, a
     { id: 'c-lead', lane: 'doing', ownerId: id('lead'), title: 'The lead\'s own', thread: 'lead-1' },
     { id: 'c-kestrel', lane: 'doing', ownerId: id('kestrel'), title: 'A working bird\'s', thread: 'k-1' },
   ];
+  const here = { swarm: SWARM, startedAt: STARTED };
   const requests = [
     // The queue's item on c-queue's thread, taken back from @volu and given to @kestrel.
-    { id: 'q1', type: 'help', state: 'claimed', thread: 'queue-1', assignedTo: 'kestrel', excluded: ['volu'] },
+    { ...here, id: 'q1', type: 'backlog', state: 'claimed', thread: 'queue-1', assignedTo: 'kestrel', excluded: ['volu'] },
     // A review of the same thread, with a reviewer: not a takeover of the card.
-    { id: 'r1', type: 'review', state: 'claimed', thread: 'alone', assignedTo: 'kestrel', excluded: [] },
+    { ...here, id: 'r1', type: 'review', state: 'claimed', thread: 'alone', assignedTo: 'kestrel', excluded: [] },
+    // Another swarm's queue item on a thread of the same name, taken back from its own @kira.
+    { swarm: 'other', startedAt: STARTED, id: 'q2', type: 'backlog', state: 'claimed', thread: 'alone', assignedTo: 'kestrel', excluded: ['kira'] },
+    // Two earlier takeovers of c-alone: one closed with a bird asked that never said yes, one that a bird had
+    // accepted and that was then withdrawn. Neither bird has the card.
+    { ...here, id: 't7', type: 'help', state: 'done', thread: 'alone', takeover: { agentId: id('kira'), handle: 'kira', provider: 'antigravity', cardId: 'c-alone' },
+      ask: { handle: 'kestrel', mode: 'free', at: STARTED } },
+    { ...here, id: 't8', type: 'help', state: 'done', thread: 'alone', takeover: { agentId: id('kira'), handle: 'kira', provider: 'antigravity', cardId: 'c-alone', endedAt: STARTED },
+      ask: { handle: 'kestrel', mode: 'free', at: STARTED, acceptedAt: STARTED } },
     // A takeover of c-closed that @kestrel accepted and finished; the journal's card still names @volu.
-    { id: 't9', type: 'help', state: 'done', thread: 'deck', takeover: { agentId: id('volu'), handle: 'volu', provider: 'codex', cardId: 'c-closed' },
+    { ...here, id: 't9', type: 'help', state: 'done', thread: 'deck', takeover: { agentId: id('volu'), handle: 'volu', provider: 'codex', cardId: 'c-closed' },
       ask: { handle: 'kestrel', mode: 'free', at: STARTED, acceptedAt: STARTED } },
   ];
-  const shown = takeoverBoard(board, requests, { agents, lead: 'lead' });
+  const shown = takeoverBoard(board, requests, { agents, lead: 'lead', entry: { id: SWARM, goal: { startedAt: STARTED } } });
   const of = cardId => shown.find(item => item.id === cardId);
   assert.deepEqual(face(of('c-queue')), ['doing', id('kestrel'), null, '@kestrel took this over: @volu ran out of Codex capacity']);
   assert.deepEqual(face(of('c-closed')), ['doing', id('kestrel'), null, '@kestrel took this over: @volu ran out of Codex capacity']);
   assert.equal(of('c-closed').freshness.live, false);
   assert.deepEqual([...face(of('c-alone')), of('c-alone').badge], ['todo', null, null, 'waiting for a free bird: @kira ran out of Antigravity capacity', '?'],
-    'a review on the same thread is not a takeover of the card');
+    'a review on the same thread is not a takeover of the card, and neither is another swarm\'s item');
   assert.equal(of('c-queue').badge, undefined, 'the badge the grounded bird raised goes with it');
   for (const cardId of ['c-review', 'c-lead', 'c-kestrel']) assert.equal(of(cardId), board.find(item => item.id === cardId), `${cardId} is left as it is`);
   assert.deepEqual(shown.filter(item => item.lane === 'doing' && [id('volu'), id('kira')].includes(item.ownerId)), []);

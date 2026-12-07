@@ -1017,6 +1017,9 @@ function weeklyCapacity(capacity) {
     source: text(capacity?.source),
     observedAt: text(capacity?.observedAt),
     reason: text(capacity?.reason),
+    // R14: the limit error named no reset time; the bird is held until `heldUntil` and then tried again.
+    resetUnknown: capacity?.resetUnknown === true,
+    heldUntil: text(capacity?.heldUntil),
     fiveHourPct: Number.isFinite(capacity?.fiveHourRemainingPct) && capacity.fiveHourRemainingPct >= 0
       && capacity.fiveHourRemainingPct <= 100 ? capacity.fiveHourRemainingPct : null,
   };
@@ -1026,7 +1029,7 @@ const STALE_CAPACITY_MS = 6 * 60 * 60 * 1000;
 const HARNESS_BY_VARIANT = Object.freeze({ jade: 'Codex', copper: 'Claude Code', cobalt: 'Antigravity' });
 
 function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) {
-  const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct } = weeklyCapacity(capacity);
+  const { pct, exhausted, resetsAt, source, observedAt, reason, fiveHourPct, resetUnknown, heldUntil } = weeklyCapacity(capacity);
   const harness = text(provider) || HARNESS_BY_VARIANT[variant] || 'the harness';
   const ageMs = now - Date.parse(observedAt);
   const stale = pct !== null && Number.isFinite(ageMs) && ageMs > STALE_CAPACITY_MS;
@@ -1044,7 +1047,10 @@ function weeklyCapacityLabel({ capacity, provider, variant }, now = Date.now()) 
     // clock; the date too when the reset is six days or more away, where a weekday alone could be misread).
     // What is left of other windows follows.
     const far = resetAhead && reset - now >= 6 * 24 * 60 * 60 * 1000;
-    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}` : '';
+    const held = Date.parse(heldUntil);
+    // No reset time in the error: say so, and until when the bird is held before it is tried again. None is invented.
+    const when = resetAhead ? `resets ${new Date(reset).toLocaleString([], { weekday: 'short', ...(far ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })}`
+      : resetUnknown ? `reset time unknown${Number.isFinite(held) && held > now ? `, held until ${new Date(held).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` : '';
     const weekly = pct === null ? '' : pct === 0 ? 'Weekly limit reached' : `${pct.toLocaleString()}% of weekly limit left${stale ? ` as of ${formatAge(ageMs)} ago` : ''}`;
     const name = text(provider) || HARNESS_BY_VARIANT[variant];
     return [`Out of ${name ? `${name} ` : ''}capacity`, when, fiveHourPct === 0 ? fiveHour : '', weekly, from].filter(Boolean).join(' · ');
