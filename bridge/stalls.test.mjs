@@ -209,6 +209,16 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
   assert.deepEqual(newestStatus({ at: 80000, context: bash, detail: listen }, { at: 90000 }), { at: 90000, context: '', detail: '' });
   assert.deepEqual(newestStatus({ at: 89000, context: bash, detail: listen }, { at: 90000, context: 'tool:Write', detail: 'a.md' }), { at: 90000, context: 'tool:Write', detail: 'a.md' }, 'the newest wins');
   assert.deepEqual(newestStatus(null, { at: NaN, detail: listen }, { at: undefined }), { at: -Infinity, context: '', detail: '' }, 'nothing known: no time, as before');
+  // The status database keeps the first 160 characters of a command. Where another reader has the whole text, that one counts.
+  const long = `${'x'.repeat(144)}; hcom listen 1500 --name pica`;
+  assert.deepEqual(newestStatus({ at: 90000, context: bash, detail: long.slice(0, 160), clipped: true }, { at: 90000, context: bash, detail: long }),
+    { at: 90000, context: bash, detail: long }, 'the whole text, not the clipped one that comes first');
+  assert.equal(waitOfStatus(newestStatus({ at: 90000, context: bash, detail: long.slice(0, 160), clipped: true }, { at: 89000, context: bash, detail: long })), 1500000);
+  assert.deepEqual(newestStatus({ at: 90000, context: bash, detail: listen, clipped: true }, { at: 90000 }, null), { at: 90000, context: bash, detail: listen },
+    'the database alone knows the status: its kind and its text are taken');
+  assert.equal(long.slice(0, 160).endsWith('hcom listen 15'), true);
+  assert.equal(waitOfStatus(newestStatus({ at: 90000, context: bash, detail: long.slice(0, 160), clipped: true })), 600000,
+    'a number cut by the clip can only read shorter: the shell command\'s ten minutes remain');
 }
 
 assert.equal(STALL_AFTER_MS, 30 * 60000, 'the Inspector calls an item stale after 30 minutes');

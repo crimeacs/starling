@@ -18,6 +18,8 @@ message is one), and one long command is one step however long it runs. Two kind
 - A bird that waits for a background job with `hcom listen N` has said how long it waits: it gets a card two
   minutes after those N seconds are over (Starling believes at most 30 minutes).
 
+A message that reaches the bird during the call changes neither time.
+
 For work that takes longer than ten minutes, run it in the background and wait with `hcom listen N`.
 
 One stall is one request. If the bridge restarts while the bird is still stuck, the same request comes back as it

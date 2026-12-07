@@ -113,13 +113,14 @@ export function waitOfStatus(status) {
 /**
  * A bird's latest own status, from several readers of it ({ at: ms, context, detail: its command text }, or
  * null). The newest time wins. Its context and text are the newest known among the readers that speak of
- * that same status.
+ * that same status; a reader that holds only the beginning of the text (clipped: true) gives it when no other does.
  */
 export function newestStatus(...sources) {
   const known = sources.filter(source => Number.isFinite(source?.at)).sort((a, b) => b.at - a.at);
   if (!known.length) return { at: -Infinity, context: '', detail: '' };
   const same = known.filter(source => known[0].at - source.at < SAME_STATUS_MS);
-  return { at: known[0].at, context: String(same.find(source => source.context)?.context || ''), detail: String(same.find(source => source.detail)?.detail || '') };
+  return { at: known[0].at, context: String(same.find(source => source.context)?.context || ''),
+    detail: String((same.find(source => source.detail && !source.clipped) || same.find(source => source.detail))?.detail || '') };
 }
 
 /**

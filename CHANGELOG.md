@@ -29,7 +29,7 @@
 - A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.
 - Pushing a release tag again no longer fails the hcom binaries workflow: the release's files are replaced.
 - A test report that negates a pass ("None of the tests pass") is no longer read as passing.
-- A bird inside one long call no longer gets a help card as "stuck" at ten minutes. A call is one step for Starling, however long it runs: a wait in `hcom listen 595`, or a run of test suites that Claude Code ends at ten minutes, crossed the limit by seconds before the bird's next step. A bird waiting in `hcom listen N` is now given its N seconds and two minutes (at most 30 minutes are believed); a bird in any other shell command, 12 minutes. A bird that hangs past that still gets the card.
+- A bird inside one long call no longer gets a help card as "stuck" at ten minutes. A call is one step for Starling, however long it runs: a wait in `hcom listen 595`, or a run of test suites that Claude Code ends at ten minutes, crossed the limit by seconds before the bird's next step. A bird waiting in `hcom listen N` is now given its N seconds and two minutes (at most 30 minutes are believed); a bird in any other shell command, 12 minutes. A message delivered to the bird during the call does not shorten that time. A bird that hangs past that still gets the card.
 
 ### Known limits
 
