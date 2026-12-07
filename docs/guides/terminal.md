@@ -77,6 +77,7 @@ starling dispatch @soda --thread toggle --task "Toggle component" --wait --timeo
 
 `dispatch` takes no `--swarm`: the handle finds the bird. `--wait` holds until the bird replies and prints the
 reply as JSON. Two toy tasks came back in 66 and 35 seconds.
+<!-- R17 depends: dispatch takes --swarm (dipper). Today it has none. -->
 
 The task becomes a card in To do, and a report that opens with `DONE:` moves it to Review.
 <!-- R17 depends: a plain "Done." report keeps its card (wren). Today only DONE: or HANDOFF: does. -->
@@ -144,6 +145,12 @@ the columns.
 Ending a swarm stops no process. Stop each bird with `starling stop`, and the board with `starling down`.
 
 The end card also gives the cost. The run above, two toy tasks by one bird, read "2 min worked · 625k tokens".
+
+## Other commands
+
+`starling --help` lists every command with a usage line. `ams`, `git`, `swarm` and `work` have actions of their
+own: `starling git --help` lists them, and `starling git merge --help` shows one. A usage line shows the common
+flags, not every flag. `starling verify` runs Starling's own test suite.
 
 ## Troubleshooting
 

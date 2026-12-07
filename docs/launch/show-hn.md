@@ -20,8 +20,9 @@ Let agents try things their own way. When one figures something out, help the ot
 idea behind Starling.
 
 I use Claude Code and Codex every day, and I kept being the message bus between them: copy this error to the
-other one, paste that answer back, decide who checks whose work. Starling runs several real sessions on one goal,
-each logged in as you, plus Antigravity through Google's official app. They talk over hcom, a local message bus
+other one, paste that answer back, decide who checks whose work. Starling lets you run several coding agents on one goal,
+working together, which we call swarm riding: real sessions, each logged in as you, plus Antigravity through
+Google's official app. They talk over hcom, a local message bus
 for coding agents, and you watch them on a board in your browser.
 
 You can see the board without logging in to anything:

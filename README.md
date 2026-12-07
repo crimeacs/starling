@@ -31,7 +31,7 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 [Codex](https://github.com/openai/codex).
 
 ```bash
-./install.sh             # checks tools, installs hcom, runs a short smoke check: under a minute
+./install.sh             # installs hcom, runs a smoke check: under a minute
 ./starling doctor        # what is missing and how to fix it
 ```
 
@@ -43,26 +43,32 @@ delete those links and this folder.
 
 ## Start from your agent
 
-Open the agent you already use, in the repo you want changed, and ask for a swarm. The agent you ask
+Open the agent you already use in the repo you want changed, and ask for a swarm. The agent you ask
 becomes the lead: it starts the swarm for that folder, opens the board, splits the goal into cards and hands
-them to the birds.
+them to the birds. Guides: [Claude Code](docs/guides/claude-code.md), [Codex](docs/guides/codex.md),
+[Antigravity](docs/guides/antigravity.md), [terminal](docs/guides/terminal.md).
 
-**Claude Code** ([guide](docs/guides/claude-code.md)):
+### Claude Code
 
 ```
 /starling-swarm add a dark mode toggle, persisted, with tests
 ```
 
-**Codex** ([guide](docs/guides/codex.md)). `/skills` shows that the skill is installed:
+### Codex
 
 ```
 Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
 ```
 
-**Antigravity** ([guide](docs/guides/antigravity.md)). Open the repo as the workspace in Google's app and type
-the same sentence.
+`/skills` shows that the skill is installed.
 
-**A terminal** ([guide](docs/guides/terminal.md)), where you lead by hand:
+### Antigravity
+
+Open the repo as the workspace in Google's app and type the Codex sentence.
+
+### A terminal
+
+You lead by hand:
 
 ```bash
 cd ~/code/myapp
@@ -70,9 +76,9 @@ starling up --goal "Dark mode toggle, persisted, tested"    # names the swarm af
 starling board --swarm myapp                                # http://127.0.0.1:4399
 ```
 
-One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out. `up` writes a
-`PROJECT_ROOM.md` into the folder, and the birds edit your working tree on the branch you are on unless a bird
-gets its own branch with `--worktree`.
+One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out.
+`up` writes a `PROJECT_ROOM.md` into the folder, and the birds edit your working tree on the branch you are on
+unless a bird gets its own branch with `--worktree`.
 
 Claude Code asks once per folder whether to trust it, and a headless bird cannot answer. In a folder that is
 not trusted yet, Starling stops and says how to fix it: run `claude` there once, or pass `--trust`. Trust lets the
@@ -80,11 +86,11 @@ folder's own settings and hooks run commands, so Starling never records it unles
 
 ## What you will see
 
-The board shows each bird, coloured by harness, with what it is doing now. Above the birds are the goal and the
+The board shows each bird, coloured by harness, with what it is doing. Above the birds are the goal and the
 work as cards in four columns: To do, Doing, Review, Done. A card is done when a bird that did not write the
 work accepts it.
 
-A stuck bird asks for help and one free peer takes the request. When something needs you (a decision, a safety
+A stuck bird asks for help, and a free peer takes the request. When something needs you (a decision, a safety
 concern, suspected cheating), a bird raises a **Rider** card. It shows on the board and in
 `starling status --swarm myapp`, and no bird can claim it.
 
@@ -143,7 +149,7 @@ your machine.
 
 ## More
 
-[Riding a swarm](docs/riding-a-swarm.md) is a short guide to your part. [Git flight](docs/git-flight.md) explains
+[Riding a swarm](docs/riding-a-swarm.md) is a guide to your part. [Git flight](docs/git-flight.md) explains
 the merge, [Swarm work](docs/swarm-work.md) the help queue and the backlog, [Findings](docs/findings.md) how
 birds share what they learn, [Blind review and judge panels](docs/blind-review.md) two optional review steps and
 [End summary](docs/end-summary.md) the end card.

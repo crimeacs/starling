@@ -79,7 +79,8 @@ const has = (text, flag) => new RegExp(`(^|[\\s\\[|(])${flag}(?=[\\s\\]|)=]|$)`,
 export function problemOf({ tool, args }) {
   const end = args.indexOf('--');
   const before = end < 0 ? args : args.slice(0, end);
-  const flags = before.filter(arg => /^--[a-z]/.test(arg));
+  // Every command takes --help; that one is not in a usage line.
+  const flags = before.filter(arg => /^--[a-z]/.test(arg) && arg !== '--help');
   if (tool === 'install') {
     const unknown = flags.filter(flag => !new RegExp(`^\\s*${flag}(?:\\|[\\w|-]+)?\\)`, 'm').test(installer));
     return unknown.length ? `install.sh has no ${unknown.join(', ')}` : null;
@@ -132,7 +133,7 @@ test('COUNTERFACTUAL: a flag, a command, an action or an installer flag that doe
   ]);
   // The same lines with what exists pass, and so does everything after "--" and inside quotes.
   const good = [
-    'Give `starling dispatch @soda --thread t --wait -- "use --swarm here"` a try, or `./starling doctor`.',
+    'Give `starling dispatch @soda --thread t --wait -- "use --swarm here"` a try, or `./starling doctor`. `starling git merge --help` shows one usage line.',
     '```bash',
     'starling work done 3eb72468 --swarm myapp   # closes the card',
     'starling up --goal "Dark mode --not-a-flag" \\',
@@ -143,6 +144,8 @@ test('COUNTERFACTUAL: a flag, a command, an action or an installer flag that doe
     'The word `starling` alone, a path `~/.local/bin/starling` and a prompt `/starling-swarm add a toggle` are no commands.',
   ].join('\n');
   const commands = commandsIn(good);
-  assert.deepEqual(commands.map(c => c.args[0] ?? ''), ['dispatch', 'doctor', 'work', 'up', '--verify', '']);
-  assert.deepEqual(commands.map(problemOf), [null, null, null, null, null, null]);
+  assert.deepEqual(commands.map(c => c.args[0] ?? ''), ['dispatch', 'doctor', 'git', 'work', 'up', '--verify', '']);
+  assert.deepEqual(commands.map(problemOf), [null, null, null, null, null, null, null]);
+  // --help does not hide an action that does not exist.
+  assert.equal(problemOf(commandsIn('`starling git mergee --help`')[0]), '"git" has no action "mergee"');
 });
