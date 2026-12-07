@@ -23,7 +23,7 @@
 ### Fixed
 
 - A task sent to an Antigravity bird of a swarm that has its own folder is delivered. Before, in the minutes between `./starling spawn antigravity --swarm <id>` and the bird's first message, and whenever its hcom name lapsed, `./starling dispatch` answered "Refusing to reclaim '<bird>': latest identity used directory …" and nothing was sent. If the name still cannot be claimed, the error says so and that nothing was sent.
-- An Antigravity bird spawned into a swarm with its own folder is told to read that swarm's `PROJECT_ROOM.md`, not the checkout's.
+- An Antigravity bird started for a swarm with its own folder, by `./starling up`, `./starling spawn` or the board's "add a bird", is told to read that swarm's `PROJECT_ROOM.md`, not the checkout's.
 - A takeover or help request whose offer could not be sent is tried again on the next pass. Before, the bird was recorded as "asked, no answer" for a message that never left. If no bird has been reached after a minute, the lead is told why and what to run.
 - "Close tab" on the board works on the first click.
 - A status line that only repeats "It will not take long now" after a bird took a request is no longer read as giving the request back.

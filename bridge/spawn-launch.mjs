@@ -58,6 +58,19 @@ export function antigravityBootstrapPrompt({ name, root, hcomEnv, room = null })
   ].join('\n');
 }
 
+/**
+ * What `bridge/spawn-official-antigravity.mjs` is run with, and how that script reads it. One pair, used by the
+ * three places that start an Antigravity bird (`up`, `spawn`, the board's "add a bird"), so each hands on the
+ * folder of the swarm the bird joins: its PROJECT_ROOM.md is the room the first prompt names.
+ */
+export function antigravitySpawnArgv({ root, name, model, room = null }) {
+  return [join(root, 'bridge', 'spawn-official-antigravity.mjs'), name, model, ...(room ? [room] : [])];
+}
+
+export function antigravitySpawnInput(argv) {
+  return { name: (argv[2] || '').trim().toLowerCase(), model: (argv[3] || 'flash').trim(), room: argv[4] ? resolve(argv[4]) : null };
+}
+
 /** Claude Code's trust question (old and new wording) and Codex's. */
 export const TRUST_PROMPT_RE = /Do you trust the (?:files|contents) (?:in|of) this (?:folder|directory)|trust this folder and its repository|Yes, I trust this folder/i;
 
