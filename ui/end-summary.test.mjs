@@ -132,7 +132,11 @@ test('the switch and More carry their state', () => {
   assert.doesNotMatch(END_SUMMARY_CSS, /line-clamp/);
   assert.doesNotMatch(END_SUMMARY_CSS, /\.es-text\{[^}]*(?:overflow:hidden|text-overflow)/);
   assert.match(END_SUMMARY_CSS, /\.es\[data-fit="2"\] \.es-chips,[^{]*\{display:none\}/);
-  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="0"\]\{overflow-y:auto/);
+  // At the last level the well takes the height of its text, past the board's frame, so "Do next" needs no scroll
+  // inside the card (a phone); it scrolls only when the window is shorter than the text.
+  assert.match(END_SUMMARY_CSS, /\.es\[data-fit="0"\]\{z-index:12;height:auto!important;max-height:calc\(100vh - var\(--es-top,200px\) - 96px\);overflow-y:auto/);
+  // COUNTERFACTUAL: at every other level the well keeps the board's height.
+  for (const level of ['1', '2', '3']) assert.doesNotMatch(END_SUMMARY_CSS, new RegExp(`\\.es\\[data-fit="${level}"\\]\\{[^}]*height:auto`));
 });
 
 test('one next action is a sentence, several are numbered; the footer says what it cost', () => {
@@ -163,7 +167,15 @@ test('a board where most cards closed unverified reads as such', () => {
 test('R11: the delivered file is on the card under line one, as a path a click copies', () => {
   const path = '/srv/decks/acme/Jo_Doe_New_Hire_IntroSlide.pptx';
   const html = renderEndSummary(base({ deliverable: { path, eventId: 31989 } }));
-  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span>${path}</span><i>Copy path</i></button></dd>`));
+  assert.match(html, new RegExp(`<dd class="es-lead"><div class="es-text" data-label="Conclusion">[^<]+</div><button type="button" class="es-file" data-es-copy="${path}" title="Copy the path of the delivered file">.*?<span><span class="es-dir">/srv/decks/acme/</span><span class="es-short" aria-hidden="true">…/</span>Jo_Doe_New_Hire_IntroSlide.pptx</span><i>Copy path</i></button></dd>`));
+  // A narrow card (a phone) gives the folder up for "…/", so the file's name is not pushed onto a third line; a click still copies
+  // the whole path and "More" shows it. COUNTERFACTUAL: on a wide card the folder is shown and the mark is not.
+  const narrow = END_SUMMARY_CSS.slice(END_SUMMARY_CSS.indexOf('@container (max-width:460px){'));
+  const wide = END_SUMMARY_CSS.slice(0, END_SUMMARY_CSS.indexOf('@container (max-width:460px){'));
+  assert.ok(narrow.includes('.es-dir{display:none}') && narrow.includes('.es-short{display:inline}') && narrow.includes('.es[data-expanded=true] .es-dir{display:inline}'));
+  assert.ok(wide.includes('.es-short{display:none}') && !wide.includes('.es-dir{display:none}'));
+  // A file with no folder has nothing to give up.
+  assert.match(renderEndSummary(base({ deliverable: { path: 'report.md' } })), /<span>report\.md<\/span><i>Copy path<\/i>/);
   assert.match(renderEndSummary(base({ deliverable: { path } }), { copied: true }), /<i>Copied<\/i>/);
   // The path is Starling's, never markup: what a bird posted is escaped.
   assert.match(renderEndSummary(base({ deliverable: { path: 'a"><img src=x>.md' } })), /data-es-copy="a&quot;&gt;&lt;img src=x&gt;\.md"/);
