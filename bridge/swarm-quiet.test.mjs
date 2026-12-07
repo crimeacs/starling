@@ -1,6 +1,6 @@
 // R10: a swarm that has finished looks finished. Run: node --test bridge/swarm-quiet.test.mjs
 // The three fixtures have the shape of real swarms on 2026-12-06 (lanes, owners, states and times; none of
-// their text): `slide` is bainintro an hour after its lead's last answer, `strat` is mmofstrat while a judge
+// their text): `slide` is bainintro an hour after its lead's last answer, `strat` is a second swarm while a judge
 // held a review, `prose` is edit: a lead that leads other live swarms, and birds that are all gone.
 // Every test states its counterfactual: the one change that must flip the reading.
 import assert from 'node:assert/strict';
@@ -75,9 +75,9 @@ test('1. bainintro reads finished an hour after its lead\'s last answer; one car
   assert.match(left.line, /1 left unfinished/);
 });
 
-test('2. mmofstrat stays live while a judge holds a review; with the hold gone it reads finished', () => {
+test('2. a swarm stays live while a judge holds a review; with the hold gone it reads finished', () => {
   const fx = slide();
-  // 20:02 to 20:22 UTC in mmofstrat: nobody active, a request to the judge open, the verdict 20 minutes later.
+  // 20:02 to 20:22 UTC in that swarm: nobody active, a request to the judge open, the verdict 20 minutes later.
   fx.entry.stage.board.find(c => c.id === 'v9b').reviewerId = 's/judge';
   assert.equal(read(fx), null, 'a Review card a live judge holds is in flight');
   fx.entry.stage.board.find(c => c.id === 'v9b').reviewerId = 's/neon';
@@ -190,7 +190,7 @@ test('6. edit: a lead that leads other live swarms and birds that are all gone r
   // their birds write to it and it writes to them, minutes ago. None of that is work in this swarm.
   const elsewhere = [
     { id: 11, type: 'message', ts: at(6), data: { from: 'btjudge', delivered_to: ['claudelead'], text: 'VERDICT: ACCEPT' } },
-    { id: 12, type: 'message', ts: at(5), data: { from: 'claudelead', thread: 'bt-econ', delivered_to: ['strat-btecon'], text: 'merged' } },
+    { id: 12, type: 'message', ts: at(5), data: { from: 'claudelead', thread: 'st-econ', delivered_to: ['strat-econ'], text: 'merged' } },
     { id: 13, type: 'status', ts: at(4), instance: 'claudelead', data: { status: 'active', context: 'tool:Bash' } },
     { id: 14, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 15, type: 'message', ts: at(2), data: { from: '[hcom-events]', delivered_to: ['claudelead'], text: 'heron went idle' } },
@@ -251,7 +251,7 @@ test('7. an idle end stays ended through heartbeats and deliveries, and reopens 
     { id: 9014, type: 'status', ts: at(3), instance: 'lead', data: { status: 'active', context: 'tool:Bash' } },
     // A lead that leads other swarms: their birds write to it and it answers them. Not this swarm's work.
     { id: 9015, type: 'message', ts: at(3), data: { from: 'btjudge', delivered_to: ['lead'], text: 'VERDICT: ACCEPT' } },
-    { id: 9016, type: 'message', ts: at(3), data: { from: 'lead', thread: 'bt-econ', delivered_to: ['btecon'], text: 'merged' } },
+    { id: 9016, type: 'message', ts: at(3), data: { from: 'lead', thread: 'st-econ', delivered_to: ['econ'], text: 'merged' } },
     { id: 9017, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 9018, type: 'message', ts: at(2), data: { from: 'lead', thread: 'slide-end', delivered_to: ['carto'], text: 'SWARM-END: done' } },
   ];

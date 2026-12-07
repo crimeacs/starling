@@ -11,7 +11,7 @@
 //      holds, no claimed work item;
 //   4. nobody has posted in the swarm since (Starling's own messages do not count).
 // None of them alone is enough. The bainintro lead ended 35 turns with an answer, two of them "waiting for
-// the verdict"; mmofstrat was quiet for 20 minutes while a judge held a review.
+// the verdict"; a live swarm was quiet for 20 minutes while a judge held a review.
 //
 // What the board then says:
 //   under FINISHED_LABEL_AFTER_MS   "Idle 4m"
