@@ -3,7 +3,9 @@
 //
 // A stall is one of:
 //   silent     a bird has been "working" with no activity for IDLE_CAP_MS (10 min):
-//              its harness stopped reporting, or it hangs;
+//              its harness stopped reporting, or it hangs. A bird whose latest call says how long
+//              it waits (hcom listen N) is silent only WAIT_MARGIN_MS after that wait should have ended,
+//              and a bird inside one shell command WAIT_MARGIN_MS after FOREGROUND_CALL_MS;
 //   stuck      a bird is errored or disconnected for STALL_AFTER_MS, or blocked for BLOCKED_AFTER_MS:
 //              a blocked bird (a prompt nobody answers, a harness that refuses) does not get better by
 //              waiting, so its peers hear of it after three minutes, not thirty (R8);
@@ -17,6 +19,15 @@ import { IDLE_CAP_MS } from './goal-clock.mjs';
 export const STALL_AFTER_MS = 30 * 60 * 1000;
 export const BLOCKED_AFTER_MS = 3 * 60 * 1000;
 const WORK_DELIVERY_GRACE_MS = 30_000;
+// A wait is one tool call: one status event, when it begins. After it ends the bird needs a turn to make the next.
+const WAIT_MARGIN_MS = 2 * 60 * 1000;
+// A stated wait is believed up to this long: "hcom listen 86400" must not hide a bird for a day.
+const WAIT_BELIEVED_MS = 30 * 60 * 1000;
+// One shell command is one status event, however long it runs. Claude Code ends a foreground command at ten
+// minutes, which is the silent limit itself: the bird's next step then comes seconds after the limit.
+const FOREGROUND_CALL_MS = 10 * 60 * 1000;
+// Status readers (database, journal window, roster) lag one another by seconds: this close, they speak of one status.
+const SAME_STATUS_MS = 5000;
 const OPEN = new Set(['todo', 'doing', 'review']);
 const RUNNING_CHILD = new Set(['launching', 'active', 'listening', 'blocked']);
 
@@ -72,6 +83,40 @@ function handoffAwaiting(h) {
 }
 
 /**
+ * How long a command says it waits, in ms: the stated lengths of its "hcom listen" calls (hcom listen 595,
+ * hcom listen --timeout 595), added up. 0 when it names no wait: a listen without a length waits for a day
+ * by default and says nothing about when the bird will be back.
+ */
+export function declaredWaitMs(detail) {
+  let seconds = 0;
+  for (const [, rest] of String(detail ?? '').matchAll(/(?:^|[\s;&|(])hcom\s+listen(?=\s|$)([^;&|\n]*)/g)) {
+    const stated = /(?:^|\s)--timeout(?:=|\s+)(\d{1,6})(?=\s|$)/.exec(rest) || /^\s+(\d{1,6})(?=\s|$)/.exec(rest);
+    if (stated) seconds += Number(stated[1]);
+  }
+  return seconds * 1000;
+}
+
+/**
+ * How long the call of a status may run before the bird's next step, in ms: what the command states, and for
+ * any shell command the ten minutes at which the harness ends it. 0 for everything else (a prompt, an edit).
+ */
+export function waitOfStatus(status) {
+  return Math.max(declaredWaitMs(status?.detail), status?.context === 'tool:Bash' ? FOREGROUND_CALL_MS : 0);
+}
+
+/**
+ * A bird's latest own status, from several readers of it ({ at: ms, context, detail: its command text }, or
+ * null). The newest time wins. Its context and text are the newest known among the readers that speak of
+ * that same status.
+ */
+export function newestStatus(...sources) {
+  const known = sources.filter(source => Number.isFinite(source?.at)).sort((a, b) => b.at - a.at);
+  if (!known.length) return { at: -Infinity, context: '', detail: '' };
+  const same = known.filter(source => known[0].at - source.at < SAME_STATUS_MS);
+  return { at: known[0].at, context: String(same.find(source => source.context)?.context || ''), detail: String(same.find(source => source.detail)?.detail || '') };
+}
+
+/**
  * @param agents  stage.agents (id, name, state, task, children[])
  * @param board   stage.board cards (lane, ownerId, awaitingId, label|title)
  * @param room    optional model.room (openRequests[], handoffs[]) so stale sidecar items show on stage too
@@ -79,10 +124,11 @@ function handoffAwaiting(h) {
  * @param lastActiveAt  agent id -> time it last reported working (status active), or null
  * @param workingSince  agent id -> start of its current Working period, or null
  * @param workDeliveryAt  agent id -> time of its latest live Starling work delivery, or null
+ * @param declaredWaitMs  agent id -> how long the call of its last status says it waits (ms), or 0
  * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
 export function findStalls({ agents = [], board = [], room = null, lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
-  workDeliveryAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS, blockedAfterMs = Math.min(BLOCKED_AFTER_MS, stallAfterMs) } = {}) {
+  workDeliveryAt = () => null, declaredWaitMs = () => 0, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS, blockedAfterMs = Math.min(BLOCKED_AFTER_MS, stallAfterMs) } = {}) {
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
@@ -106,7 +152,11 @@ export function findStalls({ agents = [], board = [], room = null, lastStatusAt 
       // The roster may switch to Working before either history reader sees the status row.
       // Until the transition is known, this frame has no evidence of silence while Working.
       since = Number.isFinite(started) ? Math.max(started, Number.isFinite(last) ? last : -Infinity) : now;
-      if (now - since >= silentAfterMs && !(now - delivered < WORK_DELIVERY_GRACE_MS)) {
+      // The stated wait belongs to the call of the last status. A Working period that began after it (a delivery
+      // woke the bird) ended that wait. Never sooner than the plain limit: a short listen may precede a long turn.
+      const wait = since === last ? Number(declaredWaitMs(agent.id)) || 0 : 0;
+      const silentAfter = wait > 0 ? Math.max(silentAfterMs, Math.min(wait, WAIT_BELIEVED_MS) + WAIT_MARGIN_MS) : silentAfterMs;
+      if (now - since >= silentAfter && !(now - delivered < WORK_DELIVERY_GRACE_MS)) {
         reason = 'silent';
         text = `${who} shows Working but has sent no sign of life for ${ageText(now - since)}`;
       }

@@ -45,10 +45,12 @@ export function launchEnv(root, env = process.env) {
 }
 
 /** The first prompt of an Antigravity bird: who it is, where the room is, how to send, and how a bird works. */
-export function antigravityBootstrapPrompt({ name, root, hcomEnv }) {
+export function antigravityBootstrapPrompt({ name, root, hcomEnv, room = null }) {
+  // A swarm with its own folder has its own room file there; the checkout's room belongs to the home swarm.
+  const roomDir = room && existsSync(join(room, 'PROJECT_ROOM.md')) ? room : root;
   return [
     `You are '${name}', an official Google Antigravity collaborator in workspace ${root}.`,
-    `Read ${root}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`,
+    `Read ${roomDir}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`,
     `When you receive a room message, reply or send requests to peers using:`,
     `${hcomEnv} hcom send --name ${name} --json --thread <thread> --reply-to <event_id> --intent <request|inform|ack> @<peer> -- "<message>"`,
     `Never wrap Antigravity in third-party harnesses and never run 'hcom listen' on another peer's inbox; use your native Antigravity tools and invoke_subagent freely.`,

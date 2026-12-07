@@ -1352,19 +1352,19 @@ const board = (...cards) => ({ agents: [], board: cards });
 // R14 item 6: a bird whose launch failed is drawn, grounded, and its hover says "Launch failed" and why.
 // A name no process has joined under (an Antigravity peer's inbox before it connects) is not drawn at all.
 {
-  const kestrel = { id: 'room/kestrel', name: 'Kestrel', provider: 'Claude Code', state: 'listening', variant: 'cobalt' };
+  const kelp = { id: 'room/kelp', name: 'Kelp', provider: 'Claude Code', state: 'listening', variant: 'cobalt' };
   const smoke = { id: 'room/smoke', name: 'Smoke', provider: 'Codex', state: 'inactive', rawState: 'launch_failed', variant: 'jade',
     stateDetail: 'Launch failed: exited 5s after spawn before ready (exit code 137) · status age 300s · model gpt-5-codex' };
-  const falcon = { id: 'room/falcon', name: 'Falcon', provider: 'AD-HOC', state: 'inactive', rawState: 'inactive',
+  const fern = { id: 'room/fern', name: 'Fern', provider: 'AD-HOC', state: 'inactive', rawState: 'inactive',
     stateDetail: 'Not connected yet: no process has joined hcom under this name · status age 300s' };
-  const one = mount({ agents: [kestrel, falcon], board: [] });
+  const one = mount({ agents: [kelp, fern], board: [] });
   const alone = one.drawn.birds.length;
-  assert.ok(alone > 0 && !one.texts().some(text => /falcon/i.test(text)), `a name with no process is not on the wire: ${JSON.stringify(one.texts())}`);
+  assert.ok(alone > 0 && !one.texts().some(text => /fern/i.test(text)), `a name with no process is not on the wire: ${JSON.stringify(one.texts())}`);
   assert.ok(!one.texts().includes('×'), 'and nothing is marked as failed');
   one.stage.destroy();
-  const s = mount({ agents: [kestrel, smoke, falcon], board: [] });
+  const s = mount({ agents: [kelp, smoke, fern], board: [] });
   assert.equal(s.drawn.birds.length, alone * 2, 'the failed launch is drawn beside the bird that runs; the name with no process still is not');
-  assert.ok(s.texts().some(text => /smoke/i.test(text)) && !s.texts().some(text => /falcon/i.test(text)), JSON.stringify(s.texts()));
+  assert.ok(s.texts().some(text => /smoke/i.test(text)) && !s.texts().some(text => /fern/i.test(text)), JSON.stringify(s.texts()));
   assert.equal(s.texts().filter(text => text === '×').length, 1, 'the failed launch carries the red "×" of a bird in error, not the look of a bird waiting');
   const bird = s.drawn.birds.at(-1);
   const tip = s.hoverAt(bird.x, bird.y).join(' ');
@@ -1373,7 +1373,7 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.doesNotMatch(tip, /Launch failed:|status age|· model|Listening|Stalled|Inactive|Error|launch_failed/, tip);
   s.stage.destroy();
   // In a replay of an earlier moment the row's present state says nothing: it is left out, as before.
-  const replay = mount({ agents: [kestrel, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });
+  const replay = mount({ agents: [kelp, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });
   assert.equal(replay.drawn.birds.length, alone);
   replay.stage.destroy();
 }

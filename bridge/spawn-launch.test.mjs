@@ -245,12 +245,23 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   assert.match(prompt, /\/r\/runtime\/hcom-env\.sh hcom send --name agyx /);
   assert.ok(prompt.endsWith(`\n${notes}`), 'the prompt ends with How a bird works');
   assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: join(tmpdir(), 'no-such-starling-checkout'), hcomEnv: '/h' }).split('\n').length, 5);
+  // A bird of a swarm with its own folder is told to read that swarm's room, not the checkout's (plover, #41532).
+  const ownRoom = realpathSync(mkdtempSync(join(tmpdir(), 'starling-agy-room-')));
+  process.on('exit', () => rmSync(ownRoom, { recursive: true, force: true }));
+  writeFileSync(join(ownRoom, 'PROJECT_ROOM.md'), '# room\n');
+  const inRoom = antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: ownRoom });
+  assert.equal(inRoom.split('\n')[1], `Read ${ownRoom}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+  assert.match(inRoom.split('\n')[0], new RegExp(`in workspace ${REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.$`), 'the workspace is still the checkout');
+  // COUNTERFACTUAL: no room given, or a folder with no room file in it: the checkout's room, as before.
+  assert.equal(prompt.split('\n')[1], `Read ${REPO}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: join(ownRoom, 'no-room-here') }).split('\n')[1], prompt.split('\n')[1]);
 
   // Every place that starts a bird uses these: the script that creates the Antigravity conversation, the one
   // hcom launch `up` and `spawn` share, and the board's two "add a bird" launches in the bridge.
   const source = path => readFileSync(join(REPO, path), 'utf-8');
-  assert.match(source('bridge/spawn-official-antigravity.mjs'), /const bootstrapPrompt = antigravityBootstrapPrompt\(\{ name, root: ROOT, hcomEnv: HCOM_ENV \}\);/);
+  assert.match(source('bridge/spawn-official-antigravity.mjs'), /const bootstrapPrompt = antigravityBootstrapPrompt\(\{ name, root: ROOT, hcomEnv: HCOM_ENV, room \}\);/);
   const cli = source('starling');
+  assert.match(cli, /\[join\(ROOT, 'bridge', 'spawn-official-antigravity\.mjs'\), peerName, chosenModel, roomDir \|\| swarmDir\]/, 'spawn passes the swarm\'s room');
   assert.equal(cli.split("execFileSync(HCOM_ENV, ['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
   assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: launch\.launchEnv\(ROOT\),/);
   const bridge = source('bridge/live-starling-server.mjs');

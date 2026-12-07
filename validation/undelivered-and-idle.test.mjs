@@ -505,3 +505,48 @@ test('osprey 3: a quiet spell is told once however long it lasts, and its length
   assert.equal(h.notices.length, 1, 'one nudge for one quiet spell');
   assert.doesNotMatch(JSON.stringify(h.notices), /3060/);
 });
+
+// ---- R10 third commit: which sender a notice goes through ----
+
+test('what Starling tells the lead goes through the lead\'s own sender; "did not reach" stays on the plain one, so a failed notice cannot make the next', { timeout: 30000 }, async t => {
+  const toLead = [];
+  const h = harness(t, { nudgeLead: async message => { toLead.push(message); return { event_id: 950 + toLead.length, delivered_to: [message.target] }; },
+    // Starling's own notice to the lead (#951) could not be written into the lead's conversation.
+    deliveries: () => failures.map(record => ({ ...record })),
+    claimDeliveryNotices: () => { const untold = failures.filter(record => !record.toldAt); for (const record of untold) record.toldAt = ago(0); return untold.map(record => ({ ...record })); } });
+  const failures = [];
+  // A bird on a permission prompt (as in the R7 test above): the lead is told through its own sender.
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('demo', 'blocked'), agent('zane'), agent('orion', 'active', { provider: 'Antigravity', sessionId: 'orion-conversation' })],
+    board: [{ id: 'post-41', lane: 'doing', ownerId: 'starling/demo', title: 'Slide anatomy', thread: 'pptx-anatomy', freshness: { lastEventAt: ago(1) } }],
+  } });
+  const desc = { id: swarm, events: [
+    { id: 27000, type: 'message', ts: ago(2), data: { from: 'orion', intent: 'request', thread: 'pptx-anatomy', text: 'Map the slide anatomy.', delivered_to: ['r7-demo'] } },
+    { id: 27006, type: 'status', instance: 'demo', ts: ago(1), data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'node build.mjs --all' } },
+  ], roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 60 }), row('zane')] };
+  const orch = h.make();
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => toLead.length, 'the lead is told of the prompt', 3000);
+  assert.deepEqual([toLead[0].target, toLead[0].thread], ['orion', 'pptx-anatomy']);
+  assert.match(toLead[0].body, /^@demo is waiting on a permission prompt/);
+  assert.deepEqual(h.notices, [], 'not on the plain sender as well');
+
+  // That notice did not reach the lead's conversation. Saying so goes to the lead's hcom inbox on the plain
+  // sender, never back through the conversation that just failed.
+  failures.push({ key: '951:orion', eventId: 951, recipient: 'orion', from: 'starling-work', thread: 'pptx-anatomy', intent: 'inform',
+    conversationId: 'orion-conversation', state: 'failed', attempts: 5, reason: 'agentapi exit 1: connection refused (5 attempts in 67 s)', firstAt: ago(2), lastAt: ago(1) });
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => h.notices.length, 'the lead hears that the notice did not arrive', 3000);
+  await delay(120);
+  assert.deepEqual(h.notices.map(n => [n.target, n.replyTo, n.thread]), [['orion', 951, 'pptx-anatomy']]);
+  assert.equal(h.notices[0].body, 'Starling\'s notice #951 could not be written into your conversation: agentapi exit 1: connection refused (5 attempts in 67 s). It is in this inbox, on #pptx-anatomy.');
+  assert.equal(toLead.length, 1, 'nothing more through the lead\'s conversation: the failure does not make another notice there');
+
+  // Five minutes on the card is offered to another bird: that notice is the lead's too.
+  const late = { ...desc, events: desc.events.map(ev => ev.type === 'status' ? { ...ev, ts: ago(6) } : ev),
+    roster: [row('demo', { status: 'blocked', status_context: 'approval', status_detail: '', headless: true, status_age_seconds: 360 }), row('zane')] };
+  orch.project([frame()], [late], () => true);
+  await eventually(() => toLead.length === 2, 'the lead is told the card is offered', 3000);
+  assert.match(toLead[1].body, /^Work offered: @demo still waits on a permission prompt nobody answered/);
+  assert.equal(h.notices.length, 1, 'and not on the plain sender');
+});

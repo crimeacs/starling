@@ -82,6 +82,7 @@ import {
   slugifySwarmId,
   rememberThreadOrigin,
   sendWithLeadInbox,
+  claimInboxAsync,
   swarmsForMessageEvent,
   upsertSwarmSession,
 } from './multi-swarm.mjs';
@@ -94,7 +95,7 @@ import {
 import { writeSwarmBoardProjection } from './project-to-swarm-board.mjs';
 import { createFilePublisher, failureDetail, warnOperation } from './resilient-io.mjs';
 import { createStatusHistory, goalActiveTime, noteWorkingStatus } from './goal-clock.mjs';
-import { findStalls } from './stalls.mjs';
+import { findStalls, newestStatus, waitOfStatus } from './stalls.mjs';
 import { createMergeReceipts } from './swarm-review.mjs';
 import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
@@ -1533,7 +1534,7 @@ async function refreshRoster() {
       agyRejoinRunning = true;
       const env = { ...process.env };
       for (const k of Object.keys(env)) if (/^(CLAUDE|CLAUDECODE|CODEX_|ANTIGRAVITY_|HCOM_PROCESS_ID|HCOM_INSTANCE_NAME)/.test(k)) delete env[k];
-      Promise.allSettled(missing.map(h => execHcomFastAsync(['start', '--as', h], { timeout: 5000, env })))
+      Promise.allSettled(missing.map(h => claimInboxAsync(h, { timeout: 5000, env })))
         .finally(() => { agyRejoinRunning = false; cachedRosterAt = 0; });
     }
   }
@@ -2386,6 +2387,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   try {
     const history = goalStatusEvents([]) !== null ? statusHistory : null;
     const lastInWindow = new Map();
+    const lastDataInWindow = new Map();
     const lastActiveInWindow = new Map();
     const workingSinceInWindow = new Map();
     const replayed = new Set();
@@ -2405,10 +2407,20 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       const at = parseUtcMs(ev.ts || ev.timestamp);
       if (!Number.isFinite(at)) continue;
       lastInWindow.set(ev.instance, at);
+      lastDataInWindow.set(ev.instance, ev.data);
       if (ev.data?.status === 'active') lastActiveInWindow.set(ev.instance, at);
     }
     const liveByHandle = new Map(desc.roster.map(row => [row.base_name || row.name, row]));
     const latest = (...times) => Math.max(-Infinity, ...times.filter(Number.isFinite));
+    // The bird's latest own status, from the status database, the journal window and the roster; what it is and its
+    // command text from the window or the roster (the database's row is the window's event, a moment earlier or later).
+    const lastStatus = id => {
+      const raw = rawNameById.get(id);
+      const row = liveByHandle.get(raw);
+      const seen = lastDataInWindow.get(raw);
+      return newestStatus({ at: history?.lastAt(raw, { skipDeliveries: true }) }, { at: lastInWindow.get(raw), context: seen?.context, detail: seen?.detail },
+        /^tool:/.test(row?.status_context || '') ? { at: rosterStatusTimes.get(row), context: row.status_context, detail: row.status_detail } : null);
+    };
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
     stage.stalls = stage.lifecycle?.state === 'ended' ? [] : findStalls({
       agents: stage.agents, board: stage.board, room: model?.room || null,
@@ -2416,12 +2428,9 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
         const raw = rawNameById.get(id);
         return replayed.has(raw) ? workingSinceInWindow.get(raw) : history?.workingSince(raw);
       },
-      lastStatusAt: id => {
-        const raw = rawNameById.get(id);
-        const row = liveByHandle.get(raw);
-        const live = /^tool:/.test(row?.status_context || '') ? rosterStatusTimes.get(row) : undefined;
-        return latest(history?.lastAt(raw, { skipDeliveries: true }), lastInWindow.get(raw), live);
-      },
+      lastStatusAt: id => lastStatus(id).at,
+      // A bird inside one shell command, or waiting in "hcom listen N", makes no status event until it ends.
+      declaredWaitMs: id => waitOfStatus(lastStatus(id)),
       lastActiveAt: id => {
         const raw = rawNameById.get(id);
         return latest(history?.lastActiveAt(raw), lastActiveInWindow.get(raw));
