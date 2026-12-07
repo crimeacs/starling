@@ -273,7 +273,7 @@ rule('a judge dispatch naming a head seats its judge on the owner\'s card', () =
   assert.notDeepEqual(cardOf(board(other.events), t2).replay.judgeIds, [id('wick')], 'an author is never seated as judge');
 });
 
-// 14. (live swarm `swarmblog`, #26586) The bird that asked for the work gives its verdict as a reply
+// 14. (another live swarm, #26586) The bird that asked for the work gives its verdict as a reply
 //     to its own assignment, after the delivery. It did not do the work, and it is on the card's
 //     thread: the verdict counts. Before: ignored, and the card waited for a verdict for ever.
 rule("the requester's verdict on its own assignment, after the delivery, judges the card", () => {
@@ -304,7 +304,7 @@ rule("the requester's verdict on its own assignment, after the delivery, judges 
   assert.notEqual(cardOf(board(own.events), t4).judgedBy, id('sable'), 'the bird that did the work cannot accept it');
 });
 
-// 15. (live swarm `swarmblog`, #28124) A verdict given as a reply to a message this swarm cannot see
+// 15. (another live swarm, #28124) A verdict given as a reply to a message this swarm cannot see
 //     (the owner's note to a bird of another swarm) is still a verdict on the card's thread by a
 //     bird that did not do the work: it judges the one card that waits for a verdict there.
 rule('a verdict whose reply target is outside the swarm judges the one waiting card of its thread', () => {
@@ -491,7 +491,7 @@ rule("a head superseded by its owner's later head asks for no judge of its own",
   assert.deepEqual([after.lane, after.judgedBy, after.supersededBy], ['done', id('vire'), undefined]);
 });
 
-// bainintro, 2026-12-06 (#31546, #32369, #32386): a thread with a Done card and a waiting card. The
+// Another swarm, 2026-12-06 (#31546, #32369, #32386): a thread with a Done card and a waiting card. The
 // judge accepted the waiting one in a reply to a work item ("Backlog assignment … [phase: judge]"),
 // a message no card owns. The verdict reached no card, and a restart would have asked the same judge
 // again. Such a reply places a verdict no better than no reply at all: it judges the one card of its
@@ -653,7 +653,7 @@ rule('naming a commit is not handing it in: a status line, work in progress or a
 Where it stands
 - bird/wick c55245f = main 447e7c7 + acec3a9 (first cut: fallback names the goal's object and files, whole sentences of at most 140 characters, request with four questions and a good/bad example, who is asked incl. Antigravity lead, panel never cuts a line). validation/end-summary 9/9, unit 48/48 when I ran them.
 - Goal ties on the summary side (your "go"): built, uncommitted. End-to-end test of the edit shape passes and four single-line mutants are caught.
-- It does NOT meet the new bar. On the real bainintro record line one is "Partly verified: a standout Bain New Hire_IntroSlide.pptx, with 8 of 10 cards verified." A count, no version, no verdict. I am not handing that in.`;
+- It does NOT meet the new bar. On another swarm's real record line one is "Partly verified: a standout intro slide deck, with 8 of 10 cards verified." A count, no version, no verdict. I am not handing that in.`;
   const reply = (text, intent = 'inform') => {
     const { events, say } = journal();
     const task = say('lead', 'wick', TASK, { thread: 'r11', intent: 'request' });
@@ -711,47 +711,47 @@ Where it stands
   assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).head], ['review', 'ccccccc']);
 });
 
-// swarmblog, 2026-12-06 (restart simulation at 22:22Z, with main 7a07921 merged in): main's utilization
-// pass nudged muse to resume its Doing card (#34619: 'Resume active slice "Writer companion
-// synthesis" (#companion-v2-synthesis)'). The nudge opened a card of its own, muse's CANDIDATE reply
+// Another swarm, 2026-12-06 (restart simulation at 22:22Z, with main 7a07921 merged in): main's utilization
+// pass nudged maple to resume its Doing card (#34619: 'Resume active slice "Field guide
+// synthesis" (#guide-v2-synthesis)'). The nudge opened a card of its own, maple's CANDIDATE reply
 // (#34634) put that card in Review, the verdicts went to the real card, and a restart would have
 // invited a judge for work two outside judges had accepted. Like the judge item (main, #34343), a
 // nudge to resume is not a task with a card of its own: its card is the one it names.
 rule("Starling's nudge to resume a Doing card opens no card of its own; the reply lands on the card it names", () => {
   const { events, say } = journal();
-  const task = say('lead', 'wick', '[task: Writer companion synthesis] [artifact: docs/blog/agentic-swarms.md] Rewrite it to the brief and post a CANDIDATE.', { thread: 'companion', intent: 'request' });
-  say('lead', 'tarn', '[task: Teaser for the companion] Write the teaser and post a CANDIDATE.', { thread: 'companion', intent: 'request' });
+  const task = say('lead', 'wick', '[task: Field guide synthesis] [artifact: docs/blog/agentic-swarms.md] Rewrite it to the brief and post a CANDIDATE.', { thread: 'guide', intent: 'request' });
+  say('lead', 'tarn', '[task: Teaser for the guide] Write the teaser and post a CANDIDATE.', { thread: 'guide', intent: 'request' });
   const before = JSON.stringify({ ...cardOf(board(events), task), replay: undefined });
   const nudge = say('starling-work', 'wick', `[starling-work:5ff7391b-9b07-4f9a-97ea-a5c2cd2dc178] Backlog assignment
 Requested by @lead in swarm starling-edit.
-Resume active slice "Writer companion synthesis" (#companion): you own this Doing card and are currently idle.
+Resume active slice "Field guide synthesis" (#guide): you own this Doing card and are currently idle.
 Task: Rewrite it to the brief and post a CANDIDATE.
-Finish the work and post CANDIDATE: <summary> [artifact: agentic-swarms.md] on #companion, or post OPEN HELP REQUEST: / HANDOFF: if blocked.
-Keep the work within the request's file ownership and acceptance checks.`, { thread: 'companion', intent: 'request', external: true });
-  const onThread = () => board(events).filter(card => card.thread === 'companion' && card.lane !== 'cancelled' && card.ownerId === id('wick'));
+Finish the work and post CANDIDATE: <summary> [artifact: agentic-swarms.md] on #guide, or post OPEN HELP REQUEST: / HANDOFF: if blocked.
+Keep the work within the request's file ownership and acceptance checks.`, { thread: 'guide', intent: 'request', external: true });
+  const onThread = () => board(events).filter(card => card.thread === 'guide' && card.lane !== 'cancelled' && card.ownerId === id('wick'));
   assert.deepEqual(onThread().map(card => card.id.split('.')[0]), [`post-${task}`], 'the nudge is no card');
   // It changes nothing on the card it joins, and it joins its recipient's card, not another bird's on that thread.
   const face = card => JSON.stringify({ ...card, replay: undefined });
   assert.equal(face(cardOf(board(events), task)), before);
-  assert.equal(board(events).filter(card => card.thread === 'companion' && card.lane !== 'cancelled').length, 2);
-  say('wick', 'lead', 'READY: companion essay rewritten to the brief, bird/wick is ccccccc.', { thread: 'companion', replyTo: nudge, intent: 'ack' });
+  assert.equal(board(events).filter(card => card.thread === 'guide' && card.lane !== 'cancelled').length, 2);
+  say('wick', 'lead', 'READY: field guide rewritten to the brief, bird/wick is ccccccc.', { thread: 'guide', replyTo: nudge, intent: 'ack' });
   assert.deepEqual(onThread().map(card => [card.id.split('.')[0], card.lane, card.waitingOn, card.head]), [[`post-${task}`, 'review', 'review', 'ccccccc']], 'the delivery is on the card the nudge names');
-  say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick ccccccc (revision 2)\nCOUNTERFACTUAL: the old sentence fails the check.', { thread: 'companion' });
+  say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick ccccccc (revision 2)\nCOUNTERFACTUAL: the old sentence fails the check.', { thread: 'guide' });
   // A card of the same bird on that thread that is Done is not the card a nudge names (ibis #38111: this
   // mutant passed). With a Done card and an open one, the nudge is about the open one.
   {
     const { events, say } = journal();
-    const first = say('lead', 'wick', '[task: Companion, part one] Write part one and reply with the sha.', { thread: 'companion', intent: 'request' });
-    say('wick', 'lead', 'READY: part one, bird/wick is aaaaaaa.', { thread: 'companion', replyTo: first });
-    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa\nCOUNTERFACTUAL: reverted, the check fails.', { thread: 'companion' });
-    const second = say('lead', 'wick', '[task: Companion, part two] Write part two and reply with the sha.', { thread: 'companion', intent: 'request' });
+    const first = say('lead', 'wick', '[task: Guide, part one] Write part one and reply with the sha.', { thread: 'guide', intent: 'request' });
+    say('wick', 'lead', 'READY: part one, bird/wick is aaaaaaa.', { thread: 'guide', replyTo: first });
+    say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT — bird/wick aaaaaaa\nCOUNTERFACTUAL: reverted, the check fails.', { thread: 'guide' });
+    const second = say('lead', 'wick', '[task: Guide, part two] Write part two and reply with the sha.', { thread: 'guide', intent: 'request' });
     const merged = new Set(['aaaaaaa']);
     assert.equal(cardOf(board(events, { mergedHeads: merged }), first).lane, 'done');
     const nudge = say('starling-work', 'wick', `[starling-work:5ff7391b-9b07-4f9a-97ea-a5c2cd2dc179] Backlog assignment
 Requested by @lead in swarm starling-edit.
-Resume active slice "Companion, part two" (#companion): you own this Doing card and are currently idle.
-Task: Write part two and reply with the sha.`, { thread: 'companion', intent: 'request', external: true });
-    say('wick', 'lead', 'READY: part two, bird/wick is bbbbbbb.', { thread: 'companion', replyTo: nudge, intent: 'ack' });
+Resume active slice "Guide, part two" (#guide): you own this Doing card and are currently idle.
+Task: Write part two and reply with the sha.`, { thread: 'guide', intent: 'request', external: true });
+    say('wick', 'lead', 'READY: part two, bird/wick is bbbbbbb.', { thread: 'guide', replyTo: nudge, intent: 'ack' });
     const cards = board(events, { mergedHeads: merged });
     assert.deepEqual([cardOf(cards, second).lane, cardOf(cards, second).head], ['review', 'bbbbbbb'], 'the reply to the nudge is the open card\'s delivery');
     assert.deepEqual([cardOf(cards, first).lane, cardOf(cards, first).head], ['done', 'aaaaaaa'], 'the Done card is left alone');
@@ -760,10 +760,10 @@ Task: Write part two and reply with the sha.`, { thread: 'companion', intent: 'r
   assert.deepEqual([cardOf(board(events), task).lane, cardOf(board(events), task).judgedBy], ['done', id('vire')]);
 });
 
-// swarmblog, 2026-12-06 (ibis #38111, point 2; my trace on f153ea8): lozi's CANDIDATE #36753 went to its
-// lead. The lead gave nano a judge task (#36822), main's utilization pass gave muse a judge item
+// Another swarm, 2026-12-06 (ibis #38111, point 2; my trace on f153ea8): linden's CANDIDATE #36753 went to its
+// lead. The lead gave nettle a judge task (#36822), main's utilization pass gave maple a judge item
 // (#36910); neither has a card. Both answered with an ACCEPT (#36935, #37000) and both verdicts were
-// placed on lozi's card, the one card waiting on that thread. The card turned them away: its hand-in
+// placed on linden's card, the one card waiting on that thread. The card turned them away: its hand-in
 // had gone to the lead, so only the lead could judge it, unless the verdict named a commit. An essay
 // has no commit. A restart would have invited a third judge.
 rule('a verdict that answers a judge request no card owns counts on the one waiting card of its thread, also when the hand-in went to the lead', () => {
@@ -802,8 +802,8 @@ You have zero contributor overlap with this card. Read the artifact/diff cold, r
   assert.deepEqual(state(s.events, s.task), ['review', 'review', null], 'the hand-in went to the lead: a bird nobody asked does not decide it');
 });
 
-// swarmblog, 2026-12-06 (lead #38199): the lead fanned an explore round out to three writers. rafa's
-// #37614 and vero's #37604 came back as CANDIDATEs, and the review queue would have invited a judge
+// Another swarm, 2026-12-06 (lead #38199): the lead fanned an explore round out to three writers. rowan's
+// #37614 and vetch's #37604 came back as CANDIDATEs, and the review queue would have invited a judge
 // for each. A proposal waits for the lead's choice; the chosen one is reviewed once built and handed in.
 // A live swarm, 2026-12-06 23:58Z (lead #39441): the owner's hand-in #38153 opened with "RESUBMIT 3:
 // bird/<the work's branch> @ a6ee3f1" and said further down where the mutants and the runbook live,
@@ -1096,8 +1096,8 @@ rule('an explore round ends on its card when a judge is asked for the proposal, 
 
 rule('what comes back in an explore round is a proposal: it waits for the choice of whoever asked, not for a verdict', () => {
   const { events, say } = journal();
-  const two = say('lead', 'wick', '[task: Anti-boredom rewrite 2: pure PG narrative momentum (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
-  const three = say('lead', 'tarn', '[task: Anti-boredom rewrite 3: visceral story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
+  const two = say('lead', 'wick', '[task: Shorter rewrite 2: plain narrative (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
+  const three = say('lead', 'tarn', '[task: Shorter rewrite 3: story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Read work/blog/rewrite/BRIEF.md first! Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
   say('tarn', 'lead', 'CANDIDATE: work/blog/rewrite/3-story-first.md. BRIEF.md read first; rewrite/1-* and rewrite/2-* not opened.\n\nWord count: 785 whitespace tokens, 777 prose words by check-1000w.mjs. Inside 650-820.', { thread: 'rewrite-3', replyTo: three, intent: 'ack' });
   say('wick', 'lead', 'CANDIDATE: work/blog/rewrite/2-pg-essay.md\n\nWord count: 675 whitespace tokens, 672 prose words (check-1000w.mjs). sha256 3f6d5dc05ee454d37758afce8ccf2b7abaeafed1705c0b18a544764b7cc610e1.', { thread: 'rewrite-2', replyTo: two, intent: 'ack' });
   for (const origin of [two, three]) {
@@ -1133,7 +1133,7 @@ rule('what comes back in an explore round is a proposal: it waits for the choice
   // read-only simulation of my hand-in showed its card as a proposal, so no judge would have come.
   {
     const { events, say } = journal();
-    const task = say('lead', 'wick', "[task: R4 follow-up: go] Go, all three, one commit on main 88554e9 (f153ea8 is merged). Add a fourth: explore candidates get no judge each. A CANDIDATE sent in an explore round (reply to an ams explore, or [phase: explore]) waits for the lead's choice, not a verdict; only the chosen one, once built and handed in, is reviewed. Rule with rafa's #37614 and vero's #37604 shape. Hand in 'for judging' so the live queue invites the judge itself; tell me if it does not.", { thread: 'review', intent: 'request' });
+    const task = say('lead', 'wick', "[task: R4 follow-up: go] Go, all three, one commit on main 88554e9 (f153ea8 is merged). Add a fourth: explore candidates get no judge each. A CANDIDATE sent in an explore round (reply to an ams explore, or [phase: explore]) waits for the lead's choice, not a verdict; only the chosen one, once built and handed in, is reviewed. Rule with rowan's #37614 and vetch's #37604 shape. Hand in 'for judging' so the live queue invites the judge itself; tell me if it does not.", { thread: 'review', intent: 'request' });
     say('wick', 'lead', '[R4 follow-up] For judging: bird/wick ccccccc, one commit on main 88554e9.\nNEXT: watching the live queue.', { thread: 'review', replyTo: task });
     const card = cardOf(board(events), task);
     assert.deepEqual([card.lane, card.waitingOn, card.head, Boolean(card.proposal)], ['review', 'review', 'ccccccc', false]);

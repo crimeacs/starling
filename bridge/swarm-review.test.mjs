@@ -1406,8 +1406,8 @@ Where R10 stands: fixed just now, bird/wick bbbbbbb.`, { thread: 'idle' });
   assert.deepEqual(frame.reviews.map(item => item.review.head), ['bbbbbbb']);
 });
 
-// swarmblog, 2026-12-06 (ibis #38111, point 2): at the restart on R4 the utilization pass of main had a
-// judge item in flight for "Anti-boredom rewrite 1" (work 3fd63d64, with gona for 37 seconds). The
+// Another swarm, 2026-12-06 (ibis #38111, point 2): at the restart on R4 the utilization pass of main had a
+// judge item in flight for "Shorter rewrite 1" (work 3fd63d64, with gorse for 37 seconds). The
 // review queue read only its own items and would have invited a second judge.
 rule("a card whose submission has a judge item of main's pass in flight gets no second invitation", async s => {
   const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
@@ -1465,10 +1465,10 @@ rule("an item of main's pass for an earlier submission of the card holds nothing
   s.say('wick', 'lead', 'CANDIDATE: revision 2 of the short essay, docs/blog/short-essay.md, 967 words, three sentences changed.', { thread: 'distill', replyTo: task, intent: 'ack' });
   assert.equal(s.frame().reviews.length, 1, 'the new submission has no judge');
 });
-// swarmblog, 2026-12-06 (lead #38199): rafa's #37614 and vero's #37604, proposals of an explore round.
+// Another swarm, 2026-12-06 (lead #38199): rowan's #37614 and vetch's #37604, proposals of an explore round.
 rule('a proposal of an explore round opens no review item; the chosen one, built and handed in, does', async s => {
-  const two = s.say('lead', 'wick', '[task: Anti-boredom rewrite 2: pure PG narrative momentum (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
-  const three = s.say('lead', 'tarn', '[task: Anti-boredom rewrite 3: visceral story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
+  const two = s.say('lead', 'wick', '[task: Shorter rewrite 2: plain narrative (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/3-*). Write a fresh 650-800 word piece in work/blog/rewrite/2-pg-essay.md.', { thread: 'rewrite-2', intent: 'request' });
+  const three = s.say('lead', 'tarn', '[task: Shorter rewrite 3: story-first field note (~750w)] [phase: explore] DECOUPLED REWRITE (do NOT read rewrite/1-* or rewrite/2-*). Write a fresh 650-820 word story-first field note in work/blog/rewrite/3-story-first.md.', { thread: 'rewrite-3', intent: 'request' });
   s.say('tarn', 'lead', 'CANDIDATE: work/blog/rewrite/3-story-first.md. BRIEF.md read first; rewrite/1-* and rewrite/2-* not opened.\n\nWord count: 785 whitespace tokens, 777 prose words by check-1000w.mjs.', { thread: 'rewrite-3', replyTo: three, intent: 'ack' });
   const proposal = s.say('wick', 'lead', 'CANDIDATE: work/blog/rewrite/2-pg-essay.md\n\nWord count: 675 whitespace tokens, 672 prose words (check-1000w.mjs).', { thread: 'rewrite-2', replyTo: two, intent: 'ack' });
   s.setMerged(new Set());

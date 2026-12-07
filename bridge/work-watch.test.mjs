@@ -13,15 +13,15 @@ import {
 
 const NOW = Date.parse('2026-12-06T16:30:00Z');
 const at = minutesAgo => new Date(NOW - minutesAgo * 60000).toISOString();
-const bird = (handle, state = 'listening', extra = {}) => ({ id: `bain/${handle}`, name: handle, state, sessionId: `${handle}-session`, ...extra });
-const card = (id, lane, owner, extra = {}) => ({ id, lane, ownerId: owner ? `bain/${owner}` : null, title: `Card ${id}`, thread: `t-${id}`,
+const bird = (handle, state = 'listening', extra = {}) => ({ id: `linden/${handle}`, name: handle, state, sessionId: `${handle}-session`, ...extra });
+const card = (id, lane, owner, extra = {}) => ({ id, lane, ownerId: owner ? `linden/${owner}` : null, title: `Card ${id}`, thread: `t-${id}`,
   next: lane === 'todo' ? (owner ? `Not started · assigned to @${owner}` : 'Not started · nobody assigned') : `In progress · @${owner}`,
   freshness: { lastEventAt: at(30) }, ...extra });
-const swarm = (agents, board, extra = {}) => ({ id: 'bain', goal: { startedAt: at(120) }, stage: { agents, board }, model: { agents: agents.map(agent => ({ ...agent })) }, ...extra });
+const swarm = (agents, board, extra = {}) => ({ id: 'linden', goal: { startedAt: at(120) }, stage: { agents, board }, model: { agents: agents.map(agent => ({ ...agent })) }, ...extra });
 const record = (eventId, state, extra = {}) => ({ key: `${eventId}:neon`, eventId, recipient: 'neon', from: 'lead', thread: 'slide-toolkit',
   intent: 'request', conversationId: 'neon-session', state, attempts: state === 'failed' ? 5 : 2,
   reason: 'agentapi exit 1: connection refused', firstAt: at(3), lastAt: at(1), ...extra });
-const worker = (agent, provider = 'claude') => ({ handle: agent.id.split('/').pop(), target: `bain-${agent.id.split('/').pop()}`, provider, sessionId: agent.sessionId, state: agent.state, agent });
+const worker = (agent, provider = 'claude') => ({ handle: agent.id.split('/').pop(), target: `linden-${agent.id.split('/').pop()}`, provider, sessionId: agent.sessionId, state: agent.state, agent });
 function tempStore(t) {
   const dir = mkdtempSync(join(tmpdir(), 'starling-work-watch-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -61,8 +61,8 @@ test('the incident: a dispatch that did not arrive is "Not delivered · retrying
   assert.doesNotMatch(entry.stage.board[0].next, /assigned/);
   assert.deepEqual(entry.stage.agents[0].undelivered, { state: 'failed', eventId: 27039, from: 'lead', reason: 'agentapi exit 1: connection refused',
     text: 'Could not deliver to @neon', count: 1 });
-  assert.deepEqual([...unable.get('bain/neon').cards], ['post-27039']);
-  assert.equal(unable.get('bain/neon').cause, 'undelivered');
+  assert.deepEqual([...unable.get('linden/neon').cards], ['post-27039']);
+  assert.equal(unable.get('linden/neon').cause, 'undelivered');
 });
 
 test('undelivered: matched by thread too, kept apart from other birds, and added to a card already in progress', () => {
@@ -85,7 +85,7 @@ test('undelivered: matched by thread too, kept apart from other birds, and added
   assert.equal(next['row-3'], 'Not started · assigned to @demo');
   assert.equal(entry.stage.board[3].delivery, undefined, 'a finished card is not marked');
   assert.equal(entry.stage.board[4].delivery, undefined, 'Starling\'s own work cards are not marked');
-  assert.deepEqual([...unable.get('bain/neon').cards], ['row-1'], 'only the card that was never started is offered');
+  assert.deepEqual([...unable.get('linden/neon').cards], ['row-1'], 'only the card that was never started is offered');
   assert.equal(entry.stage.agents[0].undelivered.count, 3);
 });
 
@@ -118,7 +118,7 @@ test('a failed delivery offers the card to the swarm, closed to that bird and it
 test('a queue item Starling handed to a bird that never got the message goes back to the queue', t => {
   const { store } = tempStore(t);
   const entry = swarm([bird('neon'), bird('zane')], []);
-  const make = (deliveryEventId, state = 'claimed') => Object.assign(createRequest({ swarm: 'bain', startedAt: entry.goal.startedAt, requestedBy: 'lead', body: `help ${deliveryEventId}` }),
+  const make = (deliveryEventId, state = 'claimed') => Object.assign(createRequest({ swarm: 'linden', startedAt: entry.goal.startedAt, requestedBy: 'lead', body: `help ${deliveryEventId}` }),
     { state, assignedTo: 'neon', deliveryEventId });
   store.mutate(all => { all.push(make(100), make(101), make(102, 'done')); return all; });
   assert.equal(reopenUndelivered(store, entry, new Set()), null);
@@ -126,7 +126,7 @@ test('a queue item Starling handed to a bird that never got the message goes bac
   assert.deepEqual(store.load().map(item => [item.state, item.assignedTo, item.excluded]), [['open', null, ['neon']], ['claimed', 'neon', []], ['done', 'neon', []]]);
 });
 
-const blockedRow = (extra = {}) => ({ name: 'bain-demo', base_name: 'demo', tool: 'claude', status: 'blocked', status_context: 'approval', status_detail: '',
+const blockedRow = (extra = {}) => ({ name: 'linden-demo', base_name: 'demo', tool: 'claude', status: 'blocked', status_context: 'approval', status_detail: '',
   session_id: 'demo-session', status_age_seconds: 600, headless: true, ...extra });
 const asked = (id, minutesAgo, data = {}) => ({ id, type: 'status', instance: 'demo', ts: at(minutesAgo).replace('T', ' ').replace(/\.\d+Z$/, ''),
   data: { status: 'blocked', context: 'approval', tool_name: 'Bash', detail: 'cd /private/tmp/final && rm -rf build...', ...data } });
@@ -136,7 +136,7 @@ test('a bird on a permission prompt: the lead is told what was asked after 20 s,
   const read = (roster, events, now = NOW) => approvalBlocks(entry, { roster, events, lead: 'lead', now });
 
   assert.deepEqual(read([blockedRow({ status: 'active', status_context: 'tool:Bash' })], [asked(1, 10)]), [], 'a working bird is not listed');
-  assert.deepEqual(read([blockedRow({ name: 'bain-lead', base_name: 'lead', session_id: 'lead-session' })], []), [], 'the lead\'s own prompt has a person');
+  assert.deepEqual(read([blockedRow({ name: 'linden-lead', base_name: 'lead', session_id: 'lead-session' })], []), [], 'the lead\'s own prompt has a person');
   assert.deepEqual(read([blockedRow({ session_id: 'another-session' })], []), [], 'a row that is not this stage\'s session is not trusted');
   assert.deepEqual(read([blockedRow({ status_context: 'launch_blocked' })], []), [], 'only a prompt');
 
@@ -149,7 +149,7 @@ test('a bird on a permission prompt: the lead is told what was asked after 20 s,
   assert.equal(late.unable, true);
   assert.deepEqual([read([blockedRow()], [asked(27006, 1.9)])[0].unable, read([blockedRow()], [asked(27006, 2.1)])[0].unable], [false, true], 'two minutes of grace');
   assert.equal(approvalUnable([due]).size, 0);
-  assert.deepEqual([...approvalUnable([late])], [['bain/demo', { cause: 'approval', since: NOW - 360000, reason: 'Bash: cd /private/tmp/final && rm -rf build...' }]]);
+  assert.deepEqual([...approvalUnable([late])], [['linden/demo', { cause: 'approval', since: NOW - 360000, reason: 'Bash: cd /private/tmp/final && rm -rf build...' }]]);
   // A newer status that is not a prompt in the window: the roster row still says blocked, so it is listed without the detail.
   const stale = read([blockedRow()], [asked(27006, 12), { id: 27100, type: 'status', instance: 'demo', ts: at(11), data: { status: 'active', context: 'tool:Read' } }])[0];
   assert.deepEqual([stale.key, stale.tool, stale.since], ['demo-session:prompt', '', NOW - 600000]);
@@ -158,7 +158,7 @@ test('a bird on a permission prompt: the lead is told what was asked after 20 s,
   assert.match(text, /^@demo is waiting on a permission prompt and cannot go on by itself \(1 min so far; its session is headless, so nobody is at its terminal\)\.\n/);
   assert.match(text, /\nAsked for: Bash: cd \/private\/tmp\/final && rm -rf build\.\.\. \(hcom cuts the text here\)\n/);
   assert.match(text, /\nIt holds: "Slide anatomy" \[doing\]\.\n/);
-  assert.match(text, /hcom term bain-demo/);
+  assert.match(text, /hcom term linden-demo/);
   assert.match(text, /Starling never answers a prompt\./);
   const question = approvalNotice(read([blockedRow()], [asked(27148, 2, { tool_name: 'AskUserQuestion', detail: undefined })])[0], entry, { now: NOW });
   assert.match(question, /^@demo is waiting on a question to the user/);
@@ -189,7 +189,7 @@ test('a bird still on a prompt after the grace: its card is offered to any free 
   assert.match(capacity.body, /^Take over from @kira \(out of harness capacity\)/);
 });
 
-const leadDispatch = (id, minutesAgo, to = ['bain-kite']) => ({ id, type: 'message', ts: at(minutesAgo), data: { from: 'lead', intent: 'request', delivered_to: to, text: 'do it' } });
+const leadDispatch = (id, minutesAgo, to = ['linden-kite']) => ({ id, type: 'message', ts: at(minutesAgo), data: { from: 'lead', intent: 'request', delivered_to: to, text: 'do it' } });
 
 test('idle capacity: free birds, waiting cards, a quiet lead; said once per quiet spell', () => {
   const agents = [bird('kite'), bird('zane', 'active'), bird('neon'), bird('demo', 'blocked'), bird('lead', 'active')];
@@ -199,18 +199,18 @@ test('idle capacity: free birds, waiting cards, a quiet lead; said once per quie
     card('c-busy-owner', 'todo', 'zane', { title: 'Zane is on it' }),
     card('c-blocked', 'todo', 'demo', { title: 'Demo is on a prompt' }),
     card('c-review', 'review', 'zane', { title: 'Needs a judge' }),
-    card('c-reviewed', 'review', 'zane', { reviewerId: 'bain/neon' }),
+    card('c-reviewed', 'review', 'zane', { reviewerId: 'linden/neon' }),
     card('c-outside', 'todo', null, { outsideTo: ['other'] }),
     card('c-done', 'done', 'zane'),
     card('work-1', 'todo', null, { workType: 'help' }),
   ];
   const entry = swarm(agents, board);
   const workers = agents.slice(0, 4).map(agent => worker(agent));
-  const unable = new Map([['bain/demo', { cause: 'approval' }]]);
+  const unable = new Map([['linden/demo', { cause: 'approval' }]]);
   const read = (events, extra = {}) => idleCapacity(entry, { workers, requests: [], events, lead: 'lead', unable, now: NOW, ...extra });
 
   assert.equal(read([leadDispatch(50, 4)]), null, 'the lead dispatched 4 minutes ago: not yet');
-  const idle = read([leadDispatch(50, 12), { id: 60, type: 'message', ts: at(1), data: { from: 'lead', intent: 'inform', delivered_to: ['bain-kite'] } }]);
+  const idle = read([leadDispatch(50, 12), { id: 60, type: 'message', ts: at(1), data: { from: 'lead', intent: 'inform', delivered_to: ['linden-kite'] } }]);
   assert.equal(idle.key, '50', 'the spell is the one since the last dispatch; an inform is not a dispatch');
   assert.deepEqual(idle.free, ['kite'], 'neon holds a card, zane works, demo is on a prompt');
   assert.deepEqual(idle.cards.map(item => [item.id, item.why]), [
@@ -231,7 +231,7 @@ test('idle capacity: free birds, waiting cards, a quiet lead; said once per quie
   // Nothing waits for a free bird: no nudge.
   assert.equal(idleCapacity(swarm(agents, [card('c-done', 'done', 'zane')]), { workers, events: [], lead: 'lead', now: NOW }), null);
   // Nobody is free and nobody holds an unstarted card: no nudge.
-  const busy = agents.map(agent => agent.id === 'bain/kite' || agent.id === 'bain/neon' ? { ...agent, state: 'active' } : agent);
+  const busy = agents.map(agent => agent.id === 'linden/kite' || agent.id === 'linden/neon' ? { ...agent, state: 'active' } : agent);
   assert.equal(idleCapacity(swarm(busy, board), { workers: busy.slice(0, 4).map(agent => worker(agent)), events: [], lead: 'lead', unable, now: NOW }), null);
   assert.equal(IDLE_NUDGE_AFTER_MS, 600000);
 });
@@ -246,14 +246,14 @@ test('idle capacity: who is not free, and queue items the scheduler cannot place
   assert.equal(one({ ...kite, lastStepAt: at(2) }), null, 'it worked two minutes ago');
   assert.deepEqual(one({ ...kite, lastStepAt: at(20) }).free, ['kite']);
   const goal = swarm([kite], board).goal.startedAt;
-  const claim = Object.assign(createRequest({ swarm: 'bain', startedAt: goal, requestedBy: 'zane', body: 'help' }), { state: 'claimed', assignedTo: 'kite' });
+  const claim = Object.assign(createRequest({ swarm: 'linden', startedAt: goal, requestedBy: 'zane', body: 'help' }), { state: 'claimed', assignedTo: 'kite' });
   assert.equal(one(kite, [claim]), null, 'it holds a queue item');
   // A fresh card is not waiting yet.
   assert.equal(idleCapacity(swarm([kite], [card('c-new', 'todo', null, { freshness: { lastEventAt: at(2) } })]), { workers: [worker(kite)], events: [], lead: 'lead', now: NOW }), null);
 
-  const stuck = Object.assign(createRequest({ swarm: 'bain', startedAt: goal, requestedBy: 'neon', body: 'Take over from @neon: cleaner', priorWorker: { handle: 'neon', provider: 'claude' } }),
+  const stuck = Object.assign(createRequest({ swarm: 'linden', startedAt: goal, requestedBy: 'neon', body: 'Take over from @neon: cleaner', priorWorker: { handle: 'neon', provider: 'claude' } }),
     { createdAt: at(15), takeover: { cardId: 'c-free' } });
-  const young = Object.assign(createRequest({ swarm: 'bain', startedAt: goal, requestedBy: 'neon', body: 'new help' }), { createdAt: at(1) });
+  const young = Object.assign(createRequest({ swarm: 'linden', startedAt: goal, requestedBy: 'neon', body: 'new help' }), { createdAt: at(1) });
   const other = Object.assign(createRequest({ swarm: 'other', startedAt: goal, requestedBy: 'neon', body: 'elsewhere' }), { createdAt: at(15) });
   const idle = one(kite, [stuck, young, other]);
   assert.deepEqual(idle.queue.map(item => [item.type, item.why]), [['takeover', 'not for @neon, not for a claude bird']]);
@@ -295,7 +295,7 @@ test('ibis 1: a message that may have arrived is said as that, and takes no card
   // The same record without the mark is a definite failure: the card is offered, as before.
   const entry = swarm([bird('neon')], [card('post-27039', 'todo', 'neon', { thread: 'slide-toolkit' })]);
   const unable = applyUndelivered(entry, [record(27039, 'failed')]);
-  assert.deepEqual([...unable.keys()], ['bain/neon']);
+  assert.deepEqual([...unable.keys()], ['linden/neon']);
   assert.equal(entry.stage.board[0].next, 'Could not deliver to @neon');
   // The idle nudge names such a card truthfully.
   const agents = [bird('kite'), bird('neon'), bird('lead', 'active')];
@@ -401,10 +401,10 @@ test('ibis note 1: a card with a message that may have arrived is never offered,
   assert.equal(seen.mark.eventId, 9);
   // Two certain failures: offered, as before; the newest is named.
   seen = run([record(7, 'failed'), record(9, 'failed')]);
-  assert.deepEqual([[...seen.unable.keys()], seen.next, seen.mark.eventId], [['bain/neon'], 'Could not deliver to @neon', 9]);
+  assert.deepEqual([[...seen.unable.keys()], seen.next, seen.mark.eventId], [['linden/neon'], 'Could not deliver to @neon', 9]);
   // Another card of the same bird with a certain failure is still offered.
   const entry = swarm([bird('neon')], [card('post-7', 'todo', 'neon', { thread: 'slide-toolkit' }), card('post-20', 'todo', 'neon', { thread: 'charts' })]);
   const unable = applyUndelivered(entry, [record(7, 'failed', { uncertain: true, reason: BUSY }), record(20, 'failed', { thread: 'charts' })]);
-  assert.deepEqual([...unable.get('bain/neon').cards], ['post-20']);
+  assert.deepEqual([...unable.get('linden/neon').cards], ['post-20']);
 });
 
