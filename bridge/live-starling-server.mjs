@@ -2412,13 +2412,15 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     }
     const liveByHandle = new Map(desc.roster.map(row => [row.base_name || row.name, row]));
     const latest = (...times) => Math.max(-Infinity, ...times.filter(Number.isFinite));
-    // The bird's latest own status, from the status database, the journal window and the roster; what it is and its
-    // command text from the window or the roster (the database's row is the window's event, a moment earlier or later).
+    // The bird's latest own status, from the status database, the journal window and the roster. The window drops
+    // status events first and holds none once the journal is large, and the roster row shows the last delivery
+    // instead of the bird's command as soon as a message reaches it: then only the database says what the bird's
+    // own last step was. Its text is clipped, so the window's or the roster's full text is taken where there is one.
     const lastStatus = id => {
       const raw = rawNameById.get(id);
       const row = liveByHandle.get(raw);
       const seen = lastDataInWindow.get(raw);
-      return newestStatus({ at: history?.lastAt(raw, { skipDeliveries: true }) }, { at: lastInWindow.get(raw), context: seen?.context, detail: seen?.detail },
+      return newestStatus(history?.last(raw, { skipDeliveries: true }), { at: lastInWindow.get(raw), context: seen?.context, detail: seen?.detail },
         /^tool:/.test(row?.status_context || '') ? { at: rosterStatusTimes.get(row), context: row.status_context, detail: row.status_detail } : null);
     };
     // An ended swarm's birds may still listen with its frozen cards: that is not a stall.
