@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
 import * as visualBeatsMod from '../adapter/visual-beats.mjs';
+import { cardIsLive, lastThreadByAgent, leadWaiting } from '../adapter/live-state.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
@@ -149,6 +150,7 @@ const AGY_SESSIONS_FILE = join(RUNTIME_DIR, 'antigravity-sessions.json');
 const AGY_RELAYED_FILE = join(RUNTIME_DIR, 'agy-relayed-ids.json');
 const AGY_LS_ENV_FILE = join(RUNTIME_DIR, 'agy-ls-env.json');
 const SWARM_LEAD_FILE = join(RUNTIME_DIR, 'swarm-lead.json');
+const SWARM_WORK_FILE = join(RUNTIME_DIR, 'swarm-work.json');
 const GOAL_EPOCHS_FILE = join(RUNTIME_DIR, 'goal-epochs.json');
 const SWARM_TABS_FILE = join(RUNTIME_DIR, 'swarm-tabs.json');
 let lastSwarmTabs = { hidden: [], order: [], revision: 0 };
@@ -1605,7 +1607,32 @@ function resolveActiveLead(rawAgents, sessions = {}, eventsSnap = [], explicitLe
 // An interactive lead (Claude Code / Codex session that joined with `hcom start --as claudelead`)
 // has no hcom row between its sends, so it vanished from the stage and the crown fell to whichever
 // bird sorted first. The swarm's recorded lead is always shown: its own row when hcom has one,
-// otherwise a bird built from swarms.json, busy if it posted in the last 10 minutes.
+// otherwise a bird built from swarms.json. R12: nothing here says that session is busy now (all Claude
+// leads share one hcom name), so it is never drawn working from a timer. What this swarm's journal does
+// say is shown: which birds it asked and waits for.
+
+// R12: Starling's own judge items and resume nudges (the utilization pass sends an outside judge to a card in
+// Review, and reminds the owner of a card left in Doing), per swarm, so what is answered on such an item
+// lands on the card it is about. Read again only when the file changed.
+let reviewItemsMemo = { mtimeMs: -1, bySwarm: new Map() };
+function reviewWorkItems(swarmId) {
+  try {
+    const { mtimeMs } = statSync(SWARM_WORK_FILE);
+    if (mtimeMs !== reviewItemsMemo.mtimeMs) {
+      const bySwarm = new Map();
+      for (const item of JSON.parse(readFileSync(SWARM_WORK_FILE, 'utf-8')) || []) {
+        if (!['review', 'resume'].includes(item?.autoWork?.kind) || !item.autoWork.cardId || !Number.isSafeInteger(item.deliveryEventId)) continue;
+        const list = bySwarm.get(item.swarm) || [];
+        list.push({ id: item.id, thread: item.thread, deliveryEventId: item.deliveryEventId, assignedTo: item.assignedTo,
+          autoWork: { kind: item.autoWork.kind, key: item.autoWork.key, cardId: item.autoWork.cardId } });
+        bySwarm.set(item.swarm, list);
+      }
+      reviewItemsMemo = { mtimeMs, bySwarm };
+    }
+  } catch { reviewItemsMemo = { mtimeMs: -1, bySwarm: new Map() }; }
+  return reviewItemsMemo.bySwarm.get(swarmId) || [];
+}
+
 function injectRecordedLead(projected, lead, events = []) {
   const handle = String(lead?.handle || '').toLowerCase();
   if (!handle || lead.provider === 'CLI' || lead.provider === 'Antigravity') return;
@@ -1619,13 +1646,16 @@ function injectRecordedLead(projected, lead, events = []) {
     if (ev?.type === 'message' && String(ev.data?.from || '').toLowerCase() === handle) { last = ev; break; }
   }
   const lastMs = last ? Date.parse(last.timestamp || last.ts || '') : NaN;
-  const busy = Number.isFinite(lastMs) && Date.now() - lastMs < 10 * 60 * 1000;
+  const id = `${prefix}/${handle}`;
+  const waits = leadWaiting({ events, leadId: id,
+    idByHandle: new Map([[handle, id], ...agents.map(a => [String(a.id).split('/').pop(), a.id])]),
+    working: new Set(agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id)) }).waitingOn;
   const mine = (projected.room?.work || []).filter(w => /(^|[\s,;&+/@])(lead|claudelead|codexlead)\b/i.test(String(w?.owner || '')))
     .filter(w => !/^done\b/i.test(String(w?.state || '')));
   agents.push({
-    id: `${prefix}/${handle}`, incarnation: 1, sessionId: null, name: lead.provider, provider: lead.provider,
-    state: busy ? 'active' : 'listening', rawState: busy ? 'active' : 'listening',
-    stateDetail: 'lead (interactive session)', observedAt: new Date(Number.isFinite(lastMs) ? lastMs : Date.now()).toISOString(),
+    id, incarnation: 1, sessionId: null, name: lead.provider, provider: lead.provider,
+    state: 'listening', rawState: 'listening',
+    stateDetail: `lead (interactive session)${waits.length ? ` · waiting on ${waits.map(w => `@${w.handle}`).join(', ')}` : ''}`, observedAt: new Date(Number.isFinite(lastMs) ? lastMs : Date.now()).toISOString(),
     task: mine.map(w => w.task).filter(Boolean).join(' · '), artifact: mine.map(w => w.artifact).filter(Boolean).join(' · '),
     resolution: '', children: null, thread: [],
   });
@@ -1828,8 +1858,11 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
 
   const swarmKey = snapFence.swarmId || 'starling';
   const prevMemo = cachedStageMemoBySwarm.get(swarmKey) || (swarmKey === 'starling' ? cachedStageMemo : null);
+  // R12: the lead by id (the normalised model drops the flag), and this swarm's judge items.
+  const leadId = [...leadById].find(([, isLead]) => isLead)?.[0] || null;
+  const workItems = reviewWorkItems(swarmKey);
   const mergeReceipts = mergeReceiptsFor(snapFence.directory);
-  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:m${mergeReceipts.version()}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
+  const memoKey = `${swarmKey}:${genSnap}:${cursorSnap}:${evictedSnap}:${roomLenSnap}:m${mergeReceipts.version()}:${workItems.length}:${workItems.at(-1)?.deliveryEventId || 0}:${cleanedAgents.map(a => `${a.id}:${a.name}:${a._isLead}:${a.task || ''}:${a.artifact || ''}`).join('|')}`;
   let edges, board, summary, timeline, nextMemo = null;
   if (prevMemo && prevMemo.key === memoKey) {
     ({ edges, board, summary, timeline } = prevMemo);
@@ -1865,6 +1898,8 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           idByHandle,
           maxCards: 10,
           mergedHeads: mergeReceipts.lookup, mergeApprover: mergeReceipts.approver,
+          leadId,
+          workItems,
         })
       : undefined;
 
@@ -1875,6 +1910,8 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
     timeline = visualBeatsMod.distillVisualBeats(eventsList, {
       idByHandle,
       maxBeats: 28,
+      leadId,
+      workItems,
       ...(board ? { boardCards: board } : {}),
     });
 
@@ -1888,6 +1925,10 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
   // on assigned unblocked `todo` slices in `stage.board` so working agents never leave `Doing = 0`.
   let liveBoard = board;
   let liveSummary = summary;
+  // R12: what the lead waits for, from this swarm's own journal (see adapter/live-state.mjs for what
+  // that can and cannot know about a lead name shared by every swarm).
+  const leadWait = leadId ? leadWaiting({ events: eventsList, leadId, idByHandle,
+    working: new Set(model.agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id)) }) : null;
   const activeCardByAgent = new Map();
   if (Array.isArray(board) && board.length > 0 && executingNowIds.size > 0) {
     const busyOnDoingOrReview = new Set();
@@ -1978,6 +2019,9 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
           ...a,
           children,
           isLead: Boolean(leadById.get(a.id)),
+          ...(a.id === leadId && leadWait?.lastSentAt ? { waiting: {
+            on: leadWait.waitingOn.map(({ handle, requestId, since }) => ({ handle, requestId, since })),
+            lastSentAt: leadWait.lastSentAt, reportsSince: leadWait.reportsSince } } : {}),
           ...(ca?.agyParked ? { parked: true } : {}),
           ...(ca?.agyTurn ? { turn: ca.agyTurn } : {}),
           glyph: glyphById.get(a.id) || null,
@@ -2272,6 +2316,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     let roomEditedAt = null;
     try { roomEditedAt = desc.roomFile ? statSync(desc.roomFile).mtime.toISOString() : null; } catch {}
     const working = new Set(stage.agents.filter(a => a.state === 'active' || a.state === 'launching').map(a => a.id));
+    const lastThread = lastThreadByAgent(epochEvents, nextLookup.idByHandle);
     const q = encodeURIComponent(desc.id);
     const eventById = new Map();
     for (const ev of acc.events) if (ev && Number.isSafeInteger(ev.id)) eventById.set(ev.id, ev);
@@ -2312,9 +2357,10 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       // Idempotent: a frozen or re-projected board may pass through here again.
       const base = p.kind === 'work-item' ? String(p.label || '') : String(p.label || '').split(' · ')[0];
       const label = p.kind === 'work-row' && roomRel ? `${base} · ${roomRel}` : base;
-      const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null];
-      const live = !swarmEnded && ['todo', 'doing', 'review'].includes(card.lane) && holders.some(id => id && working.has(id));
+      // R12: also live when a working bird that took part in the card last wrote on the card's thread.
+      const { live, by: liveBy } = cardIsLive(card, { working, lastThread, ended: swarmEnded });
       const freshness = { ...card.freshness, ...(lastId && !card.freshness?.lastEventId ? { lastEventId: lastId } : {}), live };
+      if (liveBy) freshness.liveBy = liveBy; else delete freshness.liveBy;
       if (!freshness.lastEventAt && freshness.lastEventId) {
         const meta = freshness.lastEventId === lastId ? evMeta : lookupEventMeta(genSnap, freshness.lastEventId, eventById);
         if (meta?.ts) freshness.lastEventAt = meta.ts;

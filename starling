@@ -2684,6 +2684,11 @@ async function cmdVerify(args) {
     ['validation/lead-notice-relay.test.mjs', join(ROOT, 'validation', 'lead-notice-relay.test.mjs'), 240000],
     // R8: who is asked for help and in what order, silence and refusal, the Rider card when nobody can, no control tag on a card.
     ['bridge/help-ladder.test.mjs', join(ROOT, 'bridge', 'help-ladder.test.mjs')],
+    // R12: a working swarm looks like it is working. The board rules replayed on scrubbed slices of real journals
+    // (who owns what, what is live, what the lead waits for, titles, verdicts on the card they are about), and what
+    // the utilization pass does with a report and with a note the lead sent to several birds.
+    ...['adapter/live-swarm.test.mjs', 'bridge/report-not-judged.test.mjs', 'bridge/group-note-not-claimed.test.mjs']
+      .filter(file => existsSync(join(ROOT, file))).map(file => [file, join(ROOT, file)]),
     // R14: capacity is kept per harness account on this machine, until its reset time or a clean turn after it.
     ['bridge/harness-capacity.test.mjs', join(ROOT, 'bridge', 'harness-capacity.test.mjs')],
     ['bridge/takeover-board.test.mjs', join(ROOT, 'bridge', 'takeover-board.test.mjs')],

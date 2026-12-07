@@ -222,8 +222,8 @@ export function declinesReview(text) {
   for (const line of proseLines(text)) {
     if (/^\s*>/.test(line)) continue;
     const prose = line.replace(/(`+).*?\1|"[^"]*"|“[^”]*”/g, ' ').trim();
-    // A cleared finding is positive evidence ("no blocking findings", "no rework needed").
-    const adverse = prose.replace(/\bno\s+(?:more\s+)?(?:blocking (?:findings?|issues?)|(?:changes?|rework) (?:(?:are|is) )?(?:requested|needed|required))\b/gi, '');
+    // A cleared finding is positive evidence ("no blocking findings", "no rework needed", "no further change needed").
+    const adverse = prose.replace(/\bno\s+(?:(?:more|further|other|additional)\s+)?(?:blocking (?:findings?|issues?)|(?:changes?|rework) (?:(?:are|is) )?(?:requested|needed|required))\b/gi, '');
     for (const assertion of adverse.split(/(?<=[.!?])\s+/)) {
       if (assertion.endsWith('?') || /^(?:if|when|example|usage)\b/i.test(assertion)) continue;
       if (cannotReview.test(assertion) || declined.test(assertion) || unverified.test(assertion) || reworkVerdict.test(assertion)) return true;

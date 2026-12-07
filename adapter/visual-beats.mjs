@@ -17,6 +17,7 @@ const labels = {
   candidate: 'Candidate proposed',
   counterfactual: 'Counterfactual checked',
   shared: 'Finding shared',
+  progress: 'Progress posted',
   guessed: 'Guess shared',
 };
 
@@ -208,6 +209,15 @@ function classify(message, idByHandle) {
   // for its requester's verdict. Words inside it ("grounds the failed session", "remain unknown")
   // describe the delivery and are never an objection (lead #10308).
   if (deliveryReport.test(prose)) return 'handoff';
+  // R12: "Progress: …" opens a bird's own status report: what it did and what it is on now. Its words
+  // ("confirmed", "fails") are neither a verdict nor an objection on anyone's card.
+  if (/^progress\s*:/i.test(prose) && !signal?.verdict && !signal?.candidate && !signal?.objection) return 'progress';
+  // R12 (lead #35757, from ibis #35752). A task title that states a finished fact ("dipper-r8 merged",
+  // "R4 is on main", "stand by") is an announcement: it asks nobody for anything, so it opens no card.
+  // A decline ("Nothing to take here (…)", "No verdict: there is nothing to judge") hands nothing in, so
+  // it moves no card to Review, whatever it says it checked along the way.
+  if (!signal?.verdict && !signal?.candidate && !signal?.objection && !message.judgeRequest
+    && (announces(message.text) || declinesWork.test(prose))) return 'sync';
   // R4: a commit on the speaker's own branch is handed back for a verdict; its words object to nothing.
   // (Naming a commit is not handing it in: handsIn.)
   if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
@@ -254,6 +264,15 @@ function classify(message, idByHandle) {
   if (request && (isLead || !prose.endsWith('?'))) return 'dispatch';
   return 'sync';
 }
+
+const announcedTitle = /^(?:fyi|announcement|notice|heads[- ]up)\b|\b(?:(?:is|are|now) (?:on|in) main|merged|landed|shipped|released|deployed|stand(?:ing)? by)\s*[.!]?$/i;
+const askedTitle = /^(?:get|have|make|keep|see|check|ensure|verify|confirm|wait|find|say|tell|decide)\b/i;
+/** The message's [task: …] title announces a finished fact and asks for nothing. */
+function announces(text) {
+  const title = /\[task:\s*([^\]\n]+)\]/i.exec(String(text || ''))?.[1]?.trim() || '';
+  return Boolean(title) && announcedTitle.test(title) && !askedTitle.test(title);
+}
+const declinesWork = /^(?:nothing (?:to|for me to) (?:take|do|judge|review|fix|add|claim)\b|no verdict\b[^.:\n]{0,60}[:.]\s*(?:there is )?nothing to judge\b|not (?:mine|for me) to take\b|(?:i )?declin(?:e|ed|ing)\b)/i;
 
 function rawBeat(message, idByHandle) {
   const beatKind = classify(message, idByHandle);
@@ -427,7 +446,7 @@ function replayJournal(events, idByHandle) {
   return journal;
 }
 
-export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBeats = 24, boardCards = [] } = {}) {
+export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBeats = 24, boardCards = [], leadId = null, workItems = null } = {}) {
   const limit = Number.isFinite(maxBeats) ? Math.max(0, Math.floor(maxBeats)) : 24;
   if (!limit) return [];
   const journal = replayJournal(events, idByHandle);
@@ -451,7 +470,11 @@ export function distillVisualBeats(events = [], { idByHandle = new Map(), maxBea
   const parentOfClaim = new Map([...helpForClaim].map(([claim, help]) => [claim, helps.get(help)]));
   const selected = selectBeats(beats, limit, parentOfClaim)
     .map(({ route, ...beat }) => ({ ...beat, toIds: [...beat.toIds] }));
-  if (rows(boardCards).length && selected.length) replayBoard(records, boardCards, { frames: selected });
+  if (rows(boardCards).length && selected.length) {
+    const cards = rows(boardCards);
+    replayBoard(records, boardCards, { frames: selected,
+      ctx: replayContext({ leadId, workItems, cards: [...cards, ...rows(cards[0]?.replay?.retired)] }) });
+  }
   return selected;
 }
 
@@ -608,10 +631,11 @@ export function distillFastBeat(event, { idByHandle = new Map(), boardCards } = 
     const parentId = parent?.linkedId || history?.linked.get(record.parentSeq)?.card.id;
     const parentSlot = parentId && stream.slots.find(s => s.card.id === parentId);
     const subject = boardSubject(record);
-    const slot = matchOrPost(stream.slots, record, subject, parentSlot);
+    const ctx = history?.ctx || replayContext({ cards: [...cards, ...rows(cards[0]?.replay?.retired)] });
+    const slot = matchOrPost(stream.slots, record, subject, parentSlot, ctx);
     if (slot) {
       linkedId = slot.card.id;
-      move = boardOutcome(slot, record, subject);
+      move = boardOutcome(slot, record, subject, ctx);
     }
   }
   if (!known) {
@@ -730,7 +754,7 @@ function boardTitle(task = '', artifacts = [], thread = '', fallback = 'Work Ite
     || (fallback === 'Work Item' ? fallback : shortTitle(words(fallback))) || 'Work Item';
 }
 
-const lanes = { help: 'todo', dispatch: 'todo', claim: 'doing', fix: 'doing', finding: 'review', handoff: 'review', candidate: 'review', verified: 'done', cancelled: 'cancelled' };
+const lanes = { help: 'todo', dispatch: 'todo', claim: 'doing', fix: 'doing', progress: 'doing', finding: 'review', handoff: 'review', candidate: 'review', verified: 'done', cancelled: 'cancelled' };
 const badges = { help: '?', finding: '!', handoff: '⇄', verified: '✓' };
 const rows = value => Array.isArray(value) ? value : [];
 const plain = value => typeof value === 'string' ? value.trim() : '';
@@ -899,10 +923,200 @@ function strangerTo(slot, beat) {
   return !card.requestedBy || (beat.fromId !== card.requestedBy && !beat.toIds.includes(card.requestedBy));
 }
 
-function findBoardCard(slots, record, subject, parent) {
+// ---- R12: who holds a card (a working swarm looks like it is working) ----
+
+const isOpen = card => ['todo', 'doing', 'review'].includes(card?.lane);
+
+/** What a replay knows beyond the journal: who leads, and which deliveries were Starling's own judge items. */
+function replayContext({ leadId = null, workItems = null, cards = [] } = {}) {
+  const judgeItems = new Map();
+  for (const item of rows(workItems)) {
+    const seq = Number(item?.deliveryEventId);
+    const kind = item?.autoWork?.kind;
+    // review: an outside judge sent to a card. resume: a nudge to the owner of a card left in Doing.
+    if (!['review', 'resume'].includes(kind) || !plain(item.autoWork.cardId) || !Number.isSafeInteger(seq) || seq < 1) continue;
+    // A judge item's key ends in the candidate it was filed for: the card is found by it when its id has changed.
+    const candSeq = kind === 'review' ? Number(/:(\d+)$/.exec(plain(item.autoWork.key))?.[1]) || 0 : 0;
+    judgeItems.set(seq, { seq, kind, thread: plain(item.thread), cardId: item.autoWork.cardId, candSeq });
+  }
+  // A published board carries what its own replay needs: who asked (the lead), and its judge deliveries.
+  for (const card of rows(cards)) {
+    for (const item of rows(card?.replay?.judgeItems)) {
+      if (Number.isSafeInteger(item?.seq) && !judgeItems.has(item.seq)) {
+        judgeItems.set(item.seq, { seq: item.seq, kind: item.kind === 'resume' ? 'resume' : 'review', thread: plain(item.thread), cardId: card.id, candSeq: 0 });
+      }
+    }
+    leadId ||= card?.replay?.ask?.by || null;
+  }
+  return { leadId, judgeItems };
+}
+
+/** The lead's plain request to exactly one bird of the swarm: it opens a card of its own, held by that bird. */
+function isLeadAsk({ message, beat }, ctx) {
+  // The lead's order that reads as a fix report ("All four fixed items are in; now patch …") is a request too.
+  return Boolean(ctx.leadId && ['dispatch', 'fix'].includes(beat.beatKind) && beat.fromId === ctx.leadId && beat.toIds.length === 1
+    && new Set(message.deliveredTo).size === 1 && message.intent === 'request' && message.displayThread
+    && !message.hasReplyTo && !message.hasReplyToLocal && !message.judgeRequest && !message.ams?.phase);
+}
+
+/**
+ * A bird hands its work to a reviewer in a plain request of its own (no HANDOFF:, no CANDIDATE:). On a card
+ * with invited judges: a bird that is no judge, and did not invite them, writes to one of them; it is the
+ * author. With none invited: the owner asks a bird other than the one the work is for. Read as a dispatch,
+ * such a request was ignored on every card past To do, and the author never became the owner.
+ */
+function isResubmission(slot, { message, beat }, ctx = {}) {
+  const { card } = slot;
+  if (message.intent !== 'request' || message.judgeRequest || !beat.fromId || card.lane === 'cancelled') return false;
+  if (!['dispatch', 'finding', 'verified'].includes(beat.beatKind) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
+  if (card.ownerId ? card.ownerId !== beat.fromId : !slot.judgeIds?.length) return false;
+  if (slot.judgeIds?.length) {
+    return !slot.judgeIds.includes(beat.fromId) && beat.fromId !== slot.judgeAsker && beat.toIds.some(id => slot.judgeIds.includes(id));
+  }
+  return ['doing', 'review'].includes(card.lane) && beat.toIds.length > 0 && beat.toIds.every(id => id !== slot.ask?.by && id !== ctx.leadId);
+}
+
+/** The one open card on the message's thread that its sender owns and may hand to a reviewer. */
+function ownSubmission(slots, record, ctx) {
+  const { message, beat } = record;
+  if (!beat.fromId || beat.fromId === ctx.leadId || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal) return null;
+  const held = slots.filter(slot => slot.card.thread === message.displayThread && slot.card.ownerId === beat.fromId
+    && isOpen(slot.card) && slot.origin < beat.seq && !slot.movedOn);
+  return held.length === 1 && isResubmission(held[0], record, ctx) ? held[0] : null;
+}
+
+/**
+ * R12 (rule 16): a bird hands its next commit to the judge of its own card as a reply to a note the lead sent to
+ * several birds ("READY for judging: …", #37157 answering #36771). It is the next round on the bird's card, not
+ * an answer on the note's card, which is nobody's.
+ */
+function handInOnOwnCard(slots, record, parent, ctx) {
+  const { message, beat } = record;
+  if (!parent || !beat.fromId || beat.fromId === ctx.leadId || !message.displayThread) return null;
+  if (parent.card.ownerId === beat.fromId || parent.ask?.to === beat.fromId || parent.judgeIds?.some(id => beat.toIds.includes(id))) return null;
+  const held = slots.filter(slot => slot !== parent && slot.card.thread === message.displayThread && slot.card.ownerId === beat.fromId
+    && slot.card.lane !== 'cancelled' && slot.origin < beat.seq && !slot.movedOn && slot.judgeIds?.some(id => beat.toIds.includes(id)));
+  // (With R4 such a message is a hand-in when it names its head; the note it answers is one sent to several birds.)
+  return held.length === 1 && (isResubmission(held[0], record, ctx) || (beat.beatKind === 'handoff' && parent.card.sentTo?.length > 1)) ? held[0] : null;
+}
+
+/** The card a "Progress:" report is about: one its sender holds in To do or Doing (the replied-to one first). */
+function progressCard(slots, { message, beat }, parent) {
+  // Not a request the lead has since replaced with a newer one to this bird (#28183, open for four hours).
+  const mine = slot => ['todo', 'doing'].includes(slot.card.lane) && !slot.movedOn
+    && (slot.card.ownerId ? slot.card.ownerId === beat.fromId : slot.ask?.to === beat.fromId);
+  if (!beat.fromId) return null;
+  if (parent && mine(parent)) return parent;
+  if (!message.displayThread) return null;
+  return slots.filter(slot => slot.card.thread === message.displayThread && mine(slot) && slot.origin < beat.seq)
+    .sort((a, b) => b.card.updatedSeq - a.card.updatedSeq)[0] || null;
+}
+
+/**
+ * Starling's own judge item (the utilization pass sends an outside judge to a card in Review). Its delivery,
+ * and a verdict the judge posts on the item's thread, belong to the card under review: no second card.
+ * undefined: not a judge item's message. null: one whose card is not on this board.
+ */
+function reviewedSlot(slots, { message, beat }, parent, ctx) {
+  const items = ctx.judgeItems;
+  if (!items?.size) return undefined;
+  const find = item => slots.find(slot => slot.card.id === (item.foundId || item.cardId))
+    || unique(slots.filter(slot => slot.card.id.split('.')[0] === String(item.cardId).split('.')[0]))
+    || (item.candSeq && slots.find(slot => rows(slot.card.candidates).some(candidate => candidate?.seq === item.candSeq))) || null;
+  if (items.has(beat.seq)) {
+    const item = items.get(beat.seq);
+    let slot = find(item);
+    // The card's id has changed since the nudge was filed (a Work row came or went): the nudge names its card
+    // in quotes and went to its owner.
+    const named = !slot && item.kind === 'resume' ? fold(/\bResume active slice "([^"\n]+)"/.exec(message.text)?.[1] || '') : '';
+    if (named) {
+      slot = unique(slots.filter(candidate => isOpen(candidate.card) && candidate.card.ownerId && beat.toIds.includes(candidate.card.ownerId)
+        && fold(candidate.card.title).startsWith(named))) || null;
+    }
+    if (slot) item.foundId = slot.card.id;
+    return slot;
+  }
+  if (parent || !message.displayThread || message.hasReplyTo || message.hasReplyToLocal || !beat.fromId) return undefined;
+  // An item sent on the card's own thread needs no help: the thread already leads to the card.
+  const item = [...items.values()].filter(it => idThread(it.thread) && it.thread === message.displayThread && it.seq < beat.seq).at(-1);
+  const slot = item && find(item);
+  if (!slot) return undefined;
+  // On a nudge's thread the card's owner speaks for the card; on a judge item's thread, its judge's verdict.
+  if (item.kind === 'resume') return beat.fromId === slot.card.ownerId ? slot : undefined;
+  const judged = message.ams?.verdict || message.ams?.objection || message.ams?.counterfactual;
+  if (judged && slot.judgeIds?.includes(beat.fromId)) return slot;
+  // And the author's revision, sent back to that judge where the judge objected ("Revision 2 … is ready for
+  // re-review"): it had no card, so the judge's ACCEPT of it had none either and the card read "Changes
+  // requested" for good.
+  // As on a reminder's thread, the author speaks for its card there; nobody else does.
+  return beat.fromId === slot.card.ownerId && slot.card.waitingOn === 'rework' ? slot : undefined;
+}
+
+// "@aldo give me the exact deploy runbook for the branch to shadow: files, backups" reads "Exact deploy runbook".
+// (ibis #40792 C.) What it asks for comes first: "… I will do one more restart, not two: finish the screen first
+// (…), then fix …" reads "Finish the screen first", not "Judge ACCEPT". With no instruction in its opening
+// sentences: its first sentence, up to its first bracket.
+const ASK_VERBS = 'add|build|check|compare|continue|create|cut|do|draft|drop|find|finish|fix|give|hand|hold|implement|investigate|keep|list|make|measure|merge|move|pick|prepare|put|read|rebase|remove|rename|render|replay|report|rerun|review|rewrite|run|send|ship|start|stop|take|tell|test|trace|update|use|verify|wait|write';
+const INSTRUCTS = new RegExp(`^(?:(?:please|now|then|next|first|so|and)[,:]?\\s+)*(?:${ASK_VERBS})\\b`, 'i');
+const NEXT_INSTRUCTION = new RegExp(`\\s*[(\\[]|,?\\s+(?:then|and)\\s+(?=(?:${ASK_VERBS})\\b)|[.!?]$`, 'i');
+function askTask(text) {
+  const whole = String(text || '').replace(/\[(?:phase|artifact|deliverable|task|thread|files?)\s*:[^\]]*\]/gi, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
+  const clauses = whole.split(/(?<=[.!?])\s+/).slice(0, 4).flatMap(sentence => sentence.split(/:\s+|;\s+/)).map(clause => clause.trim());
+  const body = plainLine(String(text || '').replace(/^\s*(?:@[\w-]+[,:]?\s+)+/, ''));
+  // (A clause that names a path, "Fix in .worktrees/aldo", is a place and no title.)
+  const instruction = clauses.find(clause => INSTRUCTS.test(clause) && clause.split(/\s+/).length >= 3 && !/(?:^|\s)[.~]?[\w.-]*\/[\w./-]+/.test(clause));
+  if (instruction) {
+    return sentenceCase(instruction.replace(/^(?:(?:please|now|then|next|first|so|and)[,:]?\s+)+/i, '').split(NEXT_INSTRUCTION)[0].replace(/^(?:the|an?)\s+/i, '').trim());
+  }
+  const first = body
+    .replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:give|send|get) me\s+|(?:i|we) need\s+)+/i, '');
+  const words = text => text.split(/\s+/).filter(Boolean).length;
+  const clause = first.split(/:\s+|\s+[—–]\s+|;\s+/)[0];
+  // "Yes: build the clean branch" and "Owner request: stop judging" name nothing before the colon.
+  const base = words(clause) >= 3 ? clause : first.split(/(?<=[.!?])\s+/)[0];
+  const head = base.split(/\s+(?:for|to|on|in|with|of|at|from|so|and|that|which|before|after|until|unless)\s+/i)[0];
+  return sentenceCase((words(head) >= 3 ? head : base).replace(/^(?:the|an?)\s+/i, '').trim());
+}
+
+// "Progress: runbook sent. Now on the follow-ups branch (not for this deploy)." reads "Follow-ups branch".
+function progressTask(text) {
+  const body = String(text || '').replace(/^\s*(?:\[[^\]]*\]\s*)*progress\s*:\s*/i, '');
+  const now = /\bnow\s+(?:on|working on|doing|at|with)\s+([^.\n(;]+)/i.exec(body)?.[1];
+  const first = now || body.split(/(?<=[.!?])\s+|\n/)[0].replace(/\([^)]*\)/g, ' ');
+  return sentenceCase(first.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '').replace(/^(?:the|an?)\s+/i, ''));
+}
+
+// What a review request reviews, in the requester's words. Starling's own item says: for "<title>".
+// `./starling ams judge` puts the requester's line after its template: "@author Subject: summary".
+function requesterLine(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const end = lines.findLastIndex(line => /^\s*-\s*'VERDICT:/.test(line) || /\breturn an explicit verdict\b/i.test(line));
+  return end < 0 ? '' : lines.slice(end + 1).map(line => line.trim()).find(line => line && !/^\[[^\]]*\]$/.test(line)) || '';
+}
+/** The requester names the work to its author: "@author Subject: summary". Any other line is a sentence, not a name. */
+const addressedSubject = text => /^(?:@[\w-]+[,:]?\s+)+([^:.!?()[\]\/\\]{3,60}):\s/.exec(requesterLine(text))?.[1].trim() || '';
+function judgeSubject(text) {
+  const quoted = /\bJUDGE REVIEW\b[^\n]*?\bfor\s+"([^"\n]{3,80})"/i.exec(String(text || ''))?.[1];
+  if (quoted && !/^\[?starling-work:/i.test(quoted)) return quoted.trim();
+  const own = requesterLine(text);
+  if (!own) return '';
+  const said = own.replace(/^(?:@[\w-]+[,:]?\s+)+/, '');
+  const subject = /^([^:.!?]{3,60}):\s/.exec(said)?.[1] || said.split(/(?<=[.!?])\s+/)[0];
+  return clipWords(subject.replace(/[.\s]+$/, ''), 80);
+}
+
+// A thread Starling named by an id ("work-8a114b3b") names nothing a person can read.
+const idThread = thread => /^#?work-[0-9a-f]{8}$/i.test(String(thread || ''));
+const bareId = /\s*(?:\b(?:at|for|of|on|to|from)\s+|@\s*)?\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+/** No card is named by an id: a commit or item id is dropped from a title ("Runbook for 61796a2 sent" -> "Runbook sent"). */
+const withoutIds = text => String(text || '').replace(bareId, ' ').replace(/\s+/g, ' ').replace(/\s+([:;,.!?])/g, '$1').trim();
+
+function findBoardCard(slots, record, subject, parent, ctx = {}) {
   const { message, beat, parentKind } = record;
   const posted = slots.find(slot => slot.origin === beat.seq);
   if (posted) return posted;
+  if (beat.beatKind === 'progress') return progressCard(slots, record, parent);
   const newTask = beat.beatKind === 'dispatch' && subject.task;
   // Commands and cross-thread replies can identify related work without saying
   // that the speaker contributed to it. Apply this before following any parent.
@@ -910,7 +1124,9 @@ function findBoardCard(slots, record, subject, parent) {
     || message.authoredWork || message.ams?.candidate;
   const reportThread = message.displayThread || parent?.card.thread || '';
   const threadScoped = (message.judgeRequest && reportThread) || (assignsWork && !subject.explicitFiles);
-  const eligible = slots.filter(slot => (!slot.origin || slot.origin <= beat.seq)
+  // R12 (rule 17): a request the lead has replaced takes nothing new, except a reply to it. By the file it named
+  // it went on collecting the lead's later requests and the commits handed in for them, for hours.
+  const eligible = slots.filter(slot => (!slot.origin || slot.origin <= beat.seq) && (!slot.movedOn || slot === parent)
     && (!threadScoped || !slot.card.thread || slot.card.thread === reportThread)
     && (!newTask || (slot.card.lane !== 'cancelled' && (!slot.assignment || slot.assignment === fold(subject.task))
       && (!slot.card.thread || !message.displayThread || slot.card.thread === message.displayThread))));
@@ -970,6 +1186,8 @@ function findBoardCard(slots, record, subject, parent) {
     if (named.length || newTask) return unique(named);
   }
   if (!message.displayThread) return null;
+  // R12: the lead's new request to a bird is a card of its own; it does not vanish into the thread's only card.
+  if (ctx.ask) return null;
   // A thread alone never hands a card that waits on an outside bird to local birds who
   // neither asked for it nor were asked (lead #10883: lana's request to @guru became kazu's).
   const topic = unique(eligible.filter(slot => slot.card.thread === message.displayThread && !strangerTo(slot, beat)));
@@ -994,9 +1212,12 @@ function boardSlot(card, { historical = false } = {}) {
     judgedBy: null, ...card, contributors: [...contributors] };
   return { card: state, pathKeys, uniquePaths: new Set(refs.filter(r => !r.startsWith('!'))), sharedThread: refs.includes('!thread') || card.replay?.sharedThread,
     origin: origin ? Number(origin[1]) : 0, contributors, assignment: '',
+    // R12. ask: the lead's request this card is, and the bird it went to. progressBy: the bird whose "Progress:" opened it.
+    ask: card.replay?.ask || null, progressBy: card.replay?.progressBy || null, movedOn: 0,
+    judgeAsker: historical ? null : card.replay?.judgeAsker ?? null,
     amsActive: !historical && Boolean(card.replay?.amsActive || card.candidates?.length || card.counterfactuals),
     judgeIds: !historical && Array.isArray(card.replay?.judgeIds) ? card.replay.judgeIds : null,
-    autoReview: !historical && Boolean(card.replay?.autoReview),
+    autoReview: !historical && Boolean(card.replay?.autoReview), citedSeat: !historical && Boolean(card.replay?.citedSeat),
     handedTo: !historical && Array.isArray(card.replay?.handedTo) ? card.replay.handedTo : null,
     submissionReviewers: historical ? null : Array.isArray(card.replay?.submissionReviewers) ? card.replay.submissionReviewers : previousAudience,
     reviewClaimants: historical ? [] : rows(card.replay?.reviewClaimants),
@@ -1148,7 +1369,9 @@ function applyBoardMove(slot, record, subject) {
   // Nor does the audience of the hand-in shut out a bird that was asked for this verdict by a judge
   // request no card owns (the lead's judge task, a judge item of main's utilization pass): linden's essay
   // went to its lead, nettle and maple were each asked to judge it, and neither ACCEPT counted (another swarm, #36935, #37000).
-  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview) ? null : slot.judgeIds ?? slot.submissionReviewers;
+  // (R12: nor does a judge seated by a request that only cites the hand-in. On main that request is a card of its
+  // own or none, so a bird another judge request asked still decided this card: the rule of #37000 above.)
+  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview || slot.citedSeat) ? null : slot.judgeIds ?? slot.submissionReviewers;
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
     if (message.authoredWork) addContributor(slot, beat.fromId);
@@ -1207,7 +1430,7 @@ function applyBoardMove(slot, record, subject) {
   } else if (kind === 'dispatch') {
     if (recipient) card.ownerId = recipient;
     if (subject.task || subject.explicitFiles) slot.assignment = fold(subject.task) || card.id;
-  } else if (kind === 'claim' || kind === 'fix') {
+  } else if (kind === 'claim' || kind === 'fix' || kind === 'progress') {
     recordClaimant(slot, beat.fromId, reviewOnlyClaim);
     // Claiming a help request on assigned work does not transfer the deliverable.
     if (kind === 'claim' && card.lane === 'doing' && card.waitingOn === 'input' && card.ownerId !== beat.fromId) {
@@ -1225,7 +1448,8 @@ function applyBoardMove(slot, record, subject) {
     // Another invitation changes who reviews this revision, not which revision they review.
     if (!message.judgeRequest || !slot.submissionSeq) slot.submissionSeq = beat.seq;
     // R4: the head this delivery names is what a verdict has to name; one review per head.
-    if (!message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
+    // (R12: a report on a request is no hand-in: it names no head to judge and is handed to no judge.)
+    if (!record.report && !message.judgeRequest && beat.fromId && beat.fromId === card.ownerId) {
       const head = deliveredHead(message);
       if (head) { card.head = head; card.headBranch = message.headBranch || null; slot.headSeq = beat.seq; }
       // The birds the owner handed this delivery to. One of them that did not work on the card
@@ -1245,7 +1469,11 @@ function applyBoardMove(slot, record, subject) {
     if (submission) {
       if (message.judgeRequest) {
         slot.autoReview = Boolean(message.reviewRequest);
+        // R12: the request sits on this card because it cites the card's hand-in (rule 16), not because a person
+        // replied on the card. Its judge is seated; it is not the card's only judge (see `invited`).
+        slot.citedSeat = Boolean(record.cited);
         slot.judgeIds = beat.toIds;
+        slot.judgeAsker = beat.fromId;
         // A judge somebody asked for a proposal makes it a review, and ends the explore round on its card (osprey #38946).
         card.proposal = false;
         if (slot.roundPhase === 'explore') slot.roundPhase = 'judge';
@@ -1268,6 +1496,14 @@ function applyBoardMove(slot, record, subject) {
       if (card.lane === 'review' || withdrawn) card.reworkCount++;
       lane = 'doing';
       waitingOn = 'rework';
+      // R12: a judge sends its objection to the author. On a card nobody owns (the lead's judge request), the one
+      // bird it goes to besides whoever asked for the verdict has it to fix. Unowned, the card is To do
+      // "nobody assigned", and main's utilization pass gives it to the next free bird (the restart simulation,
+      // our own #41787: it would have handed the author's rework to someone else).
+      if (!card.ownerId) {
+        const authors = beat.toIds.filter(id => id !== beat.fromId && id !== slot.judgeAsker && !slot.judgeIds?.includes(id));
+        if (authors.length === 1) card.ownerId = authors[0];
+      }
       awaitingId = card.ownerId;
       slot.needsHandoff = true;
       slot.reviewSeq = beat.seq;
@@ -1285,6 +1521,8 @@ function applyBoardMove(slot, record, subject) {
 
   if (!card.thread && message.displayThread && (slot.origin || subject.explicitFiles)) card.thread = message.displayThread;
   addContributor(slot, card.ownerId);
+  // R12 (founder: "why noone is assigned to this?"): a card in Doing has an owner. With nobody to hold it, it is To do.
+  if (lane === 'doing' && !card.ownerId) lane = 'todo';
   card.lane = lane;
   card.badge = badge;
   card.waitingOn = waitingOn;
@@ -1327,15 +1565,76 @@ function judgeEarlier(slot, early, seq) {
   Object.assign(slot, { acceptedSeq: verdict.seq, acceptedHeads: verdict.heads });
 }
 
+// R12: "Noted: … I will …" answers a request. Whatever commit it names further down ("status: the flag is on
+// bird/x c39e618, 51 tests pass") is told along the way and handed in nowhere: not when the message opens
+// with the acknowledgement and no sentence of it hands anything in by name.
+const ACKNOWLEDGES = /^(?:noted|ack(?:nowledged)?|understood|got it|ok(?:ay)?|will do|on it|roger|received)\b/i;
+const HANDS_IN_BY_NAME = /\bfor (?:judging|review|a verdict|merge)\b|\b(?:re)?submi(?:t|ssion)|\bhand(?:ed|ing|s)?[- ]?(?:it |this )?in\b|\bcandidate\b/i;
+const acknowledges = text => {
+  const prose = String(text || '').replace(/^\s*(?:\[[^\]]*\]\s*|@[\w-]+[,:]?\s+)*/, '');
+  return ACKNOWLEDGES.test(prose) && !HANDS_IN_BY_NAME.test(prose);
+};
+
 // An interim test report in an AMS review is an update. Keep the raw classifier
 // independent of board history; live and replay both render this card's result.
-function boardOutcome(slot, record, subject) {
+function boardOutcome(slot, record, subject, ctx = {}) {
   const { message, beat } = record;
+  const { card } = slot;
+  // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
+  if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
+  // R12 (rule 25): an acknowledgement moves nothing on the card of the lead's request to one bird. (Other
+  // cards read it as main does. A verdict that opens with "Noted" still counts: verdicts are settled apart.)
+  if (slot.ask && acknowledges(message.text)) return null;
+  // "SUPERSEDED: accepted by @nettle on #34194 …; no action needed" in answer to Starling's judge item or reminder
+  // withdraws that item. An accepted card is not cancelled by it (a finished swarm of ours: two cards Done on
+  // main read "Cancelled"). Whether the card is accepted is known when its rounds are closed, so the
+  // withdrawal is kept for then (withdrawItems): a card still open is cancelled by it, as before.
+  if (beat.beatKind === 'cancelled' && ctx.judgeItems?.has(record.parentSeq)) {
+    slot.itemWithdrawn = beat.seq;
+    return null;
+  }
+  // The owner's answer to that reminder, on a card that already waits for its invited judge, restates what is
+  // under review. The review in progress stands: the judge's verdict on it is not made stale by the reminder.
+  if (beat.beatKind === 'candidate' && ctx.judgeItems?.get(record.parentSeq)?.kind === 'resume' && card.lane === 'review'
+    && slot.judgeIds?.length && beat.fromId === card.ownerId) return null;
+  // R12: the owner's own note on its accepted card is no objection (#33444: "on the old file the new tests
+  // fail"). Done reopens on a new submission, or on a finding from someone else.
+  if (beat.beatKind === 'finding' && card.lane === 'done' && beat.fromId && beat.fromId === card.ownerId
+    && message.intent !== 'request' && !message.ams?.verdict && !message.ams?.objection) return null;
+  // The lead's order that opened this card is a dispatch to its bird, however its prose reads.
+  if (slot.ask && slot.origin === beat.seq && beat.beatKind !== 'dispatch') {
+    const lane = applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'dispatch' } }, subject);
+    return lane ? { cardId: card.id, targetLane: lane } : null;
+  }
+  if (isResubmission(slot, record, ctx)) {
+    const lane = applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'handoff' } }, subject);
+    if (!lane) return null;
+    if (card.replay?.report) delete card.replay.report;
+    return { cardId: card.id, targetLane: lane };
+  }
+  // R12: the bird a request went to reports back. Whatever the report says ("one blocker", "the suite fails
+  // outside staging"), it is that bird's delivery, and the card waits for whoever asked. While a third
+  // reviewer has it, a report to the requester changes nothing.
+  if (slot.ask && beat.fromId === slot.ask.to && ['finding', 'verified'].includes(beat.beatKind) && !message.ams?.verdict && isOpen(card)) {
+    // (Nor while a commit handed in on the card waits for its verdict: ibis #40792, a report had taken such a
+    // card from its judge and read "Reported · waiting for @lead".)
+    if (card.lane === 'review' && (card.head || (card.reviewerId && card.reviewerId !== slot.ask.by))) return null;
+    const lane = applyBoardMove(slot, { ...record, report: true, beat: { ...beat, beatKind: 'handoff' } }, subject);
+    if (!lane) return null;
+    card.reviewerId = card.awaitingId = slot.ask.by;
+    // (R4: the owner's own report of an open issue keeps its "!"; the card waits, nothing is blocked.)
+    if (beat.beatKind === 'finding') card.badge = badges.finding;
+    // A report is not a hand-in: it waits for the one who asked to read it. Nothing in it is a candidate for
+    // an outside judge (kite #36087: "there is nothing to judge"), so the utilization pass leaves it alone.
+    if (card.replay) card.replay.report = beat.seq;
+    return { cardId: card.id, targetLane: lane };
+  }
   if (beat.beatKind === 'verified' && message.ams?.verdict !== 'ACCEPT' &&
       (slot.amsActive || slot.judgeIds || message.ams?.phase)) {
     if (message.ams?.phase) applyBoardMove(slot, { ...record, beat: { ...beat, beatKind: 'sync' } }, subject);
     return { cardId: slot.card.id, beatKind: 'sync', label: labels.sync };
   }
+  const wasDone = card.lane === 'done';
   const targetLane = applyBoardMove(slot, record, subject);
   // The heads the accepting verdict names on its own line: the review queue asks for no merge of a head it did
   // not name. And the head the card had when it was accepted: a later hand-in of another head is a new round.
@@ -1343,11 +1642,13 @@ function boardOutcome(slot, record, subject) {
     Object.assign(slot, { acceptedSeq: beat.seq, acceptedHeads: verdictHeads(message) });
     (slot.accepts ??= new Map()).set(beat.seq, { head: slot.card.head || null, named: slot.acceptedHeads });
   }
+  // Something was handed in after the report (HANDOFF:, CANDIDATE:): the card is a review like any other.
+  if (targetLane && (['handoff', 'candidate'].includes(beat.beatKind) || message.judgeRequest) && card.replay?.report) delete card.replay.report;
   return targetLane ? { cardId: slot.card.id, targetLane } : null;
 }
 
 const speakerGlyph = { help: 'chat', claim: 'chat', handoff: 'chat', finding: 'search',
-  fix: 'code', verified: 'test', dispatch: 'chat', sync: 'chat', candidate: 'chat', counterfactual: 'test' };
+  fix: 'code', verified: 'test', dispatch: 'chat', sync: 'chat', candidate: 'chat', counterfactual: 'test', progress: 'code' };
 
 function activeAgentsAt(beat, cards) {
   const agents = new Map();
@@ -1457,7 +1758,23 @@ function backlogTask(text) {
 const resumeNudge = message => message.from === 'starling-work' && message.senderKind !== 'instance'
   && /^\s*\[starling-work:[^\]]+\]\s*Backlog assignment\b[\s\S]{0,200}?^Resume active slice\b/im.test(String(message.text || ''));
 
-function matchOrPost(slots, record, subject, parent) {
+// R12 (rule 16): the lead's judge request names the hand-in it sends to the judge ("dipper #36385") without
+// replying to it, and may name another file. It is that hand-in's review: it belongs to the card the hand-in
+// is on, not to a card of its own that the task's card then waits beside for ever.
+function citedHandIn({ message, beat, parentSeq }, linked, senders) {
+  if (!message.judgeRequest || parentSeq || !message.displayThread) return null;
+  for (const [, id] of String(message.text || '').matchAll(/#(\d{3,})\b/g)) {
+    const seq = Number(id), slot = linked.get(seq), by = senders.get(seq);
+    if (slot && by && by !== beat.fromId && !beat.toIds.includes(by) && slot.card.ownerId === by
+      && slot.card.thread === message.displayThread) return slot;
+  }
+  return null;
+}
+
+function matchOrPost(slots, record, subject, parent, ctx = {}) {
+  const reviewed = reviewedSlot(slots, record, parent, ctx);
+  if (reviewed !== undefined) return reviewed;
+  if (ctx.cited) return ctx.cited;
   if (record.ownReviewReply) {
     if (!parent || (record.message.displayThread && parent.card.thread && record.message.displayThread !== parent.card.thread)
       || (subject.explicitFiles && !subject.pathKeys.every(key => parent.pathKeys.includes(key)))) return null;
@@ -1480,10 +1797,36 @@ function matchOrPost(slots, record, subject, parent) {
   if (judged) return judged;
   // In doubt between cards, a verdict lands on none of them (not on the nearest one by thread or file either).
   if (verdictDoubt(slots, record).length) return null;
-  const match = findBoardCard(slots, record, subject, parent);
+  const ask = isLeadAsk(record, ctx);
+  // R12 (ibis #40792 B: "Noted, and thank you …; keep the flag on every run" retired an open task). The lead's
+  // untagged request on the thread of a task it gave that bird is a note on that task: it is filed there,
+  // opens no card and replaces nothing. (A lead that tags nothing: its requests replace each other, below.)
+  // Not a request that names its file: that is work of its own, with a card to find by the file (a one-word
+  // polish of an accepted essay had been filed on the thread's first, answered task, "In progress" for good).
+  if (ask && !taskTag(record.message.text) && !subject.explicitFiles) {
+    const task = slots.filter(slot => slot.ask?.tagged && !slot.movedOn && isOpen(slot.card) && slot.origin < record.beat.seq
+      && slot.ask.to === record.beat.toIds[0] && slot.card.thread === record.message.displayThread)
+      .sort((a, b) => b.origin - a.origin)[0];
+    if (task) return task;
+  }
+  // R12: the lead's next request to the same bird on the thread replaces its earlier one there, and the
+  // progress card that bird opened there: the lead moved on. Marked in journal order, so nothing after
+  // this request is filed under the old one; closed when the board is settled.
+  if (ask) {
+    for (const slot of slots) {
+      const holder = slot.ask?.to || slot.progressBy;
+      // Not a card with a commit handed in or a verdict on it (R4): delivered work stays open until it is judged.
+      if (!slot.movedOn && slot.origin && slot.origin < record.beat.seq && holder === record.beat.toIds[0]
+        && slot.card.thread === record.message.displayThread
+        && !slot.card.head && !['rework', 'merge'].includes(slot.card.waitingOn)) slot.movedOn = record.beat.seq;
+    }
+  }
+  const match = handInOnOwnCard(slots, record, parent, ctx) || findBoardCard(slots, record, subject, parent, { ...ctx, ask }) || ownSubmission(slots, record, ctx);
   if (match) return match;
   const { message, beat } = record;
   const kind = beat.beatKind;
+  // R12: a bird's progress report with no card of its own to move opens one, in Doing, held by that bird.
+  const progress = kind === 'progress' && Boolean(beat.fromId && beat.fromId !== ctx.leadId && message.displayThread);
   const candidatePost = kind === 'candidate' && !message.hasReplyTo && !message.hasReplyToLocal
     && !slots.some(s => subject.files.length ? subject.pathKeys.some(k => s.pathKeys.includes(k))
       : message.displayThread && s.card.thread === message.displayThread);
@@ -1491,7 +1834,7 @@ function matchOrPost(slots, record, subject, parent) {
     && (subject.explicitFiles ? !slots.some(s => (!s.card.thread || !message.displayThread || s.card.thread === message.displayThread)
         && subject.pathKeys.some(key => s.pathKeys.includes(key)))
       : message.displayThread && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq));
-  const newPost = kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
+  const newPost = ask || progress || kind === 'help' || candidatePost || judgePost || (kind === 'handoff' && !message.judgeRequest && subject.explicitFiles)
     || (kind === 'dispatch' && (subject.task || subject.explicitFiles || (!message.hasReplyTo && message.displayThread
       && !slots.some(s => s.card.thread === message.displayThread && s.origin < beat.seq && !strangerTo(s, beat)))));
   if (!newPost) return null;
@@ -1503,11 +1846,18 @@ function matchOrPost(slots, record, subject, parent) {
   const own = message.from === 'starling-work' || /(^|\/)starling-work$/.test(String(beat.fromId || ''));
   const backlog = own ? backlogTask(message.text) : '';
   if (own && !backlog) return null;
-  const description = backlog || subject.task || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
+  const description = backlog || subject.task || (progress ? progressTask(message.text) : '') || (ask ? askTask(message.text) : '')
+    || message.ams?.candidate || subject.text.replace(/^\s*(?:open help request(?:\s*\[[^\]]+\])?|handoff)\s*:\s*/i, '');
   // The envelope names ./starling in its closing line: that is no deliverable of the task.
-  const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : subject.files, message.displayThread, null);
+  // A progress report names what was touched along the way: none of it is this card's deliverable.
+  const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : progress ? [] : subject.files, message.displayThread, null);
+  if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0], ...(taskTag(message.text) ? { tagged: true } : {}) };
+  if (progress) card.replay.progressBy = beat.fromId;
   // A request that only went to birds outside this swarm: the card waits on them, by name.
   if (record.outsideTo?.length && !beat.toIds.length) Object.assign(card, { outsideTo: record.outsideTo, requestedBy: beat.fromId });
+  // R12 (kite #36544): the lead's note to several birds of the swarm has no single owner, and is not unowned
+  // work either: those birds have it. The card says who.
+  if (kind === 'dispatch' && !message.judgeRequest && ctx.leadId && beat.fromId === ctx.leadId && beat.toIds.length > 1) card.sentTo = [...beat.toIds];
   const slot = boardSlot(card);
   slots.push(slot);
   return slot;
@@ -1524,6 +1874,7 @@ function initialSlot(source) {
     waitingOn: null, awaitingId: null, reworkCount: 0, hasDeliverable, verifiedBy: null, updatedSeq: 0 };
   // Who an outside request went to is part of the card's definition, set when it was posted.
   if (posted && Array.isArray(source.outsideTo) && source.outsideTo.length) Object.assign(card, { outsideTo: [...source.outsideTo], requestedBy: source.requestedBy || null });
+  if (posted && Array.isArray(source.sentTo) && source.sentTo.length) card.sentTo = [...source.sentTo];
   card.progress = cardProgress(card);
   if (replay) card.replay = replay;
   return boardSlot(card, { historical: true });
@@ -1543,6 +1894,8 @@ function applyCheckpoint(slot, point, live) {
   card.badge = claimedBy && !assisting ? null : point.badge;
   if ('ownerId' in point) card.ownerId = point.ownerId;
   if (claimedBy) card.ownerId ||= claimedBy;
+  // R12: a card in Doing has an owner. A row the room calls in progress with nobody named is To do.
+  if (card.lane === 'doing' && !card.ownerId) card.lane = 'todo';
   addContributor(slot, card.ownerId);
   recordClaimant(slot, claimedBy, point.reviewOnlyClaim);
   if ('reviewerId' in point) card.reviewerId = point.reviewerId;
@@ -1604,6 +1957,18 @@ function requestAnswers(records, origin, slot = null, linked = null) {
 // one Work row's State merges the card into that row; otherwise only an independent
 // VERDICT: ACCEPT closes it as Done. A REJECT, claim, ACK or report leaves it open.
 // Each closure is a checkpoint, so a replay of the published board reaches the same lane.
+// A withdrawn judge item or reminder (see boardOutcome) cancels the card it was sent for, unless that card
+// is accepted.
+function withdrawItems(slots) {
+  for (const slot of slots) {
+    const { card } = slot;
+    if (!slot.itemWithdrawn || card.lane === 'done' || card.lane === 'cancelled') continue;
+    const point = { seq: Math.max(card.updatedSeq, slot.itemWithdrawn), lane: 'cancelled', badge: null };
+    card.replay.checkpoints.push(point);
+    applyCheckpoint(slot, point, true);
+  }
+}
+
 function settleAnsweredRequests(slots, records, linked) {
   const bySeq = new Map(records.map(record => [record.beat.seq, record]));
   const workRows = slots.filter(slot => /^(?:work|topic)-/.test(slot.card.id));
@@ -1611,9 +1976,42 @@ function settleAnsweredRequests(slots, records, linked) {
     slot.card.replay.checkpoints.push(point);
     applyCheckpoint(slot, point, true);
   };
+  // R12: a request the lead has replaced (see matchOrPost) is retired, never Done. A card that waits for a
+  // third reviewer keeps waiting; a Done card stays Done.
+  // Nor is one a commit was handed in on after the lead moved on (rule 17), or one that waits for rework or a merge.
+  const movedOnAt = slot => !slot.movedOn || !isOpen(slot.card) || slot.card.head || ['rework', 'merge'].includes(slot.card.waitingOn)
+    || (slot.card.lane === 'review' && slot.card.reviewerId && slot.card.reviewerId !== (slot.ask?.by ?? null)) ? 0 : slot.movedOn;
   for (const slot of slots) {
     const { card } = slot;
     if (!slot.origin || !card.replay) continue;
+    const next = movedOnAt(slot);
+    if (next) {
+      close(slot, { seq: Math.max(card.updatedSeq, next), lane: 'cancelled', badge: null, retiredAs: slot.ask ? 'answered' : 'moved-on' });
+      continue;
+    }
+    // R12 (ibis #40792 A, lead #40805): the lead's plain request does not outlive its answer. A finished swarm
+    // had gained three "Not started · assigned to @judge" cards on ab97480.
+    if (slot.ask && card.lane === 'todo') {
+      const from = record => record.beat.seq > slot.origin && record.beat.fromId === slot.ask.to && record.beat.toIds.includes(slot.ask.by);
+      // Its bird answered the one who asked, and the answer is on another card of the thread (the verdict on
+      // the candidate's card): that card carries the work. Not the bird's answer to another request of the
+      // lead's, which says nothing about this one (rule 17: #31878 answers #31403, not #31416).
+      const elsewhere = records.find(record => from(record) && (record.message.displayThread || '') === (card.thread || '')
+        && linked.get(record.beat.seq) && linked.get(record.beat.seq) !== slot && !linked.get(record.beat.seq).ask);
+      if (elsewhere) {
+        close(slot, { seq: Math.max(card.updatedSeq, elsewhere.beat.seq), lane: 'cancelled', badge: null, retiredAs: 'answered' });
+        continue;
+      }
+      // Its bird never wrote on it, has answered the same asker on something later, and the board has moved on
+      // by more than its window of fresh work: nobody is about to start it ("stop judging one at a time",
+      // six hours in To do). Taken up later, it is a card again: the board is rebuilt from the journal.
+      const since = records.find(record => from(record) && linked.get(record.beat.seq) !== slot);
+      const touched = records.some(record => record.beat.seq > slot.origin && record.beat.fromId === slot.ask.to && linked.get(record.beat.seq) === slot);
+      if (since && !touched && (records.at(-1)?.beat.seq ?? 0) - slot.origin > FRESH_WINDOW) {
+        close(slot, { seq: card.updatedSeq, lane: 'cancelled', badge: null, retiredAs: 'not-taken' });
+        continue;
+      }
+    }
     const origin = bySeq.get(slot.origin);
     const kind = origin?.beat.beatKind;
     if (!origin || !(kind === 'dispatch' || kind === 'help' || kind === 'handoff' || origin.message.judgeRequest)) continue;
@@ -1667,18 +2065,24 @@ function settleAnsweredRequests(slots, records, linked) {
     // AMS round requests (explore/prove/judge) are not "answered" by a candidate or a report:
     // they close with their round (closeAcceptedRounds).
     if (origin.message.judgeRequest || kind === 'handoff' || origin.message.ams?.phase || !recipients.size) continue;
-    const own = ours.filter(record => recipients.has(record.beat.fromId));
-    // (R4: so is a CANDIDATE that names a head on its author's branch.)
-    if (own.some(record => ['fix', 'handoff'].includes(record.beat.beatKind)
-      || (record.beat.beatKind === 'candidate' && record.beat.fromId === card.ownerId && deliveredHead(record.message))
+    // R12: the lead's request to a bird is answered by what that bird tells the lead, not by a note it sends
+    // someone else on the thread (#33842, to the judge). A progress report says the work goes on.
+    const own = ours.filter(record => recipients.has(record.beat.fromId) && (!slot.ask || record.beat.toIds.includes(slot.ask.by)));
+    // A card that waits for the judge the requester sent it to is not "answered, nothing left" (rule 16).
+    if (card.lane === 'review' && slot.judgeIds?.length && card.reviewerId && slot.judgeIds.includes(card.reviewerId) && card.reviewerId !== slot.ask?.by) continue;
+    // A CANDIDATE is delivered work too (R12 rule 15: "CANDIDATE: … [artifact: …]" retired its task as "Answered · nothing left").
+    const delivered = own.filter(record => ['fix', 'handoff', 'candidate'].includes(record.beat.beatKind)
       // (R4: nor is the work answered by its owner saying where its branch stands while holding it back.)
-      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message)))) continue;
+      || (record.beat.fromId === card.ownerId && deliveredHead(record.message) && !handsIn(record.message))).at(-1);
+    // (Delivered work a named judge has given a verdict on since is not waiting for a judge: ibis #40792 A, v5.)
+    if (delivered && !ours.some(record => record.message.ams?.verdict && record.beat.seq > delivered.beat.seq
+      && record.beat.fromId !== delivered.beat.fromId && recipients.has(record.beat.fromId))) continue;
     // R4: a recipient's verdict that the replay placed on the card it judged (by its head) is this
     // request's answer all the same: "judge wick's head" is answered by the verdict, ACCEPT or REJECT.
     const elsewhere = new Set(answers.filter(record => recipients.has(record.beat.fromId) && record.message.ams?.verdict
       && linked.get(record.beat.seq) && linked.get(record.beat.seq) !== slot));
     const latest = new Map([...own, ...elsewhere].sort((a, b) => a.beat.seq - b.beat.seq).map(record => [record.beat.fromId, record]));
-    if (latest.size === recipients.size && [...latest.values()].every(record => elsewhere.has(record) || !['claim', 'help', 'finding'].includes(record.beat.beatKind))) {
+    if (latest.size === recipients.size && [...latest.values()].every(record => elsewhere.has(record) || !['claim', 'help', 'finding', 'progress'].includes(record.beat.beatKind))) {
       close(slot, { seq: Math.max(card.updatedSeq, ...[...latest.values()].map(record => record.beat.seq)), lane: 'cancelled', badge: null, retiredAs: 'answered' });
     }
   }
@@ -1950,15 +2354,16 @@ function mergeWithLatest(slots, records = []) {
   }
 }
 
-function replayBoard(records, cards, { create = false, live = create, frames = [] } = {}) {
+function replayBoard(records, cards, { create = false, live = create, frames = [], ctx = null } = {}) {
   const retired = rows(cards[0]?.replay?.retired);
   const definitions = [...cards, ...retired].filter(card => typeof card?.id === 'string');
+  ctx ??= replayContext({ cards: definitions });
   const slots = definitions.map(initialSlot);
   // A caller using the old wire format may supply only the final owner. If the
   // journal explains that assignment, show it starting at the assigning event.
   if (frames.length && cards.some(c => c?.ownerId && !c.replay)) {
     const legacy = cards.map(c => c?.ownerId && !c.replay ? { ...c, ownerId: null } : c);
-    const inferred = replayBoard(records, legacy).slots;
+    const inferred = replayBoard(records, legacy, { ctx }).slots;
     for (let i = 0; i < slots.length; i++) {
       if (!definitions[i].replay && inferred[i].card.ownerId === slots[i].card.ownerId) {
         slots[i].contributors.delete(slots[i].card.ownerId);
@@ -1970,6 +2375,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
   }
   const visible = new Map(slots.map(slot => [slot.card.id, slot]));
   const linked = new Map();
+  const senders = new Map();
   const handoffAudience = new Map();
   const moves = new Map();
   const checkpoints = slots.flatMap(slot => rows(slot.card.replay?.checkpoints)
@@ -1988,6 +2394,7 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     const { message, beat, parentSeq } = record;
     const { seq, beatKind: kind } = beat;
     advanceCheckpoints(seq - 1);
+    senders.set(seq, beat.fromId);
     if (message.ams?.verdict && beat.fromId && verdictHeads(message).length && !headTargets(slots, record).length) {
       early.push({ seq, by: beat.fromId, heads: verdictHeads(message), verdict: message.ams.verdict });
     }
@@ -2007,10 +2414,12 @@ function replayBoard(records, cards, { create = false, live = create, frames = [
     // An unanchored verdict is routed only when it has exactly one card to judge.
     if (named.length || (unanchoredVerdict(record) && verdictTargets(slots, record).length) || canRouteReport(message, kind, parentSeq, handoffAudience.get(parentSeq))) {
       const subject = record.subject ??= boardSubject(record);
-      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq));
+      const cited = citedHandIn(record, linked, senders);
+      record.cited = Boolean(cited);
+      const slot = matchOrPost(slots, record, subject, linked.get(parentSeq), cited ? { ...ctx, cited } : ctx);
       if (slot) {
         linked.set(seq, slot);
-        const result = boardOutcome(slot, record, subject);
+        const result = boardOutcome(slot, record, subject, ctx);
         if (result && (create || result.beatKind || visible.has(slot.card.id))) moves.set(seq, result);
         // R4: a verdict line (or a judge dispatch) that names several submitted heads reaches each of those cards.
         for (const other of named) if (other !== slot) boardOutcome(other, record, subject);
@@ -2137,20 +2546,44 @@ function isoTime(raw) {
 function cardWhat(slot, records, row) {
   if (row) return clipWords(sentenceCase(plain(row.task).replace(/^(?:item\s*)?\d{1,3}\s*[:.)\-–—]\s*/i, '')), 140);
   const origin = records.find(record => record.beat.seq === slot.origin);
-  if (!origin) return plainLine(slot.card.detail) || humanThread(slot.card.thread) || slot.card.title;
+  // R12: a thread named by an id ("work-8a114b3b") is a detail of the card, never its name.
+  const threadName = thread => idThread(thread) ? '' : humanThread(thread);
+  if (!origin) return plainLine(slot.card.detail) || threadName(slot.card.thread) || slot.card.title;
   const { message, beat } = origin;
+  if (beat.beatKind === 'progress') return clipWords(progressTask(message.text) || threadName(message.displayThread) || `Work of ${who(beat.fromId)}`, 140);
   const subject = origin.subject ??= boardSubject(origin);
+  // The lead's plain request, with no [task:] of its own: its first words, without the @mention and the "give me".
+  if (slot.ask && !plain(subject.task) && !taskTag(message.text)) {
+    return clipWords(askTask(message.text) || threadName(message.displayThread) || `Request to ${who(slot.ask.to)}`, 140);
+  }
   const taskLine = /(?:^|\n|\s)Task:\s*([^\n]+?)(?=\s+Work independently|\s+Challenge|\n|$)/i.exec(message.text)?.[1];
   const tagged = taskTag(message.text);
   const task = (tagged.length > plain(subject.task).length ? tagged : plain(subject.task).replace(/\s*\(#[\w-]+\)\s*$/, '')) || plain(taskLine);
   const file = subject.files[0] ? fileLabel(subject.files[0]) : '';
   const reviewed = task.replace(/^(?:independent\s+)?(?:judge\s+)?(?:review|re-?audit|audit)\s*(?:of|:)?\s*/i, '');
-  if (message.judgeRequest) return clipWords(`Independent review of ${reviewed || file || humanThread(message.displayThread) || 'a deliverable'}`, 140);
+  if (message.judgeRequest) {
+    // The task's own words first. A file that names its work ("Fast yes executor") is a fair second; a file
+    // named like every other ("Readme", "Result") gives way to the requester's own subject line (R12).
+    const plainFile = /^(?:readme|results?|notes?|summary|report|index|main|output|draft|changelog|todo|v\d+)$/i.test(file.trim());
+    // The requester's line names the work when it is words of its own: two or more, no path, not a bare count ("Two items").
+    const said = judgeSubject(message.text);
+    const names = said.split(/\s+/).length >= 2 && !/[\/\\]/.test(said) && !/^(?:\d+|two|three|four|both|several|some|all)\s+\w+$/i.test(said);
+    // No title worse than main's (ibis #40792 C: "Benchmark results" read "Line 106 (and nice-to-haves line").
+    // The task; then the name the requester gave the work to its author ("@author Subject: summary"); then a
+    // file that names its work, then the thread, as on main. Any other line of the requester's is a sentence:
+    // it stands in only for a file named like every other, and for a thread named by an id or by nothing.
+    const quoted = /\bJUDGE REVIEW\b[^\n]*?\bfor\s+"/i.test(message.text) && names ? said : '';
+    const given = addressedSubject(message.text);
+    const subjectLine = reviewed || quoted || (given.split(/\s+/).length >= 2 ? given : '') || (plainFile ? '' : file)
+      || (plainFile && names ? said : '') || threadName(message.displayThread) || (names ? said : '') || file || said;
+    return clipWords(subjectLine ? `Independent review of ${subjectLine}` : `Review asked by ${who(beat.fromId) || '@' + plain(message.from)}`, 140);
+  }
   if (beat.beatKind === 'candidate' && !task) return clipWords(`Proposal: ${plainLine(message.ams?.candidate || message.text)}`, 140);
-  if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || humanThread(message.displayThread)}`, 140);
+  if (message.ams?.phase === 'explore') return clipWords(`Explore: ${task || threadName(message.displayThread) || plainLine(message.text)}`, 140);
   if (beat.beatKind === 'help') return clipWords(`Help needed: ${task || plainLine(message.text)}`, 140);
   // A card made from Starling's backlog delivery is named by the task, not by the envelope around it.
-  return clipWords(sentenceCase(task || plainLine(backlogTask(message.text) || message.text) || humanThread(message.displayThread)), 140);
+  return clipWords(sentenceCase(task || plainLine(backlogTask(message.text) || message.text) || threadName(message.displayThread)
+    || `Request from ${who(beat.fromId) || '@' + plain(message.from)}`), 140);
 }
 
 /**
@@ -2177,6 +2610,8 @@ function cardNext(card, row, labelOf) {
     case 'cancelled':
       if (card.retiredAs === 'merged') return `Folded into "${labelOf(card.mergedInto) || 'another card'}"`;
       if (card.retiredAs === 'answered') return 'Answered · nothing left';
+      if (card.retiredAs === 'not-taken') return `Not taken up${card.ownerId ? ` · ${who(card.ownerId)} has answered ${who(card.replay?.ask?.by) || 'the lead'} since` : ''}`;
+      if (card.retiredAs === 'moved-on') return 'Its bird moved on to a newer request';
       return /^superseded\b/i.test(state) ? 'Superseded' : 'Cancelled';
     case 'closed':
       return card.closedAs === 'not-started' ? 'Closed when the swarm ended · never started' : 'Closed when the swarm ended · not verified';
@@ -2185,15 +2620,19 @@ function cardNext(card, row, labelOf) {
   if (card.waitingOn === 'input') return `Waiting for ${waiting || 'a reply'} to answer`;
   // R4: changes are requested by the bird that gave the REJECT (the card waits on its owner), and
   // only then. "!" on a card that waits for its verdict is its owner's own report of an open issue.
+  // R12: a rework card with no owner says so (it is shown in To do, for the utilization pass to hand out).
   if (card.waitingOn === 'rework' || (card.badge === '!' && card.waitingOn !== 'review')) {
-    const by = card.reviewerId && card.reviewerId !== card.ownerId ? who(card.reviewerId) : '';
-    return `Changes requested${by ? ` by ${by}` : ''}${card.ownerId ? ` · ${who(card.ownerId)} to fix` : ''}`;
+    const asked = card.reviewerId || (card.waitingOn === 'rework' ? rows(card.objections).at(-1)?.by : null);
+    const by = asked && asked !== card.ownerId ? who(asked) : '';
+    return `Changes requested${by ? ` by ${by}` : ''}${card.ownerId ? ` · ${who(card.ownerId)} to fix` : card.waitingOn === 'rework' ? ' · nobody assigned' : ''}`;
   }
   if (card.waitingOn === 'merge') return `Accepted by ${who(card.acceptedBy) || 'a judge'} · waiting for the merge into main`;
   if (card.lane === 'review') {
     if (row && /^(?:done|verified)\b/i.test(state) && !row.receipt) return 'Marked done in the room · no receipt (#event) cited yet';
     const reviewer = card.reviewerId || card.awaitingId;
     if (card.supersededBy && card.waitingOn === 'review') return `Waiting with the later head ${card.supersededBy}`;
+    // R12: the bird reported back on a request; the one who asked has it to read. No verdict is owed.
+    if (card.replay?.report && reviewer) return `Reported · waiting for ${who(reviewer)}`;
     if (card.badge === '!' && !reviewer) return `${who(card.ownerId) || 'Its owner'} reported an open issue · waiting for a verdict`;
     if (card.proposal && card.waitingOn === 'review') return `Proposal · waiting for ${reviewer ? `${who(reviewer)}'s` : "the lead's"} choice`;
     if (reviewer) return `Waiting for ${who(reviewer)}'s verdict`;
@@ -2205,6 +2644,8 @@ function cardNext(card, row, labelOf) {
   if (card.lane === 'doing') return `In progress${card.ownerId ? ` · ${who(card.ownerId)}` : ''}`;
   // Asked of birds in another swarm: name them, never a local stand-in (lead #10883).
   if (!card.ownerId && card.outsideTo?.length) return `Waiting for ${card.outsideTo.map(h => '@' + h).join(', ')} (outside this swarm)`;
+  if (!card.ownerId && row && workLane(state) === 'doing') return 'In progress in the room · nobody assigned';
+  if (!card.ownerId && card.sentTo?.length) return `Sent to ${card.sentTo.map(who).join(', ')}`;
   return card.ownerId ? `Not started · assigned to ${who(card.ownerId)}` : 'Not started · nobody assigned';
 }
 
@@ -2247,8 +2688,16 @@ function describeCards(slots, records, rowRefs) {
     const row = rowRefs.get(slot.card.id) || null;
     const what = cardWhat(slot, records, row);
     slot.card.what = what;
-    slot.card.label = row ? rowLabel(row.task)
-      : rowLabel(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, ''), { colon: false }) || slot.card.title;
+    // R12 (founder: "Works ... is a real failure of transparency"): no card is named by an id.
+    const named = row ? rowLabel(withoutIds(row.task))
+      : rowLabel(withoutIds(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, '')), { colon: false }) || slot.card.title;
+    const from = slot.card.provenance?.kind === 'message' ? /\bfrom (@\S+)/.exec(slot.card.provenance.label)?.[1] : '';
+    // A title that names nothing ("R14", what is left of "R14 item 5 merged" once a list of item numbers is
+    // dropped) gives way to the task's own first clause, and only then to who asked (lead #38707).
+    const weak = text => /^work [0-9a-f]{8}$/i.test(text) || !/[a-z]{2}/i.test(text);
+    const whole = weak(named) ? faceLabel(sentenceCase(withoutIds(plain(row ? row.task : what)
+      .replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, '')).split(/\s*;\s+|\s+[—–]\s+/)[0])) : '';
+    slot.card.label = !weak(named) ? named : !weak(whole) ? whole : (from ? `Request from ${from}` : 'Request');
     const summary = candidateSummary(slot.card, what, slot.card.label);
     if (summary) slot.card.summary = summary;
     else delete slot.card.summary;
@@ -2291,19 +2740,23 @@ function compareCards(a, b) {
     || b.updatedSeq - a.updatedSeq || a.id.localeCompare(b.id);
 }
 
+/** How far behind the newest card a card still counts as fresh work (journal events). */
+const FRESH_WINDOW = 1200;
 function selectBoard(ranked, limit) {
   if (ranked.length <= limit) return ranked;
   // Lane diversity only boosts dated active-epoch cards; undated fallbacks or ancient orphan posts (>1200 events stale) yield to newer room work.
-  const fresh = c => c.updatedSeq > 0 && (!c.id.startsWith('post-') || (ranked[0]?.updatedSeq ?? 0) - c.updatedSeq <= 1200);
+  const fresh = c => c.updatedSeq > 0 && (!c.id.startsWith('post-') || (ranked[0]?.updatedSeq ?? 0) - c.updatedSeq <= FRESH_WINDOW);
+  // R12: open work that moved lately is seated first, newest first; Done cards fill the seats that are left.
+  const moving = ranked.filter(c => isOpen(c) && fresh(c));
   const representatives = new Set([ranked[0], ranked.find(c => c.badge === '?' && fresh(c))]);
   for (const lane of ['doing', 'review', 'todo', 'done']) representatives.add(ranked.find(c => c.lane === lane && fresh(c)));
-  const visible = new Set([...new Set([...representatives, ...ranked])].filter(Boolean).slice(0, limit));
+  const visible = new Set([...new Set([...moving, ...representatives, ...ranked])].filter(Boolean).slice(0, limit));
   return ranked.filter(c => visible.has(c));
 }
 
 /** Derive the shared pinboard independently of the replay budget. Only named work
  * or an observed post can introduce a card; an idle participant never completes one. */
-export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6, mergedHeads = null, mergeApprover = null } = {}) {
+export function distillBoardCards({ room = null, agents = [], events = [], idByHandle = new Map(), maxCards = 6, mergedHeads = null, mergeApprover = null, leadId: namedLead = null, workItems = null } = {}) {
   const limit = Number.isFinite(maxCards) ? Math.max(0, Math.floor(maxCards)) : 6;
   if (!limit) return [];
   const ids = new Map();
@@ -2412,7 +2865,13 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
     seeds.set(card.id, card);
   }
   const definitions = qualifyReferences(seeds);
-  const { slots, moves, linked } = replayBoard(records, definitions, { create: true });
+  const ctx = replayContext({ leadId: plain(namedLead) || leadId, workItems });
+  const { slots, moves, linked } = replayBoard(records, definitions, { create: true, ctx });
+  // The reviewed card carries its judge deliveries, so a replay of the published board places them too.
+  for (const item of ctx.judgeItems.values()) {
+    const slot = linked.get(item.seq);
+    if (slot?.card.replay) slot.card.replay.judgeItems = [...rows(slot.card.replay.judgeItems).filter(it => it.seq !== item.seq), { seq: item.seq, thread: item.thread, kind: item.kind }];
+  }
   settleAnsweredRequests(slots, records, linked);
   closeAcceptedRounds(slots, records, linked);
   coverEarlierHeads(slots, records);
@@ -2420,6 +2879,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   shareHandIns(slots, records);
   holdForMerge(slots, mergedHeads, mergeApprover, handle => ids.get(fold(handle)) || idByHandle.get(handle) || null);
   mergeWithLatest(slots, records);
+  withdrawItems(slots);
   describeCards(slots, records, rowRefs);
   // M1: what birds found on a card's thread rides on the card (newest first), FINDING or GUESS.
   const shared = findingsIn(events);
@@ -2432,8 +2892,10 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   // Definitions occupy the initial slots. A newly learned thread can change
   // which earlier dispatches match when replay starts from the published board.
   const sameThreads = definitions.every((card, i) => card.thread === slots[i].card.thread);
-  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, acceptedHeads }) => {
+  const ranked = slots.map(({ card, reviewSeq, submissionSeq, needsHandoff, contributors, amsActive, judgeIds, autoReview, handedTo, submissionReviewers, reviewClaimants, counterfactualSeqs, doubt, acceptedHeads, judgeAsker, citedSeat }) => {
     if (acceptedHeads?.length) card.replay.acceptedHeads = acceptedHeads;
+    if (judgeAsker) card.replay.judgeAsker = judgeAsker;
+    if (citedSeat) card.replay.citedSeat = true;
     // Still waiting at the delivery the verdict was about: the question is open.
     if (doubt && card.lane === 'review' && card.waitingOn === 'review' && doubt.seq > (submissionSeq || reviewSeq || 0)) card.unplacedVerdict = doubt;
     if (reviewSeq) card.replay.reviewSeq = reviewSeq;
@@ -2463,7 +2925,7 @@ export function distillBoardCards({ room = null, agents = [], events = [], idByH
   if (retired.length) board[0].replay.retired = retired.map(({ id, title, tag, thread, replay }) => ({ id, title, tag, thread, replay }));
   // Hidden siblings affect ambiguous matches. Use the same routing as a
   // JSON-round-tripped board when the visibility cap removes any slots.
-  const projection = board === ranked && sameThreads ? { moves, linked, slots } : replayBoard(records, board, { live: true });
-  boardHistory.set(board, { journal, ...projection, boardStamp: JSON.stringify(board) });
+  const projection = board === ranked && sameThreads ? { moves, linked, slots } : replayBoard(records, board, { live: true, ctx });
+  boardHistory.set(board, { journal, ...projection, ctx, boardStamp: JSON.stringify(board) });
   return board;
 }

@@ -887,7 +887,10 @@ rule("a hand-in's head is the one its first line opens with, not a later mention
     const { events, say } = journal();
     const note = say('lead', 'vire', '[task: Notice names the wrong head: do not merge 682c388 on it] A correction to a message Starling sent, not a task for you.', { thread: 'scorer', intent: 'request' });
     say('vire', 'lead', 'For the record on that notice: I have NOT accepted 682c388 on bird/wick. My verdicts are final and cover the scorer branch only, done and verified: bird/shadow-scorer @ 356071d (ACCEPT) and a6ee3f1 before it. Do not run the merge for bird/wick 682c388.', { thread: 'scorer', replyTo: note });
-    assert.equal(cardOf(board(events), note).head ?? null, null);
+    // (R12: a [task: Notice …] that asks for nothing opens no card, so there is none to read; no card
+    // anywhere holds that head.)
+    assert.equal(cardOf(board(events), note)?.head ?? null, null);
+    assert.ok(!board(events).some(card => card.head === '356071d'));
   }
   // Only in the first line, also when that line hands in and names no head: the scorer's branch on the second
   // line is a mention like any other, and the owner's own branch is the head as before.

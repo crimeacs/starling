@@ -818,7 +818,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
     // 4. Claim unowned `todo` board cards after graceMs.
     for (const card of board) {
       if (freeSlots <= 0) break;
-      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length) continue;
+      // R12: a note the lead sent to several named birds is with those birds, not unowned (kite #36544).
+      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length || card.sentTo?.length) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
       const key = `todo:${card.id}`;
@@ -851,6 +852,9 @@ export function reconcileBoardUtilization(store, entry, requests, {
       if (!card || card.workType || card.lane !== 'review' || reviewerActive(card)) continue;
       const revHandle = handleOf(card.reviewerId || card.awaitingId);
       if (revHandle && revHandle !== lead) continue;
+      // R12 (kite #36087): a bird's report on the lead's own request waits for the lead to read it. Nothing was
+      // handed in, so there is nothing for an outside judge; a hand-in on the same card clears the mark.
+      if (card.replay?.report) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
       // One judge item per head (lead #34435). The key used to change with every line on the card (updatedSeq), so a
