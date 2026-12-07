@@ -267,13 +267,17 @@ export function leftoverLine(left) {
  * @param outside   card id -> handles outside this swarm that posted on the card's thread
  * @param delivered card id -> what deliveredCards says of a Doing card its owner has delivered
  * @param reports   reportsToLead: what the birds sent the lead since it last wrote in the swarm
- * @param nudgedAt  ms at which the lead was told that its birds wait (once per spell), or null
+ * @param nudge     the one notice to the lead of this spell, as the bridge's ledger has it: { claimed, inbox,
+ *                  conversation, failed }: claimed once it was decided to send it; inbox and conversation are
+ *                  the ms at which it was sent to the lead's hcom inbox and arrived in its conversation;
+ *                  failed the ms at which the send failed. "Was told" is said only of what was sent.
  * @returns null while the swarm works, stalls or has delivered nothing; otherwise
  *   { state: 'waiting' | 'lead' | 'idle' | 'finished', since, idleMs, left, line, text, endDue, endsInMs, asked }
- *   and, for 'lead', lead: { handle, reports, unread, birds, of, cards, oldest, nudgedAt } and nudgeDue.
+ *   and, for 'lead', lead: { handle, reports, unread, birds, of, cards, oldest, nudgedAt, nudgedWhere,
+ *   nudgeFailedAt } and nudgeDue.
  */
 export function readQuiet({ entry, requests = [], lead = '', workers = [], unable = new Map(), since = null, outside = new Map(), now = Date.now(),
-  delivered = new Map(), reports = null, nudgedAt = null,
+  delivered = new Map(), reports = null, nudge = null,
   labelAfter = FINISHED_LABEL_AFTER_MS, endAfter = IDLE_END_AFTER_MS } = {}) {
   const stage = entry?.stage;
   if (!stage || entry.ended || stage.lifecycle?.state === 'ended') return null;
@@ -368,12 +372,19 @@ export function readQuiet({ entry, requests = [], lead = '', workers = [], unabl
       : `${told} of ${birds.length} birds ${told === 1 ? 'has' : 'have'} reported`;
     const what = reportCount ? `${plural(reportCount, 'report')} ${reports.unread ? 'unread' : 'not answered'}`
       : `${plural(handedIn.length, 'card')} delivered and not closed`;
-    const nudged = Number.isFinite(nudgedAt) ? ` · @${handle} was told at ${new Date(nudgedAt).toISOString().slice(11, 16)}Z` : '';
+    // Where the notice went, and only once it went: a lead told in its hcom inbox may never read it there.
+    const where = Number.isFinite(nudge?.conversation) ? 'conversation' : Number.isFinite(nudge?.inbox) ? 'inbox' : null;
+    const nudgedAt = where ? nudge[where] : null;
+    const failedAt = !where && Number.isFinite(nudge?.failed) ? nudge.failed : null;
+    const hhmm = at => `${new Date(at).toISOString().slice(11, 16)}Z`;
+    const nudged = where ? ` · @${handle} was told in its ${where} at ${hhmm(nudgedAt)}`
+      : failedAt !== null ? ` · the notice to @${handle} could not be sent (${hhmm(failedAt)})` : '';
     return { ...base, state: 'lead', asked: 0, text: `Waiting for lead (@${handle}) · ${quietAge(idleMs)}`, line: `${who} · ${what}${nudged}`,
-      endsInMs: leadOver ? Math.max(0, endAfter - idleMs) : null, nudgeDue: reportCount > 0 && idleMs >= labelAfter && !Number.isFinite(nudgedAt),
+      endsInMs: leadOver ? Math.max(0, endAfter - idleMs) : null, nudgeDue: reportCount > 0 && idleMs >= labelAfter && !nudge?.claimed && !where,
       lead: { handle, reports: reportCount, unread: Boolean(reports?.unread), birds: told, of: birds.length, cards: handedIn.length,
         oldest: reports?.oldest || null, newest: reports?.ids?.at(-1) ?? null, after: reports?.after ?? null,
-        nudgedAt: Number.isFinite(nudgedAt) ? new Date(nudgedAt).toISOString() : null } };
+        nudgedAt: where ? new Date(nudgedAt).toISOString() : null, nudgedWhere: where,
+        nudgeFailedAt: failedAt !== null ? new Date(failedAt).toISOString() : null } };
   }
   if (idleMs < labelAfter) return { ...base, state: 'idle', asked: 0, text: `Idle ${quietAge(idleMs)}` };
   return { ...base, state: 'finished', asked: 0, text: `Finished? idle ${quietAge(idleMs)}`,
@@ -394,7 +405,8 @@ export function leadNudge(quiet, entry) {
     `${quiet.line.split(' · ')[0]} in swarm ${entry.id} and nobody is working: the swarm has waited for you for ${quietAge(quiet.idleMs)}.`,
     `${plural(info.reports, 'report')} from your birds since your last message in the swarm ${info.reports === 1 ? 'is' : 'are'} not answered${span ? ` (${span})` : ''}.`
       + (oldest ? ` The oldest is #${oldest.id} from @${oldest.from}${oldest.thread ? ` on #${oldest.thread}` : ''}${when}: "${oldest.text}"` : ''),
-    `Read them (./runtime/hcom-env.sh hcom events --full --last ${Math.min(200, Math.max(20, info.reports * 3))}), then dispatch the next work. If the goal is done, tell the rider and run ./starling end --swarm ${entry.id} in the same turn.`,
+    // What to do is the lead's and the rider's: the notice does not tell a lead agent to end a swarm.
+    `Read them (./runtime/hcom-env.sh hcom events --full --last ${Math.min(200, Math.max(20, info.reports * 3))}) and dispatch the next work, or tell the rider.`,
     `Starling says this once; it speaks again only after you have written in swarm ${entry.id} and new reports wait.`
       + (Number.isFinite(quiet.endsInMs) ? ` If nobody works or posts, the swarm ends by itself ${quietAge(IDLE_END_AFTER_MS)} after the last sign of work.` : ''),
   ].join('\n');

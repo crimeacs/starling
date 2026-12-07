@@ -46,6 +46,7 @@ import * as visualBeatsMod from '../adapter/visual-beats.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
+import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
@@ -3276,24 +3277,9 @@ async function sendOrchestrationMessage({ target, sender, intent, thread, body, 
   return JSON.parse(stdout);
 }
 
-// R10: the one notice to a lead whose birds all wait for it. It goes to the lead's hcom inbox like every
-// notice, and a lead in an Antigravity conversation gets it there as well: that lead does not read its inbox
-// by itself (`relayIncoming: false` keeps its birds' messages out of the rider's conversation), which is how
-// twelve reports stayed unread for 35 minutes (swarmblog, 2026-12-06). Starling sends it once per spell
-// (bridge/orchestration.mjs), through the relay engine: retried, never sent twice, recorded while undelivered.
-async function nudgeLeadWhereItReads(message) {
-  const receipt = await sendOrchestrationMessage(message);
-  const binding = loadAgySessions()[message.target];
-  if (binding?.conversationId && binding.role === 'lead' && Number.isInteger(receipt?.event_id)) {
-    const header = `[Starling #${receipt.event_id} thread:${message.thread}] to the lead:`;
-    void agyRelay.deliver({
-      key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
-      thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
-      title: `Starling: your birds wait (#${receipt.event_id})`, prompt: `${header}\n${message.body}`, marker: header, asLead: true,
-    });
-  }
-  return receipt;
-}
+// R10: the one notice to a lead whose birds all wait for it: its hcom inbox, and its Antigravity
+// conversation only when the bridge was started with the switch that bridge/lead-notice.mjs names.
+const nudgeLeadWhereItReads = createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env) });
 
 const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,

@@ -7,7 +7,7 @@ const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
-import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch } from './work-watch.mjs';
+import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleSpellKey, idleNotice, lastLeadDispatch } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
@@ -323,11 +323,24 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   }
 
   // R10: every bird has reported and the lead has not answered. The lead hears it once per spell, through
-  // `nudgeLead`: the bridge sends it where that lead reads (an Antigravity lead does not read its hcom inbox).
-  async function tellLeadBirdsWait(entry, leadHandle, quiet, key) {
+  // `nudgeLead` (the lead's hcom inbox; the bridge may also put it into an Antigravity lead's conversation).
+  // The claim is written before the send, so a crash or an ambiguous delivery never tells the lead twice.
+  // What the board says of it is written after: "told in its inbox" once the send succeeded, "told in its
+  // conversation" once the relay says it arrived, and that it could not be sent when the send failed.
+  async function tellLeadBirdsWait(entry, leadHandle, quiet, key, idleKey = null) {
     if (!told.claim(key)) return;
-    await nudgeLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-lead`, body: leadNudge(quiet, entry) })
-      .catch(err => console.error('[starling-quiet] could not tell the lead that its birds wait:', err.message));
+    if (idleKey) told.claim(idleKey);
+    try {
+      const receipt = await nudgeLead({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-lead`, body: leadNudge(quiet, entry) });
+      told.mark(`${key}:inbox`);
+      if (typeof receipt?.relay?.then === 'function') {
+        receipt.relay.then(state => { if (state === 'delivered') { told.mark(`${key}:conversation`); refresh?.(); } })
+          .catch(err => console.error('[starling-quiet] the notice did not reach the lead\'s conversation:', err.message));
+      }
+    } catch (err) {
+      told.mark(`${key}:failed`);
+      console.error('[starling-quiet] could not tell the lead that its birds wait:', err.message);
+    }
     refresh?.();
   }
 
@@ -409,9 +422,10 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           const leadRow = (desc?.roster || []).find(row => handleOf(row.base_name || row.name) === leadHandle);
           const unread = reports.ids.length > 0 && Number(leadRow?.unread_count) >= reports.ids.length;
           nudgeKey = `leadwait:${entry.id}:${entry.goal?.startedAt ?? ''}:${reports.after}`;
-          const nudgedAt = Date.parse(told.at(nudgeKey) || '');
+          const markedAt = what => { const at = Date.parse(told.at(`${nudgeKey}:${what}`) || ''); return Number.isFinite(at) ? at : null; };
+          const nudge = { claimed: told.has(nudgeKey), inbox: markedAt('inbox'), conversation: markedAt('conversation'), failed: markedAt('failed') };
           const reading = { entry, requests, lead: leadHandle, workers, unable, since: known.length ? Math.max(...known) : null,
-            delivered, reports: { ...reports, unread }, nudgedAt: Number.isFinite(nudgedAt) ? nudgedAt : null };
+            delivered, reports: { ...reports, unread }, nudge };
           quiet = readQuiet(reading);
           if (quiet?.left.neverStarted) {
             const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id });
@@ -537,27 +551,30 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       if (notify && handlePattern.test(leadHandle) && isCurrent()) {
         let idle = null;
+        let spell = null;
         try {
           // The lead's last dispatch is kept once seen: it leaves the window long before a long quiet spell ends.
           const dispatchKey = `dispatch:${entry.id}:${entry.goal?.startedAt ?? ''}`;
           const seen = lastLeadDispatch(desc?.events || [], workers, leadHandle);
           if (seen) memory.set(dispatchKey, seen);
-          idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch: seen || memory.get(dispatchKey) });
+          const lastDispatch = seen || memory.get(dispatchKey);
+          spell = idleSpellKey(lastDispatch ?? null);
+          idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch });
         }
         catch (err) { console.error('[starling-work] could not read idle capacity:', err.message); }
         // R10: one notice, not two. While the birds wait for the lead with reports it has not answered, the
         // lead is told that (below); the notice about free birds is not sent on top of it, in this quiet spell
-        // of the lead or after it.
+        // of the lead or after it. Its key is claimed together with the notice: the very next frame may no
+        // longer read "Waiting for lead" (Starling hands a waiting card to a free bird), and would send it.
         const birdsWait = quiet?.state === 'lead' && quiet.lead.reports > 0;
-        const idleKey = idle ? `idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle.key}` : null;
-        if (birdsWait && idle && told.has(nudgeKey) && !told.has(idleKey)) told.claim(idleKey);
+        const idleKey = spell === null ? null : `idle:${entry.id}:${entry.goal?.startedAt ?? ''}:${idle?.key ?? spell}`;
         if (birdsWait && leadNudgeDue && nudgeLead) {
           queueMicrotask(() => {
-            if (canRun(entry) && isCurrent()) tellLeadBirdsWait(entry, leadHandle, quiet, nudgeKey)
+            if (canRun(entry) && isCurrent()) tellLeadBirdsWait(entry, leadHandle, quiet, nudgeKey, idleKey)
               .catch(err => console.error('[starling-quiet] could not report that the birds wait:', err.message));
           });
         }
-        if (!birdsWait && idle && !told.has(idleKey)) {
+        if (!birdsWait && idle && idleKey && !told.has(idleKey)) {
           queueMicrotask(() => {
             if (canRun(entry) && isCurrent()) tellLeadOfIdle(entry, leadHandle, idle)
               .catch(err => console.error('[starling-work] could not report idle birds:', err.message));

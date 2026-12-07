@@ -2607,10 +2607,19 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   assert.equal(leadDrawer.hidden, true, 'waiting for the lead is not a call to inspect blockers');
   // A lead whose turn is over gets the grace and no more, and a lead that was told is said to have been told.
   Object.assign(leadSnap.swarms[0].stage.quiet, { endsInMs: 22 * 60000 });
-  leadSnap.swarms[0].stage.quiet.lead.nudgedAt = new Date().toISOString();
-  const toldPill = pill();
-  await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': toldPill } });
-  assert.match(toldPill.title, /Starling has told the lead once\. If the lead does not act, the swarm ends by itself in 22 min\./);
+  const hintFor = async lead => {
+    const snap = structuredClone(leadSnap);
+    Object.assign(snap.swarms[0].stage.quiet.lead, lead);
+    const p = pill();
+    await loadCockpit({ snapshot: snap, elements: { 'time-pill': p } });
+    return p.title;
+  };
+  const toldAt = new Date().toISOString();
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'inbox' }), /Starling has left the lead one notice in its hcom inbox\. If the lead does not act, the swarm ends by itself in 22 min\./);
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'conversation' }), /Starling has told the lead once, in its conversation\. /);
+  // Nothing was sent: the hint does not say the lead was told.
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null, nudgeFailedAt: toldAt }), /Starling could not send the lead its notice\. /);
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null }), /Starling tells the lead once, after 10 minutes\. /);
   // Counterfactual: the same frame without the bridge's reading (something is in flight) still says Stalled.
   const noReading = pill();
   await loadCockpit({ snapshot: quietSnap(null), elements: { 'time-pill': noReading } });
