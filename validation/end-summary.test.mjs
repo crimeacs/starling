@@ -796,10 +796,13 @@ test('MERL: self-accepts, other swarms\' events, hcom\'s tagged names and mixed 
   const [conclusion, means, why] = [goodParts.slice(0, 2), goodParts.slice(2, 4), goodParts.slice(4, 6)];
   const inNext = await write([...conclusion, ...means, ...why, '--next', 'Ship 10/10 done.'], 'verdict:#1');
   assert.deepEqual([inNext.status, inNext.flags.map(f => f.claim)], ['unverified', ['10/10']]);
-  const mixed = await write([...means, ...why, '--next', 'Get verdicts.', '--conclusion', 'Tests 10/10 done.'], 'verdict:#1');
+  // As line one such a count is not flagged but refused outright (R11: a count is not the answer), in figures as in words.
+  const refused = line => fx.fails('summary', '--swarm', fx.swarm, '--as', 'tern', ...means, ...why, '--next', 'Get verdicts.', '--conclusion', line, '--evidence', 'verdict:#1');
+  assert.match(await refused('Tests 10/10 done.'), /"Conclusion" is a count \("Tests 10\/10 done"\)\. Line one answers the goal/);
+  assert.match(await refused('10/10 verified, all tests passed.'), /"Conclusion" is a count \("10\/10 verified"\)\. Line one answers the goal/);
+  // COUNTERFACTUAL: the same count in the support is taken and flagged, as before.
+  const mixed = await write([...conclusion, ...means, '--next', 'Get verdicts.', '--why', 'An independent bird accepted the parser; tests 10/10 done.'], 'verdict:#1');
   assert.deepEqual([mixed.status, mixed.flags.map(f => f.claim)], ['unverified', ['10/10']]);
-  const both = await write([...means, ...why, '--next', 'Get verdicts.', '--conclusion', '10/10 verified, all tests passed.'], 'verdict:#1');
-  assert.deepEqual([both.status, both.flags.map(f => f.claim)], ['unverified', ['10/10']]);
   const unseen = await write([...conclusion, ...means, '--next', 'Get verdicts.', '--why', 'An independent bird accepted the parser after 13/13 tests passed.'], 'verdict:#1');
   assert.deepEqual(unseen.flags, [{ claim: '13/13', board: '2 of 10 verified', note: 'no cited report says 13/13' }]);
   // COUNTERFACTUAL: the count the cited verdict itself reports (#1 says 12/12 passed).
