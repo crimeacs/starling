@@ -7,8 +7,8 @@ const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { borrowedCapacity, createHarnessCapacityStore, groundedUntil, harnessKey, UNKNOWN_RESET_MS } from './harness-capacity.mjs';
-import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards } from './swarm-work.mjs';
-import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleSpellKey, idleNotice, lastLeadDispatch } from './work-watch.mjs';
+import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards, journalBoard, takeoverBoard } from './swarm-work.mjs';
+import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleSpellKey, idleNotice, lastLeadDispatch, failedLaunches, launchFailedNotice } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
 import { normalizeGoalKey } from './goal-epoch.mjs';
@@ -244,9 +244,10 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       const tier = modelTier(agent.model);
       // Out of capacity is a state of its own, whatever the harness last reported (a Codex bird that hit its
       // limit can still read Working): the bird is blocked, and the detail says on what.
+      // R14 item 6: not a bird whose launch failed. It never ran; it keeps saying that, and why.
       const fields = {
         capacity, ...(tier ? { modelTier: tier } : {}),
-        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness]
+        ...(capacity.state === 'exhausted' && PROVIDER_NAMES[harness] && agent.rawState !== 'launch_failed'
           ? { state: 'blocked', stateDetail: `Out of ${PROVIDER_NAMES[harness]} capacity` } : {}),
       };
       byId.set(agent.id, fields);
@@ -353,10 +354,20 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   async function tellLeadOfApprovals(entry, leadHandle, blocks) {
     for (const block of blocks) {
       if (!told.claim(`approval:${block.key}`)) continue;
-      const card = (entry.stage.board || []).find(item => !item.workType && item.thread && (item.ownerId === block.agentId || item.awaitingId === block.agentId));
+      const card = journalBoard(entry.stage.board || []).find(item => !item.workType && item.thread && (item.ownerId === block.agentId || item.awaitingId === block.agentId));
       await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: card?.thread || `${entry.id}-approval`,
         body: approvalNotice(block, entry) })
         .catch(err => console.error(`[starling-work] could not tell the lead that @${block.handle} waits on a prompt:`, err.message));
+    }
+  }
+
+  // R14 item 6: a bird whose launch failed never ran. The lead hears it once per launch.
+  async function tellLeadOfFailedLaunches(entry, leadHandle, failures) {
+    for (const failure of failures) {
+      if (!told.claim(`launch:${failure.key}`)) continue;
+      await notify({ target: leadHandle, sender: 'starling-work', intent: 'inform', thread: `${entry.id}-launch`,
+        body: launchFailedNotice(failure, { ...entry, stage: { ...entry.stage, board: journalBoard(entry.stage.board || []) } }) })
+        .catch(err => console.error(`[starling-work] could not tell the lead that @${failure.handle} did not start:`, err.message));
     }
   }
 
@@ -413,6 +424,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
     const newestEventId = () => allEvents().reduce((max, ev) => (Number(ev?.id) > max ? Number(ev.id) : max), 0);
     for (const entry of swarms) {
       const desc = byId.get(entry.id);
+      // A frame object projected again holds the board this function wrote: read the journal's cards (R14 item 3).
+      if (entry.stage?.board) entry.stage.board = journalBoard(entry.stage.board);
       fillCapacities(entry, desc);
       const workers = confirmedWorkers({
         swarm: entry, roster: desc?.roster || [], bindings: desc?.sessions,
@@ -537,6 +550,13 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
               .catch(err => console.error('[starling-work] could not report a waiting prompt:', err.message));
           });
         }
+        const unstarted = failedLaunches(entry, { lead: leadHandle }).filter(failure => !told.has(`launch:${failure.key}`));
+        if (notify && handlePattern.test(leadHandle) && unstarted.length) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfFailedLaunches(entry, leadHandle, unstarted)
+              .catch(err => console.error('[starling-work] could not report a failed launch:', err.message));
+          });
+        }
         if (notify && handlePattern.test(leadHandle) && requests.some(item => item.takeover && !item.takeover.leadToldAt && item.state !== 'done'
           && item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null))) {
           queueMicrotask(() => {
@@ -580,7 +600,9 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       // Each waiting card says where its review stands; the queue is the swarm's, the stuck ones the rider's.
       const reviews = projectReviews(entry, requests);
-      entry.stage.board = reviews.board;
+      // R14 item 3, last, so that every rule above read the board as the journal has it: a bird that is out of
+      // capacity holds no Doing card; its card waits in To do for a free bird, then shows the bird that took it.
+      entry.stage.board = !entry.ended && entry.stage.lifecycle?.state !== 'ended' ? takeoverBoard(reviews.board, requests, { agents: entry.stage.agents || [], lead: leadHandle, entry }) : reviews.board;
       entry.stage.reviews = reviews.queue;
       // The swarm's tab follows the header: its dot is for a Rider card or a stuck review (and the
       // signals the bridge found outside the board), never for a card that waits on a bird.
@@ -604,7 +626,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           if (seen) memory.set(dispatchKey, seen);
           const lastDispatch = seen || memory.get(dispatchKey);
           spell = idleSpellKey(lastDispatch ?? null);
-          idle = idleCapacity(entry, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch });
+          // On the journal's board: a card that waits for its takeover is not "To do, nobody assigned".
+          idle = idleCapacity({ ...entry, stage: { ...entry.stage, board: journalBoard(entry.stage.board) } }, { workers, requests, events: desc?.events || [], lead: leadHandle, unable, lastDispatch });
         }
         catch (err) { console.error('[starling-work] could not read idle capacity:', err.message); }
         // R10: one notice, not two. While the birds wait for the lead with reports it has not answered, the
@@ -748,7 +771,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
       }
       const reason = 'Stopped by Starling board operator';
       if (!remaining.length) {
-        const board = (fresh.stage?.board || []).filter(card => !card.workType)
+        const board = journalBoard(fresh.stage?.board || []).filter(card => !card.workType)
           .map(card => ['done', 'cancelled'].includes(card.lane) ? card : { ...card, lane: 'cancelled' });
         saveSwarmEnd(runtimeDir, {
           swarm: fresh.id, goalKey: normalizeGoalKey(fresh.goal?.full), goalStartedAt: fresh.goal?.startedAt,
@@ -762,7 +785,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
         `Goal: ${fresh.goal?.full || fresh.id}`,
         `Stopped workers: ${stopped.join(', ') || 'none'}.`,
         ...(remaining.length ? [`Still running: ${remaining.map(worker => `@${worker.handle} (${worker.reason})`).join(', ')}.`] : []),
-        ...(fresh.stage?.board || []).map(card => `- ${card.title || 'Work item'}: ${card.lane || 'unknown'}`),
+        ...journalBoard(fresh.stage?.board || []).map(card => `- ${card.title || 'Work item'}: ${card.lane || 'unknown'}`),
       ].join('\n').slice(0, 7000);
       const reportPath = join(runtimeDir, `${fresh.id}-stop-report.json`);
       const localReport = { swarm: fresh.id, epoch, goalStartedAt: body.goalStartedAt, at: new Date().toISOString(), stopped, remaining, summary };

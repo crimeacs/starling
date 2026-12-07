@@ -236,6 +236,21 @@ test('R14: Claude Code limits are per login: a bird of the same login is grounde
   assert.equal(groundedHarness(runtimeDir, 'codex'), null);
 });
 
+// osprey's surviving mutant on 69388ed (#38773): `all.length === 1` read as `>= 1`.
+test('R14: with two Claude logins on record, a caller whose login is unknown is not refused on the first one\'s record', t => {
+  const runtimeDir = scratch(t);
+  const store = createHarnessCapacityStore(runtimeDir);
+  const now = Date.now();
+  const [first, second] = ['a'.repeat(64), 'b'.repeat(64)];
+  const hit = (account, bird) => ({ harness: 'claude', account, resetsAt: new Date(now + 2 * 60 * MIN).toISOString(), source: 'Claude Code usage limit error',
+    observedAt: new Date(now - 2 * MIN).toISOString(), bird, swarm: 'release' });
+  assert.equal(store.observe(harnessKey('claude', first), hit(first, 'wren'), now), true);
+  assert.equal(groundedHarness(runtimeDir, 'claude', { now }).bird, 'wren', 'one login on record: it is the only one this machine is known to use');
+  assert.equal(store.observe(harnessKey('claude', second), hit(second, 'kite'), now), true);
+  assert.equal(groundedHarness(runtimeDir, 'claude', { now }), null, 'two logins: which one a new bird gets is not known, so it is not refused');
+  assert.deepEqual([first, second].map(account => groundedHarness(runtimeDir, 'claude', { account, now }).bird), ['wren', 'kite'], 'a known login still reads its own record');
+});
+
 test('R14: Antigravity: a quota error on one conversation grounds the account\'s other birds until a conversation runs again', t => {
   const runtimeDir = scratch(t);
   const native = new Map();
