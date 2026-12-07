@@ -390,7 +390,7 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
 
   // end: from the folder it needs no --swarm (it reads that swarm's state first); from elsewhere it still asks for one.
   const ended = await cli(deep, 'end', '--reason', 'done');
-  assert.doesNotMatch(ended.stderr, /Missing swarm id|Usage: \.\/starling end/);
+  assert.doesNotMatch(ended.stderr, /Missing swarm id|Usage: \S*starling end/);
   assert.equal(swarmOf(ended), 'myapp');
   assert.equal(said(ended).length, 1, 'said once, though the command asks the folder twice');
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(fixture, 'runtime/swarm-ends.json'), 'utf-8')).swarms || {}), ['myapp'], ended.stderr);
@@ -426,7 +426,8 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
   assert.match((await cli(deep, 'dispatch', '@rill', '--', 'x')).stderr, /@rill is not a bird of swarm "myapp"/);
   assert.match((await cli(deep, 'dispatch', '@receiver', '--', 'x')).stderr, /@receiver is not a bird of swarm "myapp"/);
   // A swarm with no bird says how to start one. An unknown swarm is refused.
-  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'twina', '@soda', '--', 'x')).stderr, /@soda is not a bird of swarm "twina"\. It has no birds yet: start one with \.\/starling spawn <claude\|codex\|antigravity> --swarm twina\./);
+  assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'twina', '@soda', '--', 'x')).stderr, /@soda is not a bird of swarm "twina"\. It has no birds yet: start one with \/\S+\/starling spawn <claude\|codex\|antigravity> --swarm twina\./,
+    'the command is named so that it runs from the folder it was typed in (bridge/runnable.mjs)');
   assert.match((await cli(elsewhere, 'dispatch', '--swarm', 'nosuch', '@soda', '--', 'x')).stderr, /Unknown swarm id: nosuch/);
   // With no swarm (the checkout, or a folder that is no swarm's) dispatch sends the handle as typed, as before.
   assert.deepEqual(sent(await cli(elsewhere, 'dispatch', '@soda', '--', 'Read the parser')), [['soda']]);
