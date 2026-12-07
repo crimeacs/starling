@@ -1,6 +1,6 @@
 // R10: a swarm that has finished looks finished. Run: node --test bridge/swarm-quiet.test.mjs
 // The three fixtures have the shape of real swarms on 2026-12-06 (lanes, owners, states and times; none of
-// their text): `slide` is bainintro an hour after its lead's last answer, `strat` is mmofstrat while a judge
+// their text): `slide` is bainintro an hour after its lead's last answer, `strat` is a second swarm while a judge
 // held a review, `prose` is edit: a lead that leads other live swarms, and birds that are all gone.
 // Every test states its counterfactual: the one change that must flip the reading.
 import assert from 'node:assert/strict';
@@ -12,7 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { settleBoard } from '../adapter/visual-beats.mjs';
 import { createOrchestration } from './orchestration.mjs';
 import { closeOutsideWork, createJournalMessages, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd } from './swarm-end.mjs';
-import { FINISHED_LABEL_AFTER_MS, IDLE_END_AFTER_MS, idleEndReopens, lastSignOfWork, leftoverLine, outsideWork, readQuiet } from './swarm-quiet.mjs';
+import { withoutDelivered } from './stalls.mjs';
+import { deliveredCards, FINISHED_LABEL_AFTER_MS, IDLE_END_AFTER_MS, idleEndReopens, lastSignOfWork, leadNudge, leftoverLine, mergeReports, outsideWork, readQuiet, reportsToLead } from './swarm-quiet.mjs';
 import { createRequest, createWorkStore } from './swarm-work.mjs';
 import { idleNotice } from './work-watch.mjs';
 
@@ -74,9 +75,9 @@ test('1. bainintro reads finished an hour after its lead\'s last answer; one car
   assert.match(left.line, /1 left unfinished/);
 });
 
-test('2. mmofstrat stays live while a judge holds a review; with the hold gone it reads finished', () => {
+test('2. a swarm stays live while a judge holds a review; with the hold gone it reads finished', () => {
   const fx = slide();
-  // 20:02 to 20:22 UTC in mmofstrat: nobody active, a request to the judge open, the verdict 20 minutes later.
+  // 20:02 to 20:22 UTC in that swarm: nobody active, a request to the judge open, the verdict 20 minutes later.
   fx.entry.stage.board.find(c => c.id === 'v9b').reviewerId = 's/judge';
   assert.equal(read(fx), null, 'a Review card a live judge holds is in flight');
   fx.entry.stage.board.find(c => c.id === 'v9b').reviewerId = 's/neon';
@@ -189,7 +190,7 @@ test('6. edit: a lead that leads other live swarms and birds that are all gone r
   // their birds write to it and it writes to them, minutes ago. None of that is work in this swarm.
   const elsewhere = [
     { id: 11, type: 'message', ts: at(6), data: { from: 'btjudge', delivered_to: ['claudelead'], text: 'VERDICT: ACCEPT' } },
-    { id: 12, type: 'message', ts: at(5), data: { from: 'claudelead', thread: 'bt-econ', delivered_to: ['strat-btecon'], text: 'merged' } },
+    { id: 12, type: 'message', ts: at(5), data: { from: 'claudelead', thread: 'st-econ', delivered_to: ['strat-econ'], text: 'merged' } },
     { id: 13, type: 'status', ts: at(4), instance: 'claudelead', data: { status: 'active', context: 'tool:Bash' } },
     { id: 14, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 15, type: 'message', ts: at(2), data: { from: '[hcom-events]', delivered_to: ['claudelead'], text: 'heron went idle' } },
@@ -250,7 +251,7 @@ test('7. an idle end stays ended through heartbeats and deliveries, and reopens 
     { id: 9014, type: 'status', ts: at(3), instance: 'lead', data: { status: 'active', context: 'tool:Bash' } },
     // A lead that leads other swarms: their birds write to it and it answers them. Not this swarm's work.
     { id: 9015, type: 'message', ts: at(3), data: { from: 'btjudge', delivered_to: ['lead'], text: 'VERDICT: ACCEPT' } },
-    { id: 9016, type: 'message', ts: at(3), data: { from: 'lead', thread: 'bt-econ', delivered_to: ['btecon'], text: 'merged' } },
+    { id: 9016, type: 'message', ts: at(3), data: { from: 'lead', thread: 'st-econ', delivered_to: ['econ'], text: 'merged' } },
     { id: 9017, type: 'status', ts: at(3), instance: 'btjudge', data: { status: 'active', context: 'tool:Bash' } },
     { id: 9018, type: 'message', ts: at(2), data: { from: 'lead', thread: 'slide-end', delivered_to: ['carto'], text: 'SWARM-END: done' } },
   ];
@@ -278,13 +279,13 @@ test('7. an idle end stays ended through heartbeats and deliveries, and reopens 
 });
 
 /** One orchestration over a temp runtime dir that records every message it would send. */
-function harness(t) {
-  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-quiet-orch-'));
+function harness(t, { runtimeDir = mkdtempSync(join(tmpdir(), 'starling-quiet-orch-')), swarm = 'slide', nudgeLead = null } = {}) {
   t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
   const sent = [];
   const record = kind => async message => { sent.push({ kind, ...message }); return { event_id: 9100 + sent.length, delivered_to: [message.target] }; };
-  const orch = createOrchestration({ runtimeDir, getRegistry: () => ({ swarms: { slide: { lead: { handle: 'lead', provider: 'Antigravity' } } } }),
-    getNativeStatus: () => null, refresh: () => {}, dispatch: record('dispatch'), notify: record('notify'), remindIntegrator: record('remind') });
+  const orch = createOrchestration({ runtimeDir, getRegistry: () => ({ swarms: { [swarm]: { lead: { handle: 'lead', provider: 'Antigravity' } } } }),
+    getNativeStatus: () => null, refresh: () => {}, dispatch: record('dispatch'), notify: record('notify'), remindIntegrator: record('remind'),
+    nudgeLead: nudgeLead ? message => { sent.push({ kind: 'nudge', ...message }); return nudgeLead(message, sent.length); } : record('nudge') });
   return { runtimeDir, sent, orch };
 }
 /** The slide swarm as the bridge hands it to the orchestration: a roster for its two live birds, and a stall. */
@@ -507,4 +508,464 @@ test('13. while a swarm reads "Finished?" nothing is handed out from the queue; 
   assert.equal(idle.quiet.state, 'idle');
   assert.ok(['dispatching', 'claimed'].includes(idle.item.state), `the queued item is given to a free bird (${idle.item.state})`);
   assert.ok(idle.dispatched.length >= 1);
+});
+
+// ---- Waiting for the lead (founder, 2026-12-06 22:35Z, swarm swarmblog: "just saw another stale swarm") ----
+// A scrubbed slice of that journal, #35282 to #35608: the real ids, times, senders, recipients, intents and
+// signal words; the swarm's name, its lead's handle, the thread names and every text are replaced. The lead
+// dispatched four slices at 21:50, all six birds reported by 21:57:51, a judge accepted the last card on the
+// thread of its review item, and the board said "Stalled · 34m" and blamed @gona until the rider looked.
+const ESSAY_START = '2026-12-05T14:08:04.876Z';
+const LAST_REPORT = Date.parse('2026-12-06T21:57:51.381Z');
+const CANDIDATE = 'CANDIDATE: the slice is built and checked.';
+const ACCEPT = 'VERDICT: ACCEPT — read cold, the check passes.';
+const TASK = '[task: a slice of the essay] Build it and report.';
+const WORK = 'Backlog assignment for a card of this swarm.';
+const NOTE = 'Both points are taken in the file.';
+const SLICE = [
+  [35282, '21:50:24.226', 'lead', 'essay-a', 'request', ['muse'], TASK],
+  [35288, '21:50:27.697', 'lead', 'essay-b', 'request', ['rafa'], TASK],
+  [35290, '21:50:28.058', 'lead', 'essay-c', 'request', ['vero'], TASK],
+  [35297, '21:50:32.480', 'lead', 'essay-d', 'request', ['gona'], TASK],
+  [35354, '21:51:51.403', 'gona', 'essay-d', 'ack', ['lead'], CANDIDATE],
+  [35389, '21:52:43.547', 'starling-work', 'work-ce99', 'request', ['lozi'], WORK],
+  [35411, '21:53:04.920', 'vero', 'essay-c', 'ack', ['lead'], CANDIDATE],
+  [35423, '21:53:22.308', 'muse', 'essay-a', 'ack', ['lead'], CANDIDATE],
+  [35440, '21:53:50.883', 'starling-work', 'essay-c', 'request', ['gona'], WORK],
+  [35450, '21:54:00.760', 'rafa', 'essay-b', 'ack', ['lead'], CANDIDATE],
+  [35463, '21:54:18.430', 'starling-work', 'essay-a', 'request', ['nano'], WORK],
+  [35482, '21:54:49.488', 'starling-work', 'essay-b', 'request', ['muse'], WORK],
+  [35525, '21:56:00.239', 'gona', 'essay-c', 'ack', ['lead', 'vero'], ACCEPT],
+  [35530, '21:56:04.440', 'nano', 'essay-a', 'ack', ['muse', 'lead'], ACCEPT],
+  [35539, '21:56:23.185', 'vero', 'essay-c', 'inform', ['gona', 'lead'], NOTE],
+  [35543, '21:56:27.164', 'muse', 'essay-b', 'ack', ['rafa', 'lead'], ACCEPT],
+  [35552, '21:56:40.772', 'starling-work', 'work-1768', 'request', ['gona'], WORK],
+  [35571, '21:57:08.108', 'gona', 'work-1768', 'ack', ['lead'], CANDIDATE],
+  [35574, '21:57:13.685', 'rafa', 'essay-b', 'inform', ['muse', 'lead'], NOTE],
+  [35596, '21:57:36.115', 'muse', 'essay-b', 'inform', ['rafa', 'lead'], NOTE],
+  [35608, '21:57:51.381', 'lozi', 'work-ce99', 'ack', ['gona', 'lead'], ACCEPT],
+];
+const BIRDS = ['lozi', 'nano', 'muse', 'gona', 'rafa', 'vero'];
+/** The swarm as it stood `quietMin` minutes after the last report, with every time moved so that this is `now`. */
+function essay(now = LAST_REPORT + 35 * 60000, quietMin = 35) {
+  const shift = now - quietMin * 60000 - LAST_REPORT;
+  const iso = hms => new Date(Date.parse(`2026-12-06T${hms}Z`) + shift).toISOString();
+  const events = SLICE.map(([id, hms, from, thread, intent, to, text]) => ({ id, type: 'message', ts: iso(hms), data: { from, thread, intent, delivered_to: to, text } }));
+  const agents = [
+    // The lead as the stage had it from 21:58 to 22:33: an Antigravity conversation whose status could not be read.
+    { id: 'e/lead', isLead: true, state: 'unknown', sessionId: 'sess-lead', turn: { lastStep: 'answer', lastStepAt: iso('21:55:02.000') }, children: [] },
+    ...BIRDS.map(name => ({ id: `e/${name}`, state: 'listening', sessionId: `sess-${name}`, children: [] })),
+  ];
+  const board = [
+    ...['a', 'b', 'c'].map(k => card(`essay-${k}`, 'done', { thread: `essay-${k}`, freshness: { lastEventAt: iso('21:57:36.115') } })),
+    ...[1, 2, 3, 4, 5, 6].map(n => card(`old-${n}`, 'done', { freshness: { lastEventAt: iso('21:40:00.000') } })),
+    // The real card: no thread of its own, its owner's candidate on it, the lead as its reviewer, still in Doing.
+    card('sync', 'doing', { thread: '', label: 'Sync the archive', ownerId: 'e/gona', reviewerId: 'e/lead', candidates: [{ by: 'e/gona', summary: 'built', seq: 35354 }],
+      updatedSeq: 35354, freshness: { lastEventId: 35354, lastEventAt: iso('21:51:51.403') } }),
+  ];
+  const item = (id, thread, assignedTo, autoWork) => ({ id, swarm: 'essay', startedAt: ESSAY_START, type: 'backlog', state: 'done', requestedBy: 'gona', assignedTo, thread, title: 'auto', autoWork });
+  const requests = [
+    item('ce99202d', 'work-ce99', 'lozi', { kind: 'review', key: 'review:sync:35354', cardId: 'sync' }),
+    item('17688f56', 'work-1768', 'gona', { kind: 'resume', key: 'resume:doing:sync:sess-gona', cardId: 'sync', targetHandle: 'gona' }),
+  ];
+  const entry = { id: 'essay', label: 'Essay', goal: { startedAt: ESSAY_START, full: 'Write the essay' }, model: { agents: [] },
+    stage: { agents, board, lifecycle: { state: 'live' },
+      // The banner of the founder's screenshot.
+      stalls: [{ agentId: 'e/gona', name: 'gona', kind: 'bird', reason: 'idle-work', since: iso('21:57:08.108'), task: 'Sync the archive',
+        text: `@gona holds "Sync the archive" and has not worked on anything for ${quietMin}m`, card: { title: 'Sync the archive', thread: '' } }] } };
+  const roster = [
+    ...BIRDS.map(name => ({ tag: 'essay', base_name: name, name: `essay-${name}`, tool: 'claude', session_id: `sess-${name}`, status: 'listening', unread_count: 0 })),
+    // hcom's row for the lead's inbox at 22:13Z: twelve unread.
+    { tag: null, base_name: 'lead', name: 'lead', tool: 'adhoc', status: 'inactive', status_context: 'tool:send', unread_count: 12 },
+  ];
+  return { entry, requests, events, lead: 'lead', desc: { id: 'essay', events, sessions: {}, roster }, now };
+}
+const scopeOf = fx => ({ board: fx.entry.stage.board, agents: fx.entry.stage.agents, lead: 'lead', members: BIRDS, swarm: 'essay' });
+/** The reading as the orchestration makes it: delivered cards, reports and the last sign of work from one frame. */
+function readEssay(fx, extra = {}) {
+  const scope = scopeOf(fx);
+  const reports = reportsToLead({ ...scope, events: fx.events });
+  return readQuiet({ entry: fx.entry, requests: fx.requests, lead: 'lead', now: fx.now, since: lastSignOfWork({ ...scope, events: fx.events }),
+    delivered: deliveredCards({ ...scope, events: fx.events, requests: fx.requests }), reports: { ...reports, unread: true }, ...extra });
+}
+
+test('14. swarmblog: every bird has delivered and the lead has twelve reports: "Waiting for lead", not "Stalled"', () => {
+  const fx = essay();
+  // The rule failed first here: as merged in R10 (no delivered cards, no reports) this frame is not quiet,
+  // so the pill said "Stalled" and the banner named @gona.
+  assert.equal(readQuiet({ entry: fx.entry, requests: fx.requests, lead: 'lead', now: fx.now, since: LAST_REPORT }), null);
+
+  const delivered = deliveredCards({ ...scopeOf(fx), events: fx.events, requests: fx.requests });
+  assert.deepEqual([...delivered], [['sync', { owner: 'gona', how: 'accepted', eventId: 35608, at: LAST_REPORT }]],
+    'the judge\'s ACCEPT is on the thread of the review item Starling opened for the card, not on a thread of the card');
+  const reports = reportsToLead({ ...scopeOf(fx), events: fx.events });
+  assert.deepEqual([reports.after, reports.ids.length, reports.birds, reports.oldest.id, reports.oldest.from, reports.oldest.thread],
+    [35297, 12, ['gona', 'lozi', 'muse', 'nano', 'rafa', 'vero'], 35354, 'gona', 'essay-d'], 'hcom counted the same twelve as unread; Starling\'s five messages are not reports');
+
+  const quiet = readEssay(fx);
+  assert.deepEqual([quiet.state, quiet.text, quiet.line], ['lead', 'Waiting for lead (@lead) · 35m', 'All 6 birds have reported · 12 reports unread']);
+  assert.deepEqual([quiet.endDue, quiet.endsInMs, quiet.nudgeDue], [false, null, true], 'a lead whose state cannot be read is not known to have finished: nothing ends');
+  assert.deepEqual([quiet.lead.handle, quiet.lead.reports, quiet.lead.birds, quiet.lead.of, quiet.lead.cards], ['lead', 12, 6, 6, 1]);
+  assert.equal(readEssay(fx, { reports: { ...reports, unread: false } }).line, 'All 6 birds have reported · 12 reports not answered', '"unread" is said only when hcom\'s own count covers the reports');
+
+  // Counterfactuals, one change each.
+  // The lead works: the swarm is live, whatever waits for it.
+  const working = essay();
+  working.entry.stage.agents[0].state = 'active';
+  assert.equal(readEssay(working), null);
+  // The lead answers a bird: nothing is unanswered, and with the lead's state unknown the frame is not quiet, as before.
+  const answered = essay();
+  answered.events.push({ id: 35700, type: 'message', ts: new Date(answered.now - 60000).toISOString(), data: { from: 'lead', thread: 'essay-a', intent: 'inform', delivered_to: ['muse'], text: 'Read. Next step follows.' } });
+  answered.entry.stage.board.find(c => c.id === 'sync').lane = 'done';
+  assert.equal(reportsToLead({ ...scopeOf(answered), events: answered.events }).ids.length, 0);
+  assert.equal(readEssay(answered), null);
+  // A judge of the swarm is named on the delivered card and can work: the card is in flight at the judge.
+  const judged = essay();
+  judged.entry.stage.board.find(c => c.id === 'sync').awaitingId = 'e/lozi';
+  assert.equal(readEssay(judged), null);
+  // One bird has said nothing since the lead's last post.
+  const partial = essay();
+  partial.events = partial.events.filter(ev => ev.data.from !== 'nano');
+  assert.equal(readEssay(partial).line, '5 of 6 birds have reported · 11 reports unread');
+  // A bird that works is work in flight.
+  const busy = essay();
+  busy.entry.stage.agents.find(a => a.id === 'e/lozi').state = 'active';
+  assert.equal(readEssay(busy), null);
+});
+
+test('15. a card is delivered when its owner\'s last word on it is a candidate, or a judge accepted it after; not once it was sent back', () => {
+  const how = fx => deliveredCards({ ...scopeOf(fx), events: fx.events, requests: fx.requests }).get('sync')?.how ?? null;
+  const without = (fx, ...ids) => { fx.events = fx.events.filter(ev => !ids.includes(ev.id)); return fx; };
+  assert.equal(how(essay()), 'accepted');
+  // No ACCEPT: the owner's last message on the card is still its candidate.
+  assert.equal(how(without(essay(), 35608)), 'candidate');
+  // Neither the ACCEPT nor the second candidate in the window: the candidate on the card itself is the last word.
+  assert.equal(how(without(essay(), 35608, 35571)), 'candidate');
+  // The owner wrote something else after its candidate and nobody accepted: it is still at it.
+  const talking = without(essay(), 35608);
+  talking.events.push({ id: 35650, type: 'message', ts: new Date(talking.now).toISOString(), data: { from: 'gona', thread: 'work-1768', delivered_to: ['lead'], text: 'One table is still wrong, fixing it.' } });
+  assert.equal(how(talking), null);
+  // ...unless a judge accepted the candidate before that word: the work has a later ACCEPT.
+  const thanked = essay();
+  thanked.events.push({ id: 35650, type: 'message', ts: new Date(thanked.now).toISOString(), data: { from: 'gona', thread: 'work-1768', delivered_to: ['lozi'], text: 'Thanks, both points taken.' } });
+  assert.equal(how(thanked), 'accepted');
+  // A REJECT after the candidate sends it back, and so does a word from the lead on the card.
+  for (const [from, text] of [['lozi', 'VERDICT: REJECT — the table is wrong.'], ['lead', 'Redo the table first.']]) {
+    const back = essay();
+    back.events.push({ id: 35650, type: 'message', ts: new Date(back.now).toISOString(), data: { from, thread: 'work-ce99', delivered_to: ['gona'], text } });
+    assert.equal(how(back), null, `${from}: ${text}`);
+  }
+  // A new candidate after the REJECT is a delivery again.
+  const again = essay();
+  again.events.push({ id: 35650, type: 'message', ts: new Date(again.now).toISOString(), data: { from: 'lozi', thread: 'work-ce99', delivered_to: ['gona'], text: 'VERDICT: REJECT — the table is wrong.' } },
+    { id: 35660, type: 'message', ts: new Date(again.now).toISOString(), data: { from: 'gona', thread: 'work-ce99', delivered_to: ['lozi'], text: CANDIDATE } });
+  assert.equal(how(again), 'candidate');
+  // The board put a newer event on the card and this frame cannot read it: not known to be delivered.
+  const unread = essay();
+  Object.assign(unread.entry.stage.board.find(c => c.id === 'sync'), { updatedSeq: 35900 });
+  assert.equal(how(unread), null);
+  // Starling's own nudge on the card's work thread is nobody's word; a card with no candidate is not delivered;
+  // a quoted signal is not a signal; the lead's own Doing card is not a bird's.
+  assert.equal(how(without(essay(), 35608)), 'candidate', '#35552, Starling\'s resume nudge, is later than the candidate on the card');
+  const none = without(essay(), 35354, 35571, 35608);
+  none.entry.stage.board.find(c => c.id === 'sync').candidates = [];
+  assert.equal(how(none), null);
+  const quoted = without(essay(), 35608);
+  quoted.events.push({ id: 35650, type: 'message', ts: new Date(quoted.now).toISOString(), data: { from: 'lozi', thread: 'work-ce99', delivered_to: ['gona'], text: 'I will post `VERDICT: ACCEPT` once the table is right.' } });
+  assert.equal(how(quoted), 'candidate', 'a verdict quoted in code is not a verdict: the card is delivered by its candidate, not accepted');
+  const own = essay();
+  own.entry.stage.board.find(c => c.id === 'sync').ownerId = 'e/lead';
+  assert.equal(how(own), null);
+});
+
+test('16. the stall line does not blame a bird for a card it delivered; a card it has not delivered keeps the stall, on that card', () => {
+  const fx = essay();
+  const board = fx.entry.stage.board;
+  const stalls = fx.entry.stage.stalls;
+  assert.deepEqual(withoutDelivered(stalls, { board, delivered: new Map([['sync', {}]]), now: fx.now }), []);
+  // Counterfactual: the card is not delivered, the stall stays as it was.
+  assert.deepEqual(withoutDelivered(stalls, { board, delivered: new Map(), now: fx.now }), stalls);
+  // The bird also holds a card it has not delivered: the stall names that card.
+  board.push(card('notes', 'doing', { label: 'Speaker notes', ownerId: 'e/gona' }));
+  const [kept] = withoutDelivered(stalls, { board, delivered: new Map([['sync', {}]]), now: fx.now });
+  assert.equal(kept.text, '@gona holds "Speaker notes" and has not worked on anything for 35m');
+  assert.deepEqual([kept.task, kept.card], ['Speaker notes', { title: 'Speaker notes', thread: 't-notes' }]);
+  // A card that waits on this bird's verdict is not its delivery; other kinds of stall are not touched.
+  const judge = [{ agentId: 'e/lozi', name: 'lozi', kind: 'bird', reason: 'idle-work', since: new Date(fx.now - 40 * 60000).toISOString(), text: 'x', task: 'Sync the archive' },
+    { agentId: 'e/gona', name: 'gona', kind: 'bird', reason: 'stuck', since: new Date(fx.now - 40 * 60000).toISOString(), text: '@gona is blocked for 40m', task: '' }];
+  board.find(c => c.id === 'sync').awaitingId = 'e/lozi';
+  assert.deepEqual(withoutDelivered(judge, { board, delivered: new Map([['sync', {}]]), now: fx.now }), judge);
+});
+
+test('17. a lead whose turn is over gets the grace and no more: bainintro\'s lead had five reports after its last post and had finished', () => {
+  // The same frame with a lead that is idle after an answer.
+  const at35 = essay();
+  Object.assign(at35.entry.stage.agents[0], { state: 'inactive' });
+  const waiting = readEssay(at35);
+  assert.deepEqual([waiting.state, waiting.endDue, waiting.endsInMs], ['lead', false, 10 * 60000], '35 minutes quiet: 10 minutes of the grace are left');
+  const at46 = essay(LAST_REPORT + 46 * 60000, 46);
+  Object.assign(at46.entry.stage.agents[0], { state: 'inactive' });
+  const over = readEssay(at46);
+  assert.deepEqual([over.state, over.endDue, over.text], ['finished', true, 'Finished? idle 46m']);
+  assert.equal(over.line, '1 delivered and not closed, 12 reports the lead did not answer');
+  // Counterfactual: the lead's state cannot be read. It is not known to have finished, however long it is quiet.
+  const unknown = readEssay(essay(LAST_REPORT + 200 * 60000, 200));
+  assert.deepEqual([unknown.state, unknown.endDue, unknown.endsInMs, unknown.text], ['lead', false, null, 'Waiting for lead (@lead) · 3h 20m']);
+  // And a lead cut short mid-turn (its last step is a tool call) holds the swarm the same way.
+  const cut = essay(LAST_REPORT + 200 * 60000, 200);
+  Object.assign(cut.entry.stage.agents[0], { state: 'inactive', turn: { lastStep: 'tool', lastStepAt: new Date(LAST_REPORT).toISOString() } });
+  assert.deepEqual([readEssay(cut).state, readEssay(cut).endsInMs], ['lead', null]);
+  // A decision the lead asked the rider for comes first while the lead's turn is over.
+  const asked = essay();
+  Object.assign(asked.entry.stage.agents[0], { state: 'inactive' });
+  asked.requests.push({ id: 'rider-9', swarm: 'essay', startedAt: ESSAY_START, type: 'human', reason: 'decision', state: 'open', requestedBy: 'lead', thread: 'essay-a', title: 'Which title?' });
+  assert.equal(readEssay(asked).state, 'waiting');
+  // Nothing delivered and nothing reported: the lead is not waited for, and an unknown lead keeps "Stalled".
+  const bare = essay();
+  bare.events = bare.events.filter(ev => ev.data.from === 'lead');
+  Object.assign(bare.entry.stage.board.find(c => c.id === 'sync'), { candidates: [] });
+  assert.equal(readEssay(bare), null);
+});
+
+test('18. the lead is told once, where it reads, with the count and the oldest report; nobody else hears anything', async t => {
+  const first = harness(t, { swarm: 'essay' });
+  const run = async (h, fx) => {
+    const store = createWorkStore(h.runtimeDir);
+    if (!store.load().length) store.mutate(items => items.push(...fx.requests));
+    h.orch.project([fx.entry], [fx.desc], () => true);
+    await delay(60);
+    return { quiet: fx.entry.stage.quiet, stalls: fx.entry.stage.stalls, items: store.load() };
+  };
+  const a = await run(first, essay(Date.now(), 35));
+  assert.deepEqual([a.quiet.state, a.quiet.line], ['lead', 'All 6 birds have reported · 12 reports unread']);
+  assert.match(a.quiet.text, /^Waiting for lead \(@lead\) · 35m$/);
+  assert.equal('nudgeDue' in a.quiet, false, 'the frame carries what the board shows, not the bridge\'s own decision');
+  assert.deepEqual(a.stalls, [], 'the banner that blamed @gona is gone');
+  assert.equal(a.items.length, 2, 'no stall help and no second resume nudge: the work journal holds what it held');
+  assert.deepEqual(first.sent.map(m => [m.kind, m.target, m.thread, m.sender, m.intent]), [['nudge', 'lead', 'essay-lead', 'starling-work', 'inform']],
+    'one message, through the path that reaches the lead; nothing to a bird, no handoff, no dispatch');
+  const body = first.sent[0].body;
+  assert.match(body, /^All 6 birds have reported in swarm essay and nobody is working: the swarm has waited for you for 35m\.\n12 reports from your birds since your last message in the swarm are not answered \(#35354 to #35608\)\. The oldest is #35354 from @gona on #essay-d, \d\d:\d\dZ: "CANDIDATE: the slice is built and checked\."\n/);
+  assert.match(body, /\nRead them \(\.\/runtime\/hcom-env\.sh hcom events --full --last 36\) and dispatch the next work, or tell the rider\.\nStarling says this once/);
+  assert.doesNotMatch(body, /starling end/, 'the notice does not tell a lead agent to end a swarm');
+  assert.equal(loadSwarmEnds(first.runtimeDir).swarms.essay, undefined);
+  // The next frame, and a restarted bridge: the lead is not told again, and the board says when it was told.
+  const b = await run(first, essay(Date.now(), 36));
+  assert.match(b.quiet.line, /^All 6 birds have reported · 12 reports unread · @lead was told in its inbox at \d\d:\d\dZ$/);
+  assert.ok(Date.parse(b.quiet.lead.nudgedAt) > Date.now() - 60000);
+  assert.deepEqual([b.quiet.lead.nudgedWhere, b.quiet.lead.nudgeFailedAt], ['inbox', null]);
+  const restarted = harness(t, { runtimeDir: first.runtimeDir, swarm: 'essay' });
+  await run(restarted, essay(Date.now(), 37));
+  assert.equal(first.sent.length + restarted.sent.length, 1, 'once per spell, across frames and a restart');
+  // The reports of the spell outlive the event window: the count does not fall when they leave it.
+  const later = essay(Date.now(), 90);
+  later.desc.events = later.events = later.events.filter(ev => ev.id > 35590);
+  later.entry.stage.board.find(c => c.id === 'sync').freshness.lastEventId = 35354;
+  const kept = await run(restarted, later);
+  assert.deepEqual([kept.quiet.state, kept.quiet.lead.reports, kept.quiet.lead.oldest.id], ['lead', 12, 35354]);
+
+  // Counterfactual: under 10 minutes the swarm already reads "Waiting for lead", and the lead is not told yet.
+  const early = harness(t, { swarm: 'essay' });
+  const e = await run(early, essay(Date.now(), 5));
+  assert.deepEqual([e.quiet.state, e.quiet.text, early.sent], ['lead', 'Waiting for lead (@lead) · 5m', []]);
+  // Counterfactual: hcom's own count for the lead's inbox does not cover the reports (3 unread, or no row at
+  // all). The board does not say "unread" on its own account.
+  for (const unread of [3, null]) {
+    const fewer = essay(Date.now(), 5);
+    if (unread === null) fewer.desc.roster = fewer.desc.roster.filter(row => row.base_name !== 'lead');
+    else fewer.desc.roster.find(row => row.base_name === 'lead').unread_count = unread;
+    assert.equal((await run(harness(t, { swarm: 'essay' }), fewer)).quiet.line, 'All 6 birds have reported · 12 reports not answered');
+  }
+
+  // Counterfactual: @gona's last word on the card is not a delivery. The swarm is stalled at @gona as before:
+  // the banner stays, Starling asks it to resume or opens help, and the lead is not told that its birds wait.
+  const other = harness(t, { swarm: 'essay' });
+  const fx = essay(Date.now(), 35);
+  fx.desc.events = fx.events = fx.events.filter(ev => ![35354, 35571, 35608].includes(ev.id));
+  fx.requests = [];
+  Object.assign(fx.entry.stage.board.find(c => c.id === 'sync'), { candidates: [], updatedSeq: 35297, freshness: { lastEventId: 35297, lastEventAt: new Date(Date.now() - 42 * 60000).toISOString() } });
+  const s = await run(other, fx);
+  assert.equal(s.quiet, null);
+  assert.equal(s.stalls.length, 1, 'the stall stays on the stage');
+  assert.ok(s.items.some(item => item.autoWork?.kind === 'resume' || item.stall), `Starling acts on the stall: ${JSON.stringify(s.items.map(item => item.autoWork?.kind || (item.stall ? 'stall' : item.type)))}`);
+  assert.equal(other.sent.filter(m => m.kind === 'nudge').length, 0);
+});
+
+test('19. while another bird works, the bird that delivered is still not blamed, and not asked to resume', async t => {
+  const run = async delivered => {
+    const h = harness(t, { swarm: 'essay' });
+    const fx = essay(Date.now(), 35);
+    // lozi is at work on something else: the swarm is live.
+    fx.entry.stage.agents.find(a => a.id === 'e/lozi').state = 'active';
+    fx.desc.roster.find(row => row.base_name === 'lozi').status = 'active';
+    // Before Starling's resume nudge existed (it was filed at 21:56:21, after the candidate of 21:51:51).
+    fx.requests = fx.requests.filter(item => item.autoWork.kind !== 'resume');
+    if (!delivered) {
+      fx.desc.events = fx.events = fx.events.filter(ev => ![35354, 35571, 35608].includes(ev.id));
+      Object.assign(fx.entry.stage.board.find(c => c.id === 'sync'), { candidates: [], updatedSeq: 35297, freshness: { lastEventId: 35297, lastEventAt: new Date(Date.now() - 42 * 60000).toISOString() } });
+    }
+    const store = createWorkStore(h.runtimeDir);
+    store.mutate(items => items.push(...fx.requests));
+    h.orch.project([fx.entry], [fx.desc], () => true);
+    await delay(60);
+    return { quiet: fx.entry.stage.quiet, stalls: fx.entry.stage.stalls.map(stall => stall.text), kinds: store.load().map(item => item.autoWork?.kind || (item.stall ? 'stall' : item.type)), sent: h.sent };
+  };
+  const yes = await run(true);
+  assert.deepEqual([yes.quiet, yes.stalls, yes.kinds, yes.sent.filter(m => m.kind === 'nudge').length], [null, [], ['review'], 0]);
+  // Counterfactual: not delivered. The banner names @gona and Starling acts on it.
+  const no = await run(false);
+  assert.equal(no.quiet, null);
+  assert.deepEqual(no.stalls, ['@gona holds "Sync the archive" and has not worked on anything for 35m']);
+  assert.ok(no.kinds.some(kind => kind === 'resume' || kind === 'stall'), `acted on: ${no.kinds}`);
+});
+
+test('20. one notice, not two: the lead that is told its birds wait is not also told that birds are free', async t => {
+  const run = async reported => {
+    const h = harness(t, { swarm: 'essay' });
+    const fx = essay(Date.now(), 35);
+    // A card nobody owns waits on the board while six birds are free: R7's notice to the lead is due.
+    fx.entry.stage.board.push(card('notes', 'todo', { label: 'Speaker notes', freshness: { lastEventAt: new Date(Date.now() - 50 * 60000).toISOString() } }));
+    // Without reports: the same frame, the birds' messages not addressed to the lead.
+    if (!reported) for (const ev of fx.events) if (ev.data.from !== 'lead') ev.data.delivered_to = ev.data.delivered_to.filter(name => name !== 'lead');
+    createWorkStore(h.runtimeDir).mutate(items => items.push(...fx.requests));
+    h.orch.project([fx.entry], [fx.desc], () => true);
+    await delay(80);
+    return { state: fx.entry.stage.quiet?.state, toLead: h.sent.filter(m => m.target === 'lead').map(m => [m.kind, m.thread]) };
+  };
+  assert.deepEqual(await run(true), { state: 'lead', toLead: [['nudge', 'essay-lead']] });
+  // Counterfactual: no report waits for the lead. The card still waits for it (delivered, not closed), and the
+  // notice about free birds goes out as on main.
+  const plain = await run(false);
+  assert.equal(plain.state, 'lead');
+  assert.deepEqual(plain.toLead, [['notify', 'essay-idle']]);
+});
+
+test('21. reports of one spell are kept together; Starling\'s own queue items are not "queued items never taken"', () => {
+  const a = { after: 35297, ids: [35354, 35411], birds: ['gona', 'vero'], oldest: { id: 35354, from: 'gona' } };
+  const b = { after: 35297, ids: [35411, 35608], birds: ['lozi', 'vero'], oldest: { id: 35411, from: 'vero' } };
+  assert.deepEqual(mergeReports(b, a), { after: 35297, ids: [35354, 35411, 35608], birds: ['gona', 'lozi', 'vero'], oldest: { id: 35354, from: 'gona' } });
+  // Counterfactual: the lead has posted since. What was kept belongs to the spell before that post.
+  assert.deepEqual(mergeReports({ ...b, after: 35700 }, a), { ...b, after: 35700 });
+  assert.equal(leadNudge({ state: 'idle' }, { id: 'essay' }), '', 'no notice without a lead that is waited for');
+  // ibis's mutant (#36889): an open item Starling filed by itself (a review, a resume) is not something the
+  // lead queued and nobody took.
+  const fx = slide();
+  fx.entry.stage.board = fx.entry.stage.board.filter(c => c.lane !== 'todo');
+  fx.requests.push({ id: 'auto-1', swarm: 'slide', startedAt: START, type: 'backlog', state: 'open', thread: 'work-auto1', autoWork: { kind: 'review', cardId: 'v9b' } });
+  assert.equal(read(fx).line, '1 never judged, 1 decision never answered');
+  // Counterfactual: the same item without Starling's mark is one the lead queued.
+  delete fx.requests.at(-1).autoWork;
+  assert.equal(read(fx).line, '1 never judged, 1 decision never answered, 1 queued item never taken');
+});
+
+/** One frame of the essay swarm through the orchestration, on a harness's runtime folder. */
+async function essayFrame(h, fx, wait = 60) {
+  const store = createWorkStore(h.runtimeDir);
+  if (!store.load().length) store.mutate(items => items.push(...fx.requests));
+  h.orch.project([fx.entry], [fx.desc], () => true);
+  await delay(wait);
+  return fx.entry.stage.quiet;
+}
+
+test('22. "was told" is said after the notice was sent, and says where; a notice that could not be sent is not "told"', async t => {
+  // The send fails (hcom down, the lead's inbox gone). The claim stands, so nothing is sent twice; the board
+  // does not say the lead was told, it says the notice could not be sent.
+  const failing = harness(t, { swarm: 'essay', nudgeLead: async () => { throw new Error('hcom send failed'); } });
+  await essayFrame(failing, essay(Date.now(), 35));
+  const f = await essayFrame(failing, essay(Date.now(), 36));
+  assert.match(f.line, /^All 6 birds have reported · 12 reports unread · the notice to @lead could not be sent \(\d\d:\d\dZ\)$/);
+  assert.doesNotMatch(f.line, /was told/);
+  assert.deepEqual([f.lead.nudgedAt, f.lead.nudgedWhere], [null, null]);
+  assert.ok(Date.parse(f.lead.nudgeFailedAt) > Date.now() - 60000);
+  await essayFrame(failing, essay(Date.now(), 37));
+  assert.equal(failing.sent.length, 1, 'one attempt: a failed notice is not sent again by itself');
+
+  // The send is still under way when the next frame is read: nothing is said yet, and it is not sent again.
+  let finish = null;
+  const slow = harness(t, { swarm: 'essay', nudgeLead: () => new Promise(resolve => { finish = () => resolve({ event_id: 9300, delivered_to: ['lead'] }); }) });
+  await essayFrame(slow, essay(Date.now(), 35));
+  const pending = await essayFrame(slow, essay(Date.now(), 36));
+  assert.equal(pending.line, 'All 6 birds have reported · 12 reports unread');
+  assert.equal(slow.sent.length, 1);
+  finish();
+  await delay(20);
+  assert.match((await essayFrame(slow, essay(Date.now(), 36))).line, / · @lead was told in its inbox at \d\d:\d\dZ$/);
+
+  // The bridge also wrote it into the lead's conversation (opt-in): said once the relay says it arrived, and
+  // only then. A relay that failed, or that skipped the conversation, leaves "in its inbox".
+  for (const [state, where] of [['delivered', 'conversation'], ['failed', 'inbox'], ['skipped', 'inbox']]) {
+    const relayed = harness(t, { swarm: 'essay', nudgeLead: async () => ({ event_id: 9400, delivered_to: ['lead'], relay: Promise.resolve(state) }) });
+    await essayFrame(relayed, essay(Date.now(), 35));
+    const r = await essayFrame(relayed, essay(Date.now(), 36));
+    assert.match(r.line, new RegExp(` · @lead was told in its ${where} at \\d\\d:\\d\\dZ$`), `${state}: ${r.line}`);
+    assert.equal(r.lead.nudgedWhere, where);
+    assert.equal(relayed.sent.length, 1);
+  }
+});
+
+test('23. the lead is told again only after it has written in the swarm and new reports wait', async t => {
+  const lastReportAt = fx => Date.parse(fx.events.find(ev => ev.id === 35608).ts);
+  const more = (fx, rows) => {
+    for (const [id, minAgo, from, to, intent, text] of rows) fx.events.push({ id, type: 'message', ts: new Date(fx.now - minAgo * 60000).toISOString(), data: { from, thread: 'essay-d', intent, delivered_to: to, text } });
+    fx.desc.events = fx.events;
+    return fx;
+  };
+  const again = harness(t, { swarm: 'essay' });
+  await essayFrame(again, essay(Date.now(), 35));
+  assert.equal(again.sent.length, 1);
+  // The lead answers, a bird reports back, and twelve quiet minutes pass: a new spell, a new notice, about
+  // the one report the lead has not seen.
+  const second = more(essay(Date.now(), 60), [[35700, 14, 'lead', ['gona'], 'inform', NOTE], [35710, 12, 'gona', ['lead'], 'ack', NOTE]]);
+  assert.ok(lastReportAt(second) < second.now - 59 * 60000);
+  const q = await essayFrame(again, second);
+  assert.deepEqual([q.state, q.lead.reports, q.lead.after, q.lead.oldest.id], ['lead', 1, 35700, 35710]);
+  assert.deepEqual(again.sent.map(m => m.kind), ['nudge', 'nudge']);
+  assert.match(again.sent[1].body, /\n1 report from your birds since your last message in the swarm is not answered \(#35710\)\./);
+  await essayFrame(again, more(essay(Date.now(), 61), [[35700, 15, 'lead', ['gona'], 'inform', NOTE], [35710, 13, 'gona', ['lead'], 'ack', NOTE]]));
+  assert.equal(again.sent.length, 2, 'once for each message of the lead');
+
+  // Counterfactual: the lead did not write. One more report in the same spell: thirteen reports, no second notice.
+  const silent = harness(t, { swarm: 'essay' });
+  await essayFrame(silent, essay(Date.now(), 35));
+  const same = await essayFrame(silent, more(essay(Date.now(), 60), [[35710, 12, 'gona', ['lead'], 'ack', NOTE]]));
+  assert.deepEqual([same.state, same.lead.reports, same.lead.after], ['lead', 13, 35297]);
+  assert.equal(silent.sent.length, 1);
+  // Counterfactual: the lead wrote and no bird has reported since. It is waited for (the card), and not told.
+  const quietLead = harness(t, { swarm: 'essay' });
+  await essayFrame(quietLead, essay(Date.now(), 35));
+  const none = await essayFrame(quietLead, more(essay(Date.now(), 60), [[35700, 14, 'lead', ['gona'], 'inform', NOTE]]));
+  assert.deepEqual([none.state, none.lead.reports, none.line], ['lead', 0, '1 of 6 birds has reported · 1 card delivered and not closed']);
+  assert.equal(quietLead.sent.filter(m => m.kind === 'nudge').length, 1);
+});
+
+test('24. a swarm with a delivered card and no lead on the stage is read, not thrown on', () => {
+  const fx = essay();
+  fx.entry.stage.agents = fx.entry.stage.agents.filter(agent => !agent.isLead);
+  let quiet = null;
+  assert.doesNotThrow(() => { quiet = readEssay(fx); });
+  // Nobody to wait for: the delivered card is what is left, and the swarm reads as any quiet swarm does.
+  assert.deepEqual([quiet.state, quiet.lead, quiet.left.delivered], ['finished', undefined, 1]);
+  assert.match(quiet.line, /1 delivered and not closed/);
+});
+
+test('25. the lead that was told its birds wait is not told "birds are free" a frame later, when Starling has handed a waiting card to a free bird', async t => {
+  const run = async told => {
+    const h = harness(t, { swarm: 'essay' });
+    const build = quietMin => {
+      const fx = essay(Date.now(), quietMin);
+      // A card nobody owns waits while six birds are free: R7's notice to the lead is due, and Starling gives
+      // the card to a free bird in the first frame. From then on work is in flight: not "Waiting for lead".
+      fx.entry.stage.board.push(card('notes', 'todo', { label: 'Speaker notes', freshness: { lastEventAt: new Date(Date.now() - 80 * 60000).toISOString() } }));
+      if (!told) for (const ev of fx.events) if (ev.data.from !== 'lead') ev.data.delivered_to = ev.data.delivered_to.filter(name => name !== 'lead');
+      return fx;
+    };
+    const states = [];
+    for (const quietMin of [35, 36, 37]) states.push((await essayFrame(h, build(quietMin), 80))?.state ?? null);
+    return { states, toLead: h.sent.filter(m => m.target === 'lead').map(m => [m.kind, m.thread]), dispatched: h.sent.filter(m => m.kind === 'dispatch').length };
+  };
+  const told = await run(true);
+  assert.deepEqual([told.states, told.dispatched], [['lead', null, null], 1], 'the card went to a free bird; the swarm works again');
+  assert.deepEqual(told.toLead, [['nudge', 'essay-lead']], 'one notice in the lead\'s quiet spell, not two');
+  // Counterfactual: no report waited, so the lead was never told its birds wait: the free-birds notice is its one notice.
+  assert.deepEqual((await run(false)).toLead, [['notify', 'essay-idle']]);
 });

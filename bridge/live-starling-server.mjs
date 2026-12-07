@@ -47,6 +47,7 @@ import { cardIsLive, lastThreadByAgent, leadWaiting } from '../adapter/live-stat
 import { variantForProvider } from '../ui/starling.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
+import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
@@ -172,7 +173,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-path-breaks-v80';
+const UI_VERSION = 'fable-waiting-for-lead-v82';
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -3350,6 +3351,10 @@ async function sendOrchestrationMessage({ target, sender, intent, thread, body, 
   return JSON.parse(stdout);
 }
 
+// R10: the one notice to a lead whose birds all wait for it: its hcom inbox, and its Antigravity
+// conversation only when the bridge was started with the switch that bridge/lead-notice.mjs names.
+const nudgeLeadWhereItReads = createLeadNotice({ send: sendOrchestrationMessage, sessions: () => loadAgySessions(), relay: agyRelay, relayOn: leadNudgeRelayOn(process.env) });
+
 const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
@@ -3362,6 +3367,7 @@ const orchestration = createOrchestration({
     return accountQuota ? { ...(status || {}), accountQuota } : status;
   },
   remindIntegrator: sendOrchestrationMessage,
+  nudgeLead: nudgeLeadWhereItReads,
   deliveries: () => agyRelay.list(),
   claimDeliveryNotices: () => agyRelay.claimNotices(),
   refresh: () => scheduleBroadcast(true),

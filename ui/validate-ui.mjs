@@ -2595,6 +2595,53 @@ test('liveness & inspector routing (#5161): asking badges open a visible compose
   await loadCockpit({ snapshot: quietSnap('waiting'), elements: { 'time-pill': waitingPill } });
   assert.match(waitingPill.innerHTML, /Waiting for you · 23m/);
   assert.match(waitingPill.title, /2 decisions wait for you on the board\. The swarm does not end by itself while it waits\./);
+  // Every bird has reported and the lead has not answered: "Waiting for lead", who reported and how much is unread.
+  const leadSnap = quietSnap('lead');
+  Object.assign(leadSnap.swarms[0].stage.quiet, { line: 'All 6 birds have reported · 12 reports unread', endsInMs: null,
+    lead: { handle: 'lead9', reports: 12, unread: true, birds: 6, of: 6, cards: 1, nudgedAt: null } });
+  const leadPill = pill();
+  const leadDrawer = { hidden: true, querySelector: () => ({ scrollTop: 0 }) };
+  Object.assign(leadSnap.swarms[0].stage.quiet, { text: 'Waiting for lead (@lead9) · 23m' });
+  const leadPage = await loadCockpit({ snapshot: leadSnap, elements: { 'time-pill': leadPill, 'inspector-drawer': leadDrawer } });
+  assert.match(leadPill.innerHTML, /<\/span>Waiting for lead · 23m<\/span>/, `the pill stays short: ${leadPill.innerHTML}`);
+  assert.doesNotMatch(leadPill.innerHTML, /Stalled|tp-left/);
+  // The sentence stands where a stall would: the banner above the board, as a calm line and not a button.
+  const leadStrip = leadPage.api.stallStrip;
+  assert.deepEqual([leadStrip.hidden, leadStrip.dataset.kind], [false, 'waiting']);
+  assert.equal(leadStrip.innerHTML, '<p data-waiting-lead="lead9">Waiting for lead (@lead9) · 23m · All 6 birds have reported · 12 reports unread</p>');
+  assert.doesNotMatch(leadStrip.innerHTML, /<button|data-stalled-bird/);
+  // Calm, not amber: the waiting line's own rules name no amber, and use colours the pages define.
+  const waitRules = readFileSync(new URL('./swarm-ui.css', import.meta.url), 'utf8').match(/\.stage-stalls\[data-kind="waiting"\][^}]*\}\s*\.stage-stalls p \{[^}]*\}\s*\.stage-stalls p::before \{[^}]*\}/)?.[0] || '';
+  assert.ok(waitRules, 'the waiting line has its own rules');
+  assert.doesNotMatch(waitRules, /amber/);
+  assert.match(waitRules, /border-color: var\(--edge\)[\s\S]*color: var\(--ink2\)[\s\S]*color: var\(--ink3\)/);
+  // Counterfactuals: a real stall in the same frame is said as a stall, and "Finished?" leaves the banner away.
+  const both = structuredClone(leadSnap);
+  both.swarms[0].stage.stalls = [{ agentId: 'a', name: 'a', kind: 'bird', reason: 'stuck', text: '@a is blocked for 4m' }];
+  const bothStrip = (await loadCockpit({ snapshot: both })).api.stallStrip;
+  assert.deepEqual([bothStrip.hidden, bothStrip.dataset.kind], [false, 'stalls']);
+  assert.match(bothStrip.innerHTML, /^<button type="button" data-stalled-bird="a"/);
+  assert.equal((await loadCockpit({ snapshot: quietSnap('finished') })).api.stallStrip.hidden, true);
+  assert.deepEqual([leadPill.dataset.stalled, leadPill.dataset.quiet], ['false', 'lead']);
+  assert.match(leadPill.title, /the swarm waits for its lead\. All 6 birds have reported · 12 reports unread\. Starling tells the lead once, after 10 minutes\. The swarm does not end by itself while the lead's turn is not known to be over\./);
+  assert.match(leadPill.label, /^Waiting for lead · 23m\. /);
+  leadPill.listeners.click?.();
+  assert.equal(leadDrawer.hidden, true, 'waiting for the lead is not a call to inspect blockers');
+  // A lead whose turn is over gets the grace and no more, and a lead that was told is said to have been told.
+  Object.assign(leadSnap.swarms[0].stage.quiet, { endsInMs: 22 * 60000 });
+  const hintFor = async lead => {
+    const snap = structuredClone(leadSnap);
+    Object.assign(snap.swarms[0].stage.quiet.lead, lead);
+    const p = pill();
+    await loadCockpit({ snapshot: snap, elements: { 'time-pill': p } });
+    return p.title;
+  };
+  const toldAt = new Date().toISOString();
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'inbox' }), /Starling has left the lead one notice in its hcom inbox\. If the lead does not act, the swarm ends by itself in 22 min\./);
+  assert.match(await hintFor({ nudgedAt: toldAt, nudgedWhere: 'conversation' }), /Starling has told the lead once, in its conversation\. /);
+  // Nothing was sent: the hint does not say the lead was told.
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null, nudgeFailedAt: toldAt }), /Starling could not send the lead its notice\. /);
+  assert.match(await hintFor({ nudgedAt: null, nudgedWhere: null }), /Starling tells the lead once, after 10 minutes\. /);
   // Counterfactual: the same frame without the bridge's reading (something is in flight) still says Stalled.
   const noReading = pill();
   await loadCockpit({ snapshot: quietSnap(null), elements: { 'time-pill': noReading } });
