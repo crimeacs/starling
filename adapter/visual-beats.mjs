@@ -1079,7 +1079,9 @@ function findBoardCard(slots, record, subject, parent, ctx = {}) {
     || message.authoredWork || message.ams?.candidate;
   const reportThread = message.displayThread || parent?.card.thread || '';
   const threadScoped = (message.judgeRequest && reportThread) || (assignsWork && !subject.explicitFiles);
-  const eligible = slots.filter(slot => (!slot.origin || slot.origin <= beat.seq)
+  // R12 (rule 17): a request the lead has replaced takes nothing new, except a reply to it. By the file it named
+  // it went on collecting the lead's later requests and the commits handed in for them, for hours.
+  const eligible = slots.filter(slot => (!slot.origin || slot.origin <= beat.seq) && (!slot.movedOn || slot === parent)
     && (!threadScoped || !slot.card.thread || slot.card.thread === reportThread)
     && (!newTask || (slot.card.lane !== 'cancelled' && (!slot.assignment || slot.assignment === fold(subject.task))
       && (!slot.card.thread || !message.displayThread || slot.card.thread === message.displayThread))));
@@ -1838,7 +1840,8 @@ function settleAnsweredRequests(slots, records, linked) {
   };
   // R12: a request the lead has replaced (see matchOrPost) is retired, never Done. A card that waits for a
   // third reviewer keeps waiting; a Done card stays Done.
-  const movedOnAt = slot => !slot.movedOn || !isOpen(slot.card)
+  // Nor is one a commit was handed in on after the lead moved on (rule 17), or one that waits for rework or a merge.
+  const movedOnAt = slot => !slot.movedOn || !isOpen(slot.card) || slot.card.head || ['rework', 'merge'].includes(slot.card.waitingOn)
     || (slot.card.lane === 'review' && slot.card.reviewerId && slot.card.reviewerId !== (slot.ask?.by ?? null)) ? 0 : slot.movedOn;
   for (const slot of slots) {
     const { card } = slot;
@@ -2503,7 +2506,12 @@ function describeCards(slots, records, rowRefs) {
     const named = row ? rowLabel(withoutIds(row.task))
       : rowLabel(withoutIds(what.replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, '')), { colon: false }) || slot.card.title;
     const from = slot.card.provenance?.kind === 'message' ? /\bfrom (@\S+)/.exec(slot.card.provenance.label)?.[1] : '';
-    slot.card.label = /^work [0-9a-f]{8}$/i.test(named) || !/[a-z]{2}/i.test(named) ? (from ? `Request from ${from}` : 'Request') : named;
+    // A title that names nothing ("R14", what is left of "R14 item 5 merged" once a list of item numbers is
+    // dropped) gives way to the task's own first clause, and only then to who asked (lead #38707).
+    const weak = text => /^work [0-9a-f]{8}$/i.test(text) || !/[a-z]{2}/i.test(text);
+    const whole = weak(named) ? faceLabel(sentenceCase(withoutIds(plain(row ? row.task : what)
+      .replace(/^(?:independent review of|proposal|explore|help needed)\s*:?\s*/i, '')).split(/\s*;\s+|\s+[—–]\s+/)[0])) : '';
+    slot.card.label = !weak(named) ? named : !weak(whole) ? whole : (from ? `Request from ${from}` : 'Request');
     const summary = candidateSummary(slot.card, what, slot.card.label);
     if (summary) slot.card.summary = summary;
     else delete slot.card.summary;

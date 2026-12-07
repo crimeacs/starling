@@ -1779,6 +1779,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
         awaitingId: c.awaitingId || null,
         // R12: the card holds a report on a request, waiting to be read by the one who asked (no verdict is owed).
         reported: Boolean(c.replay?.report),
+        // R12: the birds the lead sent a note to at once. Such a card has no single owner and is not unowned.
+        sentTo: Array.isArray(c.sentTo) ? c.sentTo.filter(hasText) : [],
         reworkCount: wholeCount(c.reworkCount),
         hasDeliverable: Boolean(c.hasDeliverable),
         updatedSeq: finiteNumber(c.updatedSeq),
@@ -3809,7 +3811,10 @@ export function mountFlockStage(canvas, callbacks = {}) {
     // R8: a help card with no owner yet is not "Unclaimed" when a bird was asked for it. Its status line
     // ("asked @x · 2m") names that bird, so the owner part is left out instead of saying nobody has it.
     const asked = !owner && Boolean(cs.source?.askedHandle);
-    const metaParts = riderAlert ? [`From @${cs.source.requestedBy}`] : asked ? [] : [`Owner: ${ownerLabel}`];
+    // R12: nor is the lead's note to several birds. The hover names them where the owner would be, once: when
+    // the status line already reads "Sent to @a, @b", the owner part is left out.
+    const sentTo = !cs.ownerId && cs.sentTo?.length ? `Sent to ${cs.sentTo.map(handleFor).filter(Boolean).join(', ')}` : '';
+    const metaParts = riderAlert ? [`From @${cs.source.requestedBy}`] : asked ? [] : sentTo ? (next.includes(sentTo) ? [] : [sentTo]) : [`Owner: ${ownerLabel}`];
     if (judgedLabel) metaParts.push(`Judged: ${judgedLabel}`);
     if (cs.lane === 'done' && verifiedLabel) {
       if (verifiedByRaw !== cs.judgedBy) metaParts.push(`Verified by: ${verifiedLabel}`);

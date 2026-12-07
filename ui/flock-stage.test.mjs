@@ -1301,6 +1301,28 @@ const board = (...cards) => ({ agents: [], board: cards });
   tips = birdTips();
   assert.match(tips, /Reviewing Candidate/, `a real review still shows: ${tips}`);
 
+  // The lead's note to several birds has no single owner, and it is not unowned: the hover says who has it
+  // (lead #38707: it read "Owner: Unclaimed").
+  const note = card({ id: 'post-36506', title: 'Waiting for the lead', label: 'Waiting for the lead', thread: 'bt-wx', lane: 'todo', ownerId: null,
+    sentTo: ['room/btwx', 'room/btquake'], next: 'Sent to @btwx, @btquake', ...source(36506, 'claudelead'), freshness: { lastEventId: 36506, lastEventAt: ago(4), live: false } });
+  s.update({ agents: birds(waiting), board: [rework, note, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Sent to @btwx, @btquake/, line);
+  assert.doesNotMatch(line, /Unclaimed/, `a note two birds have is not unclaimed: ${line}`);
+  assert.equal(line.match(/Sent to @btwx, @btquake/g).length, 1, `said once: ${line}`);
+  s.leave();
+  // With another status line (one of them answered), the birds are still named where the owner would be.
+  s.update({ agents: birds(waiting), board: [rework, { ...note, next: 'Not started' }, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Sent to @btwx, @btquake/, line);
+  assert.doesNotMatch(line, /Unclaimed|Owner:/, line);
+  s.leave();
+  // Counterfactual: the same card with no named birds is unclaimed, as before.
+  s.update({ agents: birds(waiting), board: [rework, { ...note, sentTo: undefined, next: 'Not started · nobody assigned' }, accepted] });
+  line = s.hover('Waiting for the lead').join(' | ');
+  assert.match(line, /Owner: Unclaimed/, line);
+  s.leave();
+
   // Every bird it asked has answered and none is working: when it last wrote, and what came back since.
   s.update({ agents: birds({ on: [], lastSentAt: ago(27), reportsSince: 6 }), board: [rework, onThread, accepted] });
   assert.ok(s.texts().includes('last message 27m ago · 6 reports since'), JSON.stringify(s.texts()));
