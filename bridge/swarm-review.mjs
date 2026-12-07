@@ -393,6 +393,20 @@ export function claimReviewNotices(store, entry, { events = [], integrator = '',
         // The command is for one checkout: without it there is nothing to tell anyone to run.
         const top = repoRoot(entry.directory);
         if (!top) { review.mergeSkipped = 'no-repo'; continue; }
+        // The accepting verdict names a head on its own line, and it is not this one: nobody is asked to
+        // merge a head its judge did not name. The lead is told instead, with the command in case the
+        // judge did mean it (a live swarm, #38889; lead #39441).
+        const named = card.mergeWith || card.coveredBy ? [] : card.replay?.acceptedHeads || [];
+        if (named.length && !named.some(token => head.startsWith(token) || token.startsWith(head))) {
+          review.mergeSkipped = 'other-head';
+          if (lead && lead !== 'operator') notices.push({ kind: 'mismatch', target: lead, thread, body: [
+            `[starling-work:${item.id}] Review notice: no merge asked for "${review.title}"`,
+            `@${by}'s ACCEPT names ${named.join(', ')}. The card shows @${owner}'s head ${head} on bird/${card.headBranch || owner}, which that verdict does not name, so Starling asked nobody to merge it.`,
+            `Ask @${by} which head it judged, or @${owner} to hand in the head it means.`,
+            `If ${head} is the head @${by} judged: ./starling git merge @${owner} --approved-by @${by} --sha ${head} (run from ${top})`,
+          ].join('\n') });
+          continue;
+        }
         notices.push({ kind: 'merge', target, thread, body: [
           `[starling-work:${item.id}] Review notice: merge needed for ${carries(item) ? `@${owner}'s head ${head}, which contains ` : ''}"${review.title}"`,
           `@${by} accepted @${owner}'s head ${head} on bird/${owner}. The card stays in Review until that head is in main.`,

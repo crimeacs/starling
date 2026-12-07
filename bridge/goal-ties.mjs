@@ -28,7 +28,7 @@ const NOT_A_BIRD = /^(?:starling-.*|bigboss|room|operator|cli|\[.*\])$/;
  * swarm's own (that one is cut by roster, which is what loses the outside birds); `members` is the
  * swarm's member list, the lead included. One spelling per bird: by default the last path segment,
  * without "@", lower case, and without the "<swarm>-" prefix hcom shows a bird of `swarm` under
- * ("bainintro-neon" is "neon"). `handle` replaces that rule with the caller's own.
+ * ("grove-neon" is "neon"). `handle` replaces that rule with the caller's own.
  *
  * `threads`: the board's card threads, sorted.
  * `birds`: [{ handle, tie: 'member' | 'thread', threads }] sorted by handle. `threads` are the

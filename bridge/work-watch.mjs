@@ -1,4 +1,4 @@
-// R7 (founder, 2026-12-06, swarm bainintro: "why is this agent idling instead of working in parallel?").
+// R7 (founder, 2026-12-06, another swarm: "why is this agent idling instead of working in parallel?").
 // Three reasons a bird sat idle while the board said its work was assigned, and what Starling says now:
 //
 //   undelivered  the assignment has not reached the bird (bridge/agy-relay.mjs keeps the records): the card
