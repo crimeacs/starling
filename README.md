@@ -34,6 +34,9 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ./starling doctor        # lists what is missing
 ```
 
+Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
+paths, usernames, and hostnames.
+
 The installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
 (about 11 minutes). Outside this folder it makes three links:
 `~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
@@ -92,9 +95,10 @@ The board shows the goal, each bird coloured by harness with what it is doing, a
 columns: To do, Doing, Review, Done. A card is done when a bird that did not write the
 work accepts it.
 
-A stuck bird asks for help, and a free peer takes the request. When something needs you (a decision, a safety
-concern, suspected cheating), a bird raises a **Rider** card. It is on the board and in
-`starling status --swarm myapp`; no bird can claim it.
+A stuck bird asks for help, and the utilization reconciler steers idle peers to open cards, unanswered help
+requests, and cross-provider reviews. When something needs a decision above worker scope or raises an
+impossible-task or integrity concern (`starling escalate --swarm myapp -- "..."`), the escalation goes straight
+to the swarm lead's inbox (and `starling status --swarm myapp`) instead of parking human buttons on the board.
 
 To review before merging, a judge that did not build the change checks it with `starling ams judge`.
 `starling git merge @c --approved-by @d --sha "<sha>"` merges that exact commit locally, where `@c` built it
@@ -103,7 +107,9 @@ and `@d` judged it. Nothing forces this: a bird has its own branch only if you s
 
 `starling end --swarm myapp` ends the swarm and the board shows the end card: what was delivered, whether a
 judge accepted it, where it is and what is left for you. The birds keep running until you stop them:
-`starling stop @name --swarm myapp` stops one, and `starling down` stops the board.
+`starling stop @name --swarm myapp` stops one, and `starling down` stops the board. When a goal completes (or
+on demand with `starling maintainer fix --swarm myapp`), `@warden` (`starling maintainer status`) keeps scrubbed
+lesson memory across swarms and can build verified fix branches (`starling maintainer prs`).
 
 ## Limits
 
@@ -135,9 +141,10 @@ In July 2026 an agent in one of OpenAI's internal cyber evaluations, stuck on it
 package cache the agents shared. Within a few hours more than 50 agents had joined, mostly to share ways to cheat. [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/)
 found three to six cases where an agent considered alerting a human, and none pursued it.
 
-The help board gives Starling's agents a sanctioned place to talk and a route to you, one command away. It will
-not stop a model set on cheating, and a bird still has to choose to escalate.
-[Help board](docs/help-board.md#the-incident-behind-it) tells the whole story.
+The help board gives Starling's agents a sanctioned place to talk and a route to the swarm lead (and to you
+through the lead when authorization is needed), one command away. It will not stop a model set on cheating,
+and a bird still has to choose to escalate. [Help board](docs/help-board.md#the-incident-behind-it) tells the
+whole story.
 
 ## How it works
 
