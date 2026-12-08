@@ -35,6 +35,12 @@ const WORDS = {
   'Broadcast open request': 'Запрос всем', 'Filter conversation by thread': 'Фильтр переписки по ветке', 'Approve (y)': 'Принять (y)',
   'Whom to ask': 'Кого спросить', 'optional': 'необязательно', 'none': 'нет', 'request': 'запрос', 'inform': 'сообщение', 'ack': 'принято',
   'operator (external)': 'оператор (снаружи)',
+  // card hover
+  'Update time unavailable': 'Время обновления неизвестно', 'Source unavailable': 'Источник неизвестен', 'Not started': 'Не начато',
+  'Live': 'Сейчас', 'Missing on disk!': 'Нет на диске!', 'Unclaimed': 'Никто не взял', 'Room receipt': 'Запись комнаты',
+  'Room record': 'Запись комнаты', 'Asking for input — needs reply': 'Ждёт ответа на вопрос',
+  'Changes requested — issue found': 'Нужны правки: найдена проблема', 'In handoff — awaiting review': 'Передано: ждёт проверки',
+  'Independently verified': 'Проверено независимо',
   // tokens and capacity
   'Tokens': 'Токены', 'Generated': 'Создано', 'Coding': 'Код', 'Reading': 'Чтение', 'Testing': 'Тесты', 'Communication': 'Общение',
   'Weekly capacity': 'Недельный лимит', 'Grounded': 'Обосновано',
@@ -86,6 +92,26 @@ const PATTERNS = [
   [/^routed to (.+) \(no acknowledgement observed\)$/, 'отправлено: $1 (подтверждения не было)'],
   [/^From (.+) · (\d+)m ago$/, 'Источник: $1 · $2 мин назад'],
   [/^Close (.+) tab$/, 'Закрыть вкладку «$1»'],
+  // card hover: its lines are joined with " · ", and each part is looked up on its own (see toRussian)
+  [/^(\W*)Idle now \(no agent active\)$/, '$1Сейчас простой (нет активного агента)'],
+  [/^(\W*)Stale \((\S+) idle$/, '$1Устарело (простой $2'],
+  [/^no agent active\)$/, 'нет активного агента)'],
+  [/^(\W*)Live now([^·]*)$/, '$1Работает сейчас$2'],
+  [/^(\W*)Recorded$/, '$1Записано'],
+  [/^(Updated|Room edited) just now$/, (m, what) => `${what === 'Updated' ? 'Обновлено' : 'Комната изменена'} только что`],
+  [/^(Updated|Room edited) (\S+) ago$/, (m, what, age) => `${what === 'Updated' ? 'Обновлено' : 'Комната изменена'} ${age} назад`],
+  [/^Owner: ([^·]+)$/, 'Владелец: $1'],
+  [/^Judged: ([^·]+)$/, 'Судья: $1'],
+  [/^Verified by: ([^·]+)$/, 'Проверил: $1'],
+  [/^Reviewer: ([^·]+)$/, 'Проверяющий: $1'],
+  [/^Deliverable: ([^·]+)$/, 'Результат: $1'],
+  [/^Disk ✓(.*)$/, (m, rest) => `На диске ✓${rest.replace('just now', 'только что').replace(' ago', ' назад')}`],
+  [/^From (@\S+)$/, 'От $1'],
+  [/^Sent to ([^·]+)$/, 'Отправлено: $1'],
+  [/^assigned to ([^·]+)$/, 'назначено: $1'],
+  [/^(@\S+)'s current task$/, 'текущая задача $1'],
+  [/^(\d+) counterfactuals?$/, 'контрпроверок: $1'],
+  [/^Swarm in (\S+)$/, 'Рой в $1'],
   [/^From (.+) · just now$/, 'Источник: $1 · только что'],
   [/^(.+) — (\d+) collaborators?(.*)\nClick to filter board & flock to (.+)$/s,
     (m, name, n, rest, to) => `${name} — агентов: ${n}${rest.replace('Model:', 'Модель:')}\nНажмите, чтобы показать на доске и в стае только ${to}`],
@@ -108,13 +134,25 @@ const attrs = new WeakMap(); // element -> { [attribute]: { en, ru } }
 function toRussian(text) {
   const core = text.trim();
   if (!core) return null;
-  let ru = WORDS[core];
-  if (ru === undefined) {
-    const hit = PATTERNS.find(([pattern]) => pattern.test(core));
-    if (!hit) return null;
-    ru = core.replace(hit[0], hit[1]);
+  let ru = phrase(core);
+  if (ru === null && core.includes(' · ')) {
+    // A line of several labels: each part on its own.
+    const parts = core.split(' · ');
+    const translated = parts.map(part => phrase(part) ?? part);
+    if (translated.some((part, i) => part !== parts[i])) ru = translated.join(' · ');
   }
-  return text.replace(core, () => ru);
+  return ru === null ? null : text.replace(core, () => ru);
+}
+
+function phrase(core) {
+  if (WORDS[core] !== undefined) return WORDS[core];
+  // The stage cuts a long line with "…" before it draws it: a cut label is cut the same way in Russian.
+  if (core.length > 6 && core.endsWith('…')) {
+    const whole = Object.keys(WORDS).find(key => key.startsWith(core.slice(0, -1)));
+    if (whole) return `${WORDS[whole].slice(0, core.length - 1)}…`;
+  }
+  const hit = PATTERNS.find(([pattern]) => pattern.test(core));
+  return hit ? core.replace(hit[0], hit[1]) : null;
 }
 
 // One value, in the chosen language. `seen` remembers the English original, so the switch back needs no reload.
