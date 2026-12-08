@@ -438,6 +438,30 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
   assert.deepEqual(sent(await cli(deep, 'dispatch', '--swarm', 'starling', '@receiver', '--', 'Read the parser')), [['receiver']]);
 });
 
+// Release, heron #40302 item 5: on a fresh clone plain "starling board" opened Starling's own finished swarm.
+// With no swarm named and no swarm's folder, board opens the tab the page itself opens; the bridge says which.
+test('plain board opens the tab the bridge names when nobody has worked in the home swarm', async t => {
+  const { fixture } = cliFixture(t);
+  let reply = { ok: true, open: 'myapp', swarms: [{ id: 'starling' }, { id: 'myapp' }] };
+  const server = createHttpServer((req, res) => res.end(JSON.stringify(new URL(req.url, 'http://127.0.0.1').pathname === '/api/swarm-tabs' ? reply : { ok: true }))).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const board = async (port, ...args) => {
+    const result = await exec(process.execPath, [join(fixture, 'starling'), 'board', '--url', ...args],
+      { cwd: fixture, env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(port) }, encoding: 'utf8', timeout: 20000 });
+    return [new URL(result.stdout.trim().split('\n')[0]).searchParams.get('swarm'), result.stderr.split('\n').filter(line => /home swarm/.test(line))];
+  };
+  const port = server.address().port;
+  assert.deepEqual(await board(port), ['myapp', ['Swarm "myapp": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.']]);
+  assert.deepEqual(await board(port, '--swarm', 'starling'), ['starling', []], 'asked for by name, the home swarm opens');
+  // The home swarm is in use, an older bridge that names no tab, an id that is no swarm id, no bridge: the home swarm, as before.
+  for (const next of [{ ...reply, open: 'starling' }, { ok: true, swarms: reply.swarms }, { ...reply, open: '../x' }, { ...reply, open: 7 }]) {
+    reply = next;
+    assert.deepEqual(await board(port), ['starling', []], JSON.stringify(next));
+  }
+  assert.deepEqual(await board(1), ['starling', []], 'no bridge');
+});
+
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));

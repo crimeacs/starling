@@ -1519,8 +1519,9 @@ const hiddenTabs = snap => new Set(snap?.swarmTabs?.hidden ?? []);
 function openTabs(snap) {
   const hidden = hiddenTabs(snap);
   const order = new Map((snap?.swarmTabs?.order ?? []).map((id, index) => [id, index]));
+  // A home swarm nobody has worked in comes after the others, unless the rider put the tabs in an order.
   return swarmList(snap).filter(sw => !hidden.has(sw.id))
-    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    .sort((a, b) => ((order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)) || (isUntouchedHome(snap, a) - isUntouchedHome(snap, b)));
 }
 function visibleTabs(snap) {
   const list = openTabs(snap);
@@ -1539,12 +1540,22 @@ function readRequestedSwarm() {
   try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
   try { return sessionStorage.getItem(SWARM_KEY) || null; } catch { return null; }
 }
-/** The selected swarm if it is present, else the bridge default, else the first one. */
+/**
+ * A home swarm nobody has worked in (the bridge marks it: bridge/home-tab.mjs). On a new install its tab holds
+ * only the room file that ships with Starling, so it is not the tab that opens and not the first tab.
+ */
+function isUntouchedHome(snap, sw) { return Boolean(sw?.homeUntouched) && sw.id === snap?.defaultSwarmId; }
+/** The selected swarm if it is present, else the bridge default (or, when nobody has worked in it, the first
+ * other swarm that runs), else the first one. */
 function resolveSwarmId(snap, wanted) {
   const list = openTabs(snap);
   if (!list.length) return null;
   if (wanted && list.some(sw => sw.id === wanted)) return wanted;
-  return list.some(sw => sw.id === snap.defaultSwarmId) ? snap.defaultSwarmId : list[0].id;
+  const home = list.find(sw => sw.id === snap.defaultSwarmId);
+  if (!home) return list[0].id;
+  if (!isUntouchedHome(snap, home)) return home.id;
+  const others = list.filter(sw => sw !== home);
+  return (others.find(sw => !isEndedSwarm(sw)) || others[0] || home).id;
 }
 /** One swarm's view of a multi-swarm snapshot. Older single-swarm snapshots pass through unchanged.
  * A swarm with no model/stage shows as empty: another swarm's data is never borrowed. */

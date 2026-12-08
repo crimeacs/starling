@@ -727,6 +727,39 @@ test('swarm tabs: active swarm comes from ?swarm=, then sessionStorage, then the
   assert.equal((await loadCockpit({ snapshot: noDefault })).api.active, 'starling', 'missing default falls back to the first swarm');
 });
 
+// Release, heron #40302 item 5: a fresh clone's first tab was Starling's own finished swarm, read from the room
+// file that ships with Starling. The bridge marks a home swarm nobody has worked in (bridge/home-tab.mjs).
+test('swarm tabs: a home swarm nobody has worked in is not the tab that opens, and its tab comes after the others', async () => {
+  const fresh = () => { const snap = swarmSnapshot(); snap.swarms[0].homeUntouched = true; return snap; };
+  const page = await loadCockpit({ snapshot: fresh() });
+  assert.equal(page.api.active, 'orbit', 'the newcomer\'s swarm opens');
+  assert.deepEqual(tabIds(page.tabs.innerHTML), ['orbit', 'starling'], 'the home tab is there, after it');
+  // Asked for by name, the home swarm opens; so does a tab the rider put first.
+  assert.equal((await loadCockpit({ snapshot: fresh(), search: '?swarm=starling' })).api.active, 'starling');
+  const ordered = fresh(); ordered.swarmTabs = { hidden: [], order: ['starling', 'orbit'], revision: 1 };
+  assert.deepEqual(tabIds((await loadCockpit({ snapshot: ordered })).tabs.innerHTML), ['starling', 'orbit'], 'the rider\'s own order stands');
+  // A swarm that has ended is passed over for one that runs; nothing but the home swarm: it opens.
+  const two = fresh();
+  two.swarms.push({ ...two.swarms[1], id: 'lib', label: 'Lib' });
+  two.swarms[1].ended = { endedAt: '2026-12-07T00:00:00Z' };
+  assert.equal((await loadCockpit({ snapshot: two })).api.active, 'lib');
+  const riderOrdered = fresh();
+  riderOrdered.swarms.push({ ...riderOrdered.swarms[1], id: 'lib', label: 'Lib' });
+  riderOrdered.swarmTabs = { hidden: [], order: ['lib', 'orbit'], revision: 1 };
+  const riderPage = await loadCockpit({ snapshot: riderOrdered });
+  assert.equal(riderPage.api.active, 'lib', 'rider-ordered tabs open the first running tab in that order');
+  assert.deepEqual(tabIds(riderPage.tabs.innerHTML), ['lib', 'orbit', 'starling'], 'untouched home stays after ordered tabs');
+  const alone = fresh(); alone.swarms.length = 1;
+  assert.equal((await loadCockpit({ snapshot: alone })).api.active, 'starling');
+  // The flag on another swarm means nothing, and a home swarm that has been worked in opens as before.
+  const other = swarmSnapshot(); other.swarms[1].homeUntouched = true;
+  const usual = await loadCockpit({ snapshot: other });
+  assert.equal(usual.api.active, 'starling');
+  assert.deepEqual(tabIds(usual.tabs.innerHTML), ['starling', 'orbit']);
+  const notHome = swarmSnapshot(); notHome.swarms[0].homeUntouched = true; notHome.defaultSwarmId = 'orbit';
+  assert.deepEqual(tabIds((await loadCockpit({ snapshot: notHome })).tabs.innerHTML), ['starling', 'orbit'], 'a marked swarm that is not the home swarm keeps its place');
+});
+
 test('murmuration button (R2): it is the on/off switch, shows its state, says what a click does, and M toggles; no preview', async () => {
   const button = () => ({ attrs: {}, title: '', listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(type, fn) { this.listeners[type] = fn; } });
   const keys = {};
