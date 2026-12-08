@@ -17,6 +17,7 @@
 //     queued ("sending", then "retrying", then "failed") that the board reads, so a card never says
 //     "assigned" for an assignment that did not arrive. The record goes when the message arrives.
 import { execFile } from 'node:child_process';
+import { agentApiPrefix } from './agy-ls.mjs';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const RELAY_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 15000, 45000]);
@@ -151,7 +152,7 @@ export function createAgyRelay({
     // `send-message` is a subcommand of the agentapi mode: the ~/.gemini wrapper adds it, the raw
     // language_server binary (what ANTIGRAVITY_AGENTAPI_EXE names inside Antigravity) does not, and
     // agentapi reads the LS address/token from the environment, not from flags.
-    const prefix = /(^|\/)language_server$/.test(agentApi || '') ? ['agentapi'] : [];
+    const prefix = agentApiPrefix(agentApi);
     const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' };
     let timer;
     const limit = new Promise((_, reject) => {

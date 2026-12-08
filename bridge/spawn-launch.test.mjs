@@ -354,10 +354,10 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   for (const file of ['starling', 'bridge/live-starling-server.mjs']) {
     assert.doesNotMatch(source(file), /'spawn-official-antigravity\.mjs'\)/, `${file} builds the script's arguments nowhere else`);
   }
-  assert.equal(cli.split("execFileSync(HCOM_ENV, ['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
-  assert.match(cli, /execFileSync\(HCOM_ENV, \['hcom', \.\.\.argv\], \{\n[^\n]*env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
+  assert.equal(cli.split("hcomEnvSync(['hcom', ...argv], {").length - 1, 1, 'one hcom launch in ./starling');
+  assert.match(cli, /hcomEnvSync\(\['hcom', \.\.\.argv\], \{\n[^\n]*env: runnableNotes\(launch\.launchEnv\(ROOT\)\),/);
   const bridge = source('bridge/live-starling-server.mjs');
-  const launches = bridge.split(/\n\s+await execFileAsync\(\n\s+HCOM_ENV,\n/).slice(1).map(rest => rest.split(');')[0]);
+  const launches = bridge.split(/\n\s+await hcomEnvAsync\((?=scaleClaudeArgv\(|\['hcom', '1', 'codex')/).slice(1).map(rest => rest.split(');')[0]);
   assert.equal(launches.length, 2, 'the bridge launches a Claude Code bird and a Codex bird');
   for (const launch of launches) assert.match(launch, /env: launchEnv\(ROOT\)/);
 }

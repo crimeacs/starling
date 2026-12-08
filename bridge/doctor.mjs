@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, hostname as osHostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { liveHubs } from './agy-ls.mjs';
+import { liveHubs, defaultAgentApi } from './agy-ls.mjs';
 import { claudeTrustedKey, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
 // node:sqlite loads without --experimental-sqlite from 22.13 (22.12 and 23.0-23.3 lack it), so doctor also
@@ -25,8 +25,12 @@ export function versionAtLeast(have, min) {
 }
 
 // exec has spawnSync's shape: (cmd, args, opts) -> { status, stdout, stderr, error }.
-const run = (exec, cmd, args) => {
-  const r = exec(cmd, args, { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }) || {};
+const WINDOWS = process.platform === 'win32';
+// On Windows npm installs a harness as a .cmd shim (codex.cmd), which only a shell can start. The arguments
+// given to a harness here are fixed words, so the shell has nothing to misread.
+const run = (exec, cmd, args, env = {}) => {
+  const viaShell = WINDOWS && (cmd === 'claude' || cmd === 'codex');
+  const r = exec(viaShell ? `${cmd} ${args.join(' ')}` : cmd, viaShell ? [] : args, { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: viaShell, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env } }) || {};
   return { ok: !r.error && r.status === 0, out: String(r.stdout || ''), err: String(r.stderr || r.error?.message || ''), code: r.error?.code };
 };
 const gitTopVia = exec => dir => {
@@ -267,7 +271,11 @@ export function runDoctor({
 } = {}) {
   const checks = [];
   const add = (name, level, detail, fix) => checks.push({ name, level, detail, ...(fix ? { fix } : {}) });
-  const hcomEnv = join(root, 'runtime', 'hcom-env.sh');
+  // Windows has no bash wrapper: hcom.exe is run directly, with its state kept inside this checkout.
+  const hcomEnv = WINDOWS ? join(root, 'runtime', 'bin', 'hcom.exe') : join(root, 'runtime', 'hcom-env.sh');
+  const hcomArgs = (...args) => (WINDOWS ? args : ['hcom', ...args]);
+  const hcomVars = WINDOWS ? { HCOM_DIR: join(root, 'runtime', 'hcom-state'), HCOM_UPDATE_VERIFY: '0' } : {};
+  const installer = WINDOWS ? 'powershell -File install.ps1' : './install.sh';
 
   const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
   add('node', nodeOk ? 'ok' : 'fail', `node ${nodeVersion}${nodeOk || !versionAtLeast(nodeVersion, NODE_MIN) ? '' : ' (no built-in node:sqlite)'}`,
@@ -287,12 +295,12 @@ export function runDoctor({
   }
 
   if (!exists(hcomEnv)) {
-    add('hcom', 'fail', 'runtime/hcom-env.sh is missing (Starling is not installed in this checkout)', 'Run ./install.sh');
+    add('hcom', 'fail', `${WINDOWS ? 'runtime/bin/hcom.exe' : 'runtime/hcom-env.sh'} is missing (Starling is not installed in this checkout)`, `Run ${installer}`);
   } else {
-    const v = run(exec, hcomEnv, ['hcom', '--version']);
-    if (!v.ok) add('hcom', 'fail', `hcom does not run: ${(v.err || v.out).trim().split('\n').pop() || v.code || 'error'}`, 'Run ./install.sh (it builds hcom and links it into runtime/bin).');
+    const v = run(exec, hcomEnv, hcomArgs('--version'), hcomVars);
+    if (!v.ok) add('hcom', 'fail', `hcom does not run: ${(v.err || v.out).trim().split('\n').pop() || v.code || 'error'}`, `Run ${installer} (it builds hcom and links it into runtime/bin).`);
     else {
-      const help = run(exec, hcomEnv, ['hcom', 'claude', '--help']);
+      const help = run(exec, hcomEnv, hcomArgs('claude', '--help'), hcomVars);
       const named = help.ok && help.out.includes('--instance-name');
       add('hcom', named ? 'ok' : 'warn', `${v.out.trim()}${named ? '' : '; built before this Starling (cannot name a new bird)'}`,
         named ? '' : 'Rebuild it: ./install.sh --rebuild-hcom   (needed for spawn --name)');
@@ -306,7 +314,7 @@ export function runDoctor({
   if (!claude.login && !codex.login) {
     add('harness', 'fail', 'neither Claude Code nor Codex is installed; no bird can be spawned', 'Install at least one harness, log in to it, then rerun ./install.sh');
   }
-  const agentapi = process.env.ANTIGRAVITY_AGENTAPI_EXE || join(home, '.gemini', 'antigravity', 'bin', 'agentapi');
+  const agentapi = defaultAgentApi({ home });
   add('Antigravity', 'ok', exists(agentapi) ? 'agentapi found (runs only inside the official app)' : 'not installed (optional)');
   checks.push(...inspectAntigravity({ root, home, exists, readFile, alive }));
 

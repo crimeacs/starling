@@ -34,6 +34,18 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ./starling doctor        # lists what is missing
 ```
 
+On Windows (this fork's `windows-port` branch), run the PowerShell installer instead. It also needs Rust
+(`cargo`) and the Build Tools for Visual Studio with the C++ workload, because it builds hcom (about 5 minutes):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+starling doctor
+```
+
+It was run on Windows 11 on 2026-12-08 with one Claude Code bird, one Codex bird and one Antigravity peer: each
+took a toy task and reported. The test suite, `--worktree` birds, `starling git merge` and the board's
+"add a bird" were *not run* on Windows.
+
 Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
 paths, usernames, and hostnames.
 
@@ -114,7 +126,7 @@ lesson memory across swarms and can build verified fix branches (`starling maint
 ## Limits
 
 Starling is alpha. It was developed on macOS, largely by its own swarms of Claude Code, Codex and Antigravity
-birds. Linux is untested and Windows is not supported.
+birds. Linux is untested. Windows runs through `install.ps1` on the `windows-port` branch, tried once on one machine.
 
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.

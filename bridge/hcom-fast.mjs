@@ -9,14 +9,20 @@
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const HCOM_BIN = join(ROOT, 'runtime', 'bin', 'hcom');
+export const WINDOWS = process.platform === 'win32';
+export const HCOM_BIN = join(ROOT, 'runtime', 'bin', WINDOWS ? 'hcom.exe' : 'hcom');
 export const HCOM_ENV_SH = join(ROOT, 'runtime', 'hcom-env.sh');
+// What a person or a bird types to reach hcom: the bash wrapper, or on Windows a form that PowerShell and Git Bash
+// both run (forward slashes survive both).
+export const HCOM_ENV_SHOWN = WINDOWS
+  ? `node "${join(ROOT, 'bridge', 'hcom-env.mjs').replaceAll('\\', '/')}"`
+  : HCOM_ENV_SH;
 export const HCOM_STATE_DIR = join(ROOT, 'runtime', 'hcom-state');
 export const HCOM_DB_PATH = join(HCOM_STATE_DIR, 'hcom.db');
 
@@ -68,7 +74,12 @@ export function buildCleanHcomEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   for (const k of STRIP_ENV_KEYS) delete env[k];
   const binDir = join(ROOT, 'runtime', 'bin');
-  env.PATH = env.PATH ? `${binDir}:${env.PATH}` : binDir;
+  // Windows names the variable `Path`; a second `PATH` key would shadow it for the child.
+  const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
+  env[pathKey] = env[pathKey] ? `${binDir}${delimiter}${env[pathKey]}` : binDir;
+  // Claude Code on Windows does not find a hook command by bare name; with HCOM_DEV_ROOT set, hcom writes
+  // its own full path into the hooks it installs for a bird.
+  if (WINDOWS) env.HCOM_DEV_ROOT = join(ROOT, 'runtime');
   env.TERM = 'xterm-256color';
   env.HCOM_DIR = baseEnv !== process.env && baseEnv.HCOM_DIR ? baseEnv.HCOM_DIR : HCOM_STATE_DIR;
   env.HCOM_UPDATE_VERIFY = '0';
@@ -78,6 +89,22 @@ export function buildCleanHcomEnv(baseEnv = process.env) {
   }
   return env;
 }
+
+/**
+ * The call `runtime/hcom-env.sh hcom <args>` makes, for execFile/execFileSync: `argv` starts with 'hcom'.
+ * Windows cannot run the bash wrapper, so there the same guard and the same clean environment are applied here
+ * and hcom.exe is run directly.
+ */
+export function hcomEnvCall(argv = [], opts = {}) {
+  if (!WINDOWS) return [HCOM_ENV_SH, argv, opts];
+  assertAntigravityTosSafe(argv.slice(1));
+  return [HCOM_BIN, argv.slice(1), {
+    ...opts,
+    env: { ...buildCleanHcomEnv(opts.env || process.env), HCOM_DIR: HCOM_STATE_DIR },
+  }];
+}
+export const hcomEnvSync = (argv, opts) => execFileSync(...hcomEnvCall(argv, opts));
+export const hcomEnvAsync = (argv, opts) => execFileAsync(...hcomEnvCall(argv, opts));
 
 export function execHcomFastSync(hcomArgs = [], opts = {}) {
   assertAntigravityTosSafe(hcomArgs);

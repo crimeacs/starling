@@ -104,13 +104,24 @@ export function gitMainTop(dir, { exec = execFileSync } = {}) {
  * folder and its parents up to the repository's top. Returns the trusted key, or null.
  * This is a pre-check: hcom's launch_blocked event (with the prompt text) stays the authority.
  */
+const WINDOWS = process.platform === 'win32';
+/** A folder as Claude Code names it in ~/.claude.json; `fold` also lowers the case, for comparing on Windows. */
+function claudeProjectKey(path, fold = false) {
+  if (!WINDOWS) return path;
+  const key = path.replaceAll('\\', '/');
+  return fold ? key.toLowerCase() : key;
+}
+
 export function claudeTrustedKey(config, dir, { repoTop = null } = {}) {
   const projects = config?.projects || {};
+  // Windows: Claude Code writes the key with forward slashes (D:/code/app), and older entries differ in slashes
+  // and in the drive letter's case, so keys are compared in one form there.
+  const trusted = new Map(Object.entries(projects).filter(([, v]) => v?.hasTrustDialogAccepted === true).map(([k]) => [claudeProjectKey(k, true), k]));
   const starts = [...new Set([resolve(dir), realOrResolved(dir)])];
   for (const start of starts) {
     let cur = start;
     for (;;) {
-      if (projects[cur]?.hasTrustDialogAccepted === true) return cur;
+      if (trusted.has(claudeProjectKey(cur, true))) return trusted.get(claudeProjectKey(cur, true));
       if (repoTop && (cur === repoTop || cur === realOrResolved(repoTop))) break;
       const up = dirname(cur);
       if (up === cur) break;
@@ -130,7 +141,7 @@ export function readClaudeConfig(path = claudeConfigPath()) {
  * writes through a temp file and a rename so a reader never sees half a file.
  */
 export function recordClaudeTrust(dir, { path = claudeConfigPath() } = {}) {
-  const key = realOrResolved(dir);
+  const key = claudeProjectKey(realOrResolved(dir));
   const config = readClaudeConfig(path);
   if (config === null) throw new Error(`${path} is not valid JSON; not touching it. Fix or move it, then retry.`);
   const projects = config.projects || (config.projects = {});
