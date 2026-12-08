@@ -12,13 +12,13 @@ $('dir').value = localStorage.getItem('starling-new-swarm-dir') || '';
 
 $('pick').addEventListener('click', async () => {
   $('pick').disabled = true;
-  status('Откройте окно выбора папки: оно могло появиться за браузером.');
+  status('Find the folder window: it may have opened behind the browser.');
   try {
     const answer = await post('/api/pick-folder');
     if (answer.ok && answer.path) $('dir').value = answer.path;
     status(answer.ok ? '' : answer.error, !answer.ok);
   } catch (err) {
-    status(`Доска не отвечает: ${err.message}`, true);
+    status(`The board does not answer: ${err.message}`, true);
   }
   $('pick').disabled = false;
 });
@@ -26,7 +26,7 @@ $('pick').addEventListener('click', async () => {
 $('new-swarm').addEventListener('submit', async event => {
   event.preventDefault();
   $('go').disabled = true;
-  status('Запускаю ведущего и агентов. Это занимает около минуты…');
+  status('Starting the lead and the agents. This takes about a minute…');
   try {
     const answer = await post('/api/new-swarm', {
       dir: $('dir').value, goal: $('goal').value, leadModel: $('lead').value,
@@ -34,13 +34,13 @@ $('new-swarm').addEventListener('submit', async event => {
     });
     if (answer.ok) {
       localStorage.setItem('starling-new-swarm-dir', $('dir').value);
-      status('Рой запущен. Открываю доску…');
+      status('The swarm is running. Opening the board…');
       location.href = answer.url;
       return;
     }
     status(answer.error, true);
   } catch (err) {
-    status(`Доска не отвечает: ${err.message}`, true);
+    status(`The board does not answer: ${err.message}`, true);
   }
   $('go').disabled = false;
 });

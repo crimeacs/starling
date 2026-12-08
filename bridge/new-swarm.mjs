@@ -74,10 +74,10 @@ export function leadBrief({ root, swarm, dir, goal }) {
  */
 export async function launchSwarm({ root, runtimeDir, dir, goal, leadModel = 'claude-opus-5-5', antigravity = false, trust = false, run }) {
   const folder = resolve(String(dir || '').trim());
-  if (!String(dir || '').trim() || !existsSync(folder) || !statSync(folder).isDirectory()) throw new Error('Такой папки нет. Выберите папку проекта.');
+  if (!String(dir || '').trim() || !existsSync(folder) || !statSync(folder).isDirectory()) throw new Error('There is no such folder. Pick the project folder.');
   const text = String(goal || '').trim();
-  if (text.length < 5) throw new Error('Напишите, что должно получиться.');
-  if (!/^[a-zA-Z0-9._:-]{1,64}$/.test(leadModel)) throw new Error('Неизвестная модель ведущего.');
+  if (text.length < 5) throw new Error('Write what the result should be.');
+  if (!/^[a-zA-Z0-9._:-]{1,64}$/.test(leadModel)) throw new Error('Unknown lead model.');
 
   const registry = loadSwarmsRegistry(runtimeDir).swarms || {};
   const existing = Object.entries(registry).find(([, sw]) => sw?.directory && resolve(sw.directory) === folder);
@@ -97,9 +97,9 @@ export async function launchSwarm({ root, runtimeDir, dir, goal, leadModel = 'cl
 export function newSwarmPage({ token, models = [] }) {
   const options = models.map(m => `<option value="${esc(m.id)}"${m.selected ? ' selected' : ''}>${esc(m.label)}</option>`).join('');
   return `<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="starling-token" content="${token}">
-<title>Starling: новый рой</title>
+<title>Starling: new swarm</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
 <style>
   :root { color-scheme: light dark; --sky: light-dark(#eae8f0, #121019); --surface: light-dark(#fff, #211e2e); --edge: light-dark(rgba(29,26,38,.14), rgba(255,255,255,.14)); --ink: light-dark(#1d1a26, #f4f0ea); --ink2: light-dark(#696379, #aca6bc); --bad: light-dark(#c8372d, #f0695c); }
@@ -123,24 +123,25 @@ export function newSwarmPage({ token, models = [] }) {
   a { color: inherit; }
 </style></head><body>
 <main>
-  <h1>Новый рой</h1>
-  <p class="sub">Выберите папку проекта и напишите, что должно получиться. Агенты начнут работу сами.</p>
+  <h1>New swarm</h1>
+  <p class="sub">Pick the project folder and write what the result should be. The agents start on their own.</p>
   <form id="new-swarm">
-    <label for="dir">Папка проекта</label>
-    <div class="row"><input type="text" id="dir" autocomplete="off" placeholder="D:\\Projects\\my-app" required><button type="button" id="pick">Обзор…</button></div>
-    <label for="goal">Что должно получиться</label>
-    <textarea id="goal" required placeholder="Например: добавить тёмную тему с переключателем, настройка сохраняется, тесты проходят."></textarea>
-    <div class="hint">Напишите результат и как его проверить. Ведущий агент сам разделит работу на задачи.</div>
-    <label for="lead">Модель ведущего</label>
+    <label for="dir">Project folder</label>
+    <div class="row"><input type="text" id="dir" autocomplete="off" placeholder="D:\\Projects\\my-app" required><button type="button" id="pick">Browse…</button></div>
+    <label for="goal">What the result should be</label>
+    <textarea id="goal" required placeholder="For example: add a dark theme with a switch, the choice is saved, the tests pass."></textarea>
+    <div class="hint">Write the result and how to check it. The lead agent splits the work into tasks itself.</div>
+    <label for="lead">Lead model</label>
     <select id="lead">${options}</select>
-    <label class="check"><input type="checkbox" id="agy"> <span>Добавить агента Antigravity <span class="hint">(в приложении Antigravity появится новый разговор)</span></span></label>
-    <label class="check"><input type="checkbox" id="trust"> <span>Я доверяю этой папке <span class="hint">(Claude Code сможет выполнять её настройки и хуки; нужно один раз для новой папки)</span></span></label>
-    <button type="submit" class="go" id="go">Запустить рой</button>
+    <label class="check"><input type="checkbox" id="agy"> <span>Add an Antigravity agent <span class="hint">(a new conversation appears in the Antigravity app)</span></span></label>
+    <label class="check"><input type="checkbox" id="trust"> <span>I trust this folder <span class="hint">(Claude Code may run its settings and hooks; needed once for a new folder)</span></span></label>
+    <button type="submit" class="go" id="go">Start the swarm</button>
   </form>
   <div id="status" role="status"></div>
-  <p class="hint"><a href="/">← К доске</a></p>
+  <p class="hint"><a href="/">← To the board</a> <span data-lang-switch></span></p>
 </main>
 <script type="module" src="/ui/new-swarm.mjs"></script>
+<script type="module" src="/ui/i18n.mjs"></script>
 </body></html>`;
 }
 

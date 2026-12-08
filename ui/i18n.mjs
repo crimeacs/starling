@@ -35,6 +35,27 @@ const WORDS = {
   'Broadcast open request': 'Запрос всем', 'Filter conversation by thread': 'Фильтр переписки по ветке', 'Approve (y)': 'Принять (y)',
   'Whom to ask': 'Кого спросить', 'optional': 'необязательно', 'none': 'нет', 'request': 'запрос', 'inform': 'сообщение', 'ack': 'принято',
   'operator (external)': 'оператор (снаружи)',
+  // the "New swarm" page
+  'There is no such folder. Pick the project folder.': 'Такой папки нет. Выберите папку проекта.',
+  'Write what the result should be.': 'Напишите, что должно получиться.',
+  'Unknown lead model.': 'Неизвестная модель ведущего.',
+  'Pick the project folder and write what the result should be. The agents start on their own.': 'Выберите папку проекта и напишите, что должно получиться. Агенты начнут работу сами.',
+  'Project folder': 'Папка проекта',
+  'Browse…': 'Обзор…',
+  'What the result should be': 'Что должно получиться',
+  'For example: add a dark theme with a switch, the choice is saved, the tests pass.': 'Например: добавить тёмную тему с переключателем, настройка сохраняется, тесты проходят.',
+  'Write the result and how to check it. The lead agent splits the work into tasks itself.': 'Напишите результат и как его проверить. Ведущий агент сам разделит работу на задачи.',
+  'Lead model': 'Модель ведущего',
+  'Add an Antigravity agent': 'Добавить агента Antigravity',
+  '(a new conversation appears in the Antigravity app)': '(в приложении Antigravity появится новый разговор)',
+  'I trust this folder': 'Я доверяю этой папке',
+  '(Claude Code may run its settings and hooks; needed once for a new folder)': '(Claude Code сможет выполнять её настройки и хуки; нужно один раз для новой папки)',
+  'Start the swarm': 'Запустить рой',
+  '← To the board': '← К доске',
+  'Find the folder window: it may have opened behind the browser.': 'Откройте окно выбора папки: оно могло появиться за браузером.',
+  'Starting the lead and the agents. This takes about a minute…': 'Запускаю ведущего и агентов. Это занимает около минуты…',
+  'The swarm is running. Opening the board…': 'Рой запущен. Открываю доску…',
+  'New swarm': 'Новый рой',
   // card hover
   'Update time unavailable': 'Время обновления неизвестно', 'Source unavailable': 'Источник неизвестен', 'Not started': 'Не начато',
   'Live': 'Сейчас', 'Missing on disk!': 'Нет на диске!', 'Unclaimed': 'Никто не взял', 'Room receipt': 'Запись комнаты',
@@ -112,6 +133,7 @@ const PATTERNS = [
   [/^(@\S+)'s current task$/, 'текущая задача $1'],
   [/^(\d+) counterfactuals?$/, 'контрпроверок: $1'],
   [/^Swarm in (\S+)$/, 'Рой в $1'],
+  [/^The board does not answer: (.*)$/, 'Доска не отвечает: $1'],
   [/^From (.+) · just now$/, 'Источник: $1 · только что'],
   [/^(.+) — (\d+) collaborators?(.*)\nClick to filter board & flock to (.+)$/s,
     (m, name, n, rest, to) => `${name} — агентов: ${n}${rest.replace('Model:', 'Модель:')}\nНажмите, чтобы показать на доске и в стае только ${to}`],
@@ -208,7 +230,7 @@ button.addEventListener('click', () => {
   visit(document.body);
 });
 label();
-(document.querySelector('a[href="/new"]') || document.body.lastElementChild).after(button);
+(document.querySelector('[data-lang-switch], a[href="/new"]') || document.body.lastElementChild).after(button);
 
 visit(document.body);
 new MutationObserver(records => {
