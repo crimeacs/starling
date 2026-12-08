@@ -12,6 +12,7 @@ Include:
 - what you found and where (file, command, route)
 - how to reproduce it, from a fresh clone if you can
 - what an attacker gains, and what they need first (local user, a web page you visit, a malicious repo)
+- your environment if relevant (for example, the redacted output of `./starling doctor --json --redact`)
 
 We aim to reply within 7 days and to agree a disclosure date with you in that private report. Starling is
 alpha and maintained by a small team, so there is no bug bounty.

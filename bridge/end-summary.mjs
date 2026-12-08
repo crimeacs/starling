@@ -175,12 +175,15 @@ export function isFinished(facts) {
 }
 
 const UNFINISHED_LEAD = /^(?:not\b|part(?:ly|ial)\b|unfinished\b|incomplete\b|blocked\b|paused\b|abandoned\b)/i;
+const UNFINISHED_PROSE = /\b(?:not (?:yet )?(?:ready|finished|done|complete[d]?)|only partly|unfinished|incomplete|remains? (?:open|unverified|unjudged|unfinished))\b/i;
+const UNFINISHED_NEXT = /\b(?:get|need|await|finish|complete|verify|judge|review)\b[^.;!?]{0,40}\b(?:cards?|slices?|deliver(?:ed|ies)|verdicts?|unjudged|unverified|remaining)\b/i;
 
 /**
  * For a goal that names no single file, Starling's own mechanical reader cannot tell what the whole
  * deliverable is (`isFinished(facts)` is false). A bird-written summary establishes that the goal is
  * finished when its citations resolve (`cited` or `checked`), at least one independent acceptance
- * verdict backs it, no bird branch sits unmerged, and its conclusion does not open as unfinished.
+ * verdict backs it, no bird branch sits unmerged, and none of its parts state that the work is not
+ * ready/finished or still needs card verdicts.
  * When a single-file delivery (`facts.delivery.file`) is present, `isFinished(facts)` still governs.
  */
 function isBirdFinished(summary, facts) {
@@ -190,7 +193,11 @@ function isBirdFinished(summary, facts) {
   if (rows(facts?.unmerged).length > 0) return false;
   if (!rows(summary.evidence).some(e => e?.ok && e.kind === 'verdict')) return false;
   const conclusion = clean(summary.parts?.conclusion);
-  return Boolean(conclusion) && !UNFINISHED_LEAD.test(conclusion);
+  const means = clean(summary.parts?.means);
+  if (!conclusion || UNFINISHED_LEAD.test(conclusion)) return false;
+  if (UNFINISHED_PROSE.test(conclusion) || UNFINISHED_PROSE.test(means)) return false;
+  if (rows(summary.parts?.next).some(step => UNFINISHED_NEXT.test(clean(step)))) return false;
+  return true;
 }
 
 // The cards the board left without a verdict, less the card of the delivered version itself. The

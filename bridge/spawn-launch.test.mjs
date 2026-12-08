@@ -5,7 +5,7 @@
 //      STARLING_SRC=<another checkout> node bridge/spawn-launch.test.mjs   (the CLI cases against that tree)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ import {
   launchEnv, launchState, parseLaunchJson,
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
-import { formatDoctor, runDoctor, versionAtLeast } from './doctor.mjs';
+import { formatDoctor, redactDoctorChecks, runDoctor, versionAtLeast } from './doctor.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
@@ -200,6 +200,66 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   assert.equal(by('hcom').level, 'fail');
   assert.match(by('hcom').fix, /\.\/install\.sh/);
   assert.ok(versionAtLeast('2.39.5', '2.38') && !versionAtLeast('2.37.9', '2.38') && versionAtLeast('22.5.0', '22.5'));
+
+  // Issue #2: opt-in redaction strips checkout, home, swarm, and parent trust paths while keeping check names and levels.
+  const redactRoot = '/srv/starling-checkout';
+  const redactHome = '/var/tmp/example-home';
+  const orbitDir = '/workspace/corp/apps/orbit';
+  const councilDir = `${redactHome}/rooms/council`;
+  const redactSwarms = { orbit: { directory: orbitDir }, council: { directory: councilDir } };
+  const redactTrusted = { projects: { [redactRoot]: { hasTrustDialogAccepted: true }, '/workspace/corp': { hasTrustDialogAccepted: true } } };
+  const redactTable = {
+    ...good,
+    [`git -C ${redactRoot} var GIT_AUTHOR_IDENT`]: { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    [`git -C ${redactRoot} var GIT_COMMITTER_IDENT`]: { stdout: 'Configured <configured@example.invalid> 0 +0000\n' },
+    [`git -C ${redactRoot} rev-parse --path-format=absolute --git-common-dir`]: { stdout: `${redactRoot}/.git\n` },
+    'git -C /workspace/corp/apps/orbit rev-parse --path-format=absolute --git-common-dir': { stdout: '/workspace/corp/.git\n' },
+  };
+  const redactExists = p => p.endsWith('hcom-env.sh') || p.endsWith('/runtime/bin/codex') || p === orbitDir || p === councilDir;
+  const unredacted = runDoctor({
+    root: redactRoot, exec: fake(redactTable), nodeVersion: '24.4.1', home: redactHome, swarms: redactSwarms,
+    readConfig: () => redactTrusted, exists: redactExists,
+  });
+  const unredactedJson = JSON.stringify(unredacted);
+  for (const exposed of [redactRoot, orbitDir, councilDir, '/workspace/corp']) {
+    assert.ok(unredactedJson.includes(exposed), `default report keeps ${exposed}`);
+  }
+  const redacted = runDoctor({
+    root: redactRoot, exec: fake(redactTable), nodeVersion: '24.4.1', home: redactHome, swarms: redactSwarms,
+    readConfig: () => redactTrusted, exists: redactExists, redact: true,
+  });
+  assert.deepEqual(redacted, redactDoctorChecks(unredacted, { root: redactRoot, home: redactHome, swarms: redactSwarms }));
+  assert.deepEqual(redacted.map(c => [c.name, c.level]), unredacted.map(c => [c.name, c.level]));
+  const redactedJson = JSON.stringify(redacted);
+  for (const secret of [redactRoot, redactHome, orbitDir, councilDir, '/workspace/corp']) {
+    assert.ok(!redactedJson.includes(secret), `redacted report must omit ${secret}: ${redactedJson}`);
+  }
+  const rBy = name => redacted.find(c => c.name === name);
+  assert.equal(rBy('Codex').detail, 'codex-cli 0.1 (<starling-root>/runtime/bin/codex)');
+  assert.equal(rBy('trust starling').detail, '<starling-root>');
+  assert.equal(rBy('trust orbit').detail, '<swarm:orbit> (via <parent-trust>)');
+  assert.match(rBy('trust council').detail, /^<swarm:council>: not trusted;/);
+
+  // Symlinked root and paths inside home (while leaving normal words like "hcom" and "auth/helper" intact).
+  const symBase = realpathSync(mkdtempSync(join(tmpdir(), 'doctor-redact-sym-')));
+  try {
+    const realRoot = join(symBase, 'real-starling');
+    const linkRoot = join(symBase, 'link-starling');
+    mkdirSync(realRoot);
+    symlinkSync(realRoot, linkRoot);
+    const edgeChecks = [
+      { name: 'hcom', level: 'fail', detail: `exec failed at ${realRoot}/runtime/hcom-env.sh`, fix: `Run ${linkRoot}/install.sh` },
+      { name: 'Claude Code', level: 'ok', detail: '2.1 (/h/bin/claude) auth/helper' },
+      { name: 'trust starling', level: 'ok', detail: `${linkRoot} (via ${realRoot})` },
+    ];
+    const out = redactDoctorChecks(edgeChecks, { root: linkRoot, home: '/h', swarms: {} });
+    assert.equal(out[0].detail, 'exec failed at <starling-root>/runtime/hcom-env.sh');
+    assert.equal(out[0].fix, 'Run <starling-root>/install.sh');
+    assert.equal(out[1].detail, '2.1 (~/bin/claude) auth/helper');
+    assert.equal(out[2].detail, '<starling-root> (via <starling-root>)');
+  } finally {
+    rmSync(symBase, { recursive: true, force: true });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------
