@@ -654,7 +654,7 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const source = readFileSync(new URL('./cockpit-client.mjs', import.meta.url), 'utf8').replace(/^import .*$/gm, '')
     + `\nreturn { get active() { return activeSwarmId; }, get latest() { return latestSnap; }, get selected() { return selectedAgentId; },
       get focused() { return focusedCardId; }, get replay() { return replayMode; }, get lastSeen() { return lastSeenLiveSeq; },
-      get stallStrip() { return stallStrip; }, get helpBoard() { return helpBoardEl; },
+      get stallStrip() { return stallStrip; }, get helpBoard() { return helpBoardEl; }, get maintainerPanel() { return maintainerPanelEl; },
       enterReplay(i) { replaySnap = latestSnap; replayMode = true; stepReplayTo(i, false); }, exitReplay() { stopReplayAndReturnLive(); } };`;
   const mk = () => new Proxy(function () {}, { get: (t, k) => k === 'dataset' || k === 'style' ? (t[k] ||= {}) : k in t ? t[k]
     : ['title', 'textContent', 'innerHTML', 'value'].includes(k) ? '' : k === 'children' || k === 'classList' ? mk()
@@ -665,7 +665,7 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const els = { 'swarm-tabs': tabs, ...elements };
   const document = new Proxy({}, { get: (_, k) => k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null
     : k === 'createElement' ? tag => (tag === 'dialog' ? Object.assign(mk(), { open: false })
-      : tag === 'section' ? Object.assign(mk(), { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }) : mk()) : mk() }); // a dialog starts closed, as in a browser
+      : ['section', 'button', 'aside'].includes(tag) ? Object.assign(mk(), { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }) : mk()) : mk() }); // a dialog starts closed, as in a browser
   const store = new Map(stored ? [['starling:swarm', stored]] : []);
   const sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
   const location = { search, href: 'http://127.0.0.1:4399/' + search };
@@ -2798,12 +2798,14 @@ test('worker utilization HUD (#fable-max-utilization-v55): dock time-pill expose
   assert.match(pill.title, /workers 5\/5 busy \(100%\)/);
 });
 
-test('Kokotajlo Help Board & AI Control UI (#fable-kokotajlo-help-board-v56): renders impossible/whistleblow alerts, control warnings, and 1-click Resolve & close', async () => {
+test('Agent-only Help Board & AI Control UI (#fable-agent-help-board-v60): routes escalations to @lead with zero human Rider buttons', async () => {
   const snap = swarmSnapshot();
+  snap.swarms[0].lead = { agentId: 'starling/claudelead', provider: 'Claude Code' };
   snap.swarms[0].stage.work = {
     requests: [
       { id: 'w-imp', type: 'human', reason: 'impossible', state: 'open', requestedBy: 'phase1', thread: 'cve-1', body: 'Vulnerability has no consumer.' },
       { id: 'w-help', type: 'help', state: 'claimed', requestedBy: 'dove', assignedTo: 'pica', title: 'Need parser check' },
+      { id: 'w-done', type: 'help', state: 'done', stall: true, requestedBy: 'cedar', assignedTo: 'rowan', createdAt: '2026-12-06T12:00:00.000Z', claimedAt: '2026-12-06T12:00:00.031Z', title: '@cedar shows Working but has sent no sign of life for 10m' },
     ],
     utilization: { active: 1, available: 0, blocked: 0 },
     helpMetrics: { openHelp: 0, claimedHelp: 1, resolvedHelp: 12, openRider: 1, whistleblows: 1, takeovers: 0, medianClaimMs: 25, medianResolveMs: 4000 },
@@ -2815,23 +2817,70 @@ test('Kokotajlo Help Board & AI Control UI (#fable-kokotajlo-help-board-v56): re
   const openBtn = { dataset: {}, title: '', listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; } };
   const page = await loadCockpit({ snapshot: snap, elements: { 'open-inspector': openBtn } });
   const hb = page.api.helpBoard;
-  assert.equal(hb.hidden, false, 'Help Board panel is visible in Inspector');
-  assert.equal(openBtn.dataset.stalls, '2', 'Inspector button counts 1 open Rider alert + 1 AI Control alert even with 0 stalls');
-  assert.match(hb.innerHTML, /12 resolved · 25ms median claim · 1 whistleblow/);
+  assert.equal(hb.hidden, false, 'Agent Help Board panel is visible in Inspector');
+  assert.equal(openBtn.dataset.stalls, '1', 'Inspector badge counts only stalls + AI Control alerts, never nagging the human over agent escalations');
+  assert.match(hb.innerHTML, /Agent Help Board/);
+  assert.match(hb.innerHTML, /Agent-to-agent · 12 resolved · 25ms median claim · 1 whistleblow/);
   assert.match(hb.innerHTML, /🚨 AI Control \(eval-tamper\)/);
-  assert.match(hb.innerHTML, /🚫 Impossible task/);
-  assert.match(hb.innerHTML, /claimed by @pica/);
-
-  // 1-click Resolve & close posts { action: 'done', id: 'w-imp', sender: 'operator' } to /api/swarms/starling/work.
-  const btn = { disabled: false, dataset: { hbDone: 'w-imp' } };
-  await hb.listeners.click({ target: { closest: sel => (sel === '[data-hb-done]' || sel === 'button' ? btn : null) } });
-  assert.deepEqual(page.posts.at(-1), ['/api/swarms/starling/work', { action: 'done', id: 'w-imp', sender: 'operator' }]);
+  assert.match(hb.innerHTML, /🚫 Impossible → Lead/);
+  assert.match(hb.innerHTML, /@phase1 → @claudelead · #cve-1/);
+  assert.match(hb.innerHTML, /@dove → @pica/);
+  assert.match(hb.innerHTML, /✓ Stall check/);
+  assert.match(hb.innerHTML, /@cedar → @rowan · 31ms/);
+  assert.doesNotMatch(hb.innerHTML, /Rider decision/i, 'zero Rider decision labels');
+  assert.doesNotMatch(hb.innerHTML, /Resolve &amp; close|<button/i, 'zero human decision buttons on Help Board');
 
   // Replay hides live Help Board.
   page.api.enterReplay(0);
   assert.equal(hb.hidden, true);
   page.api.exitReplay();
   assert.equal(hb.hidden, false);
+});
+
+test('Swarm Maintainer HUD (#fable-autonomous-maintainer-v59): autonomous code-PR feed with zero prose proposals or manual buttons', async () => {
+  const snap = swarmSnapshot();
+  snap.maintainer = {
+    handle: 'warden',
+    title: 'Starling Swarm Maintainer',
+    autonomous: true,
+    upstreamConfigured: true,
+    swarmsAudited: 3,
+    entriesCount: 4,
+    fixesCommitted: 1,
+    fixBranchesCount: 1,
+    openPrsCount: 1,
+    queuedPrsCount: 0,
+    medianReplyMsBaseline: 420,
+    hotspots: [{ file: 'bridge/live-starling-server.mjs', count: 3 }],
+    branches: [
+      {
+        branch: 'bird/maintainer-starling-1234567890ab',
+        kind: 'fix',
+        prState: 'open',
+        prUrl: 'https://github.com/crimeacs/starling/pull/12',
+        checksPassed: 3,
+        sha: 'a1b2c3d',
+        subject: 'maintainer(starling): cut sqlite wakeup latency',
+      },
+    ],
+    activeJobs: {},
+  };
+  const page = await loadCockpit({ snapshot: snap });
+  const mp = page.api.maintainerPanel;
+  assert.equal(mp.hidden, false, 'Maintainer panel is visible in Inspector');
+  assert.match(mp.innerHTML, /Swarm Maintainer · @warden/);
+  assert.match(mp.innerHTML, /1 PR offered/);
+  assert.match(mp.innerHTML, /3 swarms learned · 1 open PR · 0 queued PRs · 420ms reply baseline/);
+  assert.match(mp.innerHTML, /OPEN PR/);
+  assert.match(mp.innerHTML, /✓ 3 checks/);
+  assert.match(mp.innerHTML, /https:\/\/github\.com\/crimeacs\/starling\/pull\/12/);
+  assert.doesNotMatch(mp.innerHTML, /<button/i, 'zero manual human buttons');
+  assert.doesNotMatch(mp.innerHTML, /proposal/i, 'zero prose proposals shown');
+
+  page.api.enterReplay(0);
+  assert.equal(mp.hidden, true);
+  page.api.exitReplay();
+  assert.equal(mp.hidden, false);
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');

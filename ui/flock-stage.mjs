@@ -545,6 +545,27 @@ function drawGlyph(ctx, x, y, glyph, color, scale = 1) {
   ctx.restore();
 }
 
+/** Help sub-well glyph in the split To-do column: a 6px stage ring holding a miniature '?'. */
+function drawHelpStageGlyph(ctx, x, y, r, color) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(x, y, r - 0.75, 0, TAU);
+  ctx.stroke();
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.arc(x, y - 1.15, 1.45, Math.PI * 0.92, Math.PI * 2.15);
+  ctx.lineTo(x, y + 0.65);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y + 2.45, 0.75, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
 /** The four stages as one filling disc: ring, half, three-quarter, solid with a check. */
 function drawStageGlyph(ctx, x, y, r, lane, color, knockout) {
   ctx.save();
@@ -1057,6 +1078,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
   let hiddenCards = 0;
   let hiddenOpen = 0;       // of those, still To do, Doing or Review
   let explicitAms = null;   // the room's AMS record (phase, topology, risks) when the snapshot has one
+  let explicitHelpMetrics = null;
+  let lastTodoSplit = null; // { topY, topH, helpY, helpH, taskCount, helpCount } for the horizontally split To do column
   let animatedMasterPct = null;
   let masterPctFrom = 0;
   let masterPctTarget = 0;
@@ -1176,9 +1199,44 @@ export function mountFlockStage(canvas, callbacks = {}) {
    * second column instead of a pile. A lane never grows past what a card can use, so when only
    * one lane is busy the empty ones keep the room it cannot fill.
    */
-  function planLanes(g, shown) {
+  const isHelpTodoCard = cs => !stageEnded && cs.lane === 'todo' && Boolean(
+    cs.workType || cs.source?.workType || cs.source?.source?.workType || (!cs.ownerId && (cs.badge === '?' || cs.waitingOn === 'input'))
+  );
+
+  function computeTodoSplit(g, taskCount = 0, helpCount = 0) {
+    const splitGap = 6;
+    const availH = Math.max(72, g.wellH - splitGap);
+    const emptySubH = Math.min(Math.floor(availH * 0.44), Math.max(34, LANE_H + 8));
+    let topH;
+    if (taskCount === 0 && helpCount === 0) {
+      topH = Math.round(availH * 0.54);
+    } else if (taskCount > 0 && helpCount === 0) {
+      topH = availH - emptySubH;
+    } else if (taskCount === 0 && helpCount > 0) {
+      topH = emptySubH;
+    } else {
+      const minBothH = Math.min(Math.floor(availH / 2), LANE_H + CARD_H + 8);
+      const rawTop = Math.round(availH * (taskCount / (taskCount + helpCount)));
+      topH = clamp(rawTop, minBothH, availH - minBothH);
+    }
+    const helpH = availH - topH;
+    return { topY: g.wellY, topH, helpY: g.wellY + topH + splitGap, helpH, taskCount, helpCount };
+  }
+
+  function planLanes(g, shown, todoSplit = null) {
     const rowsFit = Math.max(1, Math.floor((g.cardAvail + CARD_STEP - CARD_H) / CARD_STEP));
-    const need = boardLanes.map(l => (shown[l.id] > 0 ? Math.ceil(shown[l.id] / rowsFit) : 0));
+    const need = boardLanes.map(l => {
+      if (l.id === 'todo' && !stageEnded && todoSplit) {
+        const topAvail = Math.max(0, todoSplit.topH - LANE_H - 6);
+        const helpAvail = Math.max(0, todoSplit.helpH - LANE_H - 6);
+        const rowsTop = Math.max(1, Math.floor((topAvail + CARD_STEP - CARD_H) / CARD_STEP));
+        const rowsHelp = Math.max(1, Math.floor((helpAvail + CARD_STEP - CARD_H) / CARD_STEP));
+        const needTop = todoSplit.taskCount > 0 ? Math.ceil(todoSplit.taskCount / rowsTop) : 0;
+        const needHelp = todoSplit.helpCount > 0 ? Math.ceil(todoSplit.helpCount / rowsHelp) : 0;
+        return Math.max(needTop, needHelp);
+      }
+      return shown[l.id] > 0 ? Math.ceil(shown[l.id] / rowsFit) : 0;
+    });
     const empties = need.filter(n => !n).length;
     const rail = g.narrow ? 34 : RAIL_W;
     const units = () => need.reduce((a, n) => a + n, 0);
@@ -1378,8 +1436,14 @@ export function mountFlockStage(canvas, callbacks = {}) {
     const rowsWithPill = Math.max(1, Math.floor((g.cardAvail - PILL_H - 4 + CARD_STEP - CARD_H) / CARD_STEP));
     const doneTotal = Math.max(doneList.length, Number(explicitSummary?.done) || 0); // the board may hold fewer cards than the room has finished
     const doneShown = doneTotal > DONE_SHOWN ? Math.min(DONE_SHOWN, rowsWithPill, doneList.length) : doneList.length;
+    const todoAll = byLane.get('todo') || [];
+    const todoTasks = stageEnded ? todoAll : todoAll.filter(cs => !isHelpTodoCard(cs));
+    const todoHelps = stageEnded ? [] : todoAll.filter(isHelpTodoCard);
+    const todoSplit = stageEnded ? null : computeTodoSplit(g, todoTasks.length, todoHelps.length);
+    lastTodoSplit = todoSplit;
+
     const shownByLane = Object.fromEntries([...byLane].map(([lane, list]) => [lane, list.length]));
-    const plan = planLanes(g, { ...shownByLane, done: doneShown });
+    const plan = planLanes(g, { ...shownByLane, done: doneShown }, todoSplit);
     if (!lanesTo || snap || lanesTo.length !== plan.length) {
       lanesFrom = plan;
       lanesAt = 0;
@@ -1389,22 +1453,15 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
     lanesTo = plan;
 
-    boardLanes.forEach((lane, laneIdx) => {
-      const list = byLane.get(lane.id) || [];
-      const at = plan[laneIdx];
-      const shown = lane.id === 'done' ? doneShown : list.length;
+    const placeCardStack = (list, at, shown, topEdge, availH, hideTargetY = 0) => {
       const rows = Math.ceil(shown / at.cols);
-      const stepY = rows * CARD_STEP > g.cardAvail + 6
-        ? Math.max(14, (g.cardAvail - CARD_H) / Math.max(1, rows - 1))
+      const stepY = rows * CARD_STEP > availH + 6
+        ? Math.max(14, (availH - CARD_H) / Math.max(1, rows - 1))
         : CARD_STEP;
-      if (lane.id === 'done') {
-        donePill.n = doneTotal - doneShown;
-        donePill.y = g.cardTop + rows * stepY + PILL_H / 2 - 1;
-      }
       list.forEach((cs, k) => {
         cs.hidden = k >= shown; // folded into the pill: it glides there and fades out
         const tx = cs.hidden ? at.x + at.w / 2 : at.x + g.inset + (k % at.cols) * (at.cardW + COL_GAP) + at.cardW / 2;
-        const ty = cs.hidden ? donePill.y : g.cardTop + Math.floor(k / at.cols) * stepY + CARD_H / 2;
+        const ty = cs.hidden ? hideTargetY : topEdge + Math.floor(k / at.cols) * stepY + CARD_H / 2;
         const tw = at.cardW;
         if (cs.x === undefined || snap) {
           cs.x = tx; cs.y = ty; cs.fromX = tx; cs.fromY = ty; cs.targetX = tx; cs.targetY = ty; cs.moveAt = 0;
@@ -1421,6 +1478,27 @@ export function mountFlockStage(canvas, callbacks = {}) {
         }
         cs.h = CARD_H;
       });
+      return { rows, stepY };
+    };
+
+    boardLanes.forEach((lane, laneIdx) => {
+      const list = byLane.get(lane.id) || [];
+      const at = plan[laneIdx];
+      if (lane.id === 'todo' && todoSplit) {
+        placeCardStack(todoTasks, at, todoTasks.length, todoSplit.topY + LANE_H, Math.max(CARD_H, todoSplit.topH - LANE_H - 6));
+        placeCardStack(todoHelps, at, todoHelps.length, todoSplit.helpY + LANE_H, Math.max(CARD_H, todoSplit.helpH - LANE_H - 6));
+        return;
+      }
+      const shown = lane.id === 'done' ? doneShown : list.length;
+      const rows = Math.ceil(shown / at.cols);
+      const stepY = rows * CARD_STEP > g.cardAvail + 6
+        ? Math.max(14, (g.cardAvail - CARD_H) / Math.max(1, rows - 1))
+        : CARD_STEP;
+      if (lane.id === 'done') {
+        donePill.n = doneTotal - doneShown;
+        donePill.y = g.cardTop + rows * stepY + PILL_H / 2 - 1;
+      }
+      placeCardStack(list, at, shown, g.cardTop, g.cardAvail, donePill.y);
     });
 
     // A counter's focus ends when nothing is left to show for it.
@@ -1777,6 +1855,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
       const tag = tags[idx];
       // The shared card contract. Every field may be missing: the card is then read from its badge.
       const contract = {
+        workType: hasText(c.workType) ? c.workType : null,
         label: plainText(c.label).replace(/\s+/g, ' ').trim(),
         thread: c.thread ? String(c.thread) : '',
         closedAs: lane === 'closed' ? c.closedAs : null,
@@ -1898,6 +1977,31 @@ export function mountFlockStage(canvas, callbacks = {}) {
     hiddenCards = replay ? 0 : wholeCount(model?.hidden?.count);
     hiddenOpen = replay ? 0 : Math.min(hiddenCards, wholeCount(model?.hidden?.open));
     explicitAms = stageEnded ? null : (timelineEvent?.ams ?? model?.ams ?? null);
+    explicitHelpMetrics = stageEnded || replay ? null : (model?.work?.helpMetrics || null);
+
+    // Unassigned open help items in model.work.requests also sit in the bottom Help half of To do.
+    if (!stageEnded && !replay && !hasBoardAt && Array.isArray(model?.work?.requests)) {
+      const existingIds = new Set(rawBoardCards.map(c => String(c?.id || '')));
+      const openHelps = model.work.requests.filter(r =>
+        r && r.type === 'help' && r.state !== 'done' && !r.assignedTo && !(r.ask && r.ask.acceptedAt) && !existingIds.has(`work-${r.id}`)
+      );
+      if (openHelps.length) {
+        rawBoardCards = [
+          ...openHelps.map(r => ({
+            id: `work-${r.id}`,
+            workType: 'help',
+            lane: 'todo',
+            badge: '?',
+            ownerId: null,
+            requestedBy: r.requestedBy || null,
+            thread: r.thread || '',
+            title: plainText(r.title || r.body || 'Help'),
+            label: `Help · @${plainText(r.requestedBy || 'peer')}`,
+          })),
+          ...rawBoardCards,
+        ];
+      }
+    }
 
     if (resetEdges || stageEnded) {
       pulses.length = 0;
@@ -2109,10 +2213,16 @@ export function mountFlockStage(canvas, callbacks = {}) {
       if (cz && cz.cardId) zone = `cell:${cz.cardId}`;
     }
     const g = boardGeometry();
-    if (!zone && my >= g.wellY && my <= g.wellY + LANE_H) {
+    if (!zone) {
       const lanes = lanesNow(now);
       const li = lanes.findIndex(l => mx >= l.x && mx <= l.x + l.w);
-      if (li >= 0) zone = `lane:${boardLanes[li].id}`;
+      if (li === 0 && !stageEnded) {
+        const split = lastTodoSplit || computeTodoSplit(g, 0, 0);
+        if (my >= split.topY && my <= split.topY + LANE_H) zone = 'lane:todo';
+        else if (my >= split.helpY && my <= split.helpY + LANE_H) zone = 'lane:help';
+      } else if (li >= 0 && my >= g.wellY && my <= g.wellY + LANE_H) {
+        zone = `lane:${boardLanes[li].id}`;
+      }
     }
     return { agentId: null, cardId: null, childKey: null, x: mx, y: my, zone };
   }
@@ -2125,7 +2235,7 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (!what || typeof what !== 'object') return null;
     if (what.cardId != null && cardStates.has(String(what.cardId))) return { kind: 'card', key: String(what.cardId) };
     if (what.agentId != null && nodes.has(what.agentId)) return { kind: 'agent', key: what.agentId };
-    if (boardLanes.some(l => l.id === what.lane)) return { kind: 'lane', key: what.lane };
+    if (what.lane === 'help' || boardLanes.some(l => l.id === what.lane)) return { kind: 'lane', key: what.lane };
     if (VARIANTS.includes(what.variant)) return { kind: 'variant', key: what.variant };
     if (what.stuck) return { kind: 'stuck', key: true };
     if (what.rider) return { kind: 'rider', key: true };
@@ -2144,7 +2254,11 @@ export function mountFlockStage(canvas, callbacks = {}) {
   function cardInFocus(cs) {
     if (!focus) return true;
     if (focus.kind === 'card') return cs.id === focus.key;
-    if (focus.kind === 'lane') return cs.lane === focus.key;
+    if (focus.kind === 'lane') {
+      if (focus.key === 'help') return isHelpTodoCard(cs);
+      if (focus.key === 'todo' && !stageEnded) return cs.lane === 'todo' && !isHelpTodoCard(cs);
+      return cs.lane === focus.key;
+    }
     if (focus.kind === 'stuck') return cardNeedsAttention(cs);
     if (focus.kind === 'rider') return cardNeedsRider(cs);
     if (focus.kind === 'queue') return Boolean(swarmWait(cs));
@@ -2168,6 +2282,8 @@ export function mountFlockStage(canvas, callbacks = {}) {
     if (z === 'stuck' || z === 'queue' || z === 'done-more' || z.startsWith('cell:')) return true;
     if (z.startsWith('lane:')) {
       const lid = z.slice(5);
+      if (lid === 'help') return [...cardStates.values()].some(isHelpTodoCard);
+      if (lid === 'todo' && !stageEnded) return [...cardStates.values()].some(cs => cs.lane === 'todo' && !isHelpTodoCard(cs));
       return [...cardStates.values()].some(cs => cs.lane === lid);
     }
     return false;
@@ -2239,7 +2355,12 @@ export function mountFlockStage(canvas, callbacks = {}) {
       }
       if (hit.zone.startsWith('lane:')) {
         const lid = hit.zone.slice(5);
-        if ([...cardStates.values()].some(cs => cs.lane === lid)) {
+        const hasCards = lid === 'help'
+          ? [...cardStates.values()].some(isHelpTodoCard)
+          : lid === 'todo' && !stageEnded
+            ? [...cardStates.values()].some(cs => cs.lane === 'todo' && !isHelpTodoCard(cs))
+            : [...cardStates.values()].some(cs => cs.lane === lid);
+        if (hasCards) {
           const next = { kind: 'lane', key: lid };
           setFocus(sameFocus(focus, next) ? null : next);
         }
@@ -3136,12 +3257,104 @@ export function mountFlockStage(canvas, callbacks = {}) {
     }
 
     // Lanes: recessed wells, each headed by its stage disc, quiet label (when wide enough), and count.
-    const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => cs.lane));
-    // A lane never reads 0 over a card it shows: rider alerts and help cards sit in lanes but are not tasks.
+    // The To do column splits horizontally into To do (top: queued tasks) and Help (bottom: unassigned cries for help).
+    const waiting = new Set([...cardStates.values()].filter(cardNeedsAttention).map(cs => isHelpTodoCard(cs) ? 'help' : cs.lane));
     const onShow = {};
-    for (const cs of cardStates.values()) if (!cs.hidden) onShow[cs.lane] = (onShow[cs.lane] || 0) + 1;
+    let todoTasksShown = 0;
+    let todoHelpsShown = 0;
+    for (const cs of cardStates.values()) {
+      if (cs.hidden) continue;
+      onShow[cs.lane] = (onShow[cs.lane] || 0) + 1;
+      if (cs.lane === 'todo') {
+        if (isHelpTodoCard(cs)) todoHelpsShown++;
+        else todoTasksShown++;
+      }
+    }
     lanes.forEach((at, i) => {
       const lane = boardLanes[i];
+      if (lane.id === 'todo' && !stageEnded) {
+        const split = lastTodoSplit || computeTodoSplit(g, todoTasksShown, todoHelpsShown);
+        const showSubLabel = at.w >= 96;
+        const hx = at.x + Math.min(narrow ? 12 : 16, at.w / 2 - 4);
+
+        // 1. Top sub-well: To do (regular unassigned tasks)
+        const todoZone = 'lane:todo';
+        const todoInForce = focus?.kind === 'lane' && focus.key === 'todo';
+        ctx.fillStyle = t.well;
+        roundRect(ctx, at.x, split.topY, at.w, split.topH, 11);
+        ctx.fill();
+        const todoCnt = Math.max(sum.todo || 0, todoTasksShown);
+        const topHy = split.topY + LANE_H / 2 + 1;
+        ctx.font = `600 11.5px ${FONT_UI}`;
+        const todoLabelW = showSubLabel ? ctx.measureText(lane.label).width + 6 : 0;
+        ctx.font = `700 12.5px ${FONT_NUM}`;
+        const todoCntW = ctx.measureText('0').width * String(todoCnt).length;
+        if (todoInForce || hoveredZone === todoZone) {
+          const pw = Math.min(at.w - 8, 24 + todoLabelW + todoCntW + 10);
+          ctx.fillStyle = `rgba(${t.inkRgb},${todoInForce ? 0.13 : 0.07})`;
+          roundRect(ctx, hx - 10, topHy - 10, pw, 20, 10);
+          ctx.fill();
+        }
+        drawStageGlyph(ctx, hx, topHy, 6, 'todo', todoCnt > 0 ? t.ink2 : t.ink3, t.board);
+        if (waiting.has('todo')) {
+          ctx.fillStyle = t.amber;
+          ctx.beginPath();
+          ctx.arc(hx + 6.3, topHy - 6.3, 2.6, 0, TAU);
+          ctx.fill();
+        }
+        ctx.textBaseline = 'middle';
+        let topTx = hx + 12;
+        if (showSubLabel) {
+          ctx.font = `600 11.5px ${FONT_UI}`;
+          ctx.fillStyle = todoCnt > 0 ? t.ink2 : t.ink3;
+          ctx.textAlign = 'left';
+          ctx.fillText(lane.label, topTx, topHy + 0.5);
+          topTx += todoLabelW;
+        }
+        ctx.font = `700 12px ${FONT_NUM}`;
+        ctx.fillStyle = todoCnt > 0 ? t.ink : t.ink3;
+        drawFigures(ctx, String(todoCnt), topTx, topHy + 0.5);
+
+        // 2. Bottom sub-well: Help (unassigned cries for help)
+        const helpZone = 'lane:help';
+        const helpInForce = focus?.kind === 'lane' && focus.key === 'help';
+        ctx.fillStyle = todoHelpsShown > 0 ? `rgba(${t.amberRgb},0.06)` : t.well;
+        roundRect(ctx, at.x, split.helpY, at.w, split.helpH, 11);
+        ctx.fill();
+        if (todoHelpsShown > 0) {
+          ctx.strokeStyle = `rgba(${t.amberRgb},0.34)`;
+          ctx.lineWidth = 1;
+          roundRect(ctx, at.x + 0.5, split.helpY + 0.5, at.w - 1, split.helpH - 1, 10.5);
+          ctx.stroke();
+        }
+        const helpHy = split.helpY + LANE_H / 2 + 1;
+        const helpLabel = 'Help';
+        ctx.font = `600 11.5px ${FONT_UI}`;
+        const helpLabelW = showSubLabel ? ctx.measureText(helpLabel).width + 6 : 0;
+        ctx.font = `700 12.5px ${FONT_NUM}`;
+        const helpCntW = ctx.measureText('0').width * String(todoHelpsShown).length;
+        if (helpInForce || hoveredZone === helpZone) {
+          const pw = Math.min(at.w - 8, 24 + helpLabelW + helpCntW + 10);
+          ctx.fillStyle = `rgba(${todoHelpsShown > 0 ? t.amberRgb : t.inkRgb},${helpInForce ? 0.16 : 0.08})`;
+          roundRect(ctx, hx - 10, helpHy - 10, pw, 20, 10);
+          ctx.fill();
+        }
+        drawHelpStageGlyph(ctx, hx, helpHy, 6, todoHelpsShown > 0 ? t.amber : t.ink3);
+        ctx.textBaseline = 'middle';
+        let helpTx = hx + 12;
+        if (showSubLabel) {
+          ctx.font = `600 11.5px ${FONT_UI}`;
+          ctx.fillStyle = todoHelpsShown > 0 ? (t.amberInk || t.amber) : t.ink3;
+          ctx.textAlign = 'left';
+          ctx.fillText(helpLabel, helpTx, helpHy + 0.5);
+          helpTx += helpLabelW;
+        }
+        ctx.font = `700 12px ${FONT_NUM}`;
+        ctx.fillStyle = todoHelpsShown > 0 ? (t.amberInk || t.amber) : t.ink3;
+        drawFigures(ctx, String(todoHelpsShown), helpTx, helpHy + 0.5);
+        return;
+      }
+
       const zone = `lane:${lane.id}`;
       const inForce = focus?.kind === 'lane' && focus.key === lane.id;
       ctx.fillStyle = t.well;
@@ -4545,21 +4758,47 @@ export function mountFlockStage(canvas, callbacks = {}) {
         }
       } else if (hoveredZone.startsWith('lane:')) {
         const lid = hoveredZone.slice(5);
-        const li = boardLanes.findIndex(l => l.id === lid);
-        const lane = boardLanes[li];
-        const at = curLanes[li];
-        if (lane && at) {
-          const cnt = sum[lid] || 0;
-          const inForce = focus?.kind === 'lane' && focus.key === lid;
+        if (lid === 'help' && !stageEnded && curLanes[0]) {
+          const at = curLanes[0];
+          const split = lastTodoSplit || computeTodoSplit(g, 0, 0);
+          const helpCnt = [...cardStates.values()].filter(cs => !cs.hidden && isHelpTodoCard(cs)).length;
+          const inForce = focus?.kind === 'lane' && focus.key === 'help';
+          const resolved = wholeCount(explicitHelpMetrics?.resolvedHelp);
+          const medMs = finiteNumber(explicitHelpMetrics?.medianClaimMs);
+          const speedLabel = medMs !== null && medMs >= 0
+            ? (medMs < 1000 ? `${Math.round(medMs)}ms` : `${(medMs / 1000).toFixed(1)}s`)
+            : '';
           hoverTooltip = {
             x: at.x + at.w / 2,
-            aboveY: g.wellY - 6,
-            belowY: g.wellY + LANE_H + 6,
-            title: `${lane.label} Column`,
-            pill: `${cnt} ${cnt === 1 ? 'task' : 'tasks'}`,
-            body: lane.desc,
-            hint: cnt > 0 ? (inForce ? 'Filtered to this column · Click to show all' : 'Click to filter board to this column') : 'No tasks currently in this stage',
+            aboveY: split.helpY - 6,
+            belowY: split.helpY + LANE_H + 6,
+            title: 'Help (Unassigned To do)',
+            pill: `${helpCnt} open${resolved > 0 ? ` · ${resolved} ✓` : ''}`,
+            body: 'Unassigned cries for help, stall checks, and takeovers waiting for a free peer to claim into Doing.',
+            ...(resolved > 0 || speedLabel
+              ? { meta: [resolved > 0 ? `${resolved} peer help items resolved` : '', speedLabel ? `${speedLabel} median claim` : ''].filter(Boolean).join(' · ') }
+              : {}),
+            hint: helpCnt > 0 ? (inForce ? 'Filtered to Help · Click to show all' : 'Click to filter board to Help cards') : 'No open cries for help right now',
           };
+        } else {
+          const li = boardLanes.findIndex(l => l.id === lid);
+          const lane = boardLanes[li];
+          const at = curLanes[li];
+          if (lane && at) {
+            const cnt = lid === 'todo' && !stageEnded
+              ? Math.max(sum.todo || 0, [...cardStates.values()].filter(cs => !cs.hidden && cs.lane === 'todo' && !isHelpTodoCard(cs)).length)
+              : (sum[lid] || 0);
+            const inForce = focus?.kind === 'lane' && focus.key === lid;
+            hoverTooltip = {
+              x: at.x + at.w / 2,
+              aboveY: g.wellY - 6,
+              belowY: g.wellY + LANE_H + 6,
+              title: `${lane.label} Column`,
+              pill: `${cnt} ${cnt === 1 ? 'task' : 'tasks'}`,
+              body: lane.desc,
+              hint: cnt > 0 ? (inForce ? 'Filtered to this column · Click to show all' : 'Click to filter board to this column') : 'No tasks currently in this stage',
+            };
+          }
         }
       } else if (hoveredZone === 'pct' && pctZone) {
         hoverTooltip = {

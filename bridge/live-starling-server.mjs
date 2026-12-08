@@ -55,6 +55,12 @@ import { IDLE_END_NOTE } from './swarm-quiet.mjs';
 import { journalBoard } from './swarm-work.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
+  getActiveMaintainerJobs,
+  hasAutonomousMaintainerRun,
+  readMaintainerStatus,
+  setActiveMaintainerJob,
+} from './swarm-maintainer.mjs';
+import {
   closeFastSqliteTailer,
   execHcomFastAsync,
   HCOM_STATE_DIR,
@@ -176,7 +182,69 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-r12-board-v89';
+const UI_VERSION = 'fable-v020-v90';
+
+const autoMaintainerEpochs = new Set();
+
+function launchAutonomousMaintainerJob(targetSwarm, { action = 'fix', goalStartedAt = null } = {}) {
+  const jobs = getActiveMaintainerJobs();
+  if (jobs[targetSwarm]?.status === 'running') return false;
+  if (Object.values(jobs).some(j => j?.status === 'running')) return false;
+  if (goalStartedAt) autoMaintainerEpochs.add(`${targetSwarm}::${goalStartedAt}`);
+  const startedAt = new Date().toISOString();
+  setActiveMaintainerJob(targetSwarm, { action, status: 'running', startedAt, autonomous: true });
+  scheduleBroadcast(true);
+  const child = spawn(
+    process.execPath,
+    [join(ROOT, 'starling'), 'maintainer', 'fix', '--swarm', targetSwarm, '--json'],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
+  child.on('close', code => {
+    if (code === 0) {
+      setActiveMaintainerJob(targetSwarm, null);
+    } else {
+      setActiveMaintainerJob(targetSwarm, {
+        action,
+        status: 'failed',
+        startedAt,
+        error: stderr.trim().slice(0, 240) || `Maintainer exited with code ${code}`,
+      });
+      setTimeout(() => {
+        if (getActiveMaintainerJobs()[targetSwarm]?.status === 'failed') {
+          setActiveMaintainerJob(targetSwarm, null);
+          scheduleBroadcast(true);
+        }
+      }, 25000);
+    }
+    readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR, fresh: true });
+    lastBuiltSnapshot = null;
+    scheduleBroadcast(true);
+  });
+  return true;
+}
+
+function maybeTriggerAutonomousMaintainer(swarms) {
+  if (process.env.STARLING_DISABLE_AUTO_MAINTAINER === '1') return;
+  if (/(?:^|\/)(?:tmp|var\/folders)\//i.test(String(ROOT).replace(/\\/g, '/'))) return;
+  for (const sw of swarms || []) {
+    if (!sw?.id || sw.stage?.lifecycle?.state === 'ended') continue;
+    if (sw.stage?.lifecycle?.complete !== true) continue;
+    if (sw.stage?.lifecycle?.awaitingIntegration) continue;
+    const goalStartedAt = sw.goal?.startedAt || null;
+    if (!goalStartedAt) continue;
+    const epochKey = `${sw.id}::${goalStartedAt}`;
+    if (autoMaintainerEpochs.has(epochKey)) continue;
+    if (hasAutonomousMaintainerRun({ root: ROOT, runtimeDir: RUNTIME_DIR, swarmId: sw.id, goalStartedAt })) {
+      autoMaintainerEpochs.add(epochKey);
+      continue;
+    }
+    launchAutonomousMaintainerJob(sw.id, { action: 'fix', goalStartedAt });
+    break;
+  }
+}
 
 // Bounded cache of historical SQLite event metadata (`${gen}:${id}` -> { ts, from, text } | false)
 // so cards whose lastEventId rolled past the 4,000-row RAM journal window still keep exact timestamps.
@@ -2574,8 +2642,8 @@ function loadSeenSwarms() {
   return seenSwarms;
 }
 /**
- * A swarm named after its own directory (`making-money-on-future`) that only exists because a
- * named swarm for the same directory (`mmof`) lost its tagged rows is an alias, not a swarm:
+ * A swarm named after its own directory (`orchard-service`) that only exists because a
+ * named swarm for the same directory (`orchard`) lost its tagged rows is an alias, not a swarm:
  * forget it, so it is neither re-formed nor auto-ended as a phantom tab.
  */
 function pruneDirectoryAliases(seen) {
@@ -2706,6 +2774,7 @@ async function buildSnapshot(forceRoster = false) {
     orchestration.project(swarms, partitioned.descriptors, () =>
       genSnap === (acc.resets || 0) && cursorSnap === acc.cursor);
     try { rememberSwarmMembers(swarms, partitioned.descriptors); } catch {}
+    try { maybeTriggerAutonomousMaintainer(swarms); } catch {}
     const primary = swarms.find(s => s.id === partitioned.defaultSwarmId) || swarms[0];
     const totalSubagentCount = swarms.reduce((sum, s) => sum + (s.subagentCount || 0), 0);
     const built = {
@@ -2724,6 +2793,7 @@ async function buildSnapshot(forceRoster = false) {
       subagentCount: totalSubagentCount,
       rssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
       verification: lastVerification,
+      maintainer: readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR }),
       descriptors: partitioned.descriptors,
       rawRoster: roster,
       rosterObservedAt: observedRosterAt,
@@ -2871,6 +2941,7 @@ async function runSerializedBroadcast() {
         rssMb: snap.rssMb,
         ...snapshotFreshness(snap),
         verification: snap.verification,
+        maintainer: readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR }),
         commStats: summarizeCommStats(),
       };
       const fp = JSON.stringify({
@@ -2878,6 +2949,8 @@ async function runSerializedBroadcast() {
         c: snap.cursor,
         stale: snap.snapshotStale === true,
         v: snap.verification?.at,
+        m: payload.maintainer?.entriesCount,
+        mj: payload.maintainer?.activeJobs,
         tabs: payload.swarmTabs.revision,
         sw: (snap.swarms || []).map(s => [
           s.id,
@@ -3514,7 +3587,10 @@ const server = createServer(async (req, res) => {
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       const swarmTabs = swarmTabPreferences();
-      const cacheKey = !requestedSwarm && !snap.snapshotStale ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}` : '';
+      const maintainerNow = readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR });
+      const cacheKey = !requestedSwarm && !snap.snapshotStale
+        ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}:${maintainerNow.entriesCount}:${Object.keys(maintainerNow.activeJobs || {}).length}`
+        : '';
       if (cacheKey && snap._defaultSnapKey === cacheKey && typeof snap._defaultSnapJson === 'string') {
         res.end(snap._defaultSnapJson);
         return;
@@ -3536,6 +3612,7 @@ const server = createServer(async (req, res) => {
         rssMb: snap.rssMb,
         ...snapshotFreshness(snap),
         verification: snap.verification,
+        maintainer: maintainerNow,
         commStats: summarizeCommStats(),
       });
       if (cacheKey) {
@@ -4235,6 +4312,7 @@ const server = createServer(async (req, res) => {
         rssMb: snap.rssMb,
         ...snapshotFreshness(snap),
         verification: snap.verification,
+        maintainer: readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR }),
         commStats: summarizeCommStats(),
       });
       return;
@@ -4450,6 +4528,38 @@ const server = createServer(async (req, res) => {
       scheduleBroadcast(true);
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, swarmId: targetSwarm, message: `Scaled +1 ${provider} collaborator into ${targetSwarm}.` }));
+      return;
+    }
+
+    if (url.pathname === '/api/maintainer' && ['GET', 'POST'].includes(req.method)) {
+      if (req.method === 'GET') {
+        const status = readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR, fresh: true });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, maintainer: status }));
+        return;
+      }
+      const body = await readJsonBody(req);
+      const action = body?.action === 'fix' ? 'fix' : 'run';
+      const snap = await buildSnapshot(true);
+      const targetSwarm = String(body?.swarmId || snap.defaultSwarmId || 'starling').trim().toLowerCase();
+      const sw = snap.swarms.find(s => s.id === targetSwarm);
+      if (!sw) {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: `Unknown swarm: ${targetSwarm}` }));
+        return;
+      }
+      if (sw.stage?.lifecycle?.awaitingIntegration) {
+        res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: sw.stage.lifecycle.hint || 'Combined integration check required first.' }));
+        return;
+      }
+      if (!launchAutonomousMaintainerJob(targetSwarm, { action: 'fix', goalStartedAt: sw.goal?.startedAt || null })) {
+        res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: `@warden is already running an autonomous PR build.` }));
+        return;
+      }
+      res.writeHead(202, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, started: true, swarmId: targetSwarm, action: 'fix', autonomous: true }));
       return;
     }
 

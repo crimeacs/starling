@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');
@@ -59,7 +59,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'], ['stop', '@bird', '--swarm'], ['stop', '@bird', '--as'],
     ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
-    ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
+    ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'], ['maintainer', 'run', '--swarm'],
   ];
   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
   probes.push(
@@ -86,6 +86,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'redelegate'],
     work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
+    maintainer: ['status', 'memory', 'prs', 'sync-prs', 'run', 'fix'],
   };
   for (const [group, actions] of Object.entries(actionGroups)) {
     probes.push(async () => {

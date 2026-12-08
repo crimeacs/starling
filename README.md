@@ -113,22 +113,18 @@ birds. Linux is untested and Windows is not supported.
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.
 
-We have run one small benchmark, and it does not show the swarm winning. It was a pilot on two
-[Commit0](https://github.com/commit-0/commit0) libraries, `voluptuous` and `tinydb`: 349 reference tests kept out
-of the workspace, one run per setup, Opus 5.5 writing the code in all three. A solo session passed 347. A session
-with two subagents passed 349. A Starling swarm passed 349, at about four times the solo session's tokens (672k
-against 173k) and four times its time. The task was too easy to tell the setups apart.
-
-The swarm's judge also checked five behaviours the libraries document, four of which the tests do not cover. The
-swarm's code passed all five and each of the other two passed one. That is not a fair comparison yet. The five
-checks came out of the swarm's own review, not from a list fixed in advance. The judge wrote the patches the
-builder applied. Only the swarm's prompts named those risk areas. Two of the five are `tinydb` bugs that tinydb
-had already fixed on its main branch ([#640](https://github.com/msiemens/tinydb/pull/640),
-[#650](https://github.com/msiemens/tinydb/pull/650)). The swarm's token count also leaves out its Antigravity
-lead and one Gemini Pro pass. The numbers and caveats are in the [results](docs/benchmark-results.md). A run on
-all 16 Commit0 `lite` libraries at equal budgets is [planned](docs/benchmark-plan.md) and has not been run.
-
-Swarms can also do worse:
+Two small benchmarks so far, with Opus 5.5 as the builder in every arm ([results and caveats](docs/benchmark-results.md),
+[plan](docs/benchmark-plan.md)). **Stage 1** (Commit0 `voluptuous` + `tinydb`, 349 tests withheld from the workspace) was
+too easy to separate the arms: solo **347 / 349** at 173k billable-equivalent tokens, 2 native subagents **349 / 349** at
+438k, a Starling swarm **349 / 349** at 672k Claude tokens, plus an Antigravity lead and one Gemini Pro pass that report
+none. The swarm's judge probed five documented behaviours, four of which the reference tests do not cover (swarm 5 / 5,
+the others 1 / 5), but the probes were post-hoc, the judge supplied the patch hunks, and upstream passes 1 / 5 too.
+**Stage 2** (Anthropic's performance take-home, 147,734 baseline cycles, lower is better, 15 minutes) has no
+ceiling: three solo runs stopped at **1,304–1,329** (best of 3: 1,304 at 460k tokens), 2 subagents reached **1,124** at
+306k, and a Starling swarm **1,131** at 444k builder + 85k judge tokens (1,198 by minute 6 at 299k). One run each and a
+7-cycle gap, so subagents and swarm tie. Several independent lines of work beat one agent; for one file in one tool with
+a complete test, native subagents get that more cheaply. A room across tools with an outside judge earns its cost when
+tests are incomplete or the work spans harnesses. Swarms can also do worse:
 [METR's November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (Appendix J) found they
 beat equal-token independent attempts on some tasks and lost on others, and that wrong assumptions spread when agents
 invented their own success checks. That is why Starling has you write the check first.

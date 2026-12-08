@@ -8,7 +8,7 @@
  *   ./starling status [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
- *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<rider alert>"
+ *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<lead escalation>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
@@ -871,10 +871,10 @@ function printHumanStatus(snap) {
       console.log(`  ! [#${q.eventId}] from ${q.from}: ${q.body.replace(/\s+/g, ' ').slice(0, 95)}`);
     }
   }
-  const riderAlerts = (snap.work?.requests || []).filter(item => item.type === 'human' && item.state !== 'done');
-  if (riderAlerts.length) {
-    console.log(`Rider alerts (${riderAlerts.length}):`);
-    for (const item of riderAlerts) console.log(`  ! @${item.requestedBy} · #${item.thread} · ${(item.body || item.title).replace(/\s+/g, ' ')}`);
+  const leadEscalations = (snap.work?.requests || []).filter(item => item.type === 'human' && item.state !== 'done');
+  if (leadEscalations.length) {
+    console.log(`Lead escalations (${leadEscalations.length}):`);
+    for (const item of leadEscalations) console.log(`  ! @${item.requestedBy} · #${item.thread} · ${(item.body || item.title).replace(/\s+/g, ' ')}`);
   }
   const threads = snap.room?.threads || [];
   if (threads.length) {
@@ -1525,7 +1525,7 @@ async function cmdWork(args) {
 }
 
 async function cmdAsk(args, human = false) {
-  const usage = 'Usage: ./starling ask [--human] [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"';
+  const usage = 'Usage: ./starling ask [--human] [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"\n       ./starling escalate [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<lead escalation>"';
   const separator = args.indexOf('--');
   const flags = separator === -1 ? args : args.slice(0, separator);
   if (flags.includes('--help') || flags.includes('-h')) {
@@ -1937,19 +1937,132 @@ function readGoalEpoch(swarmId) {
   }
 }
 
+async function resolveMaintainerCodexModel() {
+  const { discoverCodexModels } = await import('./bridge/model-catalog.mjs');
+  const codex = discoverCodexModels();
+  return codex?.recommended || codex?.configuredModel || codex?.models?.[0]?.id || 'gpt-5.4';
+}
+
 async function reviewGoal(swarmId, snap) {
-  const [{ runSwarmRetro }, { discoverAllHarnessModels, recommendModelsForTask }] = await Promise.all([
+  const [{ runSwarmRetro }, model] = await Promise.all([
     import('./bridge/swarm-retro.mjs'),
-    import('./bridge/model-catalog.mjs'),
+    resolveMaintainerCodexModel(),
   ]);
-  const models = discoverAllHarnessModels();
-  const model = recommendModelsForTask('Review Starling source and swarm coordination', models).recommendations.codex.model;
   let sessions = {};
   if (existsSync(AGY_SESSIONS_FILE)) sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8'));
   return runSwarmRetro({
     root: ROOT, runtimeDir: RUNTIME_DIR, swarmId, goal: snap.goal,
-    through: snap.cursor, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(), model,
+    through: snap.cursor, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(), snap, model,
   });
+}
+
+async function fixGoalWithMaintainer(swarmId, snap, priorRetro = null) {
+  const [{ runMaintainerFix }, model] = await Promise.all([
+    import('./bridge/swarm-maintainer.mjs'),
+    resolveMaintainerCodexModel(),
+  ]);
+  let sessions = {};
+  if (existsSync(AGY_SESSIONS_FILE)) sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8'));
+  return runMaintainerFix({
+    root: ROOT, runtimeDir: RUNTIME_DIR, swarmId, goal: snap.goal,
+    through: snap.cursor, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead(), snap, priorRetro, model,
+  });
+}
+
+async function cmdMaintainer(args) {
+  const {
+    readMaintainerStatus,
+    resolveMaintainerDir,
+    bootstrapMaintainerFromRepo,
+    listMaintainerBranches,
+    syncMaintainerPrs,
+  } = await import('./bridge/swarm-maintainer.mjs');
+  const action = args[0] && !args[0].startsWith('-') ? args[0] : 'status';
+  const rest = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
+  const wantJson = rest.includes('--json');
+
+  if (action === 'status') {
+    const st = readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR, fresh: true });
+    if (wantJson) {
+      console.log(JSON.stringify(st, null, 2));
+      return;
+    }
+    console.log(`=== @${st.handle} — ${st.title} (Autonomous) ===`);
+    console.log(`  Memory directory:     ${st.maintainerDir}`);
+    console.log(`  Upstream PR target:   ${st.upstreamTarget || 'not set yet (verified PRs queue locally until git config starling.maintainer.upstream <owner/repo>)'}`);
+    console.log(`  Swarms analyzed:      ${st.swarmsAudited} (${st.entriesCount} total runs)`);
+    console.log(`  PRs offered to repo:  ${st.fixBranchesCount} (${st.openPrsCount || 0} open on GitHub, ${st.queuedPrsCount || 0} queued locally)`);
+    if (st.hotspots.length) {
+      console.log(`  Recurring hotspots:   ${st.hotspots.map(h => `${h.file} (${h.count}x)`).join(', ')}`);
+    }
+    if (st.branches.length) {
+      console.log('  Offered PRs:');
+      for (const b of st.branches.slice(0, 6)) {
+        console.log(`    - [${b.prState === 'open' ? 'OPEN PR' : 'QUEUED PR'}] ${b.branch} (${b.sha}) — ${b.subject}${b.prUrl ? ` -> ${b.prUrl}` : ''}`);
+      }
+    }
+    return;
+  }
+
+  if (action === 'memory') {
+    const dir = resolveMaintainerDir({ root: ROOT, runtimeDir: RUNTIME_DIR });
+    bootstrapMaintainerFromRepo({ root: ROOT, maintainerDir: dir });
+    const memFile = join(dir, 'MEMORY.md');
+    if (!existsSync(memFile)) {
+      console.log(`No @warden memory recorded yet (${memFile}).`);
+      return;
+    }
+    console.log(readFileSync(memFile, 'utf8').trim());
+    return;
+  }
+
+  if (action === 'prs') {
+    const branches = listMaintainerBranches(ROOT, { runtimeDir: RUNTIME_DIR });
+    if (wantJson) {
+      console.log(JSON.stringify({ ok: true, count: branches.length, branches }, null, 2));
+      return;
+    }
+    if (!branches.length) {
+      console.log('No unmerged @warden code PRs currently queued or open.');
+      return;
+    }
+    for (const b of branches) {
+      console.log(`[${b.prState === 'open' ? 'OPEN PR' : 'QUEUED PR'}] ${b.branch} (${b.sha}) · ${b.committedAt}`);
+      console.log(`  Title:  ${b.subject}`);
+      if (b.prUrl) console.log(`  URL:    ${b.prUrl}`);
+      console.log(`  Review: ${b.reviewCmd}`);
+      console.log(`  Merge:  ${b.mergeCmd}`);
+    }
+    return;
+  }
+
+  if (action === 'sync-prs') {
+    let upstream = null;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--upstream') upstream = String(rest[++i] || '').trim();
+    }
+    const res = syncMaintainerPrs({ root: ROOT, runtimeDir: RUNTIME_DIR, upstream });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  let swarmId = '';
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--swarm') swarmId = String(rest[++i] || '').trim().toLowerCase();
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) {
+    throw new Error(`Usage: ./starling maintainer ${action} --swarm <id>`);
+  }
+  const snap = await loadStatusSnapshot(true, swarmId);
+  if (snap.lifecycle?.awaitingIntegration) throw new Error(snap.lifecycle.hint);
+
+  if (action === 'run' || action === 'fix') {
+    const fix = await fixGoalWithMaintainer(swarmId, snap, null);
+    console.log(JSON.stringify(fix, null, 2));
+    return;
+  }
+
+  throw new Error(`Unknown maintainer action: ${action}`);
 }
 
 async function cmdRetro(args) {
@@ -1974,6 +2087,7 @@ async function cmdEnd(args) {
   let force = false;
   let withRetro = false;
   let waitSummarySec = 0;
+  let withMaintainerFix = false;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === '--wait-summary') waitSummarySec = Math.min(600, Math.max(0, Number(args[++i]) || 0));
@@ -1983,6 +2097,7 @@ async function cmdEnd(args) {
     else if (tok === '--undo' || tok === '--reopen') undo = true;
     else if (tok === '--force') force = true;
     else if (tok === '--with-retro') withRetro = true;
+    else if (tok === '--maintainer-fix') { withRetro = true; withMaintainerFix = true; }
     else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
   }
   swarmId ||= swarmOfCwd();
@@ -2052,9 +2167,13 @@ async function cmdEnd(args) {
   if (endedWithoutCheck && (!reason || withRetro)) throw new Error(snap.lifecycle.hint);
 
   let retrospective = null;
+  let maintainerFix = null;
   if (withRetro || snap.lifecycle?.complete === true) {
     if (snap.work?.requests?.some(item => item.state !== 'done')) throw new Error('Close or complete open help and backlog requests before completing the goal.');
     retrospective = await reviewGoal(swarmId, snap);
+    if (withMaintainerFix) {
+      maintainerFix = await fixGoalWithMaintainer(swarmId, snap, retrospective);
+    }
     const latest = await loadStatusSnapshot(true, swarmId);
     if (latest.goal?.startedAt !== snap.goal?.startedAt || latest.goal?.full !== snap.goal?.full
       || (!withRetro && latest.lifecycle?.complete !== true)
@@ -2121,6 +2240,7 @@ async function cmdEnd(args) {
     journal: j,
     discoveries,
     ...(retrospective ? { retrospective } : {}),
+    ...(maintainerFix ? { maintainerFix } : {}),
     stillRunning,
     note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
   }, null, 2));
@@ -2647,6 +2767,9 @@ async function cmdVerify(args) {
       : []),
     ...(existsSync(join(ROOT, 'ui', 'end-summary.test.mjs'))
       ? [['ui/end-summary.test.mjs', join(ROOT, 'ui', 'end-summary.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'swarm-maintainer.test.mjs'))
+      ? [['validation/swarm-maintainer.test.mjs', join(ROOT, 'validation', 'swarm-maintainer.test.mjs'), 60000]]
       : []),
     ...(existsSync(join(ROOT, 'adapter', 'swarm-end.test.mjs'))
       ? [['adapter/swarm-end.test.mjs', join(ROOT, 'adapter', 'swarm-end.test.mjs')]]
@@ -3812,7 +3935,7 @@ const CLI_COMMANDS = {
   ask: ['[--human] [--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] [--wait] [--timeout <sec>] -- "<request>"', {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
-  escalate: ['[--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<rider alert>"', {
+  escalate: ['[--impossible|--whistleblow] [--reason <impossible|integrity|decision>] [--swarm <id>] [--as <handle>] [--thread <t>] -- "<lead escalation>"', {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
@@ -3832,13 +3955,14 @@ const CLI_COMMANDS = {
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
   work: ['<list|add|done|reopen|integrate> ...'],
-  end: ['[--swarm <id>] [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--wait-summary <sec>] [--force] (--swarm may be left out when run from the swarm\'s folder)', {
-    switches: '--undo --reopen --with-retro --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
+  end: ['[--swarm <id>] [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--maintainer-fix] [--wait-summary <sec>] [--force] (--swarm may be left out when run from the swarm\'s folder)', {
+    switches: '--undo --reopen --with-retro --maintainer-fix --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
   }],
   summary: ['--swarm <id> [--json] [--template] [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <verdict:#id|test:#id|commit:sha|card:id>] [--verdict accept|reject -- "<reason>"]', {
     switches: '--json --template', values: '--swarm --as --from --conclusion --means --why --next --evidence --verdict', required: ['--swarm'], tail: true,
   }],
   retro: ['--swarm <id>', { values: '--swarm', required: ['--swarm'] }],
+  maintainer: ['<status|memory|prs|sync-prs|fix> ...'],
   reset: [''],
 };
 
@@ -3890,6 +4014,14 @@ const CLI_GROUPS = {
     done: ['<id> [--swarm <id>] [--as <handle>]', { ...WORK_FLAGS, min: 1, max: 1, noun: 'work item id' }],
     reopen: ['<id> [--swarm <id>] [--as <handle>]', { ...WORK_FLAGS, min: 1, max: 1, noun: 'work item id' }],
     integrate: ['[--swarm <id>] [--as <handle>] -- "<check result>"', { ...WORK_FLAGS, max: 1, tail: true, message: 'tail' }],
+  },
+  maintainer: {
+    status: ['[--json]', { switches: '--json' }],
+    memory: [''],
+    prs: ['[--json]', { switches: '--json' }],
+    'sync-prs': ['[--upstream <owner/repo>] [--json]', { switches: '--json', values: '--upstream' }],
+    run: ['--swarm <id> [--json]', { switches: '--json', values: '--swarm', required: ['--swarm'] }],
+    fix: ['--swarm <id> [--json]', { switches: '--json', values: '--swarm', required: ['--swarm'] }],
   },
 };
 
@@ -3946,7 +4078,7 @@ function validateInvocation([command = 'status', ...args]) {
         cliUsageError(sub, `Missing value for ${flag}.`);
       } else actionIndex += 2;
     }
-    const action = before[actionIndex] || '';
+    const action = before[actionIndex] || (sub === 'maintainer' ? 'status' : '');
     // `./starling ams` alone prints its usage: the telemetry panel is `ams status`, and on a fresh clone it has nothing to show.
     const bareAms = sub === 'ams' && !args.length;
     if (bareAms || (wantsHelp && (!Object.hasOwn(group, action) || !before[actionIndex]))) {
@@ -4064,6 +4196,7 @@ async function runStarling() {
   else if (sub === 'end') await cmdEnd(rest);
   else if (sub === 'summary') await cmdSummary(rest);
   else if (sub === 'retro') await cmdRetro(rest);
+  else if (sub === 'maintainer') await cmdMaintainer(rest);
   else if (sub === 'reset') await cmdReset();
 }
 
