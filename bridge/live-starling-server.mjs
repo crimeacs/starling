@@ -72,6 +72,7 @@ import {
 import {
   observeAntigravityNativeChildren,
   observeClaudeNativeChildren,
+  readAntigravitySubagentSpecs,
   readAntigravityTranscriptActivity,
 } from './native-children-observer.mjs';
 import {
@@ -108,7 +109,7 @@ import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-tra
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
-import { createTokenLedger } from './token-usage.mjs';
+import { createTokenLedger, readAntigravityTranscriptTokens } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
 import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
 import { antigravitySpawnArgv, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, launchEnv, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
@@ -1194,6 +1195,7 @@ function mapRunState(runState) {
 
 const agyConvCache = new Map();
 const AGY_CONV_FRESH_MS = 3500;
+const AGY_CONV_STALE_MS = 30000;
 const AGY_CONV_BURST_MS = 450;
 const AGY_TRAJECTORY_QUOTA_FRESH_MS = Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) > 0 ? Number(process.env.STARLING_AGY_QUOTA_PROBE_MS) : 15000;
 const AGY_TRAJECTORY_QUOTA_MAX_MS = 600000;
@@ -1204,13 +1206,18 @@ const AGY_CONV_BACKOFF_MAX_MS = 60000;
 const AGY_KIDS_BACKOFF_MAX_MS = 600000;
 
 function freshAgyStatus(entry) {
-  return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_FRESH_MS ? entry : null;
+  return entry?.conv && !entry.unavailable && Date.now() - entry.at < AGY_CONV_STALE_MS ? entry : null;
 }
 
 async function refreshAgyConv(convId, entry) {
   if (shuttingDown || agyConvCache.get(convId) !== entry) return;
+  const wasFresh = Boolean(freshAgyStatus(entry));
   const previousState = entry.unavailable ? null : entry.conv?.state?.runState;
-  const previousChildren = entry.unavailable ? null : entry.kidsResp?.conversations?.length;
+  const specs = readAntigravitySubagentSpecs(convId);
+  const childPairs = resp => (Array.isArray(resp?.conversations)
+    ? resp.conversations.map(c => [c?.id || '', c?.state?.runState || '', Boolean(c?._fromTranscript), Boolean(specs.get(c?.id)?.killed)])
+    : null);
+  const previousChildren = entry.unavailable ? null : JSON.stringify(childPairs(entry.kidsResp));
   const previousQuota = entry.trajectoryCapacity;
   const now = Date.now();
   // The trajectory read makes the LS serialize the whole conversation (MBs, sometimes > 8 s). Read it as
@@ -1223,15 +1230,33 @@ async function refreshAgyConv(convId, entry) {
     ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
     : null;
   // Listing a conversation's children can take the LS > 5 s (it times out for every session on a busy
-  // LS). After a failure, ask again 3.5 s doubling to 10 min later and keep the last answer meanwhile.
-  const askKids = now >= (entry.kidsRetryAt || 0);
+  // LS). When parent transcript names spawned subagents, query each child directly via GetConversation (~40 ms);
+  // fall back to ListConversations only when specs.size === 0 (with backoff on failures).
+  const useSpecs = specs.size > 0;
+  const askKids = useSpecs || now >= (entry.kidsRetryAt || 0);
+  const fetchKids = async () => {
+    if (useSpecs) {
+      const cids = [...specs.keys()];
+      const convs = await Promise.all(
+        cids.map(async cid => {
+          const child = await callConversationService('GetConversation', { conversationId: cid });
+          return child?.state?.runState ? child : { ...(child || {}), id: cid, _fromTranscript: true };
+        }),
+      );
+      return { conversations: convs };
+    }
+    return callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 });
+  };
   const [conv, kidsAnswer, quota] = await Promise.all([
     callConversationService('GetConversation', { conversationId: convId }),
-    askKids ? callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }) : undefined,
+    askKids ? fetchKids() : undefined,
     quotaResult,
   ]).catch(() => [null, null, null]);
   if (shuttingDown || agyConvCache.get(convId) !== entry) return;
-  if (askKids) {
+  if (useSpecs) {
+    entry.kidsFailures = 0;
+    entry.kidsRetryAt = 0;
+  } else if (askKids) {
     entry.kidsFailures = kidsAnswer ? 0 : (entry.kidsFailures || 0) + 1;
     entry.kidsRetryAt = kidsAnswer ? 0 : Date.now() + Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.kidsFailures - 1), AGY_KIDS_BACKOFF_MAX_MS);
   }
@@ -1251,10 +1276,11 @@ async function refreshAgyConv(convId, entry) {
     entry.trajectoryAt = now;
     entry.quotaProbes = (entry.quotaProbes || 0) + 1;
   }
+  const isFresh = Boolean(freshAgyStatus(entry));
   const state = entry.unavailable ? null : conv.state?.runState;
-  const children = entry.unavailable ? null : kidsResp?.conversations?.length;
+  const children = entry.unavailable ? null : JSON.stringify(childPairs(kidsResp));
   lastBuiltSnapshot = null;
-  if (state !== previousState || children !== previousChildren ||
+  if (isFresh !== wasFresh || state !== previousState || children !== previousChildren ||
       JSON.stringify(entry.trajectoryCapacity) !== JSON.stringify(previousQuota)) scheduleBroadcast(false);
 }
 
@@ -1345,8 +1371,19 @@ function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverr
     };
     const { conv, kidsResp } = fresh;
     const runState = conv.state?.runState || '';
-    const children = Array.isArray(kidsResp?.conversations)
-      ? observeAntigravityNativeChildren(conv.id, kidsResp.conversations, mapRunState)
+    const specs = readAntigravitySubagentSpecs(conv.id);
+    const rawChildConvs = Array.isArray(kidsResp?.conversations) ? kidsResp.conversations : (specs.size > 0 ? [] : null);
+    let mergedChildConvs = rawChildConvs;
+    if (Array.isArray(rawChildConvs) && specs.size > 0) {
+      const seenKids = new Set(rawChildConvs.map(c => String(c?.id || '')));
+      const missing = [];
+      for (const cid of specs.keys()) {
+        if (!seenKids.has(cid)) missing.push({ id: cid, _fromTranscript: true });
+      }
+      if (missing.length) mergedChildConvs = [...rawChildConvs, ...missing];
+    }
+    const children = Array.isArray(mergedChildConvs)
+      ? observeAntigravityNativeChildren(conv.id, mergedChildConvs, mapRunState)
       : null;
     const roleBadge = binding.role === 'lead' ? 'Lead · ' : '';
     const { activity, lastStepMs, lastStep, lastStepAt } = readAntigravityTranscriptActivity(conv.id);
@@ -2566,14 +2603,29 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       if (row?.base_name) rowByName.set(row.base_name, row);
       if (row?.name) rowByName.set(row.name, row);
     }
+    const tokensById = new Map();
     stage.agents = stage.agents.map(agent => {
       // The lead has no raw name in the stage: its handle is the end of its id.
-      const row = rowByName.get(rawNameById.get(agent.id) || String(agent.id).split('/').pop());
-      if (!row?.name) return agent;
-      tokenRows.set(row.name, row);
-      const tokens = tokenLedger.usageFor(row);
+      const rawName = rawNameById.get(agent.id) || String(agent.id).split('/').pop();
+      const row = rowByName.get(rawName);
+      const agyConvId = desc.sessions?.[rawName]?.conversationId
+        || (agent.variant === 'cobalt' ? agent.sessionId : null);
+      let tokens = agyConvId ? readAntigravityTranscriptTokens(agyConvId) : null;
+      if (!tokens && row?.name) {
+        tokenRows.set(row.name, row);
+        tokens = tokenLedger.usageFor(row);
+      } else if (tokens && row?.name) {
+        tokenRows.set(row.name, { ...row, tool: 'antigravity', session_id: agyConvId });
+      }
+      if (tokens) tokensById.set(agent.id, tokens);
       return tokens ? { ...agent, tokens } : agent;
     });
+    if (tokensById.size) {
+      model.agents = model.agents.map(agent => {
+        const tokens = tokensById.get(agent.id);
+        return tokens ? { ...agent, tokens } : agent;
+      });
+    }
   } catch (err) {
     console.error('[tokens] warning:', err?.message || err);
   }
