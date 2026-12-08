@@ -2836,6 +2836,18 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'validation', 'home-paths.test.mjs'))
       ? [['validation/home-paths.test.mjs', join(ROOT, 'validation', 'home-paths.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'bridge', 'home-tab.test.mjs'))
+      ? [['bridge/home-tab.test.mjs', join(ROOT, 'bridge', 'home-tab.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'antigravity-fledglings.test.mjs'))
+      ? [['validation/antigravity-fledglings.test.mjs', join(ROOT, 'validation', 'antigravity-fledglings.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'doctor-redact.test.mjs'))
+      ? [['validation/doctor-redact.test.mjs', join(ROOT, 'validation', 'doctor-redact.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'hcom-release.test.mjs'))
+      ? [['validation/hcom-release.test.mjs', join(ROOT, 'validation', 'hcom-release.test.mjs'), 60000]]
+      : []),
     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
