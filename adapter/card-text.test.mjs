@@ -76,9 +76,9 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
 {
   const events = [
     message(600, 'lead', '[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)\n'
-      + '[artifact: research/ETA_10USD_REPORT.md]\nDecisive & Counterfactual Check: python3 validate.py', 'judge', { intent: 'request', thread: 'eta10' }),
-    message(610, 'lead', '[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)\nTask: Top 100 crash reports forensics\n'
-      + 'Work independently without reading peers drafts.', 'kiri', { intent: 'request', thread: 'top100-orbit' }),
+      + '[artifact: research/TELEMETRY_REPORT.md]\nDecisive & Counterfactual Check: python3 validate.py', 'judge', { intent: 'request', thread: 'telemetry' }),
+    message(610, 'lead', '[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)\nTask: Catalog crash reports forensics\n'
+      + 'Work independently without reading peers drafts.', 'kiri', { intent: 'request', thread: 'catalog-orbit' }),
     message(620, 'titan', '[phase: explore] [task: [orbit] Wave 7A Decoupled Catalog & Tape Scan] Scan the tape.', 'kiri',
       { intent: 'request', thread: 'orbit-wave7a' }),
     message(630, 'hone', 'OPEN HELP REQUEST: Which font does the title card use?', 'riko', { intent: 'request', thread: 'film-gfx' }),
@@ -86,8 +86,8 @@ const byLabel = (cards, label) => cards.find(c => c.label === label);
   ];
   const cards = board(events);
   const what = seq => cards.find(c => c.id.startsWith(`post-${seq}`)).what;
-  assert.equal(what(600), 'Independent review of Eta 10USD Report');
-  assert.equal(what(610), 'Explore: Top 100 crash reports forensics');
+  assert.equal(what(600), 'Independent review of Telemetry Report');
+  assert.equal(what(610), 'Explore: Catalog crash reports forensics');
   assert.equal(what(620), 'Explore: Wave 7A Decoupled Catalog & Tape Scan');
   assert.equal(what(630), 'Help needed: Which font does the title card use?');
   assert.equal(what(640), 'Re-time the captions to the new cut', 'an unknown shouted header is skipped, then the first sentence');

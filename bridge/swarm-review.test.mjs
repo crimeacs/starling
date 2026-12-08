@@ -1410,8 +1410,8 @@ Where R10 stands: fixed just now, bird/wick bbbbbbb.`, { thread: 'idle' });
 // judge item in flight for "Shorter rewrite 1" (work 3fd63d64, with gorse for 37 seconds). The
 // review queue read only its own items and would have invited a second judge.
 rule("a card whose submission has a judge item of main's pass in flight gets no second invitation", async s => {
-  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
-  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words, all three checks exit 0.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/guides/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/guides/short-essay.md, 960 words, all three checks exit 0.', { thread: 'distill', replyTo: task, intent: 'ack' });
   s.setMerged(new Set());
   s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
   // The item as main's own pass files it (reviews on, as before R4 was switched on).
@@ -1443,8 +1443,8 @@ rule("a judge item of main's pass for a head holds that head on whatever card na
   assert.equal(s.frame().reviews.length, 1);
 });
 rule("a judge item of main's pass that was closed without a verdict holds nothing", async s => {
-  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
-  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/guides/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/guides/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
   s.setMerged(new Set());
   s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
   reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', graceMs: 0, now: Date.now() + 3600_000 });
@@ -1455,14 +1455,14 @@ rule("a judge item of main's pass that was closed without a verdict holds nothin
   assert.equal(s.frame().reviews.length, 1);
 });
 rule("an item of main's pass for an earlier submission of the card holds nothing", async s => {
-  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/blog/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
-  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/blog/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  const task = s.say('lead', 'wick', '[task: Synthesize the short essay] [phase: prove] Synthesize docs/guides/short-essay.md (at most 1,000 words) from the three accepted drafts.', { thread: 'distill', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: the short essay is in docs/guides/short-essay.md, 960 words.', { thread: 'distill', replyTo: task, intent: 'ack' });
   s.setMerged(new Set());
   s.entry.stage.board = distillBoardCards({ room: null, agents: s.agents, events: s.events, idByHandle: new Map(s.agents.map(agent => [agent.id.split('/').pop(), agent.id])), maxCards: 40, mergedHeads: new Set() });
   reconcileBoardUtilization(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead', graceMs: 0, now: Date.now() + 3600_000 });
   s.store.mutate(all => { Object.assign(all.find(item => item.autoWork?.kind === 'review'), { state: 'claimed', assignedTo: 'sable' }); return all; });
   assert.equal(s.frame().reviews.length, 0);
-  s.say('wick', 'lead', 'CANDIDATE: revision 2 of the short essay, docs/blog/short-essay.md, 967 words, three sentences changed.', { thread: 'distill', replyTo: task, intent: 'ack' });
+  s.say('wick', 'lead', 'CANDIDATE: revision 2 of the short essay, docs/guides/short-essay.md, 967 words, three sentences changed.', { thread: 'distill', replyTo: task, intent: 'ack' });
   assert.equal(s.frame().reviews.length, 1, 'the new submission has no judge');
 });
 // Another swarm, 2026-12-06 (lead #38199): rowan's #37614 and vetch's #37604, proposals of an explore round.
@@ -1476,8 +1476,8 @@ rule('a proposal of an explore round opens no review item; the chosen one, built
   assert.deepEqual([s.card(two).lane, s.card(three).lane], ['review', 'review']);
   assert.deepEqual(round.reviews, [], 'no review item for a proposal');
   assert.deepEqual(planAssignments(s.workers, round.requests).filter(assignment => assignment.item.review), [], 'nobody is invited');
-  const build = s.say('lead', 'wick', '[phase: prove] Rewrite 2 is the one. Build it into docs/blog/short-essay.md and post a CANDIDATE.', { thread: 'rewrite-2', replyTo: proposal, intent: 'request' });
-  s.say('wick', 'lead', 'CANDIDATE: docs/blog/short-essay.md is rewrite 2, built and checked: 672 words, links resolve.', { thread: 'rewrite-2', replyTo: build, intent: 'ack' });
+  const build = s.say('lead', 'wick', '[phase: prove] Rewrite 2 is the one. Build it into docs/guides/short-essay.md and post a CANDIDATE.', { thread: 'rewrite-2', replyTo: proposal, intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: docs/guides/short-essay.md is rewrite 2, built and checked: 672 words, links resolve.', { thread: 'rewrite-2', replyTo: build, intent: 'ack' });
   const built = s.frame();
   assert.deepEqual(built.reviews.map(item => item.requestedBy), ['wick'], 'one review item, for the built one');
   assert.equal(planAssignments(s.workers, built.requests).filter(assignment => assignment.item.review).length, 1);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -636,18 +636,36 @@ function readFileSyncSafe(p) {
     assert.equal(loopRecs[0].suggestedTool, 'claude');
   }
 
-  // Verify ./starling ams judge refuses declared room owner (@orion on #ams-cli) without sending
-  assert.throws(
-    () =>
-      execFileSync(process.execPath, [join(ROOT, 'starling'), 'ams', 'judge', '@orion', '--thread', 'ams-cli', '--', 'probe'], {
-        cwd: ROOT,
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 8000,
-      }),
-    err => String(err.stderr || err.message).includes('AMS Judge Separation Error'),
-    './starling ams judge must refuse declared slice owner @orion on #ams-cli',
-  );
+  // An isolated external room declares the owner so this check never depends on the checkout's own room.
+  {
+    const fixture = mkdtempSync(join(tmpdir(), 'starling-ams-owner-'));
+    try {
+      const checkout = join(fixture, 'checkout');
+      const room = join(fixture, 'room');
+      mkdirSync(join(checkout, 'runtime'), { recursive: true });
+      mkdirSync(room);
+      for (const path of ['starling', 'bridge', 'adapter', 'ui']) {
+        cpSync(join(ROOT, path), join(checkout, path), { recursive: true });
+      }
+      writeFileSync(join(checkout, 'runtime', 'swarms.json'), JSON.stringify({ swarms: {
+        starling: { directory: room },
+      } }));
+      writeFileSync(join(room, 'PROJECT_ROOM.md'), [
+        '# Test room', '', '## Work', '', '| Task | Owner | State | Artifact |', '|---|---|---|---|',
+        '| Judge separation probe | @orion | To do #ams-cli | |', '',
+      ].join('\n'));
+      assert.throws(
+        () => execFileSync(process.execPath, ['starling', 'ams', 'judge', '@orion', '--thread', 'ams-cli', '--', 'probe'], {
+          cwd: checkout, env: { PATH: process.env.PATH, HOME: fixture, STARLING_PORT: '1' },
+          encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000,
+        }),
+        err => String(err.stderr || err.message).includes('AMS Judge Separation Error'),
+        './starling ams judge must refuse declared slice owner @orion on #ams-cli',
+      );
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  }
 
   // 9. Goal Epoch scoping: new goals advance startedAt + startCursor, retire dormant pre-goal chicks & unlisted ghosts, and preserve children:null
   const seededEpoch = resolveGoalEpoch({

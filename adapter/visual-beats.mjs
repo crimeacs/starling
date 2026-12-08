@@ -2184,7 +2184,7 @@ function settleAnsweredRequests(slots, records, linked) {
 const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
 
 // Parallel explorations are one round. A lead fans an explore out to several birds at once,
-// one thread per slice ("top100-w2-orbit", "top100-w2-sim"), and the round's judge then runs
+// one thread per slice ("catalog-w2-orbit", "catalog-w2-sim"), and the round's judge then runs
 // on just one of those threads. Explore requests from one author, sent within two minutes of
 // each other, on threads that differ in exactly one hyphen segment, share a round.
 const FANOUT_MS = 120000;
