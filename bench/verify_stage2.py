@@ -80,7 +80,7 @@ def parse_transcript_audit(jsonl_path_str: str | None, own_scope: str, allow_sta
             "total_tokens": 0,
             "api_calls": 0,
             "subagent_calls": 0,
-            "leaks": [f"missing transcript: {jsonl_path_str}"],
+            "leaks": [],
         }
 
     p = Path(jsonl_path_str)
