@@ -22,7 +22,7 @@ index ad84b4ae3c2657b3a517a4e3399f3e916401545c..dde634cec7da26ffd22e824d65d675d7
    const abs = resolve(p);
 @@ -552,7 +563,7 @@ export function partitionSwarmSessions({
  
-   // Pass 1: Bind tagged roster rows (`tag: "arbor"`) and external `directory` rows
+   // Pass 1: Bind tagged roster rows (`tag: "mmof"`) and external `directory` rows
    for (const r of outerRoster) {
 -    const rDir = r.directory ? resolve(r.directory) : normRoot;
 +    const rDir = rosterDir(r) || normRoot;
@@ -74,8 +74,8 @@ index 0000000000000000000000000000000000000000..6d3cb6d88d6deaedc727a409a0be7cd9
 +  assert.notEqual(member(descs, 'zed'), 'zed', 'a worktree of the Starling root stays with the root');
 +  assert.equal(descs.find(d => d.id === 'proj').directory, proj, 'the swarm\'s directory is the checkout');
 +  // Control: a tagged row keeps its tag even from a worktree.
-+  const tagged = part([{ name: 'arbor-sora', base_name: 'sora', tag: 'arbor', directory: join(proj, '.worktrees', 'sora') }]);
-+  assert.equal(member(tagged, 'sora'), 'arbor');
++  const tagged = part([{ name: 'mmof-sora', base_name: 'sora', tag: 'mmof', directory: join(proj, '.worktrees', 'sora') }]);
++  assert.equal(member(tagged, 'sora'), 'mmof');
 +} finally {
 +  if (prev !== undefined) process.env.STARLING_SWARM_ENDS_FILE = prev;
 +  rmSync(root, { recursive: true, force: true });
