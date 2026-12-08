@@ -108,40 +108,42 @@ test('install makes no link in ~/.gemini/config/skills, and removes an older ins
   const f = fixture(t);
   const ours = join(f.checkout, '.agents/skills/starling-swarm');
   const lstat = path => { try { return lstatSync(path); } catch { return null; } };
+  // TMPDIR itself may contain ".gemini" (e.g. an Antigravity scratch dir); strip f.root so only HOME entries match.
+  const stripRoot = s => s.replaceAll(f.root, '<tmp>');
 
   // A fresh install: two skill links, and nothing under ~/.gemini.
   const fresh = f.install();
   for (const path of f.skills) assert.equal(realpathSync(path), ours);
   assert.equal(existsSync(join(f.home, '.gemini')), false, 'no folder is made for a link nothing reads');
-  assert.doesNotMatch(fresh, /\.gemini/);
+  assert.doesNotMatch(stripRoot(fresh), /\.gemini/);
 
   // An older install's link, pointing at this checkout: --dry-run says so and leaves it; an install removes it.
   mkdirSync(dirname(f.oldSkill), { recursive: true });
   symlinkSync(ours, f.oldSkill);
-  assert.match(f.install('--dry-run'), /would remove .*\.gemini\/config\/skills\/starling-swarm/);
+  assert.match(stripRoot(f.install('--dry-run')), /would remove .*\.gemini\/config\/skills\/starling-swarm/);
   assert.equal(readlinkSync(f.oldSkill), ours);
   // --no-skill touches no skill link, this one included.
   f.install('--no-skill');
   assert.equal(readlinkSync(f.oldSkill), ours);
-  assert.match(f.install(), /removed .*\.gemini\/config\/skills\/starling-swarm \(an older install's link that nothing reads\)/);
+  assert.match(stripRoot(f.install()), /removed .*\.gemini\/config\/skills\/starling-swarm \(an older install's link that nothing reads\)/);
   assert.equal(lstat(f.oldSkill), null);
   assert.equal(existsSync(dirname(f.oldSkill)), true, 'the folder may hold other skills: it stays');
   assert.equal(existsSync(join(ours, 'SKILL.md')), true, 'only the link went, not what it pointed at');
-  assert.doesNotMatch(f.install(), /\.gemini/, 'nothing to say the next time');
+  assert.doesNotMatch(stripRoot(f.install()), /\.gemini/, 'nothing to say the next time');
 
   // Somebody else's: a link to another checkout (even a broken one), a real folder, a file. All stay, unmentioned.
   const elsewhere = join(f.home, 'other-checkout/.agents/skills/starling-swarm');
   symlinkSync(elsewhere, f.oldSkill);
-  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.doesNotMatch(stripRoot(f.install()), /\.gemini/);
   assert.equal(readlinkSync(f.oldSkill), elsewhere);
   unlinkSync(f.oldSkill);
   mkdirSync(f.oldSkill);
   writeFileSync(join(f.oldSkill, 'SKILL.md'), 'mine\n');
-  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.doesNotMatch(stripRoot(f.install()), /\.gemini/);
   assert.equal(readFileSync(join(f.oldSkill, 'SKILL.md'), 'utf8'), 'mine\n');
   rmSync(f.oldSkill, { recursive: true });
   writeFileSync(f.oldSkill, 'a file\n');
-  assert.doesNotMatch(f.install(), /\.gemini/);
+  assert.doesNotMatch(stripRoot(f.install()), /\.gemini/);
   assert.equal(readFileSync(f.oldSkill, 'utf8'), 'a file\n');
 });
 
