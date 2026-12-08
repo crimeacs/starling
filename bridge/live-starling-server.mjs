@@ -51,6 +51,7 @@ import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
 import { runnableSender, runnableText, starlingCommand } from './runnable.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
 import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { otherSwarmsOf } from './goal-ties.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
 import { journalBoard } from './swarm-work.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
@@ -2115,7 +2116,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
 let inFlightSnapshot = null;
 let lastVerification = null;
 
-async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster }) {
+async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors = null }) {
   const canonRoomPath = p => {
     if (!p) return '';
     const abs = typeof resolve === 'function' ? resolve(p) : String(p);
@@ -2263,6 +2264,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       persist: true,
       lead: String(cleaned._lead?.agentId || '').split('/').pop().toLowerCase(),
       members: loadSeenSwarms().get(desc.id)?.handles || [],
+      otherSwarms: otherSwarmsFor(desc.id, descriptors),
       journalMessages: wholeJournalMessages,
     });
   } catch (err) {
@@ -2666,6 +2668,14 @@ function rememberedSwarmsForPartition() {
   for (const [id, v] of loadSeenSwarms()) out[id] = { handles: v.handles, directory: v.directory || null };
   return out;
 }
+function otherSwarmsFor(swarmId, descriptors = null) {
+  return otherSwarmsOf({
+    swarm: swarmId,
+    registry: loadSwarmsRegistry(RUNTIME_DIR),
+    remembered: loadSeenSwarms(),
+    descriptors,
+  });
+}
 function rememberSwarmMembers(entries, descriptors) {
   const seen = loadSeenSwarms();
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
@@ -2767,7 +2777,7 @@ async function buildSnapshot(forceRoster = false) {
     if (endVanishedSwarms(partitioned.descriptors, eventsSnap)) partitioned = partitionNow();
     const builtSwarms = await Promise.all(
       partitioned.descriptors.map(desc =>
-        buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster }),
+        buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors: partitioned.descriptors }),
       ),
     );
     const swarms = builtSwarms.map(b => b.entry);
@@ -3452,6 +3462,7 @@ const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
+  getOtherSwarms: (swarmId, descriptors) => otherSwarmsFor(swarmId, descriptors),
   getNativeStatus: conversationId => {
     const entry = agyConvCache.get(conversationId);
     // Quota evidence can remain valid while the conversation state is unverified.

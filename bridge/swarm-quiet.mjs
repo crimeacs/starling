@@ -31,7 +31,7 @@
 //
 // Everything here is a pure reading of one frame. The bridge keeps the time (bridge/orchestration.mjs).
 import { parseAmsSignal } from '../adapter/ams.mjs';
-import { goalTies } from './goal-ties.mjs';
+import { goalTies, otherSwarmsOf } from './goal-ties.mjs';
 import { handleOf } from './swarm-work.mjs';
 
 const envMs = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : fallback);
@@ -430,11 +430,12 @@ export function outsideByThread(goalBirds = []) {
  * this swarm. The rule is the one shared rule (bridge/goal-ties.mjs); `events` is every swarm's window,
  * because a bird spawned under another swarm's tag is in that swarm's.
  */
-export function outsideWork({ board = [], members = [], lead = '', events = [], goalStartedAt = null, swarm = '' } = {}) {
+export function outsideWork({ board = [], members = [], lead = '', events = [], goalStartedAt = null, swarm = '', otherSwarms = null, registry = null, remembered = null } = {}) {
   const todo = board.filter(card => card && !card.workType && card.lane === 'todo' && card.thread);
   const out = new Map();
   if (!todo.length) return out;
-  const byThread = outsideByThread(goalTies({ board: todo, events, goalStartedAt, members: [...members, lead].filter(Boolean), swarm }).birds);
+  const others = otherSwarms ?? (registry || remembered ? otherSwarmsOf({ swarm, registry, remembered }) : null);
+  const byThread = outsideByThread(goalTies({ board: todo, events, goalStartedAt, members: [...members, lead].filter(Boolean), swarm, otherSwarms: others }).birds);
   for (const card of todo) {
     const who = byThread.get(String(card.thread).trim().toLowerCase());
     if (who?.length) out.set(card.id, who);

@@ -2,7 +2,7 @@
 // shows the rule is what decides the outcome.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { goalBirdHandles, goalTies } from './goal-ties.mjs';
+import { goalBirdHandles, goalTies, otherSwarmsOf } from './goal-ties.mjs';
 
 const START = '2026-12-06T14:28:29.934Z';
 const END = '2026-12-06T21:00:07.124Z';
@@ -94,4 +94,74 @@ test('a stored list reads as handles; an absent one is "not computed", never "no
   assert.equal(goalBirdHandles(null), null);
   assert.deepEqual([...goalBirdHandles([])], []);
   assert.deepEqual([...goalBirdHandles([{ handle: 'Quill', tie: 'thread', threads: [] }, 'starling-edit/vire', { tie: 'member' }])], ['quill', 'vire']);
+});
+
+test('concurrent swarms sharing a generic thread like #readme stay isolated unless an outside bird is dispatched', () => {
+  const readmeBoard = [card('r', 'readme')];
+  const msg = (id, from, thread, to = [], extra = {}, ts = '2026-12-06T15:00:00') => ({
+    id, type: 'message', instance: from, ts,
+    data: { from, thread, delivered_to: to, text: 'x', ...extra },
+  });
+  const sharedEvents = [
+    // Beta's own internal work on #readme in the same hour.
+    msg(101, 'beta-vole', 'readme', ['beta-wren'], {}, '2026-12-06T15:01:00'),
+    msg(102, 'beta-wren', 'readme', ['beta-vole'], { reply_to: '101' }, '2026-12-06T15:02:00'),
+    // Alpha's own work on #readme.
+    msg(103, 'alpha-lead', 'readme', ['alpha-cedar'], {}, '2026-12-06T15:03:00'),
+    msg(104, 'alpha-cedar', 'readme', ['alpha-lead'], { reply_to: '103' }, '2026-12-06T15:04:00'),
+  ];
+  const otherSwarms = otherSwarmsOf({
+    swarm: 'alpha',
+    registry: { swarms: { alpha: { handles: ['lead', 'cedar'] }, beta: { handles: ['vole'], lead: { handle: 'wren' } } } },
+    remembered: { swarms: { beta: { handles: ['vole', 'wren'] } } },
+  });
+  assert.deepEqual(otherSwarms, { beta: ['vole', 'wren'] });
+
+  // Happy path: beta's birds and events on #readme do NOT leak into alpha's goalTies.
+  const isolated = goalTies({
+    board: readmeBoard, events: sharedEvents, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms,
+  });
+  assert.deepEqual(isolated.birds, [
+    { handle: 'cedar', tie: 'member', threads: ['readme'] },
+    { handle: 'lead', tie: 'member', threads: ['readme'] },
+  ]);
+  assert.deepEqual([...isolated.eventIds], [103, 104]);
+
+  // Same isolation works when otherSwarms is a Map and when beta's bird posts unprefixed.
+  const unprefixed = [
+    msg(105, 'vole', 'readme', ['wren'], {}, '2026-12-06T15:05:00'),
+    ...sharedEvents,
+  ];
+  const viaMap = goalTies({
+    board: readmeBoard, events: unprefixed, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms: new Map([['beta', new Set(['vole', 'wren'])]]),
+  });
+  assert.deepEqual([...viaMap.eventIds], [103, 104]);
+
+  // Counterfactual 1: when alpha's lead dispatches beta's bird @vole (beta-vole) on #readme,
+  // @vole's work and reply (even out of input order) ARE tied to alpha.
+  const dispatched = [
+    msg(112, 'beta-vole', 'readme', ['beta-wren'], {}, '2026-12-06T15:07:00'),
+    msg(113, 'beta-vole', 'readme', ['alpha-lead'], { reply_to: '110' }, '2026-12-06T15:08:00'),
+    msg(110, 'alpha-lead', 'readme', ['beta-vole'], {}, '2026-12-06T15:06:00'),
+    ...sharedEvents,
+  ];
+  const tied = goalTies({
+    board: readmeBoard, events: dispatched, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms,
+  });
+  assert.deepEqual(tied.birds, [
+    { handle: 'beta-vole', tie: 'thread', threads: ['readme'] },
+    { handle: 'cedar', tie: 'member', threads: ['readme'] },
+    { handle: 'lead', tie: 'member', threads: ['readme'] },
+  ]);
+  assert.deepEqual([...tied.eventIds].sort((a, b) => a - b), [103, 104, 110, 112, 113]);
+
+  // Counterfactual 2: omitting otherSwarms keeps full backward compatibility.
+  const legacy = goalTies({
+    board: readmeBoard, events: sharedEvents, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha',
+  });
+  assert.deepEqual([...legacy.eventIds].sort((a, b) => a - b), [101, 102, 103, 104]);
 });
