@@ -31,19 +31,21 @@ official app.
 ```
 
 Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
-checkout, home, registered swarm, and Claude parent-trust paths. The [README](../../README.md#install) has the
-full setup steps and your first swarm.
+checkout, home, registered swarm, and Claude parent-trust paths as well as usernames, hostnames, and daemon
+hub filenames. The [README](../../README.md#install) has the full setup steps and your first swarm.
 
 ## What changed since v0.1.2
 
 ### Persistent Swarm Maintainer (`@warden`)
 
-- Before a completed goal closes (and on demand via `./starling maintainer fix --swarm <id>` or
-  `./starling end --swarm <id> --maintainer-fix`), `@warden` reads the goal-scoped journal, measured
-  token/latency/Help-Board telemetry, and durable cross-swarm lesson memory (`~/.starling/maintainer/MEMORY.md`
-  and `ledger.jsonl`, seeded from `docs/retrospectives/*.md`).
-- Lesson memory and patches are scrubbed of local home paths and credential patterns and written with atomic
-  persistence.
+- `@warden` runs automatically when a swarm completes its goal (`stage.lifecycle.complete === true`), when
+  `--with-retro` or `--maintainer-fix` is passed to `./starling end --swarm <id>`, or on demand
+  (`./starling maintainer fix --swarm <id>`). It does not run on early manual `./starling end --swarm <id>`
+  calls before goal completion unless `--with-retro` or `--maintainer-fix` is passed.
+- Reads the goal-scoped journal, measured token/latency/Help-Board telemetry, and durable cross-swarm lesson
+  memory (`~/.starling/maintainer/MEMORY.md` and `ledger.jsonl`, seeded from `docs/retrospectives/*.md`).
+  Persistence uses `atomicWriteFileSync`, POSIX/Windows home-path and credential scrubbing
+  (`scrubMaintainerText`), corrupt JSON/JSONL recovery, and bounded 200-entry ledger/PR retention.
 - In `fix` mode, `@warden` works in an isolated `bird/maintainer-<swarm>-<key>` worktree, stays outside protected
   benchmark/launch/runtime paths, and runs `node --check`, `ui/validate-ui.mjs`, privacy-scrub checks, and unit
   tests before committing a verified patch packet. Inspect status, memory, and queued or open PRs with
@@ -79,34 +81,51 @@ full setup steps and your first swarm.
 ### Antigravity Native Fledglings & Subagent Token Telemetry
 
 - Replaced slow `ListConversations` sweeps (which timed out past 8 seconds on busy Language Server instances) with
-  O(1) ~40ms child subagent discovery (`readAntigravitySubagentSpecs` paired with `GetConversation`).
-- Multi-subagent parallel turns and `manage_subagents` `kill` transitions are tracked alongside a 30s status
-  cache to eliminate fledgling state flicker, and the Inspector shows native parent + fledgling token bars.
+  O(1) ~40 ms per-child `GetConversation` queries driven by `readAntigravitySubagentSpecs`
+  (`bridge/native-children-observer.mjs`), falling back to `ListConversations` only when `specs.size === 0`.
+- Tracks parallel `invoke_subagent` turns and `manage_subagents` `kill` / `kill_all` transitions, keeps a 30 s
+  conversation status freshness window (`AGY_CONV_STALE_MS = 30000`) to eliminate fledgling state flicker, and
+  parses Antigravity parent + subagent usage (`readAntigravityTranscriptTokens` in `bridge/token-usage.mjs`) into
+  the Inspector token bars.
 
 ### 20× Faster `git flight` & Cross-Swarm `#thread` Isolation
 
 - `flightCommits` (`git/flight.mjs`) now runs a batched 3-call git DAG walk (`~3.5 s` down to `~160 ms` on 350+
   commits), eliminating `[starling-who]` timeouts during `./starling who` and summary checks while keeping
   bird-to-bird merge attribution accurate.
-- `goalTies` and `otherSwarmsOf` (`bridge/goal-ties.mjs`) isolate concurrent swarms sharing generic thread names
-  such as `#readme`, while still tying outside birds that are dispatched/invited on a card thread or post
-  uncontested. This resolves the cross-swarm `#thread` collision limit from `v0.1.2`.
+- `goalTies`, `otherSwarmsOf`, and `extractRoomWorkThreads` (`bridge/goal-ties.mjs`), wired across
+  `bridge/swarm-end.mjs`, `bridge/swarm-quiet.mjs`, `bridge/orchestration.mjs`, `bridge/live-starling-server.mjs`,
+  and `starling`, isolate concurrent swarms sharing generic thread names such as `#readme` while preserving R11
+  ties when an outside bird is dispatched/invited on a card thread or posts uncontested. Resolves the `v0.1.2`
+  cross-swarm `#thread` collision limit.
 
-### Lifecycle, Onboarding & Community Fixes
+### Lifecycle, Onboarding, Installer & Community Fixes
 
+- **Tarball / `origin`-less `./install.sh` & `rustup` guard:** downloaded GitHub Release tarballs without `.git`
+  or an `origin` remote now resolve prebuilt `crimeacs/starling` `hcom` releases automatically
+  (`install/hcom-release.sh`); `hcom_probe` checks candidate `hcom` binaries hermetically without writing
+  `$HOME/.hcom`; and `install.sh` probes `cargo --version` to detect unconfigured `rustup` `cargo` shims before
+  cloning `hcom-swarm/`.
+- **External room fallback (`bridge/spawn-launch.mjs`):** `antigravityBootstrapPrompt` resolves
+  `~/.starling/rooms/.../PROJECT_ROOM.md` via `homeRoomFile` when neither the swarm's room directory nor the
+  checkout root has a `PROJECT_ROOM.md`.
 - **Fileless-goal `Finished` recognition:** `isBirdFinished` (`bridge/end-summary.mjs`) marks cited,
   verdict-backed bird summaries for fileless goals `Finished` when no bird branch sits unmerged, while rejecting
   summaries whose prose says work is partial or awaiting verdicts. See [the ended board](../end-summary.md).
 - **Window-evicted `Progress: #<id>` handoffs:** `handoffOnProgress` (`adapter/visual-beats.mjs`) moves a bird's
   `Progress: #<id>` stand-in card from `Doing` to `Review` when it submits its branch head on the same thread.
-- **Newcomer first-swarm default tab:** `bridge/home-tab.mjs` lands newcomers on their first swarm tab cleanly.
-- **Doctor redaction & Antigravity LS health check:** `./starling doctor --redact` and `--json --redact` strip
-  local paths cleanly (closes GitHub Issue #2), and `doctor` checks Antigravity Language Server health.
+- **Newcomer first-swarm default tab:** `untouchedHome` and `openingSwarm` (`bridge/home-tab.mjs`) land newcomers
+  on their first active or existing swarm tab rather than an empty checkout home swarm.
+- **Doctor redaction & Antigravity LS health check:** `inspectAntigravity` (`bridge/doctor.mjs`) inspects
+  daemon hubs, cached `runtime/agy-ls-env.json`, and `runtime/antigravity-sessions.json` without exposing
+  `csrfToken`, while `redactDoctorChecks` (`--redact` / `--json --redact`) strips local paths, usernames,
+  hostnames, and `hub_*.json` filenames (closes GitHub Issue #2).
 - **Copyable `CONTRIBUTING.md` commands & `bash -n` validator:** replaced `<your-handle>` placeholders in
   [contributing](../../CONTRIBUTING.md) with runnable `@heron` / `@merlin` examples and quoted `"$SHA"`, enforced
   by `bash -n` checks in `validation/docs-commands.test.mjs` (closes GitHub Issue #1).
-- **`.gemini` `TMPDIR` install test fix:** `validation/global-install.test.mjs` strips the temporary fixture root
-  so running tests under a `.gemini` `TMPDIR` no longer self-matches.
+- **`.gemini` `TMPDIR` install test & `verify` registration:** `validation/global-install.test.mjs` strips the
+  temporary fixture root so running tests under a `.gemini` `TMPDIR` no longer self-matches, and `./starling verify`
+  now registers 74 suites.
 
 ## What was not verified
 

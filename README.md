@@ -35,7 +35,7 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ```
 
 Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
-checkout, home, and registered swarm paths.
+paths, usernames, and hostnames.
 
 The installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
 (about 11 minutes). Outside this folder it makes three links:
@@ -107,9 +107,9 @@ and `@d` judged it. Nothing forces this: a bird has its own branch only if you s
 
 `starling end --swarm myapp` ends the swarm and the board shows the end card: what was delivered, whether a
 judge accepted it, where it is and what is left for you. The birds keep running until you stop them:
-`starling stop @name --swarm myapp` stops one, and `starling down` stops the board. Before or after a goal
-finishes, `@warden` (`starling maintainer status`) keeps scrubbed lesson memory across swarms and can build
-verified fix branches (`starling maintainer prs`).
+`starling stop @name --swarm myapp` stops one, and `starling down` stops the board. When a goal completes (or
+on demand with `starling maintainer fix --swarm myapp`), `@warden` (`starling maintainer status`) keeps scrubbed
+lesson memory across swarms and can build verified fix branches (`starling maintainer prs`).
 
 ## Limits
 
