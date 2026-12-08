@@ -993,3 +993,28 @@ test('26. in the minutes before the lead is told its birds wait, it is not told 
   const plain = await run(false, [5]);
   assert.deepEqual(plain.toLead, [['nudge', 'essay-idle']]);
 });
+
+test('27. outsideWork isolates generic #thread traffic between concurrent swarms unless alpha dispatches beta\'s bird', () => {
+  const board = [card('readme', 'todo', { thread: 'readme' })];
+  const otherSwarms = { beta: ['vole', 'wren'] };
+  const intraBeta = [
+    { id: 1, type: 'message', ts: at(30), instance: 'beta-vole', data: { from: 'beta-vole', thread: 'readme', delivered_to: ['beta-wren'], text: 'beta notes' } },
+    { id: 2, type: 'message', ts: at(29), instance: 'beta-wren', data: { from: 'beta-wren', thread: 'readme', delivered_to: ['beta-vole'], reply_to: '1', text: 'looks good' } },
+  ];
+  assert.deepEqual(
+    [...outsideWork({ board, members: ['cedar'], lead: 'lead', events: intraBeta, goalStartedAt: at(60), swarm: 'alpha', otherSwarms })],
+    [],
+    'beta\'s own conversation on #readme does not mark alpha\'s card as outside-worked',
+  );
+  // Counterfactual: alpha's lead dispatches beta's bird @vole (beta-vole) on #readme, then @vole replies.
+  const dispatched = [
+    ...intraBeta,
+    { id: 3, type: 'message', ts: at(20), instance: 'alpha-lead', data: { from: 'alpha-lead', thread: 'readme', delivered_to: ['beta-vole'], text: 'update alpha readme' } },
+    { id: 4, type: 'message', ts: at(19), instance: 'beta-vole', data: { from: 'beta-vole', thread: 'readme', delivered_to: ['alpha-lead'], reply_to: '3', text: 'DELIVERED' } },
+  ];
+  assert.deepEqual(
+    [...outsideWork({ board, members: ['cedar'], lead: 'lead', events: dispatched, goalStartedAt: at(60), swarm: 'alpha', otherSwarms })],
+    [['readme', ['beta-vole']]],
+    'when alpha dispatches beta-vole on #readme, @vole\'s work and reply tie to alpha',
+  );
+});

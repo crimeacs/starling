@@ -11,7 +11,7 @@ const identity = {
 };
 Object.assign(process.env, identity);
 const {
-  applyCommitRequests, birdStatus, ownerCheckout, dropBird, ensureBirdWorktree, FlightError, mergeBird, requestCommit, reviewBird, runCli,
+  applyCommitRequests, birdStatus, ownerCheckout, dropBird, ensureBirdWorktree, flightCommits, FlightError, mergeBird, requestCommit, reviewBird, runCli,
 } = await import('./flight.mjs');
 
 const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
@@ -191,6 +191,89 @@ try {
     assert.equal(ownerCheckout('/a/starling/.worktrees/nova/ui/x.js'), '/a/starling');
     assert.equal(ownerCheckout('/a/starling/work/queue'), '/a/starling/work/queue');
     assert.equal(ownerCheckout(''), '');
+  });
+
+  t('flightCommits attributes bird commits, steward commits, and keeps credit after bird-to-bird merge; merge commits credit nobody', () => {
+    // 1. Cedar commits on bird/cedar and merges into main, then bird/cedar is dropped; credit remains with cedar.
+    const cedar = ensureBirdWorktree({ root, handle: 'cedar' }).path;
+    writeFileSync(join(cedar, 'cedar1.txt'), 'c1\n');
+    g(cedar, 'add', 'cedar1.txt');
+    g(cedar, 'commit', '-q', '-m', 'item 10: cedar part');
+    const cedarSha = g(cedar, 'rev-parse', 'HEAD');
+    const mainMerge = mergeBird({ root, handle: 'cedar', approvedBy: 'judge', sha: cedarSha }).mergeCommit;
+    dropBird({ root, handle: 'cedar' });
+
+    // 2. Wren branches from main (after cedar merged), commits, and merges bird/vole (who also committed).
+    // Counterfactual: wren merging bird/vole keeps vole's commits credited to vole, never steals them for wren,
+    // does not re-credit cedar's already-merged commit (reachable via M^1), and the merge commit credits nobody.
+    const vole = ensureBirdWorktree({ root, handle: 'vole' }).path;
+    writeFileSync(join(vole, 'vole1.txt'), 'v1\n');
+    g(vole, 'add', 'vole1.txt');
+    g(vole, 'commit', '-q', '-m', 'item 11: vole part');
+    const voleSha = g(vole, 'rev-parse', 'HEAD');
+
+    const wren = ensureBirdWorktree({ root, handle: 'wren' }).path;
+    writeFileSync(join(wren, 'wren1.txt'), 'w1\n');
+    g(wren, 'add', 'wren1.txt');
+    g(wren, 'commit', '-q', '-m', 'item 12: wren part');
+    const wrenSha = g(wren, 'rev-parse', 'HEAD');
+    g(wren, 'merge', '--no-ff', '-q', 'bird/vole', '-m', "Merge branch 'bird/vole'");
+    const birdMergeSha = g(wren, 'rev-parse', 'HEAD');
+    dropBird({ root, handle: 'vole', force: true });
+
+    // 2b. Counterfactual: M^1..M^2 excludes ancestors reachable via ANY parent of M^1 (not just M^1's first parent).
+    // Suppose bird/kite branches from an unmerged commit `sharedParent` that wren ALREADY merged via an earlier non-bird merge.
+    const shared = ensureBirdWorktree({ root, handle: 'shared' }).path;
+    writeFileSync(join(shared, 'shared-base.txt'), 'sb\n');
+    g(shared, 'add', 'shared-base.txt');
+    g(shared, 'commit', '-q', '-m', 'shared base commit');
+    const sharedSha = g(shared, 'rev-parse', 'HEAD');
+    // Wren merges bird/shared with a non-matching message so sharedSha is not attributed to 'shared',
+    // then drops bird/shared; sharedSha is ONLY reachable from wren via M1^2.
+    g(wren, 'merge', '--no-ff', '-q', 'bird/shared', '-m', 'incorporate helper base');
+    dropBird({ root, handle: 'shared', force: true });
+    // Now kite branches from sharedSha, adds kite1.txt, and wren merges bird/kite.
+    g(root, 'branch', 'bird/kite', sharedSha);
+    const kite = ensureBirdWorktree({ root, handle: 'kite' }).path;
+    writeFileSync(join(kite, 'kite1.txt'), 'k1\n');
+    g(kite, 'add', 'kite1.txt');
+    g(kite, 'commit', '-q', '-m', 'item 12b: kite part');
+    const kiteSha = g(kite, 'rev-parse', 'HEAD');
+    g(wren, 'merge', '--no-ff', '-q', 'bird/kite', '-m', "Merge branch 'bird/kite'");
+    dropBird({ root, handle: 'kite', force: true });
+
+    // 3. Steward-authored commit on main (via @starling.local author) credits that bird even on base.
+    writeFileSync(join(root, 'steward.txt'), 's\n');
+    g(root, 'add', 'steward.txt');
+    execFileSync('git', ['commit', '-q', '--author', 'finch <finch@starling.local>', '-m', 'item 13: steward commit'], {
+      cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    // 4. Direct human commit on main credits nobody.
+    writeFileSync(join(root, 'human.txt'), 'h\n');
+    g(root, 'add', 'human.txt');
+    g(root, 'commit', '-q', '-m', 'human commit');
+    const humanSha = g(root, 'rev-parse', 'HEAD');
+
+    const commits = flightCommits({ root });
+    const bySha = new Map(commits.map(c => [c.sha, c]));
+
+    assert.equal(bySha.get(cedarSha)?.by, 'cedar');
+    assert.equal(bySha.get(voleSha)?.by, 'vole', 'bird-to-bird merge keeps credit with original bird after branch drop');
+    assert.equal(bySha.get(wrenSha)?.by, 'wren');
+    assert.equal(bySha.get(kiteSha)?.by, 'kite');
+    assert.equal(bySha.has(sharedSha), false, 'M^1..M^2 excludes commits reachable via M^1 second parent');
+    assert.equal(commits.find(c => c.files.includes('steward.txt'))?.by, 'finch');
+    assert.equal(bySha.has(mainMerge), false, 'merge commit into main credits nobody');
+    assert.equal(bySha.has(birdMergeSha), false, 'bird-to-bird merge commit credits nobody');
+    assert.equal(bySha.has(humanSha), false, 'human commit on main credits nobody');
+    // Also verify CLI commits (plain & --json) works cleanly.
+    const cliOut = [];
+    assert.equal(runCli(['commits'], { root, log: l => cliOut.push(String(l)) }), 0);
+    assert.ok(cliOut.length >= commits.length);
+    cliOut.length = 0;
+    runCli(['commits', '--json'], { root, log: l => cliOut.push(String(l)) });
+    assert.equal(JSON.parse(cliOut[0]).commits.length, commits.length);
   });
 
   console.log(`git/flight.test.mjs: ${passed} checks passed`);

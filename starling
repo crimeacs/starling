@@ -228,6 +228,18 @@ async function cmdBoard(args) {
       throw new Error(`Unknown swarm id: ${swarm}. Known swarms: ${[...new Set(knownIds)].sort().join(', ') || 'none'}.`);
     }
   }
+  if (!swarm) {
+    // No swarm named and no swarm's folder: the tab the page itself opens. On a new install that is not the
+    // home swarm, whose tab holds only the room file that ships with Starling (bridge/home-tab.mjs).
+    try {
+      const response = await fetch(`${BASE_URL}/api/swarm-tabs`, { signal: AbortSignal.timeout(2500) });
+      const open = response.ok ? (await response.json()).open : null;
+      if (typeof open === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(open) && open !== 'starling') {
+        swarm = open;
+        console.error(`Swarm "${open}": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.`);
+      }
+    } catch {} // No bridge: the home swarm, and the line below says that no board is running.
+  }
   const url = new URL(BASE_URL);
   url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);
@@ -2335,9 +2347,19 @@ async function endFactsBase(record, { snap = null, ties = null } = {}) {
 // list does not change, and a bird the roster no longer knows keeps the name it has.
 async function goalTiesFor(record, { snap = null } = {}) {
   try {
-    const [es, { goalTies }] = await Promise.all([import('./bridge/end-summary.mjs'), import('./bridge/goal-ties.mjs')]);
+    const [es, { goalTies, otherSwarmsOf }, { loadSwarmEnds }] = await Promise.all([
+      import('./bridge/end-summary.mjs'),
+      import('./bridge/goal-ties.mjs'),
+      import('./bridge/swarm-end.mjs'),
+    ]);
     const who = summaryHandles(record.swarm, es);
-    const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+    const registry = loadSwarmsRegistry(RUNTIME_DIR);
+    const registered = registry.swarms?.[record.swarm] || {};
+    let remembered = null;
+    try { remembered = JSON.parse(readFileSync(join(RUNTIME_DIR, 'swarm-members.json'), 'utf-8')); } catch {}
+    const ends = loadSwarmEnds(RUNTIME_DIR);
+    const roster = readRosterSafe();
+    const otherSwarms = otherSwarmsOf({ swarm: record.swarm, registry, remembered, ends, roster, includeThreads: true });
     // The member list as endFactsFor reads it. Facts completed by the ties already hold the tied
     // birds among their members, so they are not read back as the member list.
     const members = [
@@ -2347,7 +2369,16 @@ async function goalTiesFor(record, { snap = null } = {}) {
       ...(Array.isArray(record.board) ? record.board : []).flatMap(card => [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]),
     ].map(who).filter(handle => handle && handle !== 'room');
     const whole = await readJournalEvents('');
-    const ties = goalTies({ board: record.board, events: whole, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, handle: who });
+    const ties = goalTies({
+      board: record.board,
+      events: whole,
+      goalStartedAt: record.goalStartedAt,
+      endedAt: record.endedAt,
+      members,
+      swarm: record.swarm,
+      handle: who,
+      otherSwarms,
+    });
     const stored = Array.isArray(record.goalBirds) ? spellGoalBirds(record.goalBirds, who) : null;
     return { birds: stored || ties.birds, computed: !stored, respelled: Boolean(stored) && JSON.stringify(stored) !== JSON.stringify(record.goalBirds),
       spell: list => spellGoalBirds(list, who), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };
@@ -2804,6 +2835,18 @@ async function cmdVerify(args) {
       : []),
     ...(existsSync(join(ROOT, 'validation', 'home-paths.test.mjs'))
       ? [['validation/home-paths.test.mjs', join(ROOT, 'validation', 'home-paths.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'bridge', 'home-tab.test.mjs'))
+      ? [['bridge/home-tab.test.mjs', join(ROOT, 'bridge', 'home-tab.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'antigravity-fledglings.test.mjs'))
+      ? [['validation/antigravity-fledglings.test.mjs', join(ROOT, 'validation', 'antigravity-fledglings.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'doctor-redact.test.mjs'))
+      ? [['validation/doctor-redact.test.mjs', join(ROOT, 'validation', 'doctor-redact.test.mjs'), 60000]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'hcom-release.test.mjs'))
+      ? [['validation/hcom-release.test.mjs', join(ROOT, 'validation', 'hcom-release.test.mjs'), 60000]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'stalls.test.mjs'))
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]

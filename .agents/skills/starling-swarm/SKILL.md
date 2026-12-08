@@ -23,7 +23,7 @@ The user is usually in a repo of their own, not in the Starling checkout. Every 
 
 ## 0. First Visible Action: Open the Swarm Board for the Rider
 The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
-1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
+1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=myapp`.
 2. Open it where the rider is looking:
    - **Antigravity:** delegate to the native `browser` subagent with the task "open <URL> in a foreground tab and leave it open" (Model `flash`). This opens the board in Antigravity's side pane. Do not use `open`/`curl` in the shell instead.
    - **Codex:** the built-in browser when available, otherwise `./starling board --swarm <slug>` (system browser).

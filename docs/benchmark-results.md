@@ -69,8 +69,8 @@ Fixed two environment issues in [score_commit0.py](../bench/score_commit0.py) (`
 Stage 1 hit a ceiling: the solo agent passed 99.4% of the tests, so no arm had room to do better. Stage 2 uses a task with
 no ceiling and a single number as its score.
 
-Full report: [STAGE2-REPORT.md](../work/hardbench/STAGE2-REPORT.md). Protocol, written before any arm started:
-[PROTOCOL.md](../work/hardbench/PROTOCOL.md). Audit by a bird that ran no arm: [audit.md](../work/hardbench/audit.md).
+Raw data and per-checkpoint scores: [benchmark-stage2-results.json](./benchmark-stage2-results.json).
+Oracle: [score_perf_takehome.py](../bench/score_perf_takehome.py). Integrity and anti-spoiler verifier: [verify_stage2.py](../bench/verify_stage2.py).
 
 ### Protocol
 

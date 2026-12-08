@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { homeRoomFile } from './multi-swarm.mjs';
 
 /**
  * R15: what every new bird starts with. The numbered lines under "## How a bird works" in
@@ -46,11 +47,16 @@ export function launchEnv(root, env = process.env) {
 
 /** The first prompt of an Antigravity bird: who it is, where the room is, how to send, and how a bird works. */
 export function antigravityBootstrapPrompt({ name, root, hcomEnv, room = null }) {
-  // A swarm with its own folder has its own room file there; the checkout's room belongs to the home swarm.
-  const roomDir = room && existsSync(join(room, 'PROJECT_ROOM.md')) ? room : root;
+  // A swarm with its own folder has its own room file there; in a public clone with no root PROJECT_ROOM.md,
+  // the home swarm resolves via homeRoomFile(root, join(root, 'runtime')).
+  const roomPath = room && existsSync(join(room, 'PROJECT_ROOM.md'))
+    ? join(room, 'PROJECT_ROOM.md')
+    : existsSync(join(root, 'PROJECT_ROOM.md'))
+      ? join(root, 'PROJECT_ROOM.md')
+      : homeRoomFile(root, join(root, 'runtime'));
   return [
     `You are '${name}', an official Google Antigravity collaborator in workspace ${root}.`,
-    `Read ${roomDir}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`,
+    `Read ${roomPath} first for the shared goal, file ownership, and acceptance check.`,
     `When you receive a room message, reply or send requests to peers using:`,
     `${hcomEnv} hcom send --name ${name} --json --thread <thread> --reply-to <event_id> --intent <request|inform|ack> @<peer> -- "<message>"`,
     `Never wrap Antigravity in third-party harnesses and never run 'hcom listen' on another peer's inbox; use your native Antigravity tools and invoke_subagent freely.`,

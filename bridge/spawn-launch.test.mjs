@@ -15,6 +15,7 @@ import {
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
 import { formatDoctor, redactDoctorChecks, runDoctor, versionAtLeast } from './doctor.mjs';
+import { homeRoomFile } from './multi-swarm.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
@@ -312,12 +313,24 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
   const inRoom = antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: ownRoom });
   assert.equal(inRoom.split('\n')[1], `Read ${ownRoom}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
   assert.match(inRoom.split('\n')[0], new RegExp(`in workspace ${REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.$`), 'the workspace is still the checkout');
-  // COUNTERFACTUAL: no room given, or a folder with no room file in it: the checkout's room, as before.
-  assert.equal(prompt.split('\n')[1], `Read ${REPO}/PROJECT_ROOM.md first for the shared goal, file ownership, and acceptance check.`);
+  // COUNTERFACTUAL: no room given, or a folder with no room file in it: the checkout's room (or homeRoomFile when root has no PROJECT_ROOM.md).
+  const expectedRepoRoom = existsSync(join(REPO, 'PROJECT_ROOM.md')) ? join(REPO, 'PROJECT_ROOM.md') : homeRoomFile(REPO, join(REPO, 'runtime'));
+  assert.equal(prompt.split('\n')[1], `Read ${expectedRepoRoom} first for the shared goal, file ownership, and acceptance check.`);
   assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: join(ownRoom, 'no-room-here') }).split('\n')[1], prompt.split('\n')[1]);
   const bare = join(ownRoom, 'bare');
   mkdirSync(bare);
   assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: REPO, hcomEnv: '/h', room: bare }).split('\n')[1], prompt.split('\n')[1], 'a folder that is there, with no room file in it');
+  // Isolated roots verify both cases independent of whether REPO/PROJECT_ROOM.md exists:
+  const withRoom = join(ownRoom, 'with-room');
+  mkdirSync(join(withRoom, 'runtime'), { recursive: true });
+  writeFileSync(join(withRoom, 'PROJECT_ROOM.md'), '# home\n');
+  writeFileSync(join(withRoom, 'runtime', 'swarms.json'), JSON.stringify({ swarms: { starling: { roomFile: join(ownRoom, 'ignored', 'PROJECT_ROOM.md') } } }));
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: withRoom, hcomEnv: '/h' }).split('\n')[1], `Read ${join(withRoom, 'PROJECT_ROOM.md')} first for the shared goal, file ownership, and acceptance check.`);
+  const publicClone = join(ownRoom, 'public-clone');
+  const homeRoom = join(ownRoom, 'starling-home', 'rooms', 'starling', 'PROJECT_ROOM.md');
+  mkdirSync(join(publicClone, 'runtime'), { recursive: true });
+  writeFileSync(join(publicClone, 'runtime', 'swarms.json'), JSON.stringify({ swarms: { starling: { roomFile: homeRoom } } }));
+  assert.equal(antigravityBootstrapPrompt({ name: 'agyx', root: publicClone, hcomEnv: '/h' }).split('\n')[1], `Read ${homeRoom} first for the shared goal, file ownership, and acceptance check.`);
 
   // What the script is run with and how it reads it are one pair, so the room cannot land in another argument.
   const argv = antigravitySpawnArgv({ root: '/x/starling', name: 'Plover', model: 'flash', room: ownRoom });
