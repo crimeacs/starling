@@ -3493,6 +3493,7 @@ const CLIENT_HTML = `<!doctype html>
   </aside>
 
 <script type="module" src="/ui/cockpit-client.mjs"></script>
+<script type="module" src="/ui/i18n.mjs"></script>
 </body></html>`;
 
 const FAVICON_MINI = join(ROOT, 'ui', 'assets', 'favicon.svg');
@@ -3501,6 +3502,7 @@ const STATIC_FILES = new Map([
   ['/favicon.ico', [FAVICON_MINI, 'image/svg+xml; charset=utf-8']],
   ['/favicon.svg', [FAVICON_MINI, 'image/svg+xml; charset=utf-8']],
   ['/ui/cockpit-client.mjs', [join(ROOT, 'ui', 'cockpit-client.mjs'), 'application/javascript; charset=utf-8']],
+  ['/ui/i18n.mjs', [join(ROOT, 'ui', 'i18n.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', [join(ROOT, 'ui', 'starling.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', [join(ROOT, 'ui', 'flock-stage.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/end-summary.mjs', [join(ROOT, 'ui', 'end-summary.mjs'), 'application/javascript; charset=utf-8']],
