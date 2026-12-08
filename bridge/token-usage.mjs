@@ -11,12 +11,16 @@
 //    `response_id` and `usage`); older rollouts without records fall back to the growth of
 //    `token_count.info.total_token_usage`. Native subagents are rollouts whose session_meta
 //    says source.subagent.thread_spawn.parent_thread_id = the bird's session (any depth).
-//  - Antigravity and ad-hoc birds: no transcript on the roster and no readable usage field
-//    (Antigravity keeps protobuf conversation databases): unknown, with the reason.
+//  - Antigravity: ~/.gemini/antigravity/brain/<convId>/.system_generated/logs/transcript.jsonl.
+//    Each PLANNER_RESPONSE records input_tokens (uncached), cache_read_tokens, output_tokens
+//    (and optional thinking_tokens / cache_creation_tokens). Native subagents come from
+//    readAntigravitySubagentSpecs(convId).
+//  - Ad-hoc birds without a transcript on disk: unknown, with the reason.
 //
 // TOKENS of one call: Claude input + cache_creation + cache_read + output; Codex total_tokens
-// (its input includes the cached part). `parts` keeps them apart: cache reads are usually most
-// of the total (a late call re-reads the whole context), output is what the model generated.
+// (its input includes the cached part); Antigravity input + cache_read + cache_creation + output
+// (+ thinking). `parts` keeps them apart: cache reads are usually most of the total (a late call
+// re-reads the whole context), output is what the model generated.
 //
 // THE CATEGORY RULE (deterministic; one category per model call, from what that call did):
 //  1. Each tool call the response made gets a category:
@@ -58,9 +62,10 @@
 // testing, image views as testing, test loops and temp-folder probes as testing, verdict replies
 // as review. A fresh blind sample measures v2; the first sample is not reused to judge it.
 
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { readAntigravitySubagentSpecs } from './native-children-observer.mjs';
 
 export const CATEGORIES = ['communication', 'review', 'coding', 'reading', 'testing', 'planning', 'other'];
 // A call that changes project files is coding even when it then runs the tests (lana's hand
@@ -140,10 +145,19 @@ export function categorizeCommand(command) {
 }
 
 const CLAUDE_TOOLS = {
-  coding: /^(?:Edit|Write|MultiEdit|NotebookEdit)$/,
-  reading: /^(?:Read|Grep|Glob|LSP|WebFetch|WebSearch|ListMcpResourcesTool|ReadMcpResourceTool|ReadMcpResourceDirTool)$/,
-  planning: /^(?:Agent|Task|Workflow|TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet|EnterPlanMode|ExitPlanMode|Skill)$/,
+  coding: /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$/,
+  reading: /^(?:Read|Grep|Glob|LSP|WebFetch|WebSearch|ListMcpResourcesTool|ReadMcpResourceTool|ReadMcpResourceDirTool|read_file|view_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir|read_url_content|search_web|read_board|read_terminal)$/,
+  planning: /^(?:Agent|Task|Workflow|TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet|EnterPlanMode|ExitPlanMode|Skill|update_focus|update_steps|manage_task|schedule|enter_plan_mode|exit_plan_mode|swarm|swarm_wait)$/,
   communication: /^(?:SendMessage|AskUserQuestion|PushNotification)$/,
+};
+
+const unquoteArg = val => {
+  if (typeof val !== 'string') return '';
+  const t = val.trim();
+  if (t.startsWith('"') && t.endsWith('"')) {
+    try { return JSON.parse(t); } catch {}
+  }
+  return t;
 };
 
 /** Category of one tool call {name, input}. Returns { category, rule }. */
@@ -151,11 +165,15 @@ export function categorizeTool(call) {
   const name = String(call?.name || '');
   const input = call?.input;
   if (name === 'Bash') return categorizeCommand(input?.command);
+  if (name === 'run_command') return categorizeCommand(unquoteArg(input?.CommandLine ?? input?.command ?? ''));
+  if (name === 'command_status' || name === 'send_command_input') return { category: 'other', rule: `tool:${name}` };
   // Looking at a picture is checking rendered output (a screenshot the bird just took).
   if (name === 'Read' && IMAGE.test(String(input?.file_path || ''))) return { category: 'testing', rule: 'tool:Read-image' };
+  if (name === 'read_file' && IMAGE.test(unquoteArg(input?.Path ?? input?.path ?? input?.file_path ?? ''))) return { category: 'testing', rule: 'tool:read_file-image' };
+  if (name === 'webview_browser' || name === 'browser_subagent') return { category: 'testing', rule: 'tool:browser' };
   if (name === 'exec' || name === 'js') return categorizeCodexScript(typeof input === 'string' ? input : JSON.stringify(input ?? ''));
-  if (/^(?:spawn_agent)$/.test(name)) return { category: 'planning', rule: 'tool:spawn' };
-  if (/^(?:send_message|followup_task)$/.test(name)) return { category: 'communication', rule: 'tool:agent-message' };
+  if (/^(?:spawn_agent|invoke_subagent|define_subagent|manage_subagents)$/.test(name)) return { category: 'planning', rule: 'tool:spawn' };
+  if (/^(?:send_message|followup_task|post_message|ask_question|notify_user)$/.test(name)) return { category: 'communication', rule: 'tool:agent-message' };
   for (const [category, re] of Object.entries(CLAUDE_TOOLS)) if (re.test(name)) return { category, rule: `tool:${name}` };
   if (/^mcp__(?:claude-in-chrome|playwright)/.test(name)) return { category: 'testing', rule: 'tool:browser' };
   if (/^mcp__/.test(name) && /(?:search|read|get|list|query|fetch)/i.test(name.split('__').pop())) return { category: 'reading', rule: 'tool:mcp-read' };
@@ -304,6 +322,51 @@ function codexParser({ sessionId }) {
   return state;
 }
 
+function antigravityParser({ sessionId }) {
+  const turns = new Map();
+  let lineNo = 0;
+  return {
+    turns,
+    sessionId,
+    wants: line => line.includes('"PLANNER_RESPONSE"'),
+    line(entry) {
+      lineNo++;
+      if (entry?.type !== 'PLANNER_RESPONSE') return;
+      const hasUsage = entry.input_tokens !== undefined
+        || entry.cache_read_tokens !== undefined
+        || entry.cache_creation_tokens !== undefined
+        || entry.output_tokens !== undefined
+        || entry.thinking_tokens !== undefined;
+      if (!hasUsage) return;
+      const id = `L${lineNo}`;
+      const calls = (Array.isArray(entry.tool_calls) ? entry.tool_calls : [])
+        .filter(tc => tc && tc.name)
+        .map(tc => ({ name: tc.name, input: tc.args ?? tc.input ?? {} }));
+      const text = typeof entry.content === 'string' ? entry.content.trim() : '';
+      const hasText = Boolean(text);
+      const hasThinking = Boolean(entry.thinking || num(entry.thinking_tokens) > 0);
+      const parts = {
+        input: num(entry.input_tokens),
+        cacheRead: num(entry.cache_read_tokens),
+        cacheWrite: num(entry.cache_creation_tokens),
+        output: num(entry.output_tokens) + num(entry.thinking_tokens),
+      };
+      const tokens = parts.input + parts.cacheRead + parts.cacheWrite + parts.output;
+      turns.set(id, {
+        id,
+        ts: entry.created_at || null,
+        calls,
+        hasText,
+        ...(hasText ? { textHead: text.slice(0, 80) } : {}),
+        hasThinking,
+        parts,
+        tokens,
+        category: null,
+      });
+    },
+  };
+}
+
 // ---- Incremental file reading.
 
 const CHUNK = 4 << 20;
@@ -376,11 +439,93 @@ function sessionDay(path) {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
 }
 
+const AGY_CONV_ID_RE = /^[a-z0-9][a-z0-9_-]{2,}$/i;
+const agyTranscriptMemo = new Map(); // path -> { key, tail, summary }
+
+function readAntigravityTranscriptSummary(p) {
+  let st;
+  try {
+    st = statSync(p);
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const key = `${st.ino}:${st.dev}:${st.mtimeMs}:${st.size}`;
+  const hit = agyTranscriptMemo.get(p);
+  if (hit && hit.key === key) return hit.summary;
+
+  let tail = hit?.tail;
+  if (!tail) {
+    const reset = () => antigravityParser({ sessionId: null });
+    tail = { path: p, parser: reset(), reset, offset: 0, remainder: '', ino: null, size: 0, complete: false };
+  }
+  readNew(tail, { bytes: Infinity });
+  const summary = summarize(turnsOf(tail.parser));
+  if (agyTranscriptMemo.size > 256) agyTranscriptMemo.delete(agyTranscriptMemo.keys().next().value);
+  agyTranscriptMemo.set(p, { key, tail, summary });
+  return summary;
+}
+
+function antigravityChildSpecs(convId, baseBrainDir) {
+  const specs = readAntigravitySubagentSpecs(convId, { brainDir: baseBrainDir });
+  const out = [];
+  for (const [cid, spec] of specs) {
+    out.push({
+      path: join(baseBrainDir, cid, '.system_generated', 'logs', 'transcript.jsonl'),
+      id: cid,
+      name: spec.role || `Subagent ${cid.slice(0, 8)}`,
+      kind: spec.kind || 'antigravity-subagent',
+    });
+  }
+  return out;
+}
+
+function formatAntigravityChild(k, summary) {
+  if (!summary) return { id: k.id, name: k.name, kind: k.kind, total: null, byCategory: null, parts: null, turns: 0 };
+  return {
+    id: k.id,
+    name: k.name,
+    kind: k.kind,
+    total: summary.total,
+    byCategory: summary.byCategory,
+    outputByCategory: summary.outputByCategory,
+    parts: summary.parts,
+    turns: summary.turns,
+  };
+}
+
+/**
+ * Read real Antigravity conversation + spawned subagent token telemetry from
+ * `<brainDir>/<convId>/.system_generated/logs/transcript.jsonl`, memoized by `(ino, dev, mtimeMs, size)`.
+ * Returns `null` when no transcript exists on disk.
+ */
+export function readAntigravityTranscriptTokens(convId, { brainDir, now = () => Date.now() } = {}) {
+  if (!convId || !AGY_CONV_ID_RE.test(convId)) return null;
+  const baseBrainDir = brainDir || join(homedir(), '.gemini', 'antigravity', 'brain');
+  const p = join(baseBrainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+  const own = readAntigravityTranscriptSummary(p);
+  if (!own) return null;
+
+  const children = antigravityChildSpecs(convId, baseBrainDir)
+    .map(k => formatAntigravityChild(k, readAntigravityTranscriptSummary(k.path)));
+  return {
+    ...own,
+    children,
+    source: 'antigravity-transcript',
+    asOf: new Date(now()).toISOString(),
+    unknown: false,
+  };
+}
+
 /**
  * Token use of hcom birds, read from their harnesses' own records and kept up to date by
  * reading only appended bytes. `usageFor(row)` never touches the disk; `refresh(rows)` does.
  */
-export function createTokenLedger({ codexSessionsDir = join(homedir(), '.codex', 'sessions'), now = () => Date.now() } = {}) {
+export function createTokenLedger({
+  codexSessionsDir = join(homedir(), '.codex', 'sessions'),
+  antigravityBrainDir = join(homedir(), '.gemini', 'antigravity', 'brain'),
+  now = () => Date.now(),
+} = {}) {
   const tails = new Map(); // path -> tail
   const codexMeta = new Map(); // rollout path -> { id, parent, name, kind } | null
   const results = new Map(); // row key -> tokens
@@ -390,7 +535,11 @@ export function createTokenLedger({ codexSessionsDir = join(homedir(), '.codex',
   const tailFor = (path, harness, sessionId) => {
     let tail = tails.get(path);
     if (!tail) {
-      const reset = () => (harness === 'claude' ? claudeParser({ sessionId }) : codexParser({ sessionId }));
+      const reset = () => (
+        harness === 'claude' ? claudeParser({ sessionId })
+          : harness === 'antigravity' ? antigravityParser({ sessionId })
+            : codexParser({ sessionId })
+      );
       tail = { path, harness, parser: reset(), reset, offset: 0, remainder: '', ino: null, size: 0, changed: true };
       tails.set(path, tail);
     }
@@ -463,6 +612,31 @@ export function createTokenLedger({ codexSessionsDir = join(homedir(), '.codex',
     return out;
   };
 
+  const antigravityChildren = convId => antigravityChildSpecs(convId, antigravityBrainDir);
+
+  const resolveRowSource = row => {
+    if (row?.tool === 'claude') {
+      return { harness: 'claude', transcriptPath: row.transcript_path || null, sessionId: row.session_id || null };
+    }
+    if (row?.tool === 'codex') {
+      return { harness: 'codex', transcriptPath: row.transcript_path || null, sessionId: row.session_id || null };
+    }
+    const agyCid = row?.antigravity_conversation_id
+      || ((row?.tool === 'antigravity' || row?.tool === 'adhoc') ? row?.session_id : null);
+    if (row?.tool === 'antigravity') {
+      const transcriptPath = row.transcript_path
+        || (agyCid && AGY_CONV_ID_RE.test(agyCid)
+          ? join(antigravityBrainDir, agyCid, '.system_generated', 'logs', 'transcript.jsonl')
+          : null);
+      return { harness: 'antigravity', transcriptPath, sessionId: agyCid || null };
+    }
+    if (row?.tool === 'adhoc' && agyCid && AGY_CONV_ID_RE.test(agyCid)) {
+      const p = join(antigravityBrainDir, agyCid, '.system_generated', 'logs', 'transcript.jsonl');
+      if (existsSync(p)) return { harness: 'antigravity', transcriptPath: p, sessionId: agyCid };
+    }
+    return { harness: null, transcriptPath: row?.transcript_path || null, sessionId: row?.session_id || null };
+  };
+
   const keyOf = row => `${row.name}|${row.session_id || ''}|${row.transcript_path || ''}`;
 
   return {
@@ -476,32 +650,49 @@ export function createTokenLedger({ codexSessionsDir = join(homedir(), '.codex',
       for (const row of rows || []) {
         if (!row?.name) continue;
         const key = keyOf(row);
-        const harness = row.tool === 'claude' ? 'claude' : row.tool === 'codex' ? 'codex' : null;
-        if (!harness || !row.transcript_path) {
+        const { harness, transcriptPath, sessionId } = resolveRowSource(row);
+        if (!harness || !transcriptPath) {
           results.set(key, { total: null, byCategory: null, children: [], source: null, asOf: new Date(now()).toISOString(), turns: 0, unknown: true,
             reason: harness ? 'no transcript on the hcom roster'
               : row.tool === 'adhoc' ? 'joined hcom ad hoc: hcom holds no transcript for it'
                 : `${row.tool || 'this harness'} records no readable token usage` });
           continue;
         }
-        if (!existsSync(row.transcript_path)) {
+        if (!existsSync(transcriptPath)) {
           results.set(key, { total: null, byCategory: null, children: [], source: null, asOf: new Date(now()).toISOString(), turns: 0, unknown: true, reason: 'transcript file not found' });
           continue;
         }
-        const own = tailFor(row.transcript_path, harness, row.session_id || null);
-        const kids = harness === 'claude' ? claudeChildren(row.transcript_path) : codexChildren(own.parser.sessionId || row.session_id);
-        const kidTails = kids.map(k => ({ k, tail: tailFor(k.path, harness, harness === 'codex' ? k.id : null) }));
+        const own = tailFor(transcriptPath, harness, sessionId);
+        const kids = harness === 'claude' ? claudeChildren(transcriptPath)
+          : harness === 'antigravity' ? antigravityChildren(own.parser.sessionId || sessionId)
+            : codexChildren(own.parser.sessionId || sessionId);
+        const kidTails = kids.map(k => ({
+          k,
+          present: existsSync(k.path),
+          tail: tailFor(k.path, harness, harness === 'claude' ? null : k.id),
+        }));
         if (!own.complete || kidTails.some(x => !x.tail.complete)) continue;
         if (!own.changed && !kidTails.some(x => x.tail.changed) && results.has(key)) continue;
         own.changed = false;
-        const children = kidTails.map(({ k, tail }) => {
+        const children = kidTails.map(({ k, present, tail }) => {
           tail.changed = false;
+          if (harness === 'antigravity') return formatAntigravityChild(k, present ? summarize(turnsOf(tail.parser)) : null);
           const s = summarize(turnsOf(tail.parser));
-          return { name: k.name, kind: k.kind, ...(k.depth > 1 ? { depth: k.depth } : {}), total: s.total, byCategory: s.byCategory, parts: s.parts, turns: s.turns };
+          return {
+            name: k.name,
+            kind: k.kind,
+            ...(k.depth > 1 ? { depth: k.depth } : {}),
+            total: s.total,
+            byCategory: s.byCategory,
+            parts: s.parts,
+            turns: s.turns,
+          };
         });
         const s = summarize(turnsOf(own.parser));
-        results.set(key, { ...s, children, source: harness === 'claude' ? 'claude-transcript' : 'codex-rollout',
-          asOf: new Date(now()).toISOString(), unknown: false });
+        const source = harness === 'claude' ? 'claude-transcript'
+          : harness === 'antigravity' ? 'antigravity-transcript'
+            : 'codex-rollout';
+        results.set(key, { ...s, children, source, asOf: new Date(now()).toISOString(), unknown: false });
       }
     },
     /** The bird's token use as last read, or null when it has not been read yet. */
@@ -511,19 +702,21 @@ export function createTokenLedger({ codexSessionsDir = join(homedir(), '.codex',
     /** Every counted model call of a row and its children, for the dump. */
     turnsFor(row) {
       const out = [];
-      const harness = row.tool === 'claude' ? 'claude' : row.tool === 'codex' ? 'codex' : null;
-      if (!harness || !row.transcript_path || !tails.has(row.transcript_path)) return out;
-      const own = tails.get(row.transcript_path);
-      const sessionId = own.parser.sessionId || row.session_id || basename(row.transcript_path, '.jsonl');
+      const { harness, transcriptPath, sessionId: resolvedSid } = resolveRowSource(row);
+      if (!harness || !transcriptPath || !tails.has(transcriptPath)) return out;
+      const own = tails.get(transcriptPath);
+      const sessionId = own.parser.sessionId || resolvedSid || basename(transcriptPath, '.jsonl');
       const push = (parser, child, sid) => {
         for (const t of turnsOf(parser)) out.push({ turnId: `${harness}:${sid}:${t.id}`, harness, sessionId: sid, agent: row.name, child, ts: t.ts,
           tokens: t.tokens, parts: t.parts, category: t.category, rule: t.rule, tools: t.calls.map(c => c.name) });
       };
       push(own.parser, null, sessionId);
-      const kids = harness === 'claude' ? claudeChildren(row.transcript_path) : codexChildren(sessionId);
+      const kids = harness === 'claude' ? claudeChildren(transcriptPath)
+        : harness === 'antigravity' ? antigravityChildren(sessionId)
+          : codexChildren(sessionId);
       for (const k of kids) {
         const tail = tails.get(k.path);
-        if (tail) push(tail.parser, k.name, harness === 'claude' ? `${sessionId}/${k.id}` : k.id);
+        if (tail) push(tail.parser, k.name, harness === 'claude' || harness === 'antigravity' ? `${sessionId}/${k.id}` : k.id);
       }
       return out;
     },
