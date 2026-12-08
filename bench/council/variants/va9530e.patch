@@ -149,7 +149,7 @@ index 3530f911355fcf6e8be67d96db859683784a141a..b357b0f92b5beffe1ac0c288288eda63
    // 7. Parallel multi-swarm session partitioning & ?swarm=<id> subtab isolation
    const multi = partitionSwarmSessions({
 @@ -533,8 +560,10 @@ function readFileSyncSafe(p) {
-   assert.equal(distillSwarmTabLabel(swMmof.inferredGoal.headline, 'mmof'), 'Double the Money');
+   assert.equal(distillSwarmTabLabel(swArbor.inferredGoal.headline, 'arbor'), 'Build the Index');
  
 -  const multiSnap = await fetch(`http://127.0.0.1:${port}/api/snapshot`).then(r => r.json());
 +  const multiSnap = liveMissing ? { swarms: [] } : await fetch(`http://127.0.0.1:${port}/api/snapshot`).then(r => r.json());

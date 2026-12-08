@@ -16,12 +16,12 @@ index 5d4ebcd0349a6542749fe16bef38c4d40d770326..71f9073264483742fd8b6733c096e446
 +  const ex = (id, to, thread, sec, from = 'titan') => timed(message(id, from, '[phase: explore] DECOUPLED EXPLORATION. CANDIDATE: <your strongest thesis>', to,
 +    { intent: 'request', thread }), sec);
 +  const cand = (id, from, thread, rt, sec) => timed(message(id, from, 'CANDIDATE: the edge is pre-event modelling.', 'titan', { thread, reply_to: String(rt) }), sec);
-+  const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/SNIPERS7_PLAYBOOK.md] Audit it.', 'judge',
-+    { intent: 'request', thread: 'top100-w2-kalshi' }), 700);
-+  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'top100-w2-kalshi', reply_to: '5903' }), 900);
++  const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/GUIDE_PLAYBOOK.md] Audit it.', 'judge',
++    { intent: 'request', thread: 'round2-venue-a' }), 700);
++  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'round2-venue-a', reply_to: '5903' }), 900);
 +  const wave = (polyThread, polySec, from) => [
-+    ex(5766, 'kiri', 'top100-w2-kalshi', 0), ex(5769, 'sora', polyThread, polySec, from),
-+    cand(5800, 'kiri', 'top100-w2-kalshi', 5766, 300), cand(5872, 'sora', polyThread, 5769, 400), judge, accept];
++    ex(5766, 'kiri', 'round2-venue-a', 0), ex(5769, 'sora', polyThread, polySec, from),
++    cand(5800, 'kiri', 'round2-venue-a', 5766, 300), cand(5872, 'sora', polyThread, 5769, 400), judge, accept];
 +  const cards = board(wave('top100-w2-poly', 0));
 +  assert.deepEqual(open(cards), [], 'both slices of the fan-out close with the round');
 +  const poly = cards.find(c => c.id.startsWith('post-5769'));
@@ -85,7 +85,7 @@ index 0c7f341fe795badc7cb91c82dc4ffb05e7cfa4a8..d4fde2f486e90b684cc1c11603a72d61
  const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
  
 +// Parallel explorations are one round. A lead fans an explore out to several birds at once,
-+// one thread per slice ("top100-w2-kalshi", "top100-w2-poly"), and the round's judge then runs
++// one thread per slice ("round2-venue-a", "top100-w2-poly"), and the round's judge then runs
 +// on just one of those threads. Explore requests from one author, sent within two minutes of
 +// each other, on threads that differ in exactly one hyphen segment, share a round.
 +const FANOUT_MS = 120000;
