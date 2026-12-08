@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.2.0 (2026-12-08)
+
+See the [v0.2.0 release notes](docs/launch/release-notes-v0.2.0.md).
+
+### Added
+
+- **Persistent Swarm Maintainer (`@warden`):** before completing a goal (`stage.lifecycle.complete === true`), on `./starling end --swarm <id>`, or on demand (`./starling maintainer fix --swarm <id>`, `./starling end --swarm <id> --maintainer-fix`), `@warden` reads the goal journal, measured token/latency/Help-Board telemetry, and its durable cross-swarm lesson memory (`~/.starling/maintainer/MEMORY.md` and `ledger.jsonl`, seeded from historical `docs/retrospectives/*.md`). Lesson memory and diffs are scrubbed of home paths and credential patterns and persisted atomically. In `fix` mode, `@warden` edits an isolated `bird/maintainer-<swarm>-<key>` worktree, enforces protected-path and executable-code fences plus `node --check`, `ui/validate-ui.mjs`, and unit tests before committing, and exposes `./starling maintainer status`, `memory`, `prs`, `sync-prs`, and `fix` alongside the Cockpit `@warden` HUD badge and panel.
+- **Autonomous utilization reconciler and AI control monitor:** `reconcileBoardUtilization` wakes idle owners or reviewers whose `Doing` or `Review` cards have gone quiet, steers idle `listening` birds to unclaimed `To do` cards, unanswered help requests, and cross-provider outside Judge reviews, and projects live help-claim latency metrics (`helpMetrics`). The stage splits the `To do` column horizontally into tasks (top) and unassigned `Help` cards (bottom) with live resolved/latency HUD details. `bridge/control-monitor.mjs` checks for unowned evaluator/scorer edits (`eval-tamper`) and unquoted grader-bypass proposals (`grader-bypass`) and surfaces targeted alerts in the Inspector Help Board and HUD. See [docs/help-board.md](docs/help-board.md).
+- **Stage 2 ceiling-free benchmark results and offline counterfactual verifier:** published Stage 2 results ([docs/benchmark-results.md](docs/benchmark-results.md), [docs/benchmark-stage2-results.json](docs/benchmark-stage2-results.json)) on Anthropic's performance take-home (`147,734` baseline cycles, lower is better, 15 minutes): three solo Opus 5.5 runs stopped at `1,304–1,329` cycles (best of 3: `1,304` at `459,619` billable-eq tokens), 2 native subagents reached `1,124` cycles at `306,177` tokens, and a Starling phased swarm reached `1,131` cycles at `528,916` tokens (`443,685` builders + `85,231` judge; `1,198` by ~6 minutes). One run each for the subagent and swarm arms, so they tie while native subagents spent 42% fewer tokens on a single-file task with a complete built-in test. `bench/verify_stage2.py --counterfactual` verifies pinned SHA-256 cycle ground truth, transcript token and API call totals, zero cross-arm leaks, anti-spoiler scanning, derived solo/`x_best3` aggregates, and `docs/benchmark-results.md` figures under counterfactual mutations.
+- **Antigravity native fledglings and subagent token telemetry:** O(1) ~40ms child subagent discovery (`readAntigravitySubagentSpecs` paired with `GetConversation`) replaces slow `ListConversations` sweeps that timed out past 8s on busy Language Server instances. Multi-subagent parallel turns and `manage_subagents` `kill` transitions are tracked alongside a 30s status cache to prevent fledgling state flicker, and the Inspector displays native parent + fledgling token breakdown bars.
+- **Path-redacted doctor output and Antigravity LS health check (`./starling doctor --redact`):** `./starling doctor --redact` and `./starling doctor --json --redact` strip local checkout, home, registered swarm, and Claude parent-trust paths while preserving check names, levels, and diagnostics for safe bug reports (closes GitHub Issue #2). `doctor` also reports Antigravity Language Server health alongside `agentapi` availability.
+- **Newcomer first-swarm default tab (`bridge/home-tab.mjs`):** newcomers opening the board for the first time land on their first swarm tab by default.
+
+### Changed
+
+- **Agent-only Help Board:** `./starling escalate` (with `--impossible` and `--whistleblow`) delivers escalations straight to the swarm lead's inbox (`[LEAD DECISION FOR @<lead>]`, `[IMPOSSIBLE TASK FOR @<lead>]`, `[INTEGRITY WHISTLEBLOW FOR @<lead>]`) and closes via `./starling work done <id> --swarm <id> --as <lead>` instead of parking human decision buttons on the board. Self-escalations posted by the lead auto-close with a reminder to decide within goal rails or ask the user directly in the lead's native main chat session.
+- **20× faster `git flight` commit attribution:** `flightCommits` in `git/flight.mjs` replaces per-branch and per-merge `rev-list` spawns with a batched 3-call DAG walk (`~3.5 s` down to `~160 ms` on 350+ commits), eliminating `[starling-who]` timeouts during `./starling who` and end-summary checks while preserving bird-to-bird merge attribution.
+- **Cross-swarm generic `#thread` isolation:** `goalTies` and `otherSwarmsOf` in `bridge/goal-ties.mjs` isolate concurrent swarms that share generic thread names (such as `#readme`) in the same hours, while preserving R11 ties when an outside bird is dispatched/invited on a card thread or posts uncontested. Resolves the v0.1.2 cross-swarm thread collision limit.
+- **Copyable `CONTRIBUTING.md` commands and `bash -n` docs validator:** replaced unquoted `<placeholder>` tokens in [CONTRIBUTING.md](CONTRIBUTING.md) worktree, review, and merge examples with runnable `@heron` / `@merlin` examples and a quoted `"$SHA"` variable (closes GitHub Issue #1). `validation/docs-commands.test.mjs` now syntax-checks all `CONTRIBUTING.md` bash blocks with `bash -n` and rejects unquoted angle-bracket placeholders.
+
+### Fixed
+
+- **Fileless-goal `Finished` end-summary recognition (`isBirdFinished`):** cited, verdict-backed bird summaries for goals that name no single file now mark the ended board `Finished` when no bird branch is unmerged, while keeping summaries marked unfinished if their conclusion, means, or next steps state that work is partial or awaiting verdicts.
+- **Window-evicted `Progress: #<id>` stand-in card handoffs (`handoffOnProgress`):** when the original request fell out of the 2,000-event window, a bird's `Progress: #<id>` stand-in card in `Doing` now moves to `Review` when that bird submits its branch head to a reviewer on the same thread instead of staying stranded behind a duplicate card.
+- **`.gemini` `TMPDIR` self-match in `validation/global-install.test.mjs`:** strips the temporary fixture root before checking that `install.sh` leaves no `~/.gemini` entries, preventing false failures when `TMPDIR` itself sits inside a `.gemini` directory.
+
+### What was not verified
+
+- Starting a swarm from inside the Claude Code `/starling-swarm` slash command, inside Codex, or inside Antigravity was not run end-to-end inside those app UIs; the underlying `starling` commands and bridges were tested from shells and automated suites.
+- Linux remains untested.
+- Optional live-harness, browser-UI, and cleaned `/private/tmp/starling-stage2-perf/` workspace re-scoring checks require live CLI logins, an active Antigravity Language Server, or the original candidate workspaces and are verified offline via mocked/pinned suites on a clean checkout.
+
+### Known limits
+
+- Alpha, developed on macOS; Linux is untested and Windows is not supported.
+- Antigravity runs only inside Google's official app.
+- `"Finished?"` needs to know the lead's turn is over. A lead whose state cannot be read (such as an Antigravity lead with the app closed), a card left in `Doing` undelivered, or an unreleased work item keeps the swarm from ending by itself.
+- For a goal that names no single file, Starling's own mechanical end summary cannot name what was delivered; a cited, verdict-backed bird-written summary can.
+- A single foreground shell command that runs longer than 12 minutes still reads as a stuck bird: run it in the background and wait with `hcom listen N`.
+- `@warden` opens GitHub pull requests autonomously only when an upstream target (`git config starling.maintainer.upstream <owner/repo>`) and `gh` authentication are configured; otherwise verified `bird/maintainer-*` fix branches and patch packets queue locally until `./starling maintainer sync-prs`.
+
 ## v0.1.2 (2026-12-07)
 
 ### Changed
