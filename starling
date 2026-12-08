@@ -3249,21 +3249,24 @@ function hcomSupportsInstanceName() {
 // Release A1 (6): what a first spawn needs, each problem with its fix. Reads only.
 async function cmdDoctor(args) {
   const json = args.includes('--json');
-  const unknown = args.filter(a => a !== '--json');
-  if (unknown.length) throw new Error('Usage: ./starling doctor [--json]');
-  const { runDoctor, formatDoctor } = await import('./bridge/doctor.mjs');
-  const checks = runDoctor({ root: ROOT, swarms: loadSwarmsRegistry(RUNTIME_DIR).swarms });
+  const redact = args.includes('--redact');
+  const unknown = args.filter(a => a !== '--json' && a !== '--redact');
+  if (unknown.length) throw new Error('Usage: ./starling doctor [--json] [--redact]');
+  const { runDoctor, formatDoctor, redactDoctorChecks } = await import('./bridge/doctor.mjs');
+  const swarms = loadSwarmsRegistry(RUNTIME_DIR).swarms;
+  const checks = runDoctor({ root: ROOT, swarms });
   // R14: a harness account that is out of capacity on this machine. A warning: the other harnesses still spawn.
   const { groundedLines } = await import('./bridge/harness-capacity.mjs');
   for (const line of groundedLines(RUNTIME_DIR)) {
     checks.push({ name: 'capacity', level: 'warn', detail: line, fix: 'spawn a bird on another harness, wait for the reset, or pass --force to spawn and dispatch' });
   }
-  const outChecks = sameFolder(process.cwd(), ROOT)
+  const runnableChecks = sameFolder(process.cwd(), ROOT)
     ? checks
     : checks.map(c => (c.fix ? { ...c, fix: runnableText(c.fix, RUNNABLE) } : c));
-  if (json) console.log(JSON.stringify({ ok: !checks.some(c => c.level === 'fail'), checks: outChecks }, null, 2));
-  else console.log(`Starling doctor (${ROOT})\n${formatDoctor(outChecks)}`);
-  if (checks.some(c => c.level === 'fail')) process.exitCode = 1;
+  const outChecks = redact ? redactDoctorChecks(runnableChecks, { root: ROOT, home: homedir(), swarms }) : runnableChecks;
+  if (json) console.log(JSON.stringify({ ok: !outChecks.some(c => c.level === 'fail'), checks: outChecks }, null, 2));
+  else console.log(`Starling doctor (${redact ? '<starling-root>' : ROOT})\n${formatDoctor(outChecks)}`);
+  if (outChecks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 
 async function cmdGoal(args) {
@@ -3918,7 +3921,7 @@ const CLI_COMMANDS = {
     switches: '--yolo --worktree --trust --no-wait --ghostty --force', values: '--model -m --effort --task --name --swarm --writable', min: 1, max: 1, noun: 'harness (claude, codex, or antigravity)',
   }],
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
-  doctor: ['[--json]', { switches: '--json' }],
+  doctor: ['[--json] [--redact]', { switches: '--json --redact' }],
   down: [''],
   up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
     switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',

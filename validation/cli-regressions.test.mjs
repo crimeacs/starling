@@ -677,6 +677,70 @@ test('doctor checks the effective Git identity even when user.email is configure
   assert.equal(identity().level, 'ok');
 });
 
+test('doctor --redact omits checkout, home, and registered swarm trust paths while keeping check names and levels', t => {
+  const { fixture, run } = cliFixture(t);
+  const home = join(fixture, 'home');
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'starling-doctor-ws-')));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const corp = join(workspace, 'corp');
+  const orbitDir = join(corp, 'apps', 'orbit');
+  const untrustedDir = join(workspace, 'untrusted-room');
+  mkdirSync(orbitDir, { recursive: true });
+  mkdirSync(untrustedDir, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  git(fixture, 'init', '-q');
+  git(fixture, 'config', 'user.name', 'Fixture');
+  git(fixture, 'config', 'user.email', 'fixture@example.invalid');
+  git(corp, 'init', '-q');
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({
+    swarms: { orbit: { directory: orbitDir }, untrusted: { directory: untrustedDir } },
+  }));
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({
+    projects: { [fixture]: { hasTrustDialogAccepted: true }, [corp]: { hasTrustDialogAccepted: true } },
+  }));
+
+  const plainJson = run('doctor', '--json');
+  const plain = JSON.parse(plainJson);
+  for (const exposed of [fixture, orbitDir, corp, untrustedDir]) {
+    assert.ok(plainJson.includes(exposed), `default doctor --json includes ${exposed}`);
+  }
+  const redactedJson = run('doctor', '--json', '--redact');
+  const redacted = JSON.parse(redactedJson);
+  assert.equal(redacted.ok, plain.ok);
+  assert.deepEqual(redacted.checks.map(c => [c.name, c.level]), plain.checks.map(c => [c.name, c.level]));
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!redactedJson.includes(secret), `redacted JSON must omit ${secret}`);
+  }
+  const byName = name => redacted.checks.find(c => c.name === name);
+  assert.equal(byName('Codex').detail, 'Codex fixture (<starling-root>/runtime/bin/codex)');
+  assert.equal(byName('trust starling').detail, '<starling-root>');
+  assert.equal(byName('trust orbit').detail, '<swarm:orbit> (via <parent-trust>)');
+  assert.match(byName('trust untrusted').detail, /^<swarm:untrusted>: not trusted;/);
+
+  const redactedText = run('doctor', '--redact');
+  assert.match(redactedText, /^Starling doctor \(<starling-root>\)\n/);
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!redactedText.includes(secret), `redacted text must omit ${secret}`);
+  }
+
+  // Also when invoked from outside the checkout (where runnableText turns ./starling into <ROOT>/starling).
+  const runOutside = (...args) => execFileSync(process.execPath, [join(fixture, 'starling'), ...args], {
+    cwd: workspace, encoding: 'utf-8', env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, STARLING_PORT: '1' }, stdio: 'pipe',
+  });
+  const outsideJson = runOutside('doctor', '--json', '--redact');
+  const outsideParsed = JSON.parse(outsideJson);
+  assert.deepEqual(outsideParsed.checks.map(c => [c.name, c.level]), plain.checks.map(c => [c.name, c.level]));
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!outsideJson.includes(secret), `outside --json --redact must omit ${secret}`);
+  }
+  const outsideText = runOutside('doctor', '--redact');
+  assert.match(outsideText, /^Starling doctor \(<starling-root>\)\n/);
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!outsideText.includes(secret), `outside --redact text must omit ${secret}`);
+  }
+});
+
 test('up registers a new swarm and reports why its requested birds could not start', async t => {
   const { fixture } = cliFixture(t);
   for (const path of ['adapter', 'bridge', 'ui']) cpSync(join(root, path), join(fixture, path), { recursive: true });

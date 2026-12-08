@@ -1,9 +1,9 @@
 // Release A1 (6): `./starling doctor` checks what a first spawn needs (node, git, hcom, a harness, its login,
 // Claude Code's folder trust) and gives the fix for each problem. It reads only; it changes nothing.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { claudeTrustedKey, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
 // node:sqlite loads without --experimental-sqlite from 22.13 (22.12 and 23.0-23.3 lack it), so doctor also
@@ -87,6 +87,7 @@ export function runDoctor({
   readConfig = () => readClaudeConfig(join(home, '.claude.json')),
   gitTop = exec === spawnSync ? gitMainTop : gitTopVia(exec),
   exists = existsSync,
+  redact = false,
 } = {}) {
   const checks = [];
   const add = (name, level, detail, fix) => checks.push({ name, level, detail, ...(fix ? { fix } : {}) });
@@ -149,7 +150,85 @@ export function runDoctor({
       }
     }
   }
-  return checks;
+  return redact ? redactDoctorChecks(checks, { root, home, swarms }) : checks;
+}
+
+const stripTrailingSlash = p => (p && p.length > 1 ? p.replace(/\/+$/, '') : p);
+const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function pathVariants(dir) {
+  const clean = stripTrailingSlash(String(dir || ''));
+  if (!clean || clean === '/') return [];
+  const out = [clean];
+  try {
+    const resolved = stripTrailingSlash(resolve(clean));
+    if (resolved && resolved !== '/' && !out.includes(resolved)) out.push(resolved);
+  } catch {}
+  try {
+    const real = stripTrailingSlash(realpathSync(clean));
+    if (real && real !== '/' && !out.includes(real)) out.push(real);
+  } catch {}
+  return out;
+}
+
+function replacePathToken(text, target, token) {
+  const re = new RegExp(`(^|[^A-Za-z0-9_./~-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_.-]|\\.(?![A-Za-z0-9_.-]))`, 'g');
+  return text.replace(re, (_, before) => `${before}${token}`);
+}
+
+/**
+ * Redact local checkout, home, registered swarm, and Claude parent-trust paths from doctor checks
+ * while keeping every check's `name` and `level` intact.
+ */
+export function redactDoctorChecks(checks, { root = '', home = homedir(), swarms = {} } = {}) {
+  const byPath = new Map();
+  const register = (dir, token, overwrite = false) => {
+    for (const variant of pathVariants(dir)) {
+      if (overwrite || !byPath.has(variant)) byPath.set(variant, token);
+    }
+  };
+  if (root) register(root, '<starling-root>', true);
+  for (const [id, sw] of Object.entries(swarms || {})) {
+    if (typeof sw?.directory === 'string' && sw.directory) {
+      register(sw.directory, `<swarm:${id}>`, false);
+    }
+  }
+  if (home) register(home, '~', false);
+
+  const replacements = [...byPath.entries()].sort((a, b) => b[0].length - a[0].length);
+  const applyReplacements = value => {
+    let out = String(value);
+    for (const [target, token] of replacements) out = replacePathToken(out, target, token);
+    return out;
+  };
+  const lookupToken = key => {
+    for (const variant of pathVariants(key)) {
+      const hit = byPath.get(variant);
+      if (hit && hit !== '~') return hit;
+    }
+    return '<parent-trust>';
+  };
+  const redactDetail = (detail, name) => {
+    if (typeof detail !== 'string') return detail;
+    if (typeof name === 'string' && name.startsWith('trust ')) {
+      const id = name.slice('trust '.length);
+      const via = /^(.*) \(via (.+)\)$/.exec(detail);
+      let head = via ? via[1] : detail;
+      head = applyReplacements(head);
+      if (/^(?:\/|~\/)/.test(head) || /^[A-Za-z]:[\\/]/.test(head)) {
+        const suffix = head.match(/(: not trusted;.*)$/)?.[1] || '';
+        head = `${id === 'starling' ? '<starling-root>' : `<swarm:${id}>`}${suffix}`;
+      }
+      return via ? `${head} (via ${lookupToken(via[2])})` : head;
+    }
+    return applyReplacements(detail);
+  };
+
+  return checks.map(c => ({
+    ...c,
+    detail: redactDetail(c.detail, c.name),
+    ...(c.fix !== undefined ? { fix: applyReplacements(c.fix) } : {}),
+  }));
 }
 
 export function formatDoctor(checks) {

@@ -29,9 +29,9 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of starling doctor --json
+      label: Output of starling doctor --json --redact
       description: |
-        From your Starling checkout, run `./starling doctor --json` and paste the redacted JSON, including failed checks.
+        From your Starling checkout, run `./starling doctor --json --redact` and paste the redacted JSON, including failed checks.
         If the command cannot start, paste the error and your Node and Git versions here.
       render: json
     validations:
