@@ -34,17 +34,23 @@ hcom_release_base() {
     printf '%s\n' "${STARLING_RELEASE_URL%/}"
     return
   fi
-  remote="$(git -C "$ROOT" remote get-url origin 2>/dev/null)" || return 1
-  case "$remote" in
-    https://github.com/*) repo="${remote#https://github.com/}" ;;
-    git@github.com:*) repo="${remote#git@github.com:}" ;;
-    ssh://git@github.com/*) repo="${remote#ssh://git@github.com/}" ;;
-    *) return 1 ;;
-  esac
-  repo="${repo%/}"
-  repo="${repo%.git}"
+  if [[ -e "$ROOT/.git" ]] && remote="$(git -C "$ROOT" remote get-url origin 2>/dev/null)"; then
+    case "$remote" in
+      https://github.com/*) repo="${remote#https://github.com/}" ;;
+      git@github.com:*) repo="${remote#git@github.com:}" ;;
+      ssh://git@github.com/*) repo="${remote#ssh://git@github.com/}" ;;
+      *) return 1 ;;
+    esac
+    repo="${repo%/}"
+    repo="${repo%.git}"
+  else
+    repo="${STARLING_DEFAULT_REPO-crimeacs/starling}"
+  fi
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-  tag="$(git -C "$ROOT" tag --points-at HEAD --list 'v[0-9]*' --sort=-version:refname 2>/dev/null | sed -n '1p')"
+  tag=""
+  if [[ -e "$ROOT/.git" ]]; then
+    tag="$(git -C "$ROOT" tag --points-at HEAD --list 'v[0-9]*' --sort=-version:refname 2>/dev/null | sed -n '1p')" || tag=""
+  fi
   if [[ "$tag" =~ ^v[0-9][A-Za-z0-9._-]*$ ]]; then
     printf 'https://github.com/%s/releases/download/%s\n' "$repo" "$tag"
   else

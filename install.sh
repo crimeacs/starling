@@ -91,6 +91,16 @@ AGENTAPI="${ANTIGRAVITY_AGENTAPI_EXE:-$HOME/.gemini/antigravity/bin/agentapi}"
   || say "Antigravity not found (optional)"
 
 # 2. hcom (the message bus between birds) --------------------------------------------------------
+# Probe an hcom binary without reading or touching $HOME/.hcom.
+hcom_probe() {
+  local bin="$1" tmp_root="${TMPDIR:-/tmp}" tmp rc=0
+  shift
+  tmp="$(mktemp -d "${tmp_root%/}/starling-hcom-verify.XXXXXX")" || return 1
+  HCOM_DIR="$tmp" HCOM_UPDATE_VERIFY=0 "$bin" "$@" || rc=$?
+  rm -rf -- "$tmp"
+  return "$rc"
+}
+
 fetch_prebuilt_hcom() (
   local base="$1" asset="$2" dest="$3" tmp expected actual
   local -a curl_flags=(--disable --fail --silent --show-error --location --connect-timeout 5 --max-time 45
@@ -118,7 +128,7 @@ fetch_prebuilt_hcom() (
   fi
   # Stream one fixed member to a new file. Archive paths, link targets and modes stay unused.
   if ! tar -xOzf "$tmp/archive.tar.gz" hcom > "$tmp/hcom" || ! chmod 755 "$tmp/hcom" \
-    || ! "$tmp/hcom" --version >/dev/null; then
+    || ! HCOM_DIR="$tmp/hcom-verify" HCOM_UPDATE_VERIFY=0 "$tmp/hcom" --version >/dev/null; then
     warn "prebuilt hcom cannot run on this machine"
     return 1
   fi
@@ -129,7 +139,7 @@ select_prebuilt_hcom() {
   local asset base dest
   asset="$(hcom_asset_name)" || { warn "no prebuilt hcom for this platform"; return 1; }
   dest="$ROOT/runtime/hcom-prebuilt/${asset%.tar.gz}/hcom"
-  if [[ -x "$dest" ]] && "$dest" --version >/dev/null 2>&1; then
+  if [[ -x "$dest" ]] && hcom_probe "$dest" --version >/dev/null 2>&1; then
     HCOM_BIN="$dest"
     ok "using cached prebuilt hcom: $asset"
     return
@@ -137,7 +147,7 @@ select_prebuilt_hcom() {
   base="$(hcom_release_base)" || { warn "no GitHub release source for origin; set STARLING_RELEASE_URL to use a mirror"; return 1; }
   command -v curl >/dev/null || { warn "curl is unavailable for the prebuilt download"; return 1; }
   if [[ $DRY == 1 ]]; then
-    say "would download and verify $asset, or build hcom with Cargo if unavailable"
+    say "would download and verify $base/$asset, or build hcom with Cargo if unavailable"
   else
     say "looking for prebuilt hcom: $asset"
     fetch_prebuilt_hcom "$base" "$asset" "$dest" || return 1
@@ -152,9 +162,9 @@ if [[ -n "$HCOM_BIN" ]]; then
   warn "using your hcom at $HCOM_BIN; Starling is tested with hcom $HCOM_COMMIT + install/hcom-starling.patch"
 elif [[ $REBUILD == 0 && -x "$HCOM_SRC/target/release/hcom" ]]; then
   HCOM_BIN="$HCOM_SRC/target/release/hcom"
-  ok "hcom already built: $HCOM_BIN ($("$HCOM_BIN" --version 2>/dev/null || echo '?'))"
+  ok "hcom already built: $HCOM_BIN ($(hcom_probe "$HCOM_BIN" --version 2>/dev/null || echo '?'))"
   # The patch adds `--instance-name` (spawn --name); an hcom without it was built from an older patch.
-  "$HCOM_BIN" claude --help 2>/dev/null | grep -q -- '--instance-name' \
+  hcom_probe "$HCOM_BIN" claude --help 2>/dev/null | grep -q -- '--instance-name' \
     || warn "this hcom was built from an older install/hcom-starling.patch; rerun ./install.sh --rebuild-hcom"
 elif [[ $REBUILD == 0 ]] && select_prebuilt_hcom; then
   :
@@ -164,8 +174,20 @@ else
   else
     say "falling back to the hcom source build"
   fi
-  command -v cargo >/dev/null || die "Building hcom needs Rust: https://rustup.rs (or pass --hcom-bin PATH)."
+  if ! command -v cargo >/dev/null 2>&1; then
+    die "Building hcom needs Rust: https://rustup.rs (or pass --hcom-bin PATH)."
+  fi
+  if ! cargo --version >/dev/null 2>&1; then
+    cargo_err="$(cargo --version 2>&1 || true)"
+    cargo_err="${cargo_err%%$'\n'*}"
+    if [[ "$cargo_err" == *rustup* ]]; then
+      die "cargo is present but no Rust toolchain is configured ($cargo_err). Run 'rustup default stable' (or pass --hcom-bin PATH)."
+    fi
+    die "cargo is present but cannot run${cargo_err:+ ($cargo_err)}. Fix your Rust toolchain (https://rustup.rs) or pass --hcom-bin PATH."
+  fi
+  fresh_hcom_clone=0
   if [[ ! -d "$HCOM_SRC/.git" ]]; then
+    fresh_hcom_clone=1
     run git clone --quiet "$HCOM_REPO" "$HCOM_SRC"
   fi
   if [[ $REBUILD == 1 && -d "$HCOM_SRC/.git" ]]; then
@@ -182,7 +204,12 @@ else
     die "install/hcom-starling.patch does not apply to $HCOM_SRC; move that folder aside and rerun."
   fi
   say "building hcom (cargo build --release, a few minutes the first time)"
-  run cargo build --release --locked --quiet --manifest-path "$HCOM_SRC/Cargo.toml"
+  if ! run cargo build --release --locked --quiet --manifest-path "$HCOM_SRC/Cargo.toml"; then
+    if [[ $fresh_hcom_clone == 1 ]]; then
+      die "cargo build failed on freshly cloned $HCOM_SRC. Check your Rust toolchain ('rustup default stable' / compiler tools), remove $HCOM_SRC to retry prebuilt download, or pass --hcom-bin PATH."
+    fi
+    die "cargo build failed in $HCOM_SRC. Check your Rust toolchain and rerun ./install.sh --rebuild-hcom, or pass --hcom-bin PATH."
+  fi
   HCOM_BIN="$HCOM_SRC/target/release/hcom"
   ok "built $HCOM_BIN"
 fi
