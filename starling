@@ -228,6 +228,18 @@ async function cmdBoard(args) {
       throw new Error(`Unknown swarm id: ${swarm}. Known swarms: ${[...new Set(knownIds)].sort().join(', ') || 'none'}.`);
     }
   }
+  if (!swarm) {
+    // No swarm named and no swarm's folder: the tab the page itself opens. On a new install that is not the
+    // home swarm, whose tab holds only the room file that ships with Starling (bridge/home-tab.mjs).
+    try {
+      const response = await fetch(`${BASE_URL}/api/swarm-tabs`, { signal: AbortSignal.timeout(2500) });
+      const open = response.ok ? (await response.json()).open : null;
+      if (typeof open === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(open) && open !== 'starling') {
+        swarm = open;
+        console.error(`Swarm "${open}": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.`);
+      }
+    } catch {} // No bridge: the home swarm, and the line below says that no board is running.
+  }
   const url = new URL(BASE_URL);
   url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);

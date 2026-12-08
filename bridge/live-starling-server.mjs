@@ -107,6 +107,7 @@ import { createMergeReceipts } from './swarm-review.mjs';
 import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
 import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
+import { openingSwarm, untouchedHome } from './home-tab.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger } from './token-usage.mjs';
 import { refreshLsCredentials } from './agy-ls.mjs';
@@ -2776,6 +2777,8 @@ async function buildSnapshot(forceRoster = false) {
     try { rememberSwarmMembers(swarms, partitioned.descriptors); } catch {}
     try { maybeTriggerAutonomousMaintainer(swarms); } catch {}
     const primary = swarms.find(s => s.id === partitioned.defaultSwarmId) || swarms[0];
+    // A home swarm nobody has worked in is not the tab a new install opens, and not its first tab.
+    if (primary?.id === partitioned.defaultSwarmId && untouchedHome(partitioned.descriptors.find(d => d.id === primary.id))) primary.homeUntouched = true;
     const totalSubagentCount = swarms.reduce((sum, s) => sum + (s.subagentCount || 0), 0);
     const built = {
       defaultSwarmId: primary?.id || 'starling',
@@ -3532,7 +3535,8 @@ const server = createServer(async (req, res) => {
       };
       if (req.method === 'GET') {
         const snap = await buildSnapshot(false);
-        return reply(200, { ok: true, swarmTabs: swarmTabPreferences(), swarms: snap.swarms.map(sw => ({
+        const swarmTabs = swarmTabPreferences();
+        return reply(200, { ok: true, swarmTabs, open: openingSwarm(snap.swarms, snap.defaultSwarmId, { hidden: swarmTabs.hidden, order: swarmTabs.order }), swarms: snap.swarms.map(sw => ({
           id: sw.id, label: sw.label, ended: sw.stage?.lifecycle?.state === 'ended',
         })) });
       }
