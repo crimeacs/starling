@@ -191,3 +191,46 @@ test('COUNTERFACTUAL: a flag (on a command or alone), a command, an action, a ha
   const real = 'Leave one out with `--codex 0`; `--no-link` skips the link; `--worktree` gives a branch; pass `--trust`. `starling spawn claude --swarm myapp`, `starling spawn <claude|codex|antigravity> --swarm myapp`';
   assert.deepEqual(commandsIn(real).map(problemOf), [null, null, null, null, null, null]);
 });
+
+function bashBlocksIn(markdown) {
+  const blocks = [];
+  let current = null;
+  for (const raw of markdown.split('\n')) {
+    const fence = /^\s*```(.*)$/.exec(raw);
+    if (fence) {
+      if (current === null) current = /^(?:bash|sh)$/.test(fence[1].trim()) ? [] : false;
+      else {
+        if (Array.isArray(current)) blocks.push(current.join('\n'));
+        current = null;
+      }
+      continue;
+    }
+    if (Array.isArray(current)) current.push(raw);
+  }
+  return blocks;
+}
+
+test('CONTRIBUTING.md and SECURITY.md show valid commands and copyable bash blocks', () => {
+  for (const page of ['CONTRIBUTING.md', 'SECURITY.md']) {
+    const markdown = readFileSync(join(root, page), 'utf-8');
+    const problems = [];
+    for (const command of commandsIn(markdown)) {
+      const problem = problemOf(command);
+      if (problem) problems.push(`${page}: \`${command.text}\`: ${problem}`);
+    }
+    assert.deepEqual(problems, []);
+  }
+
+  const contrib = readFileSync(join(root, 'CONTRIBUTING.md'), 'utf-8');
+  const blocks = bashBlocksIn(contrib);
+  assert.ok(blocks.length >= 4, `CONTRIBUTING.md has ${blocks.length} bash blocks`);
+  for (const block of blocks) {
+    execFileSync('bash', ['-n', '-c', block], { encoding: 'utf8', stdio: 'pipe' });
+    for (const line of block.split('\n')) {
+      const code = line.replace(/(^|\s)#.*$/, '');
+      assert.doesNotMatch(code, /(^|[\s@=])<[^>]+>/, `unquoted placeholder in CONTRIBUTING.md bash block: ${line}`);
+    }
+  }
+  // COUNTERFACTUAL: unquoted angle-bracket placeholders fail bash -n.
+  assert.throws(() => execFileSync('bash', ['-n', '-c', './starling git review @<your-handle>'], { stdio: 'pipe' }));
+});

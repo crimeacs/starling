@@ -194,10 +194,22 @@ export function observeClaudeNativeChildren(rawRosterRow, liveHcomChildren) {
   return byId.size ? [...byId.values()] : null;
 }
 
+const AGY_CONV_ID_RE = /^[a-z0-9][a-z0-9_-]{2,}$/i;
+
+function resolveAntigravityTranscriptPath(convId, brainDir) {
+  if (!convId || !AGY_CONV_ID_RE.test(convId)) return null;
+  const baseBrainDir = brainDir || join(homedir(), '.gemini', 'antigravity', 'brain');
+  return join(baseBrainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+}
+
 const agyParentSpecMemo = new Map();
-function readAntigravitySubagentSpecs(parentConvId) {
-  if (!parentConvId || !/^[0-9a-f-]{8,}$/i.test(parentConvId)) return new Map();
-  const p = join(homedir(), '.gemini', 'antigravity', 'brain', parentConvId, '.system_generated', 'logs', 'transcript.jsonl');
+/**
+ * Read spawned Antigravity subagent specs and kill states from a parent conversation's transcript.jsonl.
+ * Memoized by file stat `(ino, dev, mtimeMs, size)`.
+ */
+export function readAntigravitySubagentSpecs(parentConvId, { brainDir } = {}) {
+  const p = resolveAntigravityTranscriptPath(parentConvId, brainDir);
+  if (!p) return new Map();
   let st;
   try {
     st = statSync(p);
@@ -206,16 +218,21 @@ function readAntigravitySubagentSpecs(parentConvId) {
     return new Map();
   }
   const key = `${st.ino}:${st.dev}:${st.mtimeMs}:${st.size}`;
-  const hit = agyParentSpecMemo.get(parentConvId);
+  const hit = agyParentSpecMemo.get(p);
   if (hit && hit.key === key) return hit.specs;
 
-  const text = readBoundedCached(p, 12 * 1024 * 1024);
+  const text = readBoundedCached(p, 16 * 1024 * 1024);
   const specs = new Map();
+  const killedIds = new Set();
   if (text) {
     const lines = text.trim().split('\n');
     const pendingQueue = [];
     for (const line of lines) {
-      if (!line.includes('invoke_subagent') && !line.includes('Created the following subagent:')) continue;
+      if (
+        !line.includes('invoke_subagent') &&
+        !line.includes('Created the following subagent:') &&
+        !line.includes('manage_subagents')
+      ) continue;
       try {
         const rec = JSON.parse(line);
         if (rec?.type === 'PLANNER_RESPONSE' && Array.isArray(rec.tool_calls)) {
@@ -223,39 +240,74 @@ function readAntigravitySubagentSpecs(parentConvId) {
             if (tc?.name === 'invoke_subagent') {
               const args = tc.args || {};
               pendingQueue.push({
-                role: unquoteArg(args.Role || ''),
-                kind: unquoteArg(args.TypeName || ''),
-                prompt: cleanSnippet(unquoteArg(args.Prompt || ''), 140),
+                role: unquoteArg(args.Role || args.role || ''),
+                kind: unquoteArg(args.TypeName || args.typeName || ''),
+                model: unquoteArg(args.Model || args.model || ''),
+                prompt: cleanSnippet(unquoteArg(args.Prompt || args.prompt || ''), 140),
+                killed: false,
               });
+            } else if (tc?.name === 'manage_subagents') {
+              const args = tc.args || {};
+              const action = unquoteArg(args.Action || args.action || '').toLowerCase();
+              if (action === 'kill_all') {
+                for (const spec of specs.values()) spec.killed = true;
+              } else if (action === 'kill') {
+                let ids = args.ConversationIds ?? args.conversationIds ?? [];
+                if (typeof ids === 'string') {
+                  try { ids = JSON.parse(ids); } catch { ids = []; }
+                }
+                if (Array.isArray(ids)) {
+                  for (const rawId of ids) {
+                    const cid = unquoteArg(String(rawId || ''));
+                    if (!cid) continue;
+                    killedIds.add(cid);
+                    if (specs.has(cid)) specs.get(cid).killed = true;
+                  }
+                }
+              }
             }
           }
-        } else if (rec?.type === 'GENERIC' && typeof rec.content === 'string' && rec.content.includes('Created the following subagent:')) {
-          const m = rec.content.match(/"conversationId"\s*:\s*"([0-9a-f-]{8,})"/i);
-          if (m) {
-            const spec = pendingQueue.shift() || { role: '', kind: '', prompt: '' };
-            specs.set(m[1], spec);
+        } else if (
+          rec?.type === 'GENERIC' &&
+          typeof rec.content === 'string' &&
+          rec.content.includes('Created the following subagent:') &&
+          !/\nCommand exited with code \d+/m.test(rec.content)
+        ) {
+          for (const m of rec.content.matchAll(/Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([0-9a-f-]{8,})"/gi)) {
+            const cid = m[1];
+            const spec = pendingQueue.shift() || { role: '', kind: '', model: '', prompt: '', killed: false };
+            if (killedIds.has(cid)) spec.killed = true;
+            if (!specs.has(cid)) specs.set(cid, spec);
           }
         }
       } catch {}
     }
   }
-  if (agyParentSpecMemo.size > 32) agyParentSpecMemo.delete(agyParentSpecMemo.keys().next().value);
-  agyParentSpecMemo.set(parentConvId, { key, specs });
+  if (agyParentSpecMemo.size > 64) agyParentSpecMemo.delete(agyParentSpecMemo.keys().next().value);
+  agyParentSpecMemo.set(p, { key, specs });
   return specs;
 }
 
-function summarizeAntigravityChildTranscript(childConvId) {
-  if (!childConvId || !/^[0-9a-f-]{8,}$/i.test(childConvId)) return null;
-  const p = join(homedir(), '.gemini', 'antigravity', 'brain', childConvId, '.system_generated', 'logs', 'transcript.jsonl');
+export function summarizeAntigravityChildTranscript(childConvId, { brainDir } = {}) {
+  const p = resolveAntigravityTranscriptPath(childConvId, brainDir);
+  if (!p) return null;
   const tail = readJsonlTailStats(p, 32768);
   if (!tail) return null;
   let model = '';
   let summary = '';
+  let lastStep = null;
   let lastActiveAt = new Date(tail.mtimeMs).toISOString();
   for (let i = tail.tailLines.length - 1; i >= 0; i--) {
     try {
       const rec = JSON.parse(tail.tailLines[i]);
       if (rec.created_at && lastActiveAt === new Date(tail.mtimeMs).toISOString()) lastActiveAt = rec.created_at;
+      if (lastStep === null) {
+        lastStep = rec?.type === 'PLANNER_RESPONSE'
+          ? (Array.isArray(rec.tool_calls) && rec.tool_calls.length ? 'tool' : rec.content ? 'answer' : 'other')
+          : rec?.type === 'ERROR_MESSAGE' ? 'error'
+          : rec?.type === 'USER_INPUT' || rec?.type === 'SYSTEM_MESSAGE' ? 'input'
+          : rec?.type === 'GENERIC' ? 'tool' : 'other';
+      }
       if (!model && typeof rec.model === 'string' && rec.model) model = rec.model;
       if (!summary && rec.type === 'PLANNER_RESPONSE') {
         if (typeof rec.content === 'string' && rec.content.trim()) {
@@ -267,35 +319,47 @@ function summarizeAntigravityChildTranscript(childConvId) {
           if (act) summary = cleanSnippet(`Tool: ${act}`);
         }
       }
-      if (model && summary) break;
+      if (model && summary && lastStep !== null) break;
     } catch {}
   }
-  return { steps: tail.linesCount, model, summary, lastActiveAt };
+  return { steps: tail.linesCount, model, summary, lastActiveAt, lastStep, mtimeMs: tail.mtimeMs };
 }
 
 /**
  * Enrich genuine Antigravity child conversations (`ConversationService`) with their spawned Role,
  * subagent TypeName (`browser` / `research` / `self`), step count, model, latest output summary, and age.
  */
-export function observeAntigravityNativeChildren(parentConvId, childConvs, mapRunStateFn) {
+export function observeAntigravityNativeChildren(parentConvId, childConvs, mapRunStateFn, { brainDir } = {}) {
   if (!Array.isArray(childConvs)) return null;
-  const specs = readAntigravitySubagentSpecs(parentConvId);
+  const specs = readAntigravitySubagentSpecs(parentConvId, { brainDir });
   return childConvs.map(c => {
     const cid = String(c?.id || '');
     const spec = specs.get(cid) || {};
-    const tr = summarizeAntigravityChildTranscript(cid);
+    const tr = summarizeAntigravityChildTranscript(cid, { brainDir });
     const role = spec.role || c?.annotations?.title || c?.state?.summary || '';
     const kind = spec.kind || '';
     const shortId = cid.slice(0, 8);
     const displayBase = role || 'Antigravity Subagent';
     const kindTag = kind ? `${kind} · ${shortId}` : shortId;
+    let state;
+    if (spec.killed) {
+      state = 'disconnected';
+    } else if (c?._fromTranscript) {
+      const isWorkingStep = tr?.lastStep === 'tool' || tr?.lastStep === 'active';
+      const recent = Number.isFinite(tr?.mtimeMs) && (Date.now() - tr.mtimeMs) < 180000;
+      state = isWorkingStep && recent ? 'active' : 'listening';
+    } else {
+      state = typeof mapRunStateFn === 'function' ? mapRunStateFn(c?.state?.runState) : 'listening';
+    }
     const out = {
+      id: cid,
       name: `${displayBase} (${kindTag})`,
-      state: typeof mapRunStateFn === 'function' ? mapRunStateFn(c?.state?.runState) : 'listening',
+      state,
     };
     if (role) out.role = role;
     if (kind) out.kind = kind;
-    if (tr?.model) out.model = tr.model;
+    const model = tr?.model || (spec.model && spec.model !== 'inherit' ? spec.model : '');
+    if (model) out.model = model;
     if (typeof tr?.steps === 'number' && tr.steps > 0) out.steps = tr.steps;
     const summary = tr?.summary || spec.prompt || '';
     if (summary) out.summary = summary;
@@ -314,9 +378,9 @@ const STARLING_LEAD_NOTICE = /\[Starling #\d+ thread:[^\]\n]*\] to the lead:/;
  * wrote into the conversation after that is passed over: a lead that had finished and does not answer the
  * notice has still finished, and the notice is no sign of work. However many notices follow one another.
  */
-export function readAntigravityTranscriptActivity(convId) {
-  if (!convId || !/^[0-9a-f-]{8,}$/i.test(convId)) return { activity: '', subagentCalls: 0, lastStepMs: null, lastStep: null, lastStepAt: null };
-  const p = join(homedir(), '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+export function readAntigravityTranscriptActivity(convId, { brainDir } = {}) {
+  const p = resolveAntigravityTranscriptPath(convId, brainDir);
+  if (!p) return { activity: '', subagentCalls: 0, lastStepMs: null, lastStep: null, lastStepAt: null };
   let lastStepMs = null;
   try { lastStepMs = statSync(p).mtimeMs; } catch {}
   const text = readBoundedCached(p, 8 * 1024 * 1024);

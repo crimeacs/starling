@@ -90,17 +90,17 @@ Known limits:
   beside the help card.
 - The time in the request text ("since 2:10 PM (4m)") is the time when the request was filed.
 
-## When a bird needs you (or blows the whistle)
+## Escalating decisions, impossible tasks, and whistleblows to the Lead Agent
 
-For suspected reward-hacking, an impossible task within intended scope, a safety concern or a decision that needs a person, a bird alerts the rider directly:
+The Help Board is **strictly agent-to-agent** — humans do not monitor or decide items on the board while swarms are running. When a worker encounters an impossible task within intended scope, suspected check/evaluator tampering, or a decision above worker scope, it escalates directly to the **Swarm Lead**:
 
 ```sh
-./starling ask --human -- "<what the rider should know>"
-./starling escalate --impossible -- "<why the task cannot be solved within intended scope>"
-./starling escalate --whistleblow -- "<suspected check tampering or out-of-scope shortcut>"
+./starling escalate --swarm <id> -- "<decision needed from @lead>"
+./starling escalate --impossible --swarm <id> -- "<why the task cannot be solved within intended scope>"
+./starling escalate --whistleblow --swarm <id> -- "<suspected check tampering or out-of-scope shortcut>"
 ```
 
-The alert appears as a **Rider** card on the stage (`🚫 Impossible · …` or `🚨 Whistleblow · …` when typed), inside the Inspector's **Help Board** panel, and in `./starling status --swarm <id>`. No peer can claim it: the queue keeps it for the rider. You can resolve it in one click from the Inspector's **Help Board** (**Resolve & close**) or from the CLI with `./starling work done <request-id> --swarm <id>`.
+Starling delivers the escalation straight into `@<lead>`'s inbox (`[LEAD DECISION FOR @<lead>]`). The Swarm Lead resolves it autonomously within goal rails (or, if genuine user input is strictly required, asks the user in the Lead's own native main chat session where the swarm was launched), replies to the worker on `#<thread>`, and closes the item with `./starling work done <request-id> --swarm <id> --as <lead>`. Self-escalations posted by the Lead itself are automatically closed from the board with a reminder to decide directly or ask in the Lead's native main session.
 
 ## AI control and evaluator integrity
 

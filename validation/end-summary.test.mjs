@@ -904,3 +904,88 @@ test('the ask survives a git read that outlasts the bridge\'s idle connections (
   assert.equal(summary.request?.to, 'tern', summary.note);
   assert.ok(fx.sent().some(ev => /^End summary wanted/.test(ev.data.text)));
 });
+
+test('two concurrent swarms sharing #readme stay isolated in end summary and merges unless one dispatches the other bird', { timeout: 600000 }, async t => {
+  const setupConcurrent = async (swarmName, extraWork = []) => {
+    const fx = await fixture(t, swarmName, {
+      elsewhere: ['hobo', 'kiwi', 'pipit'],
+      outsideWork: [
+        { from: 'elsewhere-hobo', to: ['elsewhere-pipit'], thread: 'readme', text: 'README.md: node --test readme: 5/5 passed.' },
+        { from: 'elsewhere-pipit', to: ['elsewhere-hobo'], thread: 'readme', text: 'Checked elsewhere README.md.' },
+        ...extraWork,
+      ],
+    });
+    // Both swarms carry a #readme card on their boards in the same hour.
+    const room = readFileSync(join(fx.directory, 'PROJECT_ROOM.md'), 'utf8');
+    writeFileSync(join(fx.directory, 'PROJECT_ROOM.md'), `${room}\n| Readme slice | @moth | To do #readme | README.md |\n`);
+    const elsewhereDir = join(fx.root, 'elsewhere');
+    const elsewhereRoom = join(elsewhereDir, 'PROJECT_ROOM.md');
+    writeFileSync(elsewhereRoom, [
+      '# Elsewhere', '## Goal', 'Document elsewhere', '## Work',
+      '| Task | Owner | State | Artifact |', '|---|---|---|---|',
+      '| Elsewhere readme | @hobo | Doing #readme | README.md |',
+    ].join('\n'));
+    const regFile = join(fx.runtime, 'swarms.json');
+    const reg = JSON.parse(readFileSync(regFile, 'utf8'));
+    reg.swarms.elsewhere = {
+      id: 'elsewhere', directory: elsewhereDir, roomFile: elsewhereRoom,
+      label: 'Elsewhere', goal: 'Document elsewhere', handles: ['hobo', 'kiwi', 'pipit'],
+    };
+    writeFileSync(regFile, JSON.stringify(reg));
+
+    // elsewhere-hobo merges its own branch in the same window.
+    const git = (...args) => execFileSync('git', args, { cwd: fx.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_AUTHOR_DATE: '2026-12-02T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-02T00:00:00Z' } }).trim();
+    git('checkout', '-q', '-B', 'bird/hobo', 'main');
+    writeFileSync(join(fx.root, 'hobo-readme.mjs'), 'export const r = 1;\n');
+    git('add', 'hobo-readme.mjs');
+    git('commit', '-q', '-m', 'item 4: elsewhere readme');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'merge bird/hobo: 1 commit(s) from @hobo', 'bird/hobo');
+    const hoboMerge = git('rev-parse', 'HEAD');
+    return { fx, hoboMerge };
+  };
+
+  // Happy path: both swarms have #readme; elsewhere's #readme messages & merge do NOT leak into fixture-iso.
+  const { fx } = await setupConcurrent('fixture-iso');
+  await fx.start();
+  await fx.snapshot();
+  const receipt = await fx.run('end', '--swarm', fx.swarm, '--reason', 'done');
+  const record = fx.ends().swarms[fx.swarm];
+  assert.deepEqual(record.goalBirds, [
+    { handle: 'moth', tie: 'member', threads: [] },
+    { handle: 'rook', tie: 'member', threads: [] },
+    { handle: 'tern', tie: 'member', threads: [] },
+  ]);
+  assert.equal(receipt.endSummary.facts.merges, 0);
+  assert.deepEqual(record.endFacts.merges, []);
+  const readmeCard = record.board.find(c => c.thread === 'readme');
+  assert.equal(readmeCard?.closedAs, 'not-started');
+
+  // Re-test the bridge's own goalBirds computation when goalBirds is absent on the end record.
+  const endsData = fx.ends();
+  delete endsData.swarms[fx.swarm].goalBirds;
+  writeFileSync(join(fx.runtime, 'swarm-ends.json'), JSON.stringify(endsData));
+  await fx.snapshot();
+  assert.deepEqual(fx.ends().swarms[fx.swarm].goalBirds.filter(b => b.tie === 'thread'), []);
+  await fx.stop();
+
+  // Counterfactual: fixture-iso-cf's lead @tern explicitly dispatches @elsewhere-hobo on #readme, and @hobo replies;
+  // @hobo's work and merge ARE tied to fixture-iso-cf, while @pipit (who stayed inside elsewhere) is still isolated.
+  const { fx: cf, hoboMerge } = await setupConcurrent('fixture-iso-cf', [
+    { from: 'tern', to: ['elsewhere-hobo'], thread: 'readme', text: 'Please update README.md for this goal.' },
+    { from: 'elsewhere-hobo', to: ['tern'], thread: 'readme', text: 'Updated README.md; node --test readme: 5/5 passed.' },
+  ]);
+  await cf.start();
+  await cf.snapshot();
+  const cfReceipt = await cf.run('end', '--swarm', cf.swarm, '--reason', 'done');
+  const cfRecord = cf.ends().swarms[cf.swarm];
+  assert.deepEqual(cfRecord.goalBirds, [
+    { handle: 'hobo', tie: 'thread', threads: ['readme'] },
+    { handle: 'moth', tie: 'member', threads: [] },
+    { handle: 'rook', tie: 'member', threads: [] },
+    { handle: 'tern', tie: 'member', threads: ['readme'] },
+  ]);
+  assert.equal(cfReceipt.endSummary.facts.merges, 1);
+  assert.deepEqual(cfRecord.endFacts.merges.map(m => [m.bird, m.sha]), [['hobo', hoboMerge]]);
+});

@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');
@@ -59,7 +59,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'], ['stop', '@bird', '--swarm'], ['stop', '@bird', '--as'],
     ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
-    ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'],
+    ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'], ['maintainer', 'run', '--swarm'],
   ];
   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
   probes.push(
@@ -86,6 +86,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'redelegate'],
     work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
+    maintainer: ['status', 'memory', 'prs', 'sync-prs', 'run', 'fix'],
   };
   for (const [group, actions] of Object.entries(actionGroups)) {
     probes.push(async () => {
@@ -437,6 +438,30 @@ console.log(JSON.stringify(args[1] === 'list' ? ${JSON.stringify(roster)}
   assert.deepEqual(sent(await cli(deep, 'dispatch', '--swarm', 'starling', '@receiver', '--', 'Read the parser')), [['receiver']]);
 });
 
+// Release, heron #40302 item 5: on a fresh clone plain "starling board" opened Starling's own finished swarm.
+// With no swarm named and no swarm's folder, board opens the tab the page itself opens; the bridge says which.
+test('plain board opens the tab the bridge names when nobody has worked in the home swarm', async t => {
+  const { fixture } = cliFixture(t);
+  let reply = { ok: true, open: 'myapp', swarms: [{ id: 'starling' }, { id: 'myapp' }] };
+  const server = createHttpServer((req, res) => res.end(JSON.stringify(new URL(req.url, 'http://127.0.0.1').pathname === '/api/swarm-tabs' ? reply : { ok: true }))).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const board = async (port, ...args) => {
+    const result = await exec(process.execPath, [join(fixture, 'starling'), 'board', '--url', ...args],
+      { cwd: fixture, env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(port) }, encoding: 'utf8', timeout: 20000 });
+    return [new URL(result.stdout.trim().split('\n')[0]).searchParams.get('swarm'), result.stderr.split('\n').filter(line => /home swarm/.test(line))];
+  };
+  const port = server.address().port;
+  assert.deepEqual(await board(port), ['myapp', ['Swarm "myapp": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.']]);
+  assert.deepEqual(await board(port, '--swarm', 'starling'), ['starling', []], 'asked for by name, the home swarm opens');
+  // The home swarm is in use, an older bridge that names no tab, an id that is no swarm id, no bridge: the home swarm, as before.
+  for (const next of [{ ...reply, open: 'starling' }, { ok: true, swarms: reply.swarms }, { ...reply, open: '../x' }, { ...reply, open: 7 }]) {
+    reply = next;
+    assert.deepEqual(await board(port), ['starling', []], JSON.stringify(next));
+  }
+  assert.deepEqual(await board(1), ['starling', []], 'no bridge');
+});
+
 function cliFixture(t) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-cli-')));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -674,6 +699,70 @@ test('doctor checks the effective Git identity even when user.email is configure
   assert.match(identity().fix, /git config --global user.name/);
   git('config', 'user.name', 'Fixture');
   assert.equal(identity().level, 'ok');
+});
+
+test('doctor --redact omits checkout, home, and registered swarm trust paths while keeping check names and levels', t => {
+  const { fixture, run } = cliFixture(t);
+  const home = join(fixture, 'home');
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'starling-doctor-ws-')));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const corp = join(workspace, 'corp');
+  const orbitDir = join(corp, 'apps', 'orbit');
+  const untrustedDir = join(workspace, 'untrusted-room');
+  mkdirSync(orbitDir, { recursive: true });
+  mkdirSync(untrustedDir, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  git(fixture, 'init', '-q');
+  git(fixture, 'config', 'user.name', 'Fixture');
+  git(fixture, 'config', 'user.email', 'fixture@example.invalid');
+  git(corp, 'init', '-q');
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({
+    swarms: { orbit: { directory: orbitDir }, untrusted: { directory: untrustedDir } },
+  }));
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({
+    projects: { [fixture]: { hasTrustDialogAccepted: true }, [corp]: { hasTrustDialogAccepted: true } },
+  }));
+
+  const plainJson = run('doctor', '--json');
+  const plain = JSON.parse(plainJson);
+  for (const exposed of [fixture, orbitDir, corp, untrustedDir]) {
+    assert.ok(plainJson.includes(exposed), `default doctor --json includes ${exposed}`);
+  }
+  const redactedJson = run('doctor', '--json', '--redact');
+  const redacted = JSON.parse(redactedJson);
+  assert.equal(redacted.ok, plain.ok);
+  assert.deepEqual(redacted.checks.map(c => [c.name, c.level]), plain.checks.map(c => [c.name, c.level]));
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!redactedJson.includes(secret), `redacted JSON must omit ${secret}`);
+  }
+  const byName = name => redacted.checks.find(c => c.name === name);
+  assert.equal(byName('Codex').detail, 'Codex fixture (<starling-root>/runtime/bin/codex)');
+  assert.equal(byName('trust starling').detail, '<starling-root>');
+  assert.equal(byName('trust orbit').detail, '<swarm:orbit> (via <parent-trust>)');
+  assert.match(byName('trust untrusted').detail, /^<swarm:untrusted>: not trusted;/);
+
+  const redactedText = run('doctor', '--redact');
+  assert.match(redactedText, /^Starling doctor \(<starling-root>\)\n/);
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!redactedText.includes(secret), `redacted text must omit ${secret}`);
+  }
+
+  // Also when invoked from outside the checkout (where runnableText turns ./starling into <ROOT>/starling).
+  const runOutside = (...args) => execFileSync(process.execPath, [join(fixture, 'starling'), ...args], {
+    cwd: workspace, encoding: 'utf-8', env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, STARLING_PORT: '1' }, stdio: 'pipe',
+  });
+  const outsideJson = runOutside('doctor', '--json', '--redact');
+  const outsideParsed = JSON.parse(outsideJson);
+  assert.deepEqual(outsideParsed.checks.map(c => [c.name, c.level]), plain.checks.map(c => [c.name, c.level]));
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!outsideJson.includes(secret), `outside --json --redact must omit ${secret}`);
+  }
+  const outsideText = runOutside('doctor', '--redact');
+  assert.match(outsideText, /^Starling doctor \(<starling-root>\)\n/);
+  for (const secret of [fixture, home, orbitDir, corp, untrustedDir]) {
+    assert.ok(!outsideText.includes(secret), `outside --redact text must omit ${secret}`);
+  }
 });
 
 test('up registers a new swarm and reports why its requested birds could not start', async t => {

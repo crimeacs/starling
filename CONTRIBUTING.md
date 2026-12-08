@@ -26,15 +26,19 @@ links later, `unlink` each one whose `readlink` target is this checkout.
 
 ## Make a change
 
-1. Create your branch and folder, and work there:
+1. Create your branch and folder, and work there (for example, as `@heron`):
    ```bash
-   ./starling git start @<your-handle>      # creates branch bird/<handle> in .worktrees/<handle>
-   cd .worktrees/<your-handle>
+   ./starling git start @heron            # creates branch bird/heron in .worktrees/heron
+   cd .worktrees/heron
    ```
    The main checkout stays on `main` because the board and the bridge run from it. If no swarm runs from your
    clone, plain `git switch -c` works too.
-2. Commit small, and stage only your own paths with `git add <paths>`. Never use `git add -A` or `git add .`
-   in a checkout others share. Start the message with the issue number or the area, e.g. `stage: ...`.
+2. Commit small, and stage only your own paths (never use `git add -A` or `git add .` in a checkout others
+   share). Start the message with the issue number or the area, e.g. `stage: ...`:
+   ```bash
+   git add bridge/doctor.mjs
+   git commit -m "doctor: describe your change"
+   ```
 3. Run `./starling verify` before every code commit. If a suite fails for a reason outside your change, put
    the failing line in your review request. Do not skip or weaken the test.
 4. Never rewrite shared history: no `git push --force`, no `git rebase` of commits others have, no
@@ -42,14 +46,21 @@ links later, `unlink` each one whose `readlink` target is this checkout.
 
 ## Get it reviewed and merged
 
+Return to the main checkout (`cd ../..` from `.worktrees/heron`), then run `./starling git review @heron` to print
+the commits, diffstat, conflict check, and head SHA to approve:
+
 ```bash
-./starling git review @<your-handle>     # commits, diffstat, conflicts, and the sha to approve
+cd ../..
+./starling git review @heron             # prints commits, diffstat, conflicts, and the head SHA
 ```
 
-Send the reviewer the sha. The reviewer, never the author, merges:
+`./starling git review @heron` prints the head SHA on its first line (`bird/heron head ...`) and on its final
+`approve with:` line. Send that SHA to the reviewer. The reviewer (for example, `@merlin`), never the author,
+captures the reviewed SHA in a quoted variable and merges:
 
 ```bash
-./starling git merge @<your-handle> --approved-by @<reviewer> --sha <reviewed sha>
+SHA="$(git -C .worktrees/heron rev-parse HEAD)"   # or paste the SHA printed by ./starling git review @heron
+./starling git merge @heron --approved-by @merlin --sha "$SHA"
 ```
 
 The merge is refused if you approve your own branch, if you committed after the review, if the branch

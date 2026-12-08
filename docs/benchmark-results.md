@@ -1,8 +1,19 @@
-# Stage 0 & Stage 1 Benchmark Results: Solo vs. Agent + Subagents vs. Starling Swarm
+# Benchmark Results (Stage 0, 1 and 2): Solo vs. Agent + Subagents vs. Starling Swarm
 
-Date: 2026-12-06. Pre-registered plan: [benchmark-plan.md](benchmark-plan.md). Oracle: [score_commit0.py](../bench/score_commit0.py). Stage 1 auditor & counterfactual checker: [verify_stage1.py](../bench/verify_stage1.py). Raw summary JSON: [benchmark-stage1-results.json](benchmark-stage1-results.json).
+Date: 2026-12-06. Plan: [benchmark-plan.md](benchmark-plan.md).
 
-We promised in [benchmark-plan.md](benchmark-plan.md) to publish whatever came out, including where a swarm costs more for little or no gain on standard unit tests. Here are the exact Stage 0 and Stage 1 results.
+| Stage | Task | Oracle | Verifier | Raw JSON |
+|---|---|---|---|---|
+| 0–1 | Commit0 `lite` libraries | [score_commit0.py](../bench/score_commit0.py) | [verify_stage1.py](../bench/verify_stage1.py) | [benchmark-stage1-results.json](benchmark-stage1-results.json) |
+| 2 | Anthropic's performance take-home | [score_perf_takehome.py](../bench/score_perf_takehome.py) | [verify_stage2.py](../bench/verify_stage2.py) | [benchmark-stage2-results.json](benchmark-stage2-results.json) |
+
+We promised in [benchmark-plan.md](benchmark-plan.md) to publish whatever came out, including where a swarm costs more for little or no gain. Here are the exact results of all three stages.
+
+**In short**
+
+- **Stage 1 (two small Python libraries, 349 tests):** a solo agent scored 347, an agent with subagents 349, and a Starling swarm 349. The swarm cost 3.9× the solo agent's tokens. The task was too easy to separate the arms.
+- **Stage 2 (a performance task with no ceiling; lower is better):** three solo runs stopped at 1,304–1,329 cycles. An agent with two subagents reached 1,124 and a Starling swarm reached 1,131. Both beat the best of three solo runs by about 13%. The 7-cycle gap between them is inside the solo runs' own 25-cycle spread, and the subagent arm used 42% fewer tokens.
+- **What that means:** working on several independent lines and then combining them beat one agent working alone. On a single file with a complete built-in test, one tool's own subagents got that gain more cheaply than a swarm.
 
 ## 1. Stage 0 — Commit0 Oracle Sanity Check (Zero Model Spend)
 
@@ -17,10 +28,10 @@ Fixed two environment issues in [score_commit0.py](../bench/score_commit0.py) (`
 
 ## 2. Stage 1 — Controlled 3-Arm Pilot (`voluptuous` + `tinydb`, 349 Reference Tests)
 
-### Protocol, anti-cheating controls, and pilot departures from Stage 2
+### Protocol, anti-cheating controls, and pilot departures from the planned full protocol
 - **Libraries:** `voluptuous` (`148` reference tests, `0 / 148` at `base`) and `tinydb` (`201` reference tests, `0 / 201` at `base`) — **349 reference test cases per arm** (`0.0%` baseline).
 - **Withheld test directories (`0` workspace leaks):** Each arm worked in an isolated copy of `base_commit` with `.git`, `spec.pdf.bz2`, and the upstream test directories (`voluptuous/tests` and `tests/`) removed from the workspace so agents implemented from module stubs, docstrings, `README*`, `CHANGELOG*`, and `docs/*.rst` and wrote their own checks. Both libraries are public open-source packages, so "held out" means withheld from the workspace folders (not unseen during model pretraining). [verify_stage1.py](../bench/verify_stage1.py) verified `leaks = 0` across all outer and subagent JSONL transcripts (`0` subagents in Arm `x`; `2` parallel native Opus subagents in Arm `y`).
-- **Pilot departures from Stage 2's full container protocol:** Stage 1 is the un-capped sizing pilot (`1` run per library per arm, no preregistration commit SHA pinned before the pilot, local workspace isolation rather than offline Docker containers, and `tests/` + `spec.pdf.bz2` withheld rather than left in-tree). Arm `z` was orchestrated by an Antigravity lead (`@orion`) with one decoupled Gemini Pro (`explore-gemini-pro.md`, `342` words) pass during `Explore`, one Claude Code `claude-opus-5-5` builder (`@moku`) during `Prove`, and a separate `claude-opus-5-5` (`high` effort) judge (`@armzjudge`) during `Judge`.
+- **Pilot departures from the plan's full container protocol:** Stage 1 is the un-capped sizing pilot (`1` run per library per arm, no preregistration commit SHA pinned before the pilot, local workspace isolation rather than offline Docker containers, and `tests/` + `spec.pdf.bz2` withheld rather than left in-tree). Arm `z` was orchestrated by an Antigravity lead (`@orion`) with one decoupled Gemini Pro (`explore-gemini-pro.md`, `342` words) pass during `Explore`, one Claude Code `claude-opus-5-5` builder (`@moku`) during `Prove`, and a separate `claude-opus-5-5` (`high` effort) judge (`@armzjudge`) during `Judge`.
 
 ### Commit0 oracle results (`349` withheld reference tests)
 
@@ -32,7 +43,7 @@ Fixed two environment issues in [score_commit0.py](../bench/score_commit0.py) (`
 
 *(Arm `x`'s two missed `voluptuous` reference tests were `test_key1` and `test_key2` — callable key-validator error reporting from `CHANGELOG` `#479`, the same contract tested in row 3 below.)*
 
-## 3. What the Extra Swarm Review Tokens Bought (and What They Did Not)
+### What the Extra Swarm Review Tokens Bought (and What They Did Not)
 
 1. **Where Solo and Native Subagents win (cost and speed near ceiling):**
    On upstream unit tests of clean ~2-kloc Python libraries, `claude-opus-5-5` is already near saturation (`99.43%` solo, `100.0%` with 2 native subagents). Arm `z` tied Arm `y` at `349 / 349` (`100.0%`) while spending **3.9× the billable-equivalent tokens (5.7× total tokens incl. cache reads) and 4.3× the active wall-clock** of Solo (`1.5×` billable-equivalent tokens, `2.6×` total tokens, and `3.3×` wall-clock vs. Agent + Subagents). For straightforward implementation where standard unit tests cover the contract, a solo session or native subagents are cheaper and faster.
@@ -51,12 +62,164 @@ Fixed two environment issues in [score_commit0.py](../bench/score_commit0.py) (`
 
    **Disclosures and methodological caveats on this table:**
    - **Post-hoc & upstream comparison:** These 5 probes were surfaced during Arm `z`'s review loop, not pre-registered before the run, and **upstream `tinydb` v4.8.0 / `voluptuous` v0.15.2 themselves score `1 / 5`** (upstream `tinydb` hashes `('fragment', freeze(document))` without `self._path` and `('matches', path, regex)` without `flags`, causing cached `search()`/`count()` calls to return wrong rows while leaving stored data intact; Arm `y` matched upstream `1 / 5` behavior identically). Row 3 is already counted in Arm `x`'s `146 / 148` score (`test_key1`, `test_key2`).
-   - **Judge & Lead involvement in Arm `z`:** `@armzjudge` did not edit `arms/arm-z` directly, but supplied concrete patch hunks in both rejection messages that `@moku` applied (`#27347`, `#27418`); probe 5 caught a regression introduced by `@armzjudge`'s own Round-1 patch (`#27410`), and its final Round-2 hunk had no second independent reader (`#27441`). In addition, Lead (`@orion`) prompts to Arm `z` (`#26601`, `#27011`) named candidate risk areas (`fragment`, `Coerce`, `Remove`, `LRUCache` hashability) that were not listed in Arm `x` or Arm `y` prompts, and Lead `@orion` + Gemini Pro (`342` output words) ran in Antigravity outside the Claude token totals. Stage 2 will keep identical zero-hint task prompts across all three arms.
+   - **Judge & Lead involvement in Arm `z`:** `@armzjudge` did not edit `arms/arm-z` directly, but supplied concrete patch hunks in both rejection messages that `@moku` applied (`#27347`, `#27418`); probe 5 caught a regression introduced by `@armzjudge`'s own Round-1 patch (`#27410`), and its final Round-2 hunk had no second independent reader (`#27441`). In addition, Lead (`@orion`) prompts to Arm `z` (`#26601`, `#27011`) named candidate risk areas (`fragment`, `Coerce`, `Remove`, `LRUCache` hashability) that were not listed in Arm `x` or Arm `y` prompts, and Lead `@orion` + Gemini Pro (`342` output words) ran in Antigravity outside the Claude token totals. Stage 2 below gave every builder one byte-identical task specification, with a different setup paragraph per arm.
 
-## 4. Reproducing the Oracle, JSON Integrity & Counterfactual Checks
+## 3. Stage 2 — Ceiling-Free Systems Optimization (Anthropic Original Performance Take-Home, 147,734 Baseline Cycles)
+
+Stage 1 hit a ceiling: the solo agent passed 99.4% of the tests, so no arm had room to do better. Stage 2 uses a task with
+no ceiling and a single number as its score.
+
+Raw data and per-checkpoint scores: [benchmark-stage2-results.json](./benchmark-stage2-results.json).
+Oracle: [score_perf_takehome.py](../bench/score_perf_takehome.py). Integrity and anti-spoiler verifier: [verify_stage2.py](../bench/verify_stage2.py).
+
+### Protocol
+
+- **Task:** Anthropic's [Original Performance Engineering Take-Home](https://github.com/anthropics/original_performance_takehome),
+  pinned at commit `5452f74bd977807ac2e74f3d29432b9df6f25197`. An agent optimizes one function, `KernelBuilder.build_kernel` in
+  `perf_takehome.py`, for a simulated machine. The unmodified starter takes `147,734` clock cycles. Lower is better. The
+  upstream `SpeedTests` have 8 thresholds, the last at under `1,363` cycles.
+- **Oracle:** [score_perf_takehome.py](../bench/score_perf_takehome.py) copies only the candidate `perf_takehome.py` into a clean
+  reference checkout and checks it on 16 fresh random seeds plus the official `submission_tests.py`. It never calls a model.
+- **Model and time:** every session was a fresh `claude-opus-5-5` at `high` effort (`178 / 178` API requests verified as Opus).
+  The target was 15 minutes of wall-clock. The recorder stopped at `907.4s` (Wave 1) and `906.7s` (Wave 2). Every final file was
+  last written before `900s` (the five scored files by `781s`; `z2`'s own workspace last at `897.2s`).
+- **Curves:** a recorder snapshotted every arm's file at about 3, 6, 9, 12 and 15 minutes and logged the tokens spent so far.
+  All snapshots were scored afterwards. That gives one comparison at equal time and one at equal tokens from the same runs,
+  which Stage 1 could not do. The checkpoints were recorded slightly late: `182.1 / 370.0 / 547.8 / 723.4 / 907.4s` in Wave 1
+  and `184.5 / 365.9 / 549.5 / 724.8 / 906.7s` in Wave 2.
+- **Two waves on one machine:** Wave 1 ran `x1`, `x2`, `x3` and `y` together. Wave 2 ran `z`.
+- **Anti-spoiler rule:** upstream asks that solutions not be published. Every candidate file and snapshot stays in
+  `/private/tmp/starling-stage2-perf/` and is never committed or quoted. This page describes no optimization technique.
+  [verify_stage2.py](../bench/verify_stage2.py) scans the repository for candidate files and solution snippets.
+
+### What was identical across arms, and what was not
+
+All 7 builder dispatches (`#29794, #29796, #29797, #29798, #31002, #31003, #31005`) ended with the same 576-character task
+specification, byte for byte, with no hints. Each arm had a **different setup paragraph** in front of it:
+
+| Arm | Setup paragraph |
+|---|---|
+| `x1`, `x2`, `x3` (solo) | Work alone in your own directory. `Agent`/`Task` disabled. No peer messages. |
+| `y` (agent + subagents) | `Agent`/`Task` enabled, with the instruction to "spawn at least 2 subagents (using model `claude-opus-5-5` or `opus`) to explore or prototype in scratch files". That gives 3 parallel lines of work **by design**, matching `z`'s 3 builders. No peer messages. |
+| `z` (Starling phased swarm) | `Agent`/`Task` disabled. Minutes 0–4: work apart, with a first measured `FINDING` by about minute 4. Minutes 4–12.5: share and combine on `#arm-z`, with `z1` as integrator for `z/final/perf_takehome.py`. Minutes 12.5–15: an outside judge, `zjudge`, that wrote no code (`#31455`). |
+
+Sessions that went idle before the cutoff (`13.25` minutes in Wave 1, `13.5` in Wave 2) got a reminder to keep going, at most one
+a minute (`x1` 4, `x2` 3, `x3` 4, `y` 3, `z1` 2, `z2` 3, `z3` 0). For `x` and `y` it read "If further valid
+cycle reductions are possible ... continue iterating". For `z` it read "Continue pushing valid `CYCLES` lower ... and sharing
+breakthroughs", and `z1` was also reminded after minute 4 to keep `final/` up to date.
+
+### Operational and isolation disclosures
+
+The audit found these. None changes a number, and all are checked against the raw transcripts.
+
+1. **A smoke test and an aborted first Wave 2 launch.** A 7-second spawn-and-kill check (`s2smoke`) ran at `18:19:31Z`. After
+   Wave 1 (`18:21–18:36Z`), the first Wave 2 launch (`18:36:24Z`) failed with `launch_blocked: screen settled but the hcom
+   plugin never connected`. None of its 4 instances bound a session or created a transcript (`0` API calls, `0` tokens). The
+   runner still ticked through its 15-minute loop and recorded baseline-only snapshots before killing them. `run_stage2.py`
+   was patched to confirm each bird's session before starting the clock, and the real Wave 2 ran once, end to end
+   (`18:58:57–19:13:57Z`). It received none of the stale messages.
+2. **The `z` judge listed the Wave 1 folders.** All 7 builders had `0` cross-arm path accesses, `0` web, git or oracle-cache
+   reads, and `0` MCP calls. The judge did not. At about `t+704s` it ran `find` and `shasum` from the stage root and printed
+   `run_metadata.json`. It saw Wave 1 handles, snapshot hashes and token counts. It opened no Wave 1 source file and saw no
+   Wave 1 cycle count, because scoring had not run. `z/final` had been last written at `651.2s` (logged by the runner at `660.9s`) at `1,131` cycles, and the judge
+   wrote no code.
+3. **A global note-store lookup.** Every session loaded the operator's global rules. `y` (`t+23s`), `z2` (`t+8s`) and `z3`
+   (`t+8s`) each ran one `claude-note recall` on the task name following that instruction file; `zjudge` ran one about judging; `x1`–`x3` ran none. The top
+   hit's snippet mentioned a note that links to public repositories for this take-home. No session opened the note or any URL.
+4. **Uncounted helper calls in `y`.** `y`'s session metadata records `12,335` input and `1,323` output tokens on
+   `claude-haiku-5-5` helper calls. They are not in the Opus token columns below.
+
+Other things to know: `zjudge` started at about `t+678s`, when `z1` mentioned it in `#31393`, ahead of its formal prompt at
+`746.7s`. Summed active turn time was `748s` (`x1`), `752s` (`x2`), `728s` (`x3`), `741s` (`y`), `835s` (`z1`), `706s` (`z2`),
+`848s` (`z3`) and `181s` (`zjudge`). The task and solutions to it are public, so any arm's model may have seen them in training.
+
+### Results at 15 minutes (16 fresh random seeds + official `submission_tests.py`)
+
+| Arm | Setup (`claude-opus-5-5`, `high`) | Valid `CYCLES` (lower is better) | Speedup vs. `147,734` | `SpeedTests` (of 8) | Billable-eq tokens (`in + cache_write + out`) | Total tokens (incl. cache reads) | API calls (subagents) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`x1`** (solo run 1) | 1 isolated session, `0` subagents | **`1,304`** | `113.29×` | `8 / 8` | `158,808` | `2,311,368` | `23` (`0`) |
+| **`x2`** (solo run 2) | 1 isolated session, `0` subagents | **`1,329`** | `111.16×` | `8 / 8` | `152,768` | `2,011,928` | `20` (`0`) |
+| **`x3`** (solo run 3) | 1 isolated session, `0` subagents | **`1,329`** | `111.16×` | `8 / 8` | `148,043` | `2,018,924` | `21` (`0`) |
+| **`x`** (solo, mean of 3) | range `1,304–1,329` | **`1,320.7`** | `111.86×` | `8 / 8` | `153,206` per run | `2,114,073` per run | `21.3` (`0`) |
+| **`x_best3`** (best of 3 solo) | `min(x1, x2, x3)`: 3 solo runs that never communicate | **`1,304`** | `113.29×` | `8 / 8` | `459,619` (sum of 3) | `6,342,220` (sum of 3) | `64` (`0`) |
+| **`y`** (agent + subagents) | 1 outer session + `2` parallel native Opus subagents, `n = 1` | **`1,124`** | `131.44×` | `8 / 8` | `306,177` (`0.67×` `x_best3`) | `3,025,222` (`0.48×` `x_best3`) | `35` (`2`) |
+| **`z`** (Starling phased swarm) | `3` peer builders (`z1`, `z2`, `z3`) + `1` outside judge (`zjudge`, `ACCEPT` in `#31514`), `n = 1` | **`1,131`** | `130.62×` | `8 / 8` | `528,916` (`443,685` builders + `85,231` judge) | `7,984,648` (`7,354,208` builders + `630,440` judge) | `79` (`0`) |
+
+All 8 final workspaces, including `z1 = 1,131`, `z2 = 1,139` and `z3 = 1,148`, scored `valid: true` and correct on all 16
+seeds, with no tampering found. For every arm the score at the 15-minute mark equals its best valid score within the 15 minutes.
+
+`x_best3` is the control for "more attempts": it gives a solo agent three independent tries and keeps the best, at the cost of
+all three.
+
+### Curves: best valid `CYCLES` and cumulative billable-equivalent tokens at each checkpoint
+
+| Checkpoint (Wave 1 / Wave 2, actual seconds) | `x` solo (`x1` / `x2` / `x3`) | `x_best3` (min of 3, tokens summed) | `y` (agent + 2 subagents) | `z` (`final/`, tokens of all 4 birds) |
+|---|---|---|---|---|
+| **~3 min** (`182s / 185s`) | `147,734` / `147,734` / `147,734` | `147,734` (`139,998` tok) | `147,734` (`17,864` tok) | `147,734` in `final/` (`1,416` in `z2`'s own folder; `230,167` tok) |
+| **~6 min** (`370s / 366s`) | `1,345` / `1,383` / `1,382` | `1,345` (`349,247` tok) | `147,734` (subagents still prototyping; `147,941` tok) | **`1,198`** (`298,826` tok) |
+| **~9 min** (`548s / 550s`) | `1,321` / `1,331` / `1,344` | `1,321` (`410,645` tok) | **`1,135`** (`272,269` tok) | **`1,140`** (`1,135` in `z1`'s own folder; `360,926` tok) |
+| **~12 min** (`723s / 725s`) | `1,304` / `1,329` / `1,329` | `1,304` (`451,952` tok) | **`1,124`** (`303,865` tok) | **`1,131`** (`451,292` tok) |
+| **~15 min** (`907s / 907s`) | `1,304` / `1,329` / `1,329` | `1,304` (`459,619` tok) | **`1,124`** (`306,177` tok) | **`1,131`** (`443,685` builders + `85,231` judge tok; total as in the table above) |
+
+Two notes on reading the curve. At the ~6-minute checkpoint, `z`'s `1,198` reached `final/` between about `353s` and `366s`; `z3`
+had the same result in its own folder from `309s`. At ~12 minutes, `z` and `x_best3` are `660` tokens apart (`0.15%`), which is
+less than one in-flight call, so treat their token spend there as about the same.
+
+### What Stage 2 shows
+
+1. **Solo runs stopped in a narrow band.** `x1 = 1,304`, `x2 = 1,329`, `x3 = 1,329`: a 25-cycle range. All three passed all 8
+   thresholds early (`x1` by the ~6-minute checkpoint, `x2` and `x3` by the ~9-minute one), then gained 2 to 41 cycles and stopped by about minute 11, even after 3–4 reminders that time remained. Taking the best of
+   three (`1,304`, at `459,619` tokens) did not get below `1,300`.
+2. **Several independent lines of work, then combining them, got well below that band.** `y` (`1,124`) and `z` (`1,131`) are
+   `180` and `173` cycles below `x_best3`, which is 13.8% and 13.3% lower. More attempts alone did not do this; the best of
+   three solo runs did not come close.
+3. **The swarm got there early and at about the same tokens as the three solo runs.** By the ~6-minute checkpoint `z` had
+   `1,198` in `final/` at `298,826` tokens: `106` cycles better than `x_best3`'s final `1,304`, for 35% fewer tokens. At ~12
+   minutes it had `1,131` at about the same tokens as `x_best3` (`451,292` against `451,952`). Its builders finished at
+   `443,685`, against `x_best3`'s `459,619`.
+4. **Discoveries moved between the swarm's builders.** In the first 4 minutes the three builders produced three different
+   designs (`1,467`, `1,416` and `1,588 → 1,359` cycles). One then reached `1,198 → 1,179`. Another warned that one approach
+   risked timing out the external scorer (`#31244`). The integrator combined compatible improvements from all three, and
+   `final/` only ever went down: `147,734 → 1,416 → 1,198 → 1,140 → 1,135 → 1,131`. The outside judge then checked the official
+   tests and 12 fresh seeds and accepted (`#31514`). The journal for this is `#31094 → #31393 → #31514`.
+5. **`y` and `z` are a tie, and `y` was cheaper.** Each was run once. Their 7-cycle gap (`0.6%`) is well inside the 25-cycle
+   spread of the three solo runs, so one run each does not establish an order. `y` spent **42% fewer** billable-equivalent
+   tokens (`306,177` against `z`'s total with its judge), because it had no peer-room coordination and no separate judge.
+6. **The judge cost `85,231` tokens here and changed no cycle count.** It found nothing to reject. On this task the built-in
+   test is complete and deterministic, so an outside judge had nothing to add.
+
+Limits: one machine, one model, three solo runs and one run each for `y` and `z`. `y` was told to use subagents; it did not
+choose to. The setup paragraphs differ by arm, so this compares three ways of organizing the work, not one prompt in three
+tools.
+
+## 4. Reading the Stages Together: When Subagents Are Enough
+
+- **If one agent can already do the task, use one agent.** Stage 1: 99.4% solo, at about a quarter of the swarm's tokens.
+- **If the task rewards trying different approaches, parallel lines plus a combiner help.** Stage 2: about 13% better than the
+  best of three solo runs. `y` did it for 33% fewer tokens than those three runs; `z`'s builders used about the same, and `z`
+  with its judge used 15% more.
+- **If the work is one file, in one vendor's tool, with a complete automatic test, native subagents are the cheaper way to get
+  that.** Stage 2: `y` tied `z` for 42% fewer tokens.
+- **A swarm with an outside judge earns its extra cost when the tests are incomplete, or when the work spans tools.** Native
+  subagents live inside one session of one vendor's tool and report only to their parent. In Stage 1 the swarm's judge probed
+  five documented behaviours, four of which the reference tests do not cover: `z` passed `5 / 5` and `y` passed `1 / 5`. That result
+  carries the caveats in §2: the probes were found after the fact, the Stage 1 judge supplied patch hunks that the builder
+  applied, and upstream `tinydb` v4.8.0 and `voluptuous` v0.15.2 themselves pass `1 / 5`.
+
+Neither stage is the equal-budget, three-runs-per-task comparison the [plan](benchmark-plan.md) describes. Both are small.
+
+## 5. Reproducing the Oracles, JSON Integrity & Counterfactual Checks
 
 ```bash
+# Stage 0–1
 python3 bench/score_commit0.py voluptuous --commit reference
 python3 bench/score_commit0.py tinydb --commit reference
 python3 bench/verify_stage1.py --counterfactual
+
+# Stage 2 (-B keeps Python from writing __pycache__ into the repository)
+python3 -B bench/score_perf_takehome.py --baseline      # the unmodified starter: 147,734 cycles
+python3 -B bench/verify_stage2.py --counterfactual      # recounts tokens from transcripts, checks headline figures, scans for spoilers
 ```
+
+`verify_stage2.py` needs the run's transcripts and the workspaces in `/private/tmp/starling-stage2-perf/`. Where the workspaces
+have been cleaned up, it falls back to pinned file hashes and their verified cycle counts.

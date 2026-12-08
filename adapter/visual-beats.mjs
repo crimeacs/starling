@@ -1030,7 +1030,8 @@ function isLeadAsk({ message, beat }, ctx) {
 function isResubmission(slot, { message, beat }, ctx = {}) {
   const { card } = slot;
   if (message.intent !== 'request' || message.judgeRequest || !beat.fromId || card.lane === 'cancelled') return false;
-  if (!['dispatch', 'finding', 'verified'].includes(beat.beatKind) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
+  const handoffOnProgress = beat.beatKind === 'handoff' && slot.progressBy === beat.fromId && !slot.ask;
+  if ((!['dispatch', 'finding', 'verified'].includes(beat.beatKind) && !handoffOnProgress) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
   if (card.ownerId ? card.ownerId !== beat.fromId : !slot.judgeIds?.length) return false;
   if (slot.judgeIds?.length) {
     return !slot.judgeIds.includes(beat.fromId) && beat.fromId !== slot.judgeAsker && beat.toIds.some(id => slot.judgeIds.includes(id));
@@ -2183,7 +2184,7 @@ function settleAnsweredRequests(slots, records, linked) {
 const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
 
 // Parallel explorations are one round. A lead fans an explore out to several birds at once,
-// one thread per slice ("top100-w2-orbit", "top100-w2-sim"), and the round's judge then runs
+// one thread per slice ("catalog-w2-orbit", "catalog-w2-sim"), and the round's judge then runs
 // on just one of those threads. Explore requests from one author, sent within two minutes of
 // each other, on threads that differ in exactly one hyphen segment, share a round.
 const FANOUT_MS = 120000;

@@ -1,9 +1,10 @@
 // Release A1 (6): `./starling doctor` checks what a first spawn needs (node, git, hcom, a harness, its login,
 // Claude Code's folder trust) and gives the fix for each problem. It reads only; it changes nothing.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, hostname as osHostname, userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { liveHubs } from './agy-ls.mjs';
 import { claudeTrustedKey, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
 // node:sqlite loads without --experimental-sqlite from 22.13 (22.12 and 23.0-23.3 lack it), so doctor also
@@ -73,6 +74,179 @@ export function harnessLaunchProblem(harness, { root, exec = spawnSync, exists =
   return `${issue}: ${login.fix}`;
 }
 
+const portOf = address => Number(String(address || '').match(/:(\d+)$/)?.[1]) || null;
+
+function readJsonObject(path, readFile) {
+  try {
+    const parsed = JSON.parse(readFile(path, 'utf-8'));
+    return { ok: true, value: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function sanitizeLsAddress(raw, secrets) {
+  const addr = typeof raw === 'string' ? raw.trim() : '';
+  if (!addr) return '';
+  for (const secret of secrets) {
+    if (secret && addr.includes(secret)) return '<redacted>';
+  }
+  return addr;
+}
+
+/**
+ * Inspect Antigravity daemon hub files, cached runtime/agy-ls-env.json, and runtime/antigravity-sessions.json.
+ * Read-only: never writes files and never exposes csrfToken in any check output.
+ */
+function inspectAntigravity({ root, home, exists, readFile, alive }) {
+  const daemonDir = join(home, '.gemini', 'antigravity', 'daemon');
+  let daemonHubFiles = [];
+  try {
+    daemonHubFiles = readdirSync(daemonDir).filter(name => /^hub_\d+\.json$/.test(name));
+  } catch {}
+  const hubs = liveHubs({ home, ...(alive ? { alive } : {}) });
+  const lsEnvFile = join(root, 'runtime', 'agy-ls-env.json');
+  const sessionsFile = join(root, 'runtime', 'antigravity-sessions.json');
+  const lsEnvExists = exists(lsEnvFile);
+  const sessionsExists = exists(sessionsFile);
+  if (!hubs.length && !daemonHubFiles.length && !lsEnvExists && !sessionsExists) return [];
+
+  const secrets = new Set();
+  for (const hub of hubs) {
+    if (typeof hub?.csrfToken === 'string' && hub.csrfToken) secrets.add(hub.csrfToken);
+  }
+  for (const file of daemonHubFiles) {
+    const hubParsed = readJsonObject(join(daemonDir, file), readFile);
+    if (typeof hubParsed.value?.csrfToken === 'string' && hubParsed.value.csrfToken) secrets.add(hubParsed.value.csrfToken);
+  }
+
+  let sessionsState = { exists: sessionsExists, valid: false, bound: 0, missingConv: [] };
+  if (sessionsExists) {
+    const parsed = readJsonObject(sessionsFile, readFile);
+    if (parsed.ok && parsed.value) {
+      const active = Object.entries(parsed.value).filter(([, v]) => v && typeof v === 'object' && !v.retired);
+      sessionsState = {
+        exists: true,
+        valid: true,
+        bound: active.filter(([, v]) => Boolean(v.conversationId)).length,
+        missingConv: active.filter(([, v]) => !v.conversationId).map(([handle]) => handle),
+      };
+    }
+  }
+
+  const out = [];
+  const live = hubs[0] || null;
+  const hubRef = h => `port :${h.httpPort} (pid ${h.pid}, ${join(daemonDir, h.file)})`;
+
+  if (lsEnvExists) {
+    const parsed = readJsonObject(lsEnvFile, readFile);
+    const env = parsed.ok ? parsed.value : null;
+    if (typeof env?.csrfToken === 'string' && env.csrfToken) secrets.add(env.csrfToken);
+    if (!env) {
+      out.push({
+        name: 'Antigravity LS',
+        level: 'warn',
+        detail: live
+          ? `${lsEnvFile} is not valid JSON; live Antigravity hub is on ${hubRef(live)}`
+          : `${lsEnvFile} is not valid JSON`,
+        fix: live
+          ? `run ./starling up (or start the bridge); it auto-refreshes ${lsEnvFile} to live port :${live.httpPort}`
+          : `open Antigravity and run ./starling up to regenerate ${lsEnvFile}`,
+      });
+    } else {
+      const lsAddress = sanitizeLsAddress(env.lsAddress, secrets);
+      const cachedPort = portOf(env.lsAddress);
+      const matchedHub = cachedPort ? hubs.find(h => h.httpPort === cachedPort) || null : null;
+      const hasToken = typeof env.csrfToken === 'string' && env.csrfToken.length > 0;
+      if (matchedHub && hasToken && env.csrfToken === matchedHub.csrfToken) {
+        out.push({
+          name: 'Antigravity LS',
+          level: 'ok',
+          detail: `live hub on ${hubRef(matchedHub)} matches ${lsEnvFile} (${lsAddress})${hubs.length > 1 ? ` (${hubs.length} live hubs)` : ''}`,
+        });
+      } else if (matchedHub) {
+        out.push({
+          name: 'Antigravity LS',
+          level: 'warn',
+          detail: `${lsEnvFile} (${lsAddress || `port :${matchedHub.httpPort}`}) has a ${hasToken ? 'stale' : 'missing'} CSRF token for live hub on ${hubRef(matchedHub)}`,
+          fix: `run ./starling up (or start the bridge); it auto-refreshes ${lsEnvFile} from live daemon hubs`,
+        });
+      } else if (live) {
+        out.push({
+          name: 'Antigravity LS',
+          level: 'warn',
+          detail: cachedPort
+            ? `stale ${lsEnvFile} points to dead port :${cachedPort} (${lsAddress}), while live Antigravity hub is on ${hubRef(live)}`
+            : `${lsEnvFile} ${lsAddress ? `has invalid lsAddress (${lsAddress})` : 'is missing lsAddress'}, while live Antigravity hub is on ${hubRef(live)}`,
+          fix: `./starling up (or the running bridge) auto-refreshes ${lsEnvFile} to live port :${live.httpPort}`,
+        });
+      } else {
+        const staleNote = daemonHubFiles.length ? ` (${daemonHubFiles.length} stale daemon hub file(s) in ${daemonDir})` : '';
+        out.push({
+          name: 'Antigravity LS',
+          level: 'warn',
+          detail: cachedPort
+            ? `no live Antigravity hub running; ${lsEnvFile} points to dead port :${cachedPort} (${lsAddress})${staleNote}`
+            : `no live Antigravity hub running; ${lsEnvFile} ${lsAddress ? `has invalid lsAddress (${lsAddress})` : 'has no lsAddress'}${staleNote}`,
+          fix: `open Antigravity, then run ./starling up (or let the running bridge auto-refresh ${lsEnvFile})`,
+        });
+      }
+    }
+  } else if (live) {
+    out.push({
+      name: 'Antigravity LS',
+      level: 'ok',
+      detail: `live hub on ${hubRef(live)}; ${lsEnvFile} not cached yet (created on ./starling up or antigravity spawn)`,
+    });
+  } else if (sessionsState.bound > 0) {
+    const staleNote = daemonHubFiles.length ? ` (${daemonHubFiles.length} stale daemon hub file(s) in ${daemonDir})` : '';
+    out.push({
+      name: 'Antigravity LS',
+      level: 'warn',
+      detail: `no live Antigravity hub running and ${lsEnvFile} is missing${staleNote}`,
+      fix: `open Antigravity and run ./starling up so the bridge caches ${lsEnvFile}`,
+    });
+  } else {
+    out.push({
+      name: 'Antigravity LS',
+      level: 'ok',
+      detail: `no live hub running${daemonHubFiles.length ? ` (${daemonHubFiles.length} stale daemon file(s) in ${daemonDir})` : ''}; Antigravity is optional`,
+    });
+  }
+
+  if (sessionsExists) {
+    if (!sessionsState.valid) {
+      out.push({
+        name: 'Antigravity sessions',
+        level: 'warn',
+        detail: `${sessionsFile} is not valid JSON`,
+        fix: `repair or remove invalid ${sessionsFile} before spawning Antigravity peers`,
+      });
+    } else if (sessionsState.missingConv.length > 0) {
+      out.push({
+        name: 'Antigravity sessions',
+        level: 'warn',
+        detail: `${sessionsState.bound} bound session(s), ${sessionsState.missingConv.length} missing conversationId (${sessionsState.missingConv.join(', ')}) in ${sessionsFile}`,
+        fix: `stop or rebind broken session(s) with ./starling stop @<handle>`,
+      });
+    } else if (sessionsState.bound > 0 && !live) {
+      out.push({
+        name: 'Antigravity sessions',
+        level: 'warn',
+        detail: `${sessionsState.bound} bound session(s) in ${sessionsFile}, but no live Antigravity LS hub is running`,
+        fix: `open Antigravity so the bridge can reach bound sessions (or retire stale peers with ./starling stop @<handle>)`,
+      });
+    } else {
+      out.push({
+        name: 'Antigravity sessions',
+        level: 'ok',
+        detail: `${sessionsState.bound} bound session(s) in ${sessionsFile}${live ? ` (LS port :${live.httpPort} reachable)` : ''}`,
+      });
+    }
+  }
+  return out;
+}
+
 /**
  * @returns {{ name: string, level: 'ok'|'warn'|'fail', detail: string, fix?: string }[]}
  * level 'fail' means a spawn cannot work; 'warn' means part of Starling will not (e.g. one harness missing).
@@ -87,6 +261,9 @@ export function runDoctor({
   readConfig = () => readClaudeConfig(join(home, '.claude.json')),
   gitTop = exec === spawnSync ? gitMainTop : gitTopVia(exec),
   exists = existsSync,
+  readFile = readFileSync,
+  alive = undefined,
+  redact = false,
 } = {}) {
   const checks = [];
   const add = (name, level, detail, fix) => checks.push({ name, level, detail, ...(fix ? { fix } : {}) });
@@ -131,6 +308,7 @@ export function runDoctor({
   }
   const agentapi = process.env.ANTIGRAVITY_AGENTAPI_EXE || join(home, '.gemini', 'antigravity', 'bin', 'agentapi');
   add('Antigravity', 'ok', exists(agentapi) ? 'agentapi found (runs only inside the official app)' : 'not installed (optional)');
+  checks.push(...inspectAntigravity({ root, home, exists, readFile, alive }));
 
   // Logins. Only the login state and method are shown: never the account's e-mail or organisation.
   for (const harness of [claude, codex]) if (harness.login) checks.push(harness.login);
@@ -149,7 +327,143 @@ export function runDoctor({
       }
     }
   }
-  return checks;
+  return redact ? redactDoctorChecks(checks, { root, home, swarms }) : checks;
+}
+
+const stripTrailingSlash = p => (p && p.length > 1 ? p.replace(/\/+$/, '') : p);
+const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function pathVariants(dir) {
+  const clean = stripTrailingSlash(String(dir || ''));
+  if (!clean || clean === '/') return [];
+  const out = [clean];
+  try {
+    const resolved = stripTrailingSlash(resolve(clean));
+    if (resolved && resolved !== '/' && !out.includes(resolved)) out.push(resolved);
+  } catch {}
+  try {
+    const real = stripTrailingSlash(realpathSync(clean));
+    if (real && real !== '/' && !out.includes(real)) out.push(real);
+  } catch {}
+  return out;
+}
+
+function replacePathToken(text, target, token) {
+  const re = new RegExp(`(^|[^A-Za-z0-9_./~-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_.-]|\\.(?![A-Za-z0-9_.-]))`, 'g');
+  return text.replace(re, (_, before) => `${before}${token}`);
+}
+
+const SAFE_REDACT_TOKENS = new Set([
+  'node', 'git', 'hcom', 'claude', 'codex', 'starling', 'antigravity', 'agentapi',
+  'local', 'localhost', 'home', 'root', 'user', 'users', 'host', 'hub-file',
+  'starling-root', 'parent-trust', 'tmp', 'var', 'opt', 'bin', 'usr', 'etc', 'dev',
+  'app', 'apps', 'corp', 'orbit', 'council', 'fixture', 'test', 'runner', 'admin', 'staff', 'shared',
+  'live', 'dead', 'port', 'hub', 'pid', 'json', 'cli', 'ok', 'warn', 'fail', 'fix', 'http', 'https',
+  'via', 'true', 'false', 'null', 'ready', 'spawn', 'trust', 'login', 'logged', 'optional', 'stale',
+  'ubuntu', 'linux', 'darwin', 'macos', 'default', 'unknown', 'example',
+]);
+
+/**
+ * Redact local checkout, home, registered swarm, parent-trust paths, usernames, hostnames, and hub filenames
+ * from doctor checks while keeping every check's `name` and `level` intact.
+ */
+export function redactDoctorChecks(checks, {
+  root = '',
+  home = homedir(),
+  swarms = {},
+  username = '',
+  hostname = osHostname(),
+} = {}) {
+  const byPath = new Map();
+  const register = (dir, token, overwrite = false) => {
+    for (const variant of pathVariants(dir)) {
+      if (overwrite || !byPath.has(variant)) byPath.set(variant, token);
+    }
+  };
+  if (root) register(root, '<starling-root>', true);
+  for (const [id, sw] of Object.entries(swarms || {})) {
+    if (typeof sw?.directory === 'string' && sw.directory) {
+      register(sw.directory, `<swarm:${id}>`, false);
+    }
+  }
+  if (home) register(home, '~', false);
+
+  const hostCandidates = [];
+  const rawHost = String(hostname || '').trim();
+  if (rawHost && !/^(?:localhost(?:\.localdomain)?|127\.0\.0\.1|::1)$/i.test(rawHost)) {
+    hostCandidates.push(rawHost);
+    const shortHost = rawHost.split('.')[0];
+    if (shortHost && shortHost.length >= 4 && !SAFE_REDACT_TOKENS.has(shortHost.toLowerCase()) && !hostCandidates.includes(shortHost)) {
+      hostCandidates.push(shortHost);
+    }
+  }
+  hostCandidates.sort((a, b) => b.length - a.length);
+
+  const userSet = new Set();
+  const addUser = u => {
+    const clean = String(u || '').trim();
+    if (clean.length >= 3 && !SAFE_REDACT_TOKENS.has(clean.toLowerCase())) userSet.add(clean);
+  };
+  if (username) addUser(username);
+  const homeMatch = String(home || '').match(/^\/(?:Users|home)\/([^/]+)/) || String(home || '').match(/^[A-Za-z]:\\Users\\([^\\]+)/);
+  if (homeMatch && homeMatch[1] !== 'Shared' && homeMatch[1] !== 'Public') addUser(homeMatch[1]);
+  try { addUser(userInfo().username); } catch {}
+  addUser(process.env.USER);
+  addUser(process.env.USERNAME);
+  const userCandidates = [...userSet].sort((a, b) => b.length - a.length);
+
+  const redactSegment = seg => {
+    let s = seg
+      .replace(/(^|[^<A-Za-z0-9_.-])hub_[A-Za-z0-9_.-]+\.json(?=$|[^A-Za-z0-9_.-])/g, '$1<hub-file>')
+      .replace(/(^|[^A-Za-z0-9_.<:-])(?!localhost(?![A-Za-z0-9._-])|127\.0\.0\.1(?![A-Za-z0-9._-]))([A-Za-z][A-Za-z0-9._-]*|\d{1,3}(?:\.\d{1,3}){3})(?=:\d{2,5}(?=$|[^0-9]))/gi, '$1<host>')
+      .replace(/\[(?!::1\])[0-9a-fA-F:]+\](?=:\d{2,5}(?=$|[^0-9]))/g, '<host>')
+      .replace(/(^|[^<A-Za-z0-9_.-])(?!localhost\.)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|internal|lan|corp|home\.arpa)(?=$|[^A-Za-z0-9_.-])/gi, '$1<host>');
+    for (const host of hostCandidates) {
+      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(host)}(?=$|[^A-Za-z0-9_.-])`, 'gi'), '$1<host>');
+    }
+    s = s
+      .replace(/(\/(?:Users|home)\/)(?!Shared(?=$|\/))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/g, '$1<user>')
+      .replace(/([A-Za-z]:\\Users\\)(?!Public(?=$|\\))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/gi, '$1<user>');
+    for (const user of userCandidates) {
+      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(user)}(?=$|[^A-Za-z0-9_.-])`, 'g'), '$1<user>');
+    }
+    return s;
+  };
+
+  const replacements = [...byPath.entries()].sort((a, b) => b[0].length - a[0].length);
+  const applyReplacements = value => {
+    let out = String(value);
+    for (const [target, token] of replacements) out = replacePathToken(out, target, token);
+    return out.split(/(<[^>\n]+>)/g).map((part, i) => (i % 2 === 1 ? part : redactSegment(part))).join('');
+  };
+  const lookupToken = key => {
+    for (const variant of pathVariants(key)) {
+      const hit = byPath.get(variant);
+      if (hit && hit !== '~') return hit;
+    }
+    return '<parent-trust>';
+  };
+  const redactDetail = (detail, name) => {
+    if (typeof detail !== 'string') return detail;
+    if (typeof name === 'string' && name.startsWith('trust ')) {
+      const id = name.slice('trust '.length);
+      const via = /^(.*) \(via (.+)\)$/.exec(detail);
+      let head = via ? via[1] : detail;
+      head = applyReplacements(head);
+      if (/^(?:\/|~\/)/.test(head) || /^[A-Za-z]:[\\/]/.test(head)) {
+        const suffix = head.match(/(: not trusted;.*)$/)?.[1] || '';
+        head = `${id === 'starling' ? '<starling-root>' : `<swarm:${id}>`}${suffix}`;
+      }
+      return via ? `${head} (via ${lookupToken(via[2])})` : head;
+    }
+    return applyReplacements(detail);
+  };
+
+  return checks.map(c => ({
+    ...c,
+    detail: redactDetail(c.detail, c.name),
+    ...(c.fix !== undefined ? { fix: applyReplacements(c.fix) } : {}),
+  }));
 }
 
 export function formatDoctor(checks) {

@@ -2,7 +2,7 @@
 // shows the rule is what decides the outcome.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { goalBirdHandles, goalTies } from './goal-ties.mjs';
+import { extractRoomWorkThreads, goalBirdHandles, goalTies, otherSwarmsOf } from './goal-ties.mjs';
 
 const START = '2026-12-06T14:28:29.934Z';
 const END = '2026-12-06T21:00:07.124Z';
@@ -94,4 +94,160 @@ test('a stored list reads as handles; an absent one is "not computed", never "no
   assert.equal(goalBirdHandles(null), null);
   assert.deepEqual([...goalBirdHandles([])], []);
   assert.deepEqual([...goalBirdHandles([{ handle: 'Quill', tie: 'thread', threads: [] }, 'starling-edit/vire', { tie: 'member' }])], ['quill', 'vire']);
+});
+
+test('concurrent swarms sharing a generic thread like #readme stay isolated unless an outside bird is dispatched', () => {
+  const readmeBoard = [card('r', 'readme')];
+  const msg = (id, from, thread, to = [], extra = {}, ts = '2026-12-06T15:00:00') => ({
+    id, type: 'message', instance: from, ts,
+    data: { from, thread, delivered_to: to, text: 'x', ...extra },
+  });
+  const sharedEvents = [
+    // Beta's own internal work on #readme in the same hour.
+    msg(101, 'beta-vole', 'readme', ['beta-wren'], {}, '2026-12-06T15:01:00'),
+    msg(102, 'beta-wren', 'readme', ['beta-vole'], { reply_to: '101' }, '2026-12-06T15:02:00'),
+    // Alpha's own work on #readme.
+    msg(103, 'alpha-lead', 'readme', ['alpha-cedar'], {}, '2026-12-06T15:03:00'),
+    msg(104, 'alpha-cedar', 'readme', ['alpha-lead'], { reply_to: '103' }, '2026-12-06T15:04:00'),
+  ];
+  const otherSwarms = otherSwarmsOf({
+    swarm: 'alpha',
+    registry: { swarms: { alpha: { handles: ['lead', 'cedar'] }, beta: { handles: ['vole'], lead: { handle: 'wren' } } } },
+    remembered: { swarms: { beta: { handles: ['vole', 'wren'] } } },
+  });
+  assert.deepEqual(otherSwarms, { beta: ['vole', 'wren'] });
+
+  // Happy path: beta's birds and events on #readme do NOT leak into alpha's goalTies.
+  const isolated = goalTies({
+    board: readmeBoard, events: sharedEvents, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms,
+  });
+  assert.deepEqual(isolated.birds, [
+    { handle: 'cedar', tie: 'member', threads: ['readme'] },
+    { handle: 'lead', tie: 'member', threads: ['readme'] },
+  ]);
+  assert.deepEqual([...isolated.eventIds], [103, 104]);
+
+  // Same isolation works when otherSwarms is a Map and when beta's bird posts unprefixed.
+  const unprefixed = [
+    msg(105, 'vole', 'readme', ['wren'], {}, '2026-12-06T15:05:00'),
+    ...sharedEvents,
+  ];
+  const viaMap = goalTies({
+    board: readmeBoard, events: unprefixed, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms: new Map([['beta', new Set(['vole', 'wren'])]]),
+  });
+  assert.deepEqual([...viaMap.eventIds], [103, 104]);
+
+  // Counterfactual 1: when alpha's lead dispatches beta's bird @vole (beta-vole) on #readme,
+  // @vole's work and reply (even out of input order) ARE tied to alpha.
+  const dispatched = [
+    msg(112, 'beta-vole', 'readme', ['beta-wren'], {}, '2026-12-06T15:07:00'),
+    msg(113, 'beta-vole', 'readme', ['alpha-lead'], { reply_to: '110' }, '2026-12-06T15:08:00'),
+    msg(110, 'alpha-lead', 'readme', ['beta-vole'], {}, '2026-12-06T15:06:00'),
+    ...sharedEvents,
+  ];
+  const tied = goalTies({
+    board: readmeBoard, events: dispatched, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha', otherSwarms,
+  });
+  assert.deepEqual(tied.birds, [
+    { handle: 'beta-vole', tie: 'thread', threads: ['readme'] },
+    { handle: 'cedar', tie: 'member', threads: ['readme'] },
+    { handle: 'lead', tie: 'member', threads: ['readme'] },
+  ]);
+  assert.deepEqual([...tied.eventIds].sort((a, b) => a - b), [103, 104, 110, 112, 113]);
+
+  // Counterfactual 2: omitting otherSwarms keeps full backward compatibility.
+  const legacy = goalTies({
+    board: readmeBoard, events: sharedEvents, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha',
+  });
+  assert.deepEqual([...legacy.eventIds].sort((a, b) => a - b), [101, 102, 103, 104]);
+});
+
+test('thread-scoped otherSwarms isolates shared #readme while preserving R11 ties on unshared threads', () => {
+  const msg = (id, from, thread, to = [], extra = {}, ts = '2026-12-06T15:00:00') => ({
+    id, type: 'message', instance: from, ts,
+    data: { from, thread, delivered_to: to, intent: 'inform', text: 'x', ...extra },
+  });
+
+  // 1. Room markdown Work-table extraction ignores numbered refs (#1) and fenced code blocks.
+  const md = [
+    '# Beta',
+    '## Work',
+    '| Task | Owner | State | Artifact |',
+    '|---|---|---|---|',
+    '| Readme slice | @vole | Verified #1 #readme | README.md |',
+    '```md',
+    '| Fake row | @wren | Doing #fenced | fake.md |',
+    '```',
+  ].join('\n');
+  assert.deepEqual(extractRoomWorkThreads(md), ['readme']);
+
+  // 2. otherSwarmsOf with includeThreads: true collects handles + board/end/room threads,
+  //    ignoring tie:'thread' birds from end records so outside collaborators are never misattributed.
+  const scoped = otherSwarmsOf({
+    swarm: 'alpha',
+    registry: { swarms: { alpha: { handles: ['lead', 'cedar'] }, beta: { handles: ['vole'], lead: { handle: 'wren' } } } },
+    remembered: { swarms: { beta: { handles: ['vole', 'wren'], board: [{ id: 'c1', thread: 'readme' }] } } },
+    ends: {
+      swarms: {
+        gamma: {
+          board: [{ id: 'c2', thread: 'gamma-ops' }],
+          goalBirds: [{ handle: 'finch', tie: 'member' }, { handle: 'cedar', tie: 'thread' }],
+        },
+      },
+    },
+    roomThreads: { delta: ['#shared-doc'] },
+    includeThreads: true,
+  });
+  assert.deepEqual(scoped, {
+    beta: { handles: ['vole', 'wren'], threads: ['readme'] },
+    gamma: { handles: ['finch'], threads: ['gamma-ops'] },
+    delta: { handles: [], threads: ['shared-doc'] },
+  });
+
+  // 3. R11 preservation: elsewhere has no card/thread on #parser, so its inform messages on #parser still tie.
+  const parserBoard = [card('p', 'parser')];
+  const r11Events = [
+    msg(201, 'elsewhere-hobo', 'parser', ['elsewhere-pipit']),
+    msg(202, 'elsewhere-pipit', 'parser', ['elsewhere-hobo']),
+  ];
+  const r11 = goalTies({
+    board: parserBoard, events: r11Events, goalStartedAt: START, endedAt: END,
+    members: ['moth', 'rook', 'tern'], swarm: 'fixture-tie',
+    otherSwarms: { elsewhere: { handles: ['hobo', 'kiwi', 'pipit'], threads: [] } },
+  });
+  assert.deepEqual(r11.birds.map(b => `${b.handle}:${b.tie}`), [
+    'elsewhere-hobo:thread', 'elsewhere-pipit:thread', 'moth:member', 'rook:member', 'tern:member',
+  ]);
+
+  // 4. Collision isolation + dynamic request claiming: when beta uses #readme (via board OR via an uninvited request),
+  //    beta's intra-swarm traffic on #readme does not leak into alpha, unless alpha dispatches beta-vole.
+  const dynamic = [
+    msg(301, 'beta-vole', 'readme', ['beta-wren'], { intent: 'inform', text: 'note before request' }, '2026-12-06T15:01:00'),
+    msg(302, 'beta-wren', 'readme', ['beta-vole'], { intent: 'request', text: 'work on beta readme' }, '2026-12-06T15:02:00'),
+    msg(303, 'alpha-lead', 'readme', ['alpha-cedar'], { intent: 'request', text: 'work on alpha readme' }, '2026-12-06T15:03:00'),
+  ];
+  const isolatedDynamic = goalTies({
+    board: [card('r', 'readme')], events: dynamic, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha',
+    otherSwarms: { beta: { handles: ['vole', 'wren'], threads: [] } },
+  });
+  assert.deepEqual([...isolatedDynamic.eventIds], [303]);
+
+  // Counterfactual: alpha dispatches beta-vole on #readme -> beta-vole's reply ties to alpha even when beta also uses #readme.
+  const cf = [
+    ...dynamic,
+    msg(304, 'alpha-lead', 'readme', ['beta-vole'], { intent: 'request', text: 'check alpha readme' }, '2026-12-06T15:04:00'),
+    msg(305, 'beta-vole', 'readme', ['alpha-lead'], { reply_to: '304', text: 'done' }, '2026-12-06T15:05:00'),
+  ];
+  const tiedDynamic = goalTies({
+    board: [card('r', 'readme')], events: cf, goalStartedAt: START, endedAt: END,
+    members: ['lead', 'cedar'], swarm: 'alpha',
+    otherSwarms: scoped,
+  });
+  assert.deepEqual([...tiedDynamic.eventIds].sort((a, b) => a - b), [303, 304, 305]);
+  assert.ok(tiedDynamic.birds.some(b => b.handle === 'beta-vole' && b.tie === 'thread'));
 });

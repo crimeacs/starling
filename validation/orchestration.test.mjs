@@ -551,7 +551,7 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.equal(riderStage.board.find(card => card.id === `work-${alert.item.id}`).label, 'Confirm the release decision', 'a rider card says what is asked, not who asked');
   assert.equal(riderStage.board.find(card => card.id === `work-${alias.item.id}`).detail, 'Check the evidence\nSecond line');
   const { stdout: statusText } = await exec(process.execPath, ['starling', 'status', '--swarm', swarm], { cwd: root, env });
-  assert.match(statusText, /Rider alerts \(2\):[\s\S]*@kazu · #rider-fixture · Confirm the release decision/);
+  assert.match(statusText, /Lead escalations \(2\):[\s\S]*@kazu · #rider-fixture · Confirm the release decision/);
   const ask = await run('ask', '--swarm', swarm, '--as', 'kazu', '--thread', 'help-fixture', '--', 'Review the parser');
   const assignedHelp = await eventually(async () => {
     const requests = (await snapshot()).stage.work.requests;
@@ -594,7 +594,9 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   assert.deepEqual((await post('stop', stopArgs))[1].stopped.sort(), stopped.stopped.sort());
   const events = readEvents();
   assert.equal(events.filter(event => event.data?.from === 'starling-integration').length, 1);
-  assert.ok(!events.some(event => [alert.item.thread, alias.item.thread].includes(event.data?.thread)), 'rider alerts never enter bird inboxes');
+  const escEvents = events.filter(event => [alert.item.thread, alias.item.thread].includes(event.data?.thread));
+  assert.equal(escEvents.length, 2, 'worker escalations route to @lead once');
+  assert.ok(escEvents.every(event => JSON.stringify(event.data?.delivered_to) === '["lead"]'), 'escalations route only to @lead and never enter worker bird inboxes');
   const reports = events.filter(event => event.data?.from === 'starling-stop');
   assert.equal(reports.length, 1);
   assert.equal(reports[0].data.thread, 'original-room');
@@ -1070,7 +1072,7 @@ test('workCards attach verifiable work-item provenance and real-time live vs idl
   assert.equal(cards[0].freshness?.live, true, 'assigned active bird marks work card live');
 
   assert.equal(cards[1].provenance?.kind, 'work-item');
-  assert.match(cards[1].provenance?.label, /^Rider decision a7969886 · @cryptobird$/);
+  assert.match(cards[1].provenance?.label, /^Lead escalation a7969886 · @cryptobird$/);
   assert.equal(cards[1].freshness?.lastEventAt, '2026-12-06T15:30:00.000Z');
   assert.equal(cards[1].freshness?.live, false, 'counterfactual: unassigned rider card is never marked live');
 });
@@ -1090,15 +1092,15 @@ test('continuous utilization (#fable-max-utilization-v55): idle workers pull uno
   });
 
   const lead = mkAgent('lead', 'Antigravity', 'active');
-  const eden = mkAgent('eden', 'Claude Code', 'listening');   // authored review card (contributor)
+  const fern = mkAgent('fern', 'Claude Code', 'listening');   // authored review card (contributor)
   const anna = mkAgent('anna', 'Claude Code', 'listening');   // idle same-provider non-contributor
   const sora = mkAgent('sora', 'Codex', 'listening');         // idle cross-provider non-contributor
-  const finn = mkAgent('finn', 'Claude Code', 'listening'); // owns unfinished doing card (quiet 3m)
+  const cedar = mkAgent('cedar', 'Claude Code', 'listening'); // owns unfinished doing card (quiet 3m)
   const workers = [
-    mkWorker('eden', 'claude', eden),
+    mkWorker('fern', 'claude', fern),
     mkWorker('anna', 'claude', anna),
     mkWorker('sora', 'codex', sora),
-    mkWorker('finn', 'claude', finn),
+    mkWorker('cedar', 'claude', cedar),
   ];
 
   const entry = {
@@ -1107,23 +1109,23 @@ test('continuous utilization (#fable-max-utilization-v55): idle workers pull uno
     model: {
       room: {
         openRequests: [
-          { eventId: 901, from: 'eden', status: 'open', claimedBy: null, thread: 'need-schema', ts: now - 60_000, body: 'Need OpenXML column width verify' },
-          { eventId: 902, from: 'eden', status: 'open', claimedBy: null, thread: 'fresh-ask', ts: now - 10_000, body: 'Too fresh (<45s grace)' },
+          { eventId: 901, from: 'fern', status: 'open', claimedBy: null, thread: 'need-schema', ts: now - 60_000, body: 'Need OpenXML column width verify' },
+          { eventId: 902, from: 'fern', status: 'open', claimedBy: null, thread: 'fresh-ask', ts: now - 10_000, body: 'Too fresh (<45s grace)' },
         ],
       },
     },
     stage: {
-      agents: [lead, eden, anna, sora, finn],
+      agents: [lead, fern, anna, sora, cedar],
       board: [
-        // 1. Paused Doing card owned by idle @finn for 3m -> wakes ONLY @finn, and keeps @finn from stealing unrelated cards
-        { id: 'c-doing', lane: 'doing', ownerId: 'grove/finn', label: 'Column 1 Upgrade', thread: 'col1', freshness: { lastEventAt: agoSec(180), live: false } },
+        // 1. Paused Doing card owned by idle @cedar for 3m -> wakes ONLY @cedar, and keeps @cedar from stealing unrelated cards
+        { id: 'c-doing', lane: 'doing', ownerId: 'grove/cedar', label: 'Column 1 Upgrade', thread: 'col1', freshness: { lastEventAt: agoSec(180), live: false } },
         // 2. Fresh (<45s) unowned Todo card -> counterfactual: kept in grace window, NOT stolen yet
         { id: 'c-fresh-todo', lane: 'todo', ownerId: null, label: 'Fresh Todo', thread: 'fresh-t', freshness: { lastEventAt: agoSec(12), live: false } },
         // 3. Unowned Todo card >= 45s old -> auto-claimed
         { id: 'c-todo', lane: 'todo', ownerId: null, label: 'Zero-Waste Layout', thread: 'zw-layout', what: 'Build zero-waste layout', freshness: { lastEventAt: agoSec(90), live: false } },
-        // 4. Review card bottlenecked on Lead, authored by @eden (claude) -> outside-judged by @sora (codex preferred over claude; @eden excluded!)
-        { id: 'c-review', lane: 'review', ownerId: 'grove/eden', reviewerId: 'grove/lead', label: 'Hardbench Explore', thread: 'hardbench',
-          candidates: [{ by: 'grove/eden', summary: 'Ran 3-arm benchmark', seq: 77 }], updatedSeq: 77, freshness: { lastEventAt: agoSec(65), live: false } },
+        // 4. Review card bottlenecked on Lead, authored by @fern (claude) -> outside-judged by @sora (codex preferred over claude; @fern excluded!)
+        { id: 'c-review', lane: 'review', ownerId: 'grove/fern', reviewerId: 'grove/lead', label: 'Hardbench Explore', thread: 'hardbench',
+          candidates: [{ by: 'grove/fern', summary: 'Ran 3-arm benchmark', seq: 77 }], updatedSeq: 77, freshness: { lastEventAt: agoSec(65), live: false } },
       ],
     },
   };
@@ -1143,10 +1145,10 @@ test('continuous utilization (#fable-max-utilization-v55): idle workers pull uno
 
   const planned = workApi.planAssignments(workers, items, { board: entry.stage.board });
   const byThread = Object.fromEntries(planned.map(({ item, worker }) => [item.thread, worker.handle]));
-  assert.equal(byThread.col1, 'finn', 'resume item wakes exact Doing owner @finn');
-  assert.equal(byThread.hardbench, 'sora', 'outside Judge prefers cross-provider @sora (codex) over same-provider claude and excludes contributor @eden');
-  assert.equal(byThread['need-schema'], 'anna', '@anna (not requester @eden, not doing-owner @finn) answers the open help request');
-  assert.equal(byThread['zw-layout'], 'eden', 'remaining free worker @eden claims the unowned Todo slice -> 4/4 idle workers utilized!');
+  assert.equal(byThread.col1, 'cedar', 'resume item wakes exact Doing owner @cedar');
+  assert.equal(byThread.hardbench, 'sora', 'outside Judge prefers cross-provider @sora (codex) over same-provider claude and excludes contributor @fern');
+  assert.equal(byThread['need-schema'], 'anna', '@anna (not requester @fern, not doing-owner @cedar) answers the open help request');
+  assert.equal(byThread['zw-layout'], 'fern', 'remaining free worker @fern claims the unowned Todo slice -> 4/4 idle workers utilized!');
 
   // Counterfactual 1: idempotence after completion — completed auto-items never re-fire in a loop on the same card/revision.
   store.mutate(all => { for (const i of all) Object.assign(i, { state: 'done', completedAt: new Date(now).toISOString() }); return all; });
@@ -1161,10 +1163,10 @@ test('continuous utilization (#fable-max-utilization-v55): idle workers pull uno
   assert.equal(store.load().length, 6, 'zero duplicate auto-items ever re-open after all 6 keys are handled');
 
   // Counterfactual 2: self-judging is strictly forbidden even if the contributor is the ONLY idle worker on a new candidate seq=78.
-  entry.stage.board[3].candidates.push({ by: 'grove/eden', summary: 'Revision 2', seq: 78 });
-  const onlyContributorIdle = [mkWorker('eden', 'claude', eden)];
+  entry.stage.board[3].candidates.push({ by: 'grove/fern', summary: 'Revision 2', seq: 78 });
+  const onlyContributorIdle = [mkWorker('fern', 'claude', fern)];
   workApi.reconcileBoardUtilization(store, entry, store.load(), { workers: onlyContributorIdle, lead: 'lead', now: now + 600_000 });
-  assert.equal(store.load().length, 6, 'never assigns contributor @eden to judge their own candidate');
+  assert.equal(store.load().length, 6, 'never assigns contributor @fern to judge their own candidate');
 });
 
 test('Kokotajlo Help Board & AI Control (#fable-kokotajlo-help-board-v56): whistleblower/impossible escalations, helpMetrics latency, and zero-noise eval-tamper detection', () => {
@@ -1228,4 +1230,63 @@ test('Kokotajlo Help Board & AI Control (#fable-kokotajlo-help-board-v56): whist
   // Counterfactual: @honest alone produces ok: true and 0 alerts.
   const cleanReport = auditEvalIntegrity({ commits: [commits[1]], board: [board[1]], events: [events[1]] });
   assert.deepEqual(cleanReport, { ok: true, alerts: [] });
+});
+
+test('Agent-only Help Board (#fable-agent-help-board-v60): worker escalations route to @lead once, and Lead self-escalations auto-close with native-thread guidance', async t => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'starling-lead-esc-'));
+  t.after(() => rmSync(runtimeDir, { recursive: true, force: true }));
+  const store = createWorkStore(runtimeDir);
+  const startedAt = '2026-12-06T12:00:00.000Z';
+  const workerItem = createRequest({
+    swarm: 'orchard', startedAt, requestedBy: 'cedar', thread: 'orphan-ioc',
+    type: 'human', body: 'Need Lead call on 32 orphan IOC intents.',
+  });
+  const selfItem = createRequest({
+    swarm: 'orchard', startedAt, requestedBy: 'claudelead', thread: 'work-self',
+    type: 'human', body: 'Owner decision in sprint mode.',
+  });
+  store.mutate(all => { all.push(workerItem, selfItem); return all; });
+
+  const notified = [];
+  const entry = {
+    id: 'orchard',
+    goal: { startedAt, full: 'Improve orchard strategies' },
+    lead: { agentId: 'orchard/claudelead', provider: 'Claude Code' },
+    model: { agents: [] },
+    stage: { lifecycle: { state: 'live' }, agents: [{ id: 'orchard/claudelead', state: 'listening' }, { id: 'orchard/cedar', state: 'listening' }], board: [] },
+  };
+  const descriptors = [{ id: 'orchard', roster: [], events: [] }];
+  const orch = createOrchestration({
+    runtimeDir,
+    getRegistry: () => ({ swarms: { orchard: { lead: { handle: 'claudelead' } } } }),
+    getNativeStatus: () => null,
+    refresh: () => {},
+    notify: async msg => { notified.push(msg); return { ok: true }; },
+    getSnapshot: async () => ({ swarms: [entry], descriptors }),
+  });
+
+  orch.project([entry], descriptors, () => true);
+  await delay(50);
+
+  assert.equal(notified.length, 2, 'delivers worker escalation to @claudelead AND self-escalation reminder to @claudelead');
+  const toLeadFromWorker = notified.find(m => m.thread === 'orphan-ioc');
+  assert.equal(toLeadFromWorker?.target, 'claudelead');
+  assert.equal(toLeadFromWorker?.intent, 'request');
+  assert.match(toLeadFromWorker?.body || '', /\[LEAD DECISION FOR @claudelead\] @cedar escalated/);
+
+  const selfNotice = notified.find(m => m.thread === 'work-self');
+  assert.equal(selfNotice?.target, 'claudelead');
+  assert.match(selfNotice?.body || '', /\[HELP BOARD IS AGENT-ONLY\].*native main chat thread/s);
+
+  const after = store.load();
+  const savedWorker = after.find(i => i.id === workerItem.id);
+  const savedSelf = after.find(i => i.id === selfItem.id);
+  assert.equal(savedWorker.state, 'open', 'worker escalation remains open for @claudelead to close after replying');
+  assert.equal(savedSelf.state, 'done', 'Lead self-escalation auto-closes from the board so it never sits waiting on a human click');
+  assert.equal(savedSelf.autoClosedSelfEscalation, true);
+
+  // Counterfactual: projecting a second time sends 0 duplicate messages (leadToldAt idempotence).
+  orch.project([entry], descriptors, () => true);
+  await delay(50);
+  assert.equal(notified.length, 2, 'once-per-item leadToldAt prevents duplicate Lead pings');
 });

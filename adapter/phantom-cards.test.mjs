@@ -296,7 +296,7 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
   assert.equal(open(board([prove, report, other])).length, 1);
 }
 
-// 16. Parallel explorations are one round (item 9, top100 2026-12-04). The lead fans an
+// 16. Parallel explorations are one round (item 9, catalog 2026-12-04). The lead fans an
 // explore out to two birds in the same second on sibling threads; the judge runs on one of
 // them. Its ACCEPT closes the other slice too, merged (never Done). Controls stay open.
 {
@@ -307,23 +307,23 @@ assert.equal(parseAmsSignal('(1) Retell: fine.\n(4) VERDICT: ACCEPT — Cold rea
     { intent: 'request', thread }), sec);
   const cand = (id, from, thread, rt, sec) => timed(message(id, from, 'CANDIDATE: the edge is pre-event modelling.', 'titan', { thread, reply_to: String(rt) }), sec);
   const judge = timed(message(5903, 'titan', '[phase: judge] INDEPENDENT JUDGE REVIEW [artifact: research/RELEASE7_PLAYBOOK.md] Audit it.', 'judge',
-    { intent: 'request', thread: 'top100-w2-orbit' }), 700);
-  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'top100-w2-orbit', reply_to: '5903' }), 900);
+    { intent: 'request', thread: 'catalog-w2-orbit' }), 700);
+  const accept = timed(message(5995, 'judge', 'VERDICT: ACCEPT — validate exits 0.', 'titan', { thread: 'catalog-w2-orbit', reply_to: '5903' }), 900);
   const wave = (simThread, simSec, from) => [
-    ex(5766, 'kiri', 'top100-w2-orbit', 0), ex(5769, 'sora', simThread, simSec, from),
-    cand(5800, 'kiri', 'top100-w2-orbit', 5766, 300), cand(5872, 'sora', simThread, 5769, 400), judge, accept];
-  const cards = board(wave('top100-w2-sim', 0));
+    ex(5766, 'kiri', 'catalog-w2-orbit', 0), ex(5769, 'sora', simThread, simSec, from),
+    cand(5800, 'kiri', 'catalog-w2-orbit', 5766, 300), cand(5872, 'sora', simThread, 5769, 400), judge, accept];
+  const cards = board(wave('catalog-w2-sim', 0));
   assert.deepEqual(open(cards), [], 'both slices of the fan-out close with the round');
   const sim = cards.find(c => c.id.startsWith('post-5769'));
   assert.equal(sim.lane, 'cancelled');
   assert.equal(sim.mergedInto, cards.find(c => c.lane === 'done').id, 'merged into the accepted card');
   assert.ok(sim.candidates.some(item => item.seq === 5872), 'the candidate stays on the merged card');
   assert.equal(summarizeBoardProgress(cards).done, 1, 'only the judged card is Done');
-  sameReplay(wave('top100-w2-sim', 0), cards);
+  sameReplay(wave('catalog-w2-sim', 0), cards);
   // Controls: sent 5 minutes apart, by another author, or on a non-sibling thread: not one round.
-  assert.equal(open(board(wave('top100-w2-sim', 300))).length, 1, 'not a fan-out: 5 minutes apart');
-  assert.equal(open(board(wave('top100-w2-sim', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
-  assert.equal(open(board(wave('top100-w9-sim', 0))).length, 1, 'not a fan-out: threads differ in two segments');
+  assert.equal(open(board(wave('catalog-w2-sim', 300))).length, 1, 'not a fan-out: 5 minutes apart');
+  assert.equal(open(board(wave('catalog-w2-sim', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
+  assert.equal(open(board(wave('catalog-w9-sim', 0))).length, 1, 'not a fan-out: threads differ in two segments');
 }
 
 // 17. Completion of a swarm led without a Work table (item 9): every card settled, none open,

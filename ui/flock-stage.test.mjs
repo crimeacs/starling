@@ -344,18 +344,18 @@ const board = (...cards) => ({ agents: [], board: cards });
   const reviewing = mount({
     agents: flockModel.agents,
     board: [
-      { id: 'r1', title: 'Share List', label: 'EDIT-E r2 fixes', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/rowan', awaitingId: 'room/rowan',
-        review: { state: 'with', reviewer: 'rowan', item: 'i1' } },
-      { id: 'r2', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '!', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/rowan', awaitingId: 'room/rowan' },
+      { id: 'r1', title: 'Share List', label: 'EDIT-E r2 fixes', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/vire', awaitingId: 'room/vire',
+        review: { state: 'with', reviewer: 'vire', item: 'i1' } },
+      { id: 'r2', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '!', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/vire', awaitingId: 'room/vire' },
       { id: 'r3', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'room/lead', review: { state: 'queued', item: 'i3' } },
-      { id: 'r4', title: 'Contributing', lane: 'review', badge: null, waitingOn: 'merge', ownerId: 'agy', reviewerId: 'room/rowan' },
+      { id: 'r4', title: 'Contributing', lane: 'review', badge: null, waitingOn: 'merge', ownerId: 'agy', reviewerId: 'room/vire' },
     ],
   });
   assert.ok(!reviewing.texts().includes('⚠️'), 'four cards in review raise no warning');
   const reviewFigure = headerFigures(reviewing)[0];
   assert.equal(reviewFigure.text, '4');
   const reviewTip = reviewing.hoverAt(reviewFigure.x, reviewFigure.y - 4).join(' ');
-  assert.ok(reviewTip.includes('4 in review · 2 with @rowan · 1 unassigned · 1 accepted, waiting for the merge'), reviewTip);
+  assert.ok(reviewTip.includes('4 in review · 2 with @vire · 1 unassigned · 1 accepted, waiting for the merge'), reviewTip);
   assert.ok(reviewTip.includes('EDIT-E r2 fixes (in review) Drop rider alert issue (in review) Templates (in review) · +1 more'), reviewTip);
   assert.ok(!reviewTip.includes('changes requested'), reviewTip);
   reviewing.stage.destroy();
@@ -364,9 +364,9 @@ const board = (...cards) => ({ agents: [], board: cards });
   const riders = mount({
     agents: flockModel.agents,
     board: [
-      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', detail: 'Publish the launch post now, or hold it until the film is cut and link the film from it?', label: 'Publish now or after the film?', requestedBy: 'bree', lane: 'todo', badge: '?', ownerId: null },
+      { id: 'work-1', workType: 'human', title: 'Publish the launch post now or after the film?', detail: 'Publish the launch post now, or hold it until the film is cut and link the film from it?', label: 'Publish now or after the film?', requestedBy: 'wick', lane: 'todo', badge: '?', ownerId: null },
       { id: 's1', title: 'Good First', label: 'Drop rider alert issue', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy',
-        review: { state: 'stuck', reason: 'capacity', text: 'Every bird that could judge "Drop rider alert issue" is out of capacity until Thu 03:28 (@cato, @rowan).', decide: 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.' } },
+        review: { state: 'stuck', reason: 'capacity', text: 'Every bird that could judge "Drop rider alert issue" is out of capacity until Thu 03:28 (@sable, @vire).', decide: 'Wait for the reset, add a bird on another provider or ask @lead for the verdict.' } },
       { id: 'q1', title: 'Templates', lane: 'review', badge: '⇄', waitingOn: 'review', ownerId: 'agy', reviewerId: 'rev-bird' },
     ],
   });
@@ -375,8 +375,8 @@ const board = (...cards) => ({ agents: [], board: cards });
   assert.deepEqual([queueCount.text, riderCount.text], ['1', '2'], 'one card with a bird, two for the rider');
   const riderTip = riders.hoverAt(warn.x, warn.y).join(' ');
   assert.ok(riderTip.includes('⚠️ Your decision') && riderTip.includes('2 for you'), riderTip);
-  assert.ok(riderTip.includes('@bree asks you: Publish the launch post now, or hold it until the film is cut and link the film from it?'), `the question is shown whole: ${riderTip}`);
-  assert.ok(riderTip.includes('is out of capacity until Thu 03:28 (@cato, @rowan). Wait for the reset, add a bird on another provider or ask @lead for the verdict.'), riderTip);
+  assert.ok(riderTip.includes('@wick asks you: Publish the launch post now, or hold it until the film is cut and link the film from it?'), `the question is shown whole: ${riderTip}`);
+  assert.ok(riderTip.includes('is out of capacity until Thu 03:28 (@sable, @vire). Wait for the reset, add a bird on another provider or ask @lead for the verdict.'), riderTip);
   assert.ok(!riderTip.includes('Needs Attention'), riderTip);
   riders.clickAt(warn.x, warn.y);
   assert.deepEqual(riders.stage.focus(), { rider: true });
@@ -1033,12 +1033,13 @@ const board = (...cards) => ({ agents: [], board: cards });
     assert.ok(i >= 0, `lane "${label}" drawn: ${JSON.stringify(s.texts())}`);
     return s.words[i + 1]?.text;
   };
-  // A rider alert sits in To do but is not a task: the room's summary counts 0 there, the lane still shows its card.
+  // A rider/escalation alert sits in the bottom Help sub-well of To do (not a regular To do task).
   const rider = card({ id: 'rider', title: 'Rider alert', lane: 'todo', ownerId: null, label: 'Rider · @jori', source: { workType: 'human', requestedBy: 'jori' } });
   const task = card({ id: 'task', title: 'Sync queue', lane: 'doing' });
   const summary = { todo: 0, doing: 1, review: 0, done: 0, total: 1, blocked: 0, pct: 25 };
   const s = mount({ agents: [], board: [rider, task], summary });
-  assert.equal(laneCount(s, 'To do'), '1', `To do counts the rider card it shows: ${JSON.stringify(s.texts())}`);
+  assert.equal(laneCount(s, 'To do'), '0', `To do top well counts regular tasks: ${JSON.stringify(s.texts())}`);
+  assert.equal(laneCount(s, 'Help'), '1', `Help bottom well counts the unassigned escalation/help card: ${JSON.stringify(s.texts())}`);
   assert.equal(laneCount(s, 'Doing'), '1');
   assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never says "No tasks yet"');
   s.stage.destroy();
@@ -1064,7 +1065,8 @@ const board = (...cards) => ({ agents: [], board: cards });
   const help = card({ id: 'help', title: 'Help remo', lane: 'doing', workType: 'help' });
   const task = card({ id: 'task', title: 'Merge Work', lane: 'doing' });
   const s = mount({ agents: [], board: [rider, help, task], summary: { total: 1, todo: 0, doing: 1, review: 0, done: 0, blocked: 0, pct: 40 } });
-  assert.equal(laneCount(s, 'To do'), 1, 'a lane never reads 0 over the rider alert it shows');
+  assert.equal(laneCount(s, 'To do'), 0, 'top To do sub-well counts regular tasks');
+  assert.equal(laneCount(s, 'Help'), 1, 'bottom Help sub-well counts unassigned help/escalation cards');
   assert.equal(laneCount(s, 'Doing'), 2, 'the help card counts in its lane');
   assert.ok(!s.texts().includes('No tasks yet'), 'a board with cards never shows the first-run chip');
   s.stage.destroy();
@@ -1376,6 +1378,37 @@ const board = (...cards) => ({ agents: [], board: cards });
   const replay = mount({ agents: [kelp, smoke], board: [] }, { resetEdges: true, replay: true, timelineEvent: { seq: 1 } });
   assert.equal(replay.drawn.birds.length, alone);
   replay.stage.destroy();
+}
+
+// Horizontally split To do column (#fable-split-todo-help-v70): top To do well holds queued tasks,
+// bottom Help well holds unassigned cries for help (including open work.requests), with dedicated hover telemetry.
+{
+  const queuedTask = card({ id: 't1', title: 'Build Router', label: 'Build Router', lane: 'todo', ownerId: null });
+  const s = mount({
+    agents: [{ id: 'room/cedar', name: 'Cedar', variant: 'copper', state: 'listening' }],
+    board: [queuedTask],
+    work: {
+      requests: [
+        { id: 'h-open', type: 'help', state: 'open', requestedBy: 'cedar', thread: 'fix-schema', title: 'Need schema check' },
+      ],
+      helpMetrics: { resolvedHelp: 12, medianClaimMs: 31 },
+    },
+  });
+  const todoHead = s.at('To do');
+  const helpHead = s.at('Help');
+  assert.ok(helpHead.y > todoHead.y + 40, `Help sub-well sits horizontally below To do (${todoHead.y} -> ${helpHead.y})`);
+  const taskWord = s.at('Build Router');
+  const helpWord = s.at('Help · @cedar');
+  assert.ok(taskWord.y > todoHead.y && taskWord.y < helpHead.y, 'queued task card sits inside top To do sub-well');
+  assert.ok(helpWord.y > helpHead.y, 'unassigned cry for help sits inside bottom Help sub-well');
+
+  // Hovering the Help sub-well header explains unassigned Help + shows resolved peer help speed
+  const tip = s.hover('Help').join(' | ');
+  assert.match(tip, /Help \(Unassigned To do\)/);
+  assert.match(tip, /1 open · 12 ✓/);
+  assert.match(tip, /12 peer help items resolved · 31ms median claim/);
+  s.leave();
+  s.stage.destroy();
 }
 
 console.log('FLOCK_STAGE_OK');

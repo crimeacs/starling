@@ -350,6 +350,17 @@ export function reconcileTakeovers(store, entry, requests, { workers = [], event
   }) || requests;
 }
 
+/** Escalations (`type === 'human'`) the lead has not been told about yet, marked once in the journal before return. */
+export function claimEscalationNotices(store, entry) {
+  return store.mutate(all => {
+    const untold = all.filter(item => current(item, entry) && item.type === 'human' && !item.leadToldAt && item.state !== 'done');
+    if (!untold.length) return;
+    const now = new Date().toISOString();
+    for (const item of untold) item.leadToldAt = now;
+    return untold;
+  }) || [];
+}
+
 /** Takeovers the lead has not been told about, each marked as told in the journal before it is returned. */
 export function claimTakeoverNotices(store, entry) {
   return store.mutate(all => {
@@ -1227,7 +1238,7 @@ export function workCards(entry, { now = Date.now() } = {}) {
         : '';
       const kindLabel = item.reason === 'impossible' ? 'Impossible-task report'
         : item.reason === 'integrity' ? 'Integrity whistleblow'
-        : item.type === 'human' ? 'Rider decision'
+        : item.type === 'human' ? 'Lead escalation'
         : item.takeover ? 'Takeover' : 'Help item';
       return {
         id: `work-${item.id}`, workType: item.type, ...(item.reason ? { reason: item.reason } : {}),
@@ -1368,7 +1379,7 @@ export function changeRequest(store, entry, { action, id, sender, lead }) {
       // Already done (a stall card closes itself when the bird speaks again): a no-op success, not a claim error.
       if (item.state === 'done') return { ...item, alreadyDone: true };
       if (item.type === 'human') {
-        if (sender !== 'operator' && sender !== lead) throw new Error('Only the operator or lead can close a rider alert');
+        if (sender !== 'operator' && sender !== lead) throw new Error('Only the swarm lead can close a lead escalation');
       } else if (!holdsWorker(item) || item.assignedTo !== sender) {
         throw new Error('Only the current claimant can mark this work done');
       }

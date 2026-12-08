@@ -6,7 +6,7 @@ index 5d4ebcd0349a6542749fe16bef38c4d40d770326..71f9073264483742fd8b6733c096e446
    assert.equal(open(board([prove, report, other])).length, 1);
  }
  
-+// 16. Parallel explorations are one round (item 9, top100 2026-12-04). The lead fans an
++// 16. Parallel explorations are one round (item 9, catalog 2026-12-04). The lead fans an
 +// explore out to two birds in the same second on sibling threads; the judge runs on one of
 +// them. Its ACCEPT closes the other slice too, merged (never Done). Controls stay open.
 +{
@@ -22,18 +22,18 @@ index 5d4ebcd0349a6542749fe16bef38c4d40d770326..71f9073264483742fd8b6733c096e446
 +  const wave = (polyThread, polySec, from) => [
 +    ex(5766, 'kiri', 'round2-venue-a', 0), ex(5769, 'sora', polyThread, polySec, from),
 +    cand(5800, 'kiri', 'round2-venue-a', 5766, 300), cand(5872, 'sora', polyThread, 5769, 400), judge, accept];
-+  const cards = board(wave('top100-w2-poly', 0));
++  const cards = board(wave('round2-venue-b', 0));
 +  assert.deepEqual(open(cards), [], 'both slices of the fan-out close with the round');
 +  const poly = cards.find(c => c.id.startsWith('post-5769'));
 +  assert.equal(poly.lane, 'cancelled');
 +  assert.equal(poly.mergedInto, cards.find(c => c.lane === 'done').id, 'merged into the accepted card');
 +  assert.ok(poly.candidates.some(item => item.seq === 5872), 'the candidate stays on the merged card');
 +  assert.equal(summarizeBoardProgress(cards).done, 1, 'only the judged card is Done');
-+  sameReplay(wave('top100-w2-poly', 0), cards);
++  sameReplay(wave('round2-venue-b', 0), cards);
 +  // Controls: sent 5 minutes apart, by another author, or on a non-sibling thread: not one round.
-+  assert.equal(open(board(wave('top100-w2-poly', 300))).length, 1, 'not a fan-out: 5 minutes apart');
-+  assert.equal(open(board(wave('top100-w2-poly', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
-+  assert.equal(open(board(wave('top100-w9-poly', 0))).length, 1, 'not a fan-out: threads differ in two segments');
++  assert.equal(open(board(wave('round2-venue-b', 300))).length, 1, 'not a fan-out: 5 minutes apart');
++  assert.equal(open(board(wave('round2-venue-b', 0, 'lead'))).length, 1, 'not a fan-out: another requester');
++  assert.equal(open(board(wave('round9-venue-b', 0))).length, 1, 'not a fan-out: threads differ in two segments');
 +}
 +
 +// 17. Completion of a swarm led without a Work table (item 9): every card settled, none open,
@@ -85,7 +85,7 @@ index 0c7f341fe795badc7cb91c82dc4ffb05e7cfa4a8..0c4f9bba06731f8f173733eb8fcedf33
  const threadRound = thread => fold(thread).replace(/^#/, '').replace(/-(?:explore|prove|build|judge|review|exec|fix)$/, '');
  
 +// Parallel explorations are one round. A lead fans an explore out to several birds at once,
-+// one thread per slice ("round2-venue-a", "top100-w2-poly"), and the round's judge then runs
++// one thread per slice ("round2-venue-a", "round2-venue-b"), and the round's judge then runs
 +// on just one of those threads. Explore requests from one author, sent within two minutes of
 +// each other, on threads that differ in exactly one hyphen segment, share a round.
 +const FANOUT_MS = 120000;

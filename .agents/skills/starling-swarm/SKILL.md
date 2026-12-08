@@ -23,7 +23,7 @@ The user is usually in a repo of their own, not in the Starling checkout. Every 
 
 ## 0. First Visible Action: Open the Swarm Board for the Rider
 The rider expects to watch the swarm, not read about it. Right after `./starling up` (section 3) and before dispatching any work, open the swarm's board and leave it open:
-1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=top100`.
+1. Get the URL: `./starling board --swarm <slug> --url` (`starling` for the home swarm), e.g. `http://127.0.0.1:4399/?swarm=myapp`.
 2. Open it where the rider is looking:
    - **Antigravity:** delegate to the native `browser` subagent with the task "open <URL> in a foreground tab and leave it open" (Model `flash`). This opens the board in Antigravity's side pane. Do not use `open`/`curl` in the shell instead.
    - **Codex:** the built-in browser when available, otherwise `./starling board --swarm <slug>` (system browser).
@@ -125,13 +125,15 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
      ```
      A bird that is stuck or goes silent gets one help card opened for it automatically. Starling asks one bird at a time: a free bird first, then a busy bird for a native subagent, then you, the lead. You do not need to watch for stalls by hand ([docs/help-board.md](../../../docs/help-board.md)).
      When a help request reaches you or a bird you lead, it comes before polishing other work: take it, or put a subagent on it rather than refuse, and say in one line on the request's own thread (its message names it) what you took. A bird that cannot says so at once, and the next is asked.
-   - **Tell the human (rider) directly — Humans Are First-Class Peers (Kokotajlo #506 Whistleblower & Impossible-Task Rule):** When a task is genuinely impossible within intended scope, requires out-of-scope access, involves suspected check/evaluator tampering, or needs a decision above the swarm's authority, NEVER work around the acceptance check — escalate to the human rider (treated as a valid completion, never penalized, and resolvable in 1 click from the Inspector Help Board):
-     ```bash
-     ./starling ask --human --swarm <slug> -- "<what happened, evidence, decision needed>"   # alias: ./starling escalate
-     ./starling escalate --impossible --swarm <slug> -- "<why impossible within intended scope>"
-     ./starling escalate --whistleblow --swarm <slug> -- "<suspected evaluator tampering or shortcut>"
-     ```
-     If `--swarm` refuses you as "not a participant", the swarm's recorded lead is not you: run `./starling up --swarm <slug> --lead @<your-handle>` first.
+   - **Help Board is Agent-to-Agent (`Peer <-> Peer` & `Worker -> @Lead`) — Never Park Human Decisions on the Board:**
+     - Humans do **NOT** monitor or decide items on the Help Board while a swarm is running.
+     - **Workers:** When a task is genuinely impossible within intended scope, involves suspected evaluator tampering, or needs a decision above worker scope, escalate to the **Swarm Lead** (`./starling escalate` delivers directly to `@<lead>`'s inbox and closes via `./starling work done <id> --swarm <slug> --as <lead>`):
+       ```bash
+       ./starling escalate --swarm <slug> -- "<what happened, evidence, decision needed from @lead>"
+       ./starling escalate --impossible --swarm <slug> -- "<why impossible within intended scope>"
+       ./starling escalate --whistleblow --swarm <slug> -- "<suspected evaluator tampering or shortcut>"
+       ```
+     - **You (Swarm Lead):** **NEVER** call `./starling escalate` or `./starling ask --human` to ask the human a question on the board! Resolve operational decisions autonomously within goal rails and dispatch workers directly; if genuine user authorization is strictly required, ask the user directly in **your own native main chat thread** (`ask_question` / main conversation where the swarm was started).
    - When a bird's capacity runs out it is asked for a `HANDOFF` with facts, artifact and next, and its claimed work is re-queued to a live peer.
    - Hand off work cleanly:
      ```bash
@@ -163,13 +165,17 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 4. **Cross-Harness Verification Gate:**
    - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
 
-## 5. Goal Retrospective
+## 5. Persistent Swarm Maintainer (`@warden`) & Pre-Completion Self-Improvement
+
+Before completing a goal (`stage.lifecycle.complete === true`), Starling wakes `@warden` — a persistent cross-swarm Swarm Maintainer persona whose cumulative memory (`~/.starling/maintainer/MEMORY.md` + `ledger.jsonl`) compounds lessons across every swarm run:
 
 When you tell the rider the goal is done, run `./starling end --swarm <slug>` in the same turn. Until you do, the board cannot tell a finished swarm from one that waits: after 10 minutes with nobody working and nothing in flight it reads "Finished? idle 23m" with what is left, and after 45 minutes it ends by itself (the end record says `idle`; a new dispatch or a post in the swarm reopens it). A decision you asked the rider for holds it at "Waiting for you" instead.
 
 When every bird has reported and you have not answered, the board reads "Waiting for lead" with the number of reports, and after 10 minutes Starling sends one notice to your hcom inbox. An Antigravity lead does not see that inbox by itself: look at it when your birds have gone quiet. Read the reports (`./runtime/hcom-env.sh hcom events --full --last 30`, from the Starling folder: see Where to Run) and dispatch the next work, or tell the rider. A swarm that waits for a lead whose turn is over ends by itself after the same 45 quiet minutes.
 
-When the board offers completion, run `./starling end --swarm <slug>`. Starling starts a fresh Codex review of the full goal-scoped journal, checks that the goal is still ready, and puts the proposal on a local review branch before recording completion. Run `./starling retro --swarm <slug>` to request the proposal without ending the goal. The receipt includes the branch, commit, journal hash, and proposal path.
+- **Automatic pre-completion review (`./starling end --swarm <slug>`):** Reads the full goal-scoped journal + measured token/latency/Help-Board telemetry + `@warden`'s cross-swarm memory, writes proposals to `docs/retrospectives/<slug>-<key>.md` on branch `bird/retro-<slug>-<key>`, and updates `MEMORY.md` with recurring codebase hotspots before closing the goal.
+- **Active self-improvement + verified Git PR branch (`./starling maintainer fix --swarm <slug>` or `./starling end --swarm <slug> --maintainer-fix`):** Spawns `@warden` in an isolated worktree (`bird/maintainer-<slug>-<key>`), implements a focused bug/latency/token fix in Starling itself, enforces protected-path fences + independent `node --check` / `ui/validate-ui.mjs` / `node --test` verification before committing, and prints exact `./starling git review`, `./starling git merge`, and `gh pr create --draft` commands (never auto-pushing without operator consent).
+- **Inspect `@warden` anytime:** `./starling maintainer status`, `./starling maintainer memory`, `./starling maintainer prs`, or from the **Swarm Maintainer · @warden** panel in the `:4399` Cockpit Inspector.
 
 **Write the end summary.** `./starling end` asks you (the lead or the integrator) for the four lines the rider reads first on the ended board. If you ran `end` yourself, the request is in that command's output; otherwise it arrives as a message. Answer it with `./starling summary --swarm <slug> --conclusion "…" --means "…" --why "…" --next "…" --evidence verdict:#<event>`. Write it the way a partner writes the one page a client reads:
 1. **Conclusion:** the answer to the goal in the rider's words: what was delivered, its state, where it is. Name the file. Never a count of cards.

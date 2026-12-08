@@ -50,7 +50,7 @@ cash-equivalent cost and wall-clock. A swarm that scores 5 points higher at 8× 
 from one that scores higher at equal cost. Before publishing, an agent that ran no arm checks the numbers
 against the raw logs, including on a copy with one planted wrong number.
 
-## Oracle and Stage 0–1 Results
+## Oracles and Stage 0–2 Results
 
 `bench/score_commit0.py <library> [--commit base|reference] [--dir attempt]` clones the library, builds a
 fresh `uv` venv with the dataset's Python version and runs its tests. It never calls a model. The score is
@@ -63,17 +63,30 @@ complete and published in [benchmark-results.md](benchmark-results.md) with raw 
 [benchmark-stage1-results.json](benchmark-stage1-results.json) and transcript/counterfactual verification in
 [verify_stage1.py](../bench/verify_stage1.py).
 
+Stage 1 hit a ceiling: the solo agent passed 99.4% of the tests, so the arms could not separate. Stage 2 therefore
+switched to a task with no ceiling, Anthropic's
+[Original Performance Engineering Take-Home](https://github.com/anthropics/original_performance_takehome) (147,734
+baseline cycles, lower is better). `bench/score_perf_takehome.py [--baseline] [--dir attempt]` copies only the
+candidate file into a clean reference checkout and scores it on 16 fresh random seeds plus the official tests. It
+never calls a model. Every arm was snapshotted at about 3, 6, 9, 12 and 15 minutes and every snapshot scored
+afterwards, which gives the equal-time and the equal-token comparison from the same runs. Stage 2 is published in
+[benchmark-results.md](benchmark-results.md) next to Stage 0–1, with raw JSON in
+[benchmark-stage2-results.json](benchmark-stage2-results.json) and verification in
+[verify_stage2.py](../bench/verify_stage2.py). It ran three solo runs and one run each for the other two arms, on
+one machine, so it is still a pilot and not the three-runs-per-task comparison described under Controls.
+
 ## Staged rollout and spend
 
 | Stage | Scope | Status / Spend |
 |---|---|---|
 | 0 | oracle sanity on 4 `lite` libraries (`wcwidth`, `voluptuous`, `cachetools`, `tinydb`) | **Done** (`0.026/0.0/0.712/0.0` at `base`, `1.0` at `reference`; [results](benchmark-results.md)) |
 | 1 | `x`/`y`/`z` pilot on `voluptuous` + `tinydb` (`349` held-out tests, 1 run each) to size tokens & wall-clock | **Done** (`x=347/349` at `173k` tok, `y=349/349` at `438k` tok, `z=349/349` at `672k` tok + silent cache-bug analysis; [results](benchmark-results.md)) |
-| 2 | full `lite` × 3 arms × 3 runs (144 runs) at equalized token budget | pending maintainer spend sign-off |
-| 3 | Terminal-Bench 2.0 control, Codex repeat | pending |
+| 2 | ceiling-free systems optimization: Anthropic's performance take-home (147,734 baseline cycles), 3 solo runs + 1 run each of `y` and `z`, 15 minutes, scored at 5 checkpoints | **Done** (solo `1,304–1,329` cycles, best of 3 `1,304` at `460k` tok; `y=1,124` at `306k` tok; `z=1,131` at `529k` tok incl. `85k` judge; [results](benchmark-results.md)) |
+| 3 | full `lite` × 3 arms × 3 runs (144 runs) at equalized token budget | optional future work; needs maintainer spend sign-off |
+| 4 | Terminal-Bench 2.0 control, Codex repeat | pending |
 
 Subscription runs are not cash but use the same weekly limits as real swarm work. API-billed runs are checked
-against a spending cap first. Nothing runs past stage 1 until a maintainer has seen its cost per run.
+against a spending cap first. Nothing larger than Stage 2 runs until a maintainer has seen its cost per run.
 
 ## What we publish
 

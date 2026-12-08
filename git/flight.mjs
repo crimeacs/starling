@@ -45,10 +45,10 @@ export class FlightError extends Error {
   }
 }
 
-function git(cwd, args, { allowFail = false } = {}) {
+function git(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
   try {
     return execFileSync('git', args, {
-      cwd, env: GIT_ENV, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, env: GIT_ENV, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS, maxBuffer, stdio: ['ignore', 'pipe', 'pipe'],
     }).replace(/\n$/, '');
   } catch (err) {
     if (allowFail) return { failed: true, status: err.status, stdout: String(err.stdout || ''), stderr: String(err.stderr || '') };
@@ -422,40 +422,150 @@ function logRecords(root, args) {
   });
 }
 
-const revList = (root, args) => {
-  const out = git(root, ['rev-list', ...args], { allowFail: true });
-  return typeof out === 'string' ? out.split('\n').filter(Boolean) : [];
-};
+function parseParentGraph(out) {
+  const nodes = [];
+  const idxBySha = new Map();
+  if (typeof out !== 'string' || !out) return { nodes, idxBySha };
+  for (const chunk of out.split(RECORD)) {
+    if (!chunk) continue;
+    const [sha, parentsRaw = '', ctRaw = '0', subject = ''] = chunk.split(FIELD);
+    if (!sha) continue;
+    idxBySha.set(sha, nodes.length);
+    nodes.push({
+      sha,
+      parentShas: parentsRaw ? parentsRaw.split(' ').filter(Boolean) : [],
+      parents: [],
+      ct: Number(ctRaw) || 0,
+      subject,
+    });
+  }
+  for (const node of nodes) {
+    node.parents = node.parentShas.map(p => idxBySha.get(p) ?? -1);
+  }
+  return { nodes, idxBySha };
+}
+
+function resolveCommitBaseAndBirds(root, base) {
+  const refsOut = git(root, [
+    'for-each-ref',
+    '--format=%(refname)%00%(objectname)%00%(*objectname)',
+    `refs/heads/${BRANCH_PREFIX}`,
+    `refs/heads/${base}`,
+    `refs/tags/${base}`,
+    `refs/remotes/${base}`,
+  ], { allowFail: true });
+  const birdRefs = [];
+  const seenBranches = new Set();
+  let baseSha = null;
+  if (typeof refsOut === 'string' && refsOut) {
+    for (const line of refsOut.split('\n')) {
+      if (!line) continue;
+      const [ref, sha, peeled] = line.split('\0');
+      if (ref === `refs/heads/${base}`) baseSha = sha;
+      else if (!baseSha && ref === `refs/tags/${base}`) baseSha = peeled || sha;
+      else if (!baseSha && ref === `refs/remotes/${base}`) baseSha = sha;
+      if (ref.startsWith(`refs/heads/${BRANCH_PREFIX}`)) {
+        const branch = ref.slice('refs/heads/'.length);
+        if (!seenBranches.has(branch)) {
+          seenBranches.add(branch);
+          const handle = branch.slice(BRANCH_PREFIX.length).toLowerCase();
+          // runSwarmRetro's reviewer trees (bird/retro-<swarm>-<key>) are not birds.
+          if (isBird(handle)) birdRefs.push({ handle, sha });
+        }
+      }
+    }
+  }
+  if (!baseSha) {
+    if (/^[0-9a-f]{40}$/i.test(base)) baseSha = base.toLowerCase();
+    else if (base === 'HEAD' || /[~^:]/.test(base) || (/^[0-9a-f]{4,39}$/i.test(base))) {
+      const resolved = git(root, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { allowFail: true });
+      if (typeof resolved === 'string' && resolved) baseSha = resolved;
+    }
+  }
+  return { baseSha, birdRefs };
+}
 
 /**
  * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit' }].
  * `since` (ISO or ms) limits by author date; `limit` caps the history read.
  */
 export function flightCommits({ root, base = 'main', since = null, limit = 3000 } = {}) {
+  if (!(limit > 0)) return [];
   root = realRoot(root);
-  const window = [`-n${limit}`, ...(since ? [`--since=${new Date(since).toISOString()}`] : [])];
+  const sinceIso = since ? new Date(since).toISOString() : null;
+  const sinceSec = sinceIso ? Math.floor(Date.parse(sinceIso) / 1000) : null;
+  const window = [`-n${limit}`, ...(sinceIso ? [`--since=${sinceIso}`] : [])];
+
+  // 1. Bird branch tips and base tip in one for-each-ref call.
+  const { baseSha, birdRefs } = resolveCommitBaseAndBirds(root, base);
+
+  // 2. Load the commit parent graph + merge subjects in one git log call.
+  const graphLimit = Math.max(limit * 4, 12000);
+  const graphOut = git(root, [
+    'log', '--all', ...(baseSha ? [baseSha] : []), '--parents', `-n${graphLimit}`,
+    `--format=${RECORD}%H${FIELD}%P${FIELD}%ct${FIELD}%s`,
+  ], { allowFail: true });
+  const { nodes, idxBySha } = parseParentGraph(graphOut);
+
   // <base>'s own line: its direct commits and its merge commits. A bird's line stops where it meets it.
-  const baseLine = new Set(revList(root, ['--first-parent', `-n${limit * 4}`, base]));
+  const baseLine = new Set();
+  let cur = baseSha ? (idxBySha.get(baseSha) ?? -1) : -1;
+  for (let steps = 0; cur !== -1 && steps < limit * 4; steps++) {
+    baseLine.add(nodes[cur].sha);
+    cur = nodes[cur].parents[0] ?? -1;
+  }
+
   const owner = new Map();
-  const heads = git(root, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${BRANCH_PREFIX}`], { allowFail: true });
-  for (const branch of typeof heads === 'string' ? heads.split('\n').filter(Boolean) : []) {
-    const handle = branch.slice(BRANCH_PREFIX.length).toLowerCase();
-    // runSwarmRetro's reviewer trees (bird/retro-<swarm>-<key>) are not birds.
-    if (!isBird(handle)) continue;
-    for (const sha of revList(root, ['--first-parent', `-n${limit}`, branch])) {
-      if (baseLine.has(sha)) break;
-      if (!owner.has(sha)) owner.set(sha, handle);
+  for (const { handle, sha } of birdRefs) {
+    let c = idxBySha.get(sha) ?? -1;
+    for (let steps = 0; c !== -1 && steps < limit; steps++) {
+      const cSha = nodes[c].sha;
+      if (baseLine.has(cSha)) break;
+      if (!owner.has(cSha)) owner.set(cSha, handle);
+      c = nodes[c].parents[0] ?? -1;
     }
   }
+
   // Merges of bird/<h> anywhere: their first-parent range belongs to <h> unless its own branch says otherwise.
-  for (const m of logRecords(root, ['--all', '--merges', ...window])) {
+  // In `git rev-list --first-parent A..B`, git excludes ALL ancestors reachable from A via any parent link.
+  const seen = new Int32Array(nodes.length);
+  const stack = new Int32Array(nodes.length);
+  let stamp = 0;
+  let mergesSeen = 0;
+  for (let i = 0; i < nodes.length && mergesSeen < limit; i++) {
+    const m = nodes[i];
+    if (m.parents.length < 2) continue;
+    if (sinceSec !== null && m.ct < sinceSec) continue;
+    mergesSeen++;
     const match = MERGED_BIRD.exec(m.subject);
     const handle = (match?.[1] || match?.[2] || '').toLowerCase();
     if (!isBird(handle)) continue;
-    for (const sha of revList(root, ['--first-parent', `-n${limit}`, `${m.sha}^1..${m.sha}^2`])) {
-      if (!owner.has(sha)) owner.set(sha, handle);
+    const p1 = m.parents[0];
+    const p2 = m.parents[1];
+    if (p1 === -1 || p2 === -1) continue;
+    stamp++;
+    let sp = 0;
+    seen[p1] = stamp;
+    stack[sp++] = p1;
+    while (sp > 0) {
+      const u = stack[--sp];
+      for (const p of nodes[u].parents) {
+        if (p !== -1 && seen[p] !== stamp) {
+          seen[p] = stamp;
+          stack[sp++] = p;
+        }
+      }
+    }
+    let c = p2;
+    for (let count = 0; c !== -1 && count < limit; count++) {
+      if (seen[c] === stamp) break;
+      const cSha = nodes[c].sha;
+      if (!owner.has(cSha)) owner.set(cSha, handle);
+      c = nodes[c].parents[0] ?? -1;
     }
   }
+
+  // 3. Final attributed non-merge commits with touched file paths.
   const out = [];
   for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window])) {
     const by = flightEmail(c.email) || owner.get(c.sha) || null;

@@ -7,7 +7,7 @@ const FLIGHT_CLI = fileURLToPath(new URL('../git/flight.mjs', import.meta.url));
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { antigravityAccountCapacity, antigravityCapacityError, createClaudeCapacityReader, createClaudeTranscriptCapacityReader, createCodexCapacityReader, modelTier, providerCapacityError, UNKNOWN_CAPACITY } from './swarm-capacity.mjs';
 import { borrowedCapacity, createHarnessCapacityStore, groundedUntil, harnessKey, UNKNOWN_RESET_MS } from './harness-capacity.mjs';
-import { claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards, journalBoard, takeoverBoard } from './swarm-work.mjs';
+import { claimEscalationNotices, claimOverdueOffers, claimTakeoverNotices, overdueOfferNotice, confirmedWorkers, createRequest, createSwarmScheduler, createWorkStore, changeRequest, ESCALATION_REASONS, handleOf, projectWork, PROVIDER_NAMES, reconcileBoardUtilization, reconcileStallHelp, reconcileTakeovers, reopenUndelivered, workCards, journalBoard, takeoverBoard } from './swarm-work.mjs';
 import { applyUndelivered, approvalBlocks, approvalNotice, approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleSpellKey, idleNotice, lastLeadDispatch, failedLaunches, launchFailedNotice } from './work-watch.mjs';
 import { auditEvalIntegrity } from './control-monitor.mjs';
 import { saveSwarmEnd } from './swarm-end.mjs';
@@ -70,7 +70,7 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
   };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getOtherSwarms = null, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
   deliveries = () => [], claimDeliveryNotices = () => [] }) {
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
@@ -290,6 +290,52 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
   // and each failure would make the next notice.
   const tellLead = nudgeLead || notify;
 
+  // Help Board is strictly agent-to-agent: humans do not decide items on the board while swarms run.
+  // Worker escalations route directly to @<leadHandle>; self-escalations posted by @<leadHandle> itself
+  // notify the lead to decide within goal rails (or ask in its native main session) and close cleanly.
+  async function tellLeadOfEscalations(entry, leadHandle) {
+    let closedSelf = false;
+    for (const item of claimEscalationNotices(store, entry)) {
+      if (handleOf(item.requestedBy) === leadHandle) {
+        store.mutate(all => {
+          const rec = all.find(r => r.id === item.id);
+          if (!rec || rec.state === 'done') return;
+          rec.state = 'done';
+          rec.completedAt = new Date().toISOString();
+          rec.autoClosedSelfEscalation = true;
+          return rec;
+        });
+        closedSelf = true;
+        await notify({
+          target: leadHandle,
+          sender: 'starling-work',
+          intent: 'inform',
+          thread: item.thread,
+          body: [
+            `[HELP BOARD IS AGENT-ONLY] You (@${leadHandle}) posted escalation "${item.title}" to the Help Board, and humans do NOT monitor or click board decisions while a swarm is running.`,
+            `As Swarm Lead, resolve operational decisions autonomously within goal rails and dispatch workers directly — or if genuine user input is required, ask the user in your native main chat thread where the swarm was started. (Closed self-escalation ${item.id} from the board.)`,
+          ].join('\n'),
+        }).catch(err => console.error('[starling-work] self-escalation notice to lead failed:', err.message));
+        continue;
+      }
+      const tag = item.reason === 'impossible' ? 'IMPOSSIBLE TASK'
+        : item.reason === 'integrity' ? 'INTEGRITY WHISTLEBLOW'
+        : 'LEAD DECISION';
+      await notify({
+        target: leadHandle,
+        sender: 'starling-work',
+        intent: 'request',
+        thread: item.thread,
+        body: [
+          `[${tag} FOR @${leadHandle}] @${item.requestedBy} escalated on #${item.thread}:`,
+          item.body,
+          `Humans do NOT decide items on the Help Board while a swarm is running. Decide this as Swarm Lead within goal rails (or ask the user in your native main chat thread if strictly required), reply to @${item.requestedBy} on #${item.thread}, and close with: ./starling work done ${item.id} --swarm ${entry.id} --as ${leadHandle}`,
+        ].join('\n'),
+      }).catch(err => console.error('[starling-work] escalation delivery to lead failed:', err.message));
+    }
+    if (closedSelf) refresh();
+  }
+
   // One message per takeover, on the card's thread. The journal is marked before the send, so a crash or
   // an ambiguous delivery never tells the lead twice; a failed send is logged, and the board still shows it.
   async function tellLeadOfTakeovers(entry, leadHandle) {
@@ -499,7 +545,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
             delivered, reports: { ...reports, unread }, nudge };
           quiet = readQuiet(reading);
           if (quiet?.left.neverStarted) {
-            const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id });
+            const otherSwarms = typeof getOtherSwarms === 'function' ? getOtherSwarms(entry.id, descriptors, swarms) : null;
+            const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id, otherSwarms });
             if (outside.size) quiet = readQuiet({ ...reading, outside });
           }
           if (quiet) memory.set(quietKey, { since: Date.parse(quiet.since), ...(reports.ids.length ? { reports } : {}) });
@@ -581,6 +628,13 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
           queueMicrotask(() => {
             if (canRun(entry) && isCurrent()) tellLeadOfOverdueOffers(entry, leadHandle)
               .catch(err => console.error('[starling-work] could not report an undelivered offer:', err.message));
+          });
+        }
+        if (notify && handlePattern.test(leadHandle) && requests.some(item => item.type === 'human' && !item.leadToldAt && item.state !== 'done'
+          && item.swarm === entry.id && item.startedAt === (entry.goal?.startedAt ?? null))) {
+          queueMicrotask(() => {
+            if (canRun(entry) && isCurrent()) tellLeadOfEscalations(entry, leadHandle)
+              .catch(err => console.error('[starling-work] could not route escalation to the lead:', err.message));
           });
         }
       }

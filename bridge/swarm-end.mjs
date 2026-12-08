@@ -91,7 +91,25 @@ export function createJournalMessages(file, { freshMs = 60_000, now = Date.now }
           if (!line.includes('"type":"message"')) continue;
           try {
             const ev = JSON.parse(line);
-            if (ev?.type === 'message') messages.push({ id: ev.id, type: 'message', ts: ev.ts ?? ev.timestamp, instance: ev.instance, data: { from: ev.data?.from, thread: ev.data?.thread } });
+            if (ev?.type === 'message') {
+              const d = ev.data || {};
+              messages.push({
+                id: ev.id,
+                type: 'message',
+                ts: ev.ts ?? ev.timestamp,
+                instance: ev.instance,
+                data: {
+                  from: d.from,
+                  thread: d.thread,
+                  ...(Array.isArray(d.delivered_to) ? { delivered_to: d.delivered_to } : {}),
+                  ...(Array.isArray(d.mentions) ? { mentions: d.mentions } : {}),
+                  ...(d.intent !== undefined ? { intent: d.intent } : {}),
+                  ...(typeof d.text === 'string' && /^\s*(?:DISPATCH|TASK)\b/i.test(d.text) ? { text: d.text.slice(0, 32) } : {}),
+                  ...(d.reply_to !== undefined ? { reply_to: d.reply_to } : {}),
+                  ...(d.reply_to_local !== undefined ? { reply_to_local: d.reply_to_local } : {}),
+                },
+              });
+            }
           } catch { /* a line being written */ }
         }
       }
@@ -246,7 +264,7 @@ export function liveLifecycle(stillRunning = []) {
 export function resolveSwarmLifecycle({
   runtimeDir, swarmId, isDefault = false, goal = '', epoch = {}, events = [], agents = [], board = [],
   settleBoard, label = '', directory = null, persist = false, now = () => new Date().toISOString(),
-  lastLiveBoard = null, lead = '', members = [], journalMessages = null,
+  lastLiveBoard = null, lead = '', members = [], journalMessages = null, otherSwarms = null,
 }) {
   const goalKey = epoch.goalKey || normalizeGoalKey(goal);
   const goalStartedAt = epoch.startedAt || null;
@@ -328,7 +346,7 @@ export function resolveSwarmLifecycle({
       const covered = !Number.isFinite(from) || (messages.length > 0 && Date.parse(messages[0].ts) <= from);
       if (covered) {
         const { birds } = goalTies({ board: finalBoard, events: messages, goalStartedAt: record.goalStartedAt || goalStartedAt,
-          endedAt: record.endedAt, members: listed, swarm: swarmId });
+          endedAt: record.endedAt, members: listed, swarm: swarmId, otherSwarms });
         finalBoard = closeOutsideWork(finalBoard, birds);
         record = { ...record, goalBirds: birds, board: finalBoard };
         changed = true;

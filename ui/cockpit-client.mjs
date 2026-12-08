@@ -56,6 +56,11 @@ helpBoardEl.className = 'sb-help-board';
 helpBoardEl.setAttribute('aria-label', 'Help Board and AI Control');
 helpBoardEl.hidden = true;
 root?.before?.(helpBoardEl);
+const maintainerPanelEl = document.createElement('section');
+maintainerPanelEl.className = 'sb-maintainer-panel';
+maintainerPanelEl.setAttribute('aria-label', 'Swarm Maintainer (@warden)');
+maintainerPanelEl.hidden = true;
+root?.after?.(maintainerPanelEl);
 const stopGoalBtn = document.createElement('button');
 stopGoalBtn.type = 'button';
 stopGoalBtn.className = 'chip-btn plain stop-goal';
@@ -423,6 +428,7 @@ function renderTopHud(snap) {
   renderGoalBanner(snap);
   renderStageStalls(snap);
   renderHelpBoard(snap);
+  renderMaintainerPanel(snap);
   updateLegendTooltips(snap);
   if (snap.verification) {
     verifyBtn.dataset.ok = String(Boolean(snap.verification.ok));
@@ -434,10 +440,8 @@ function renderStageStalls(snap) {
   const liveActive = !replayMode && snap?.stage?.lifecycle?.state !== 'ended';
   const reported = liveActive ? snap?.stage?.stalls : null;
   const stalls = Array.isArray(reported) ? reported.filter(stall => typeof stall?.agentId === 'string') : [];
-  const openRiders = liveActive
-    ? (snap?.stage?.work?.requests || []).filter(r => r?.type === 'human' && r.state !== 'done').length : 0;
   const controlAlerts = liveActive ? (snap?.stage?.control?.alerts || []).length : 0;
-  const badgeTotal = stalls.length + openRiders + controlAlerts;
+  const badgeTotal = stalls.length + controlAlerts;
   // R10: a swarm that waits for its lead says so where a stall would be said (the founder looked there), in a
   // calm line that is not a button: there is no blocker to inspect. The sentence is the bridge's.
   const waiting = liveActive && !stalls.length && snap?.stage?.quiet?.state === 'lead' ? snap.stage.quiet : null;
@@ -473,6 +477,15 @@ function fmtLatency(ms) {
   return `${Math.round(ms / 60000)}m`;
 }
 
+function cleanHelpText(raw) {
+  return String(raw || '')
+    .replace(/\[starling-work:[^\]]+\]\s*/gi, '')
+    .replace(/\[phase:\s*[^\]]+\]\s*/gi, '')
+    .replace(/^OPEN HELP REQUEST:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function renderHelpBoard(snap) {
   if (replayMode || !snap || snap?.stage?.lifecycle?.state === 'ended') {
     helpBoardEl.hidden = true;
@@ -482,52 +495,139 @@ function renderHelpBoard(snap) {
   const reqs = Array.isArray(snap?.stage?.work?.requests) ? snap.stage.work.requests : [];
   const hm = snap?.stage?.work?.helpMetrics || null;
   const controlAlerts = Array.isArray(snap?.stage?.control?.alerts) ? snap.stage.control.alerts : [];
-  const openRiders = reqs.filter(r => r && r.type === 'human' && r.state !== 'done');
-  const activeHelps = reqs.filter(r => r && (r.type === 'help' || r.takeover || r.stall) && r.state !== 'done');
-  if (!openRiders.length && !activeHelps.length && !controlAlerts.length && !(hm && hm.resolvedHelp > 0)) {
+  const leadHandle = String(snap?.lead?.agentId || '').split('/').pop() || 'lead';
+  const leadEscalations = reqs.filter(r => r && r.type === 'human' && r.state !== 'done');
+  const activeHelps = reqs.filter(r => r && (r.type === 'help' || r.takeover || r.stall || r.autoWork) && r.state !== 'done');
+  const recentResolved = reqs
+    .filter(r => r && r.state === 'done' && r.assignedTo && (r.type === 'help' || r.takeover || r.stall || r.autoWork))
+    .slice(-3)
+    .reverse();
+
+  const resolvedCount = hm?.resolvedHelp ?? recentResolved.length;
+  const hasAny = controlAlerts.length > 0 || leadEscalations.length > 0 || activeHelps.length > 0 || resolvedCount > 0 || recentResolved.length > 0;
+  if (!hasAny) {
     helpBoardEl.hidden = true;
     helpBoardEl.innerHTML = '';
     return;
   }
   helpBoardEl.hidden = false;
-  const statBits = [];
+  const statBits = ['Agent-to-agent'];
   if (hm) {
     if (hm.resolvedHelp > 0) statBits.push(`${hm.resolvedHelp} resolved`);
     if (hm.medianClaimMs !== null) statBits.push(`${fmtLatency(hm.medianClaimMs)} median claim`);
     if (hm.whistleblows > 0) statBits.push(`${hm.whistleblows} whistleblow${hm.whistleblows === 1 ? '' : 's'}`);
   }
+  const buildItemLabel = r => r.takeover ? 'Takeover'
+    : r.stall ? 'Stall check'
+    : r.autoWork?.kind === 'review' ? 'Auto-judge'
+    : r.autoWork?.kind === 'resume' ? 'Auto-resume'
+    : 'Peer help';
   const controlHtml = controlAlerts.map(a =>
     `<div class="sb-hb-item sb-hb-alert"><strong>🚨 AI Control (${escHtml(a.kind)})</strong><span>${escHtml(a.summary || '')}</span></div>`
   ).join('');
-  const riderHtml = openRiders.map(r => {
-    const tag = r.reason === 'impossible' ? '🚫 Impossible task'
-      : r.reason === 'integrity' ? '🚨 Whistleblow'
-      : 'Rider decision';
-    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'agent';
+  const leadHtml = leadEscalations.map(r => {
+    const tag = r.reason === 'impossible' ? '🚫 Impossible → Lead'
+      : r.reason === 'integrity' ? '🚨 Whistleblow → Lead'
+      : 'Lead escalation';
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'worker';
     const th = r.thread ? ` · #${escHtml(r.thread)}` : '';
-    return `<div class="sb-hb-item sb-hb-rider" data-work-id="${escHtml(r.id)}">`
+    return `<div class="sb-hb-item" data-work-id="${escHtml(r.id)}">`
       + `<div class="sb-hb-row"><span class="sb-hb-badge" data-reason="${escHtml(r.reason || 'decision')}">${tag}</span>`
-      + `<span class="sb-hb-meta">${who}${th}</span>`
-      + `<div class="sb-hb-actions">`
-      + (r.requestedBy ? `<button type="button" class="sb-hb-btn" data-hb-inspect="${escHtml(r.requestedBy)}" data-hb-thread="${escHtml(r.thread || '')}">Inspect</button>` : '')
-      + `<button type="button" class="sb-hb-btn sb-hb-resolve" data-hb-done="${escHtml(r.id)}">Resolve &amp; close</button>`
-      + `</div></div>`
-      + `<p class="sb-hb-text">${escHtml(r.body || r.title || '')}</p></div>`;
+      + `<span class="sb-hb-meta">${who} → @${escHtml(leadHandle)}${th}</span>`
+      + `</div>`
+      + `<p class="sb-hb-text">${escHtml(cleanHelpText(r.body || r.title))}</p></div>`;
   }).join('');
   const helpHtml = activeHelps.map(r => {
-    const label = r.takeover ? 'Capacity takeover' : r.stall ? 'Stall help' : 'Peer help';
+    const label = buildItemLabel(r);
     const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'peer';
-    const claim = r.assignedTo ? `claimed by @${escHtml(r.assignedTo)}` : 'waiting for free peer';
+    const claim = r.assignedTo ? `@${escHtml(r.assignedTo)}` : 'waiting for peer';
     return `<div class="sb-hb-item" data-work-id="${escHtml(r.id)}">`
-      + `<div class="sb-hb-row"><span class="sb-hb-badge">${label}</span>`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge" data-live="true">${label}</span>`
       + `<span class="sb-hb-meta">${who} → ${claim}</span>`
-      + (r.state === 'claimed' ? `<div class="sb-hb-actions"><button type="button" class="sb-hb-btn" data-hb-reopen="${escHtml(r.id)}">Reopen</button></div>` : '')
       + `</div>`
-      + `<p class="sb-hb-text">${escHtml(r.title || r.body || '')}</p></div>`;
+      + `<p class="sb-hb-text">${escHtml(cleanHelpText(r.title || r.body))}</p></div>`;
   }).join('');
-  const html = `<header class="sb-hb-head"><strong>Help Board</strong><span>${escHtml(statBits.join(' · ') || 'Sanctioned peer & rider channel')}</span></header>`
-    + controlHtml + riderHtml + helpHtml;
+  const resolvedSlots = Math.max(0, 3 - (leadEscalations.length + activeHelps.length));
+  const resolvedHtml = recentResolved.slice(0, resolvedSlots).map(r => {
+    const label = buildItemLabel(r);
+    const who = r.requestedBy ? `@${escHtml(r.requestedBy)}` : 'peer';
+    const helper = r.assignedTo ? `@${escHtml(r.assignedTo)}` : 'peer';
+    const claimMs = Date.parse(r.claimedAt || '') - Date.parse(r.createdAt || '');
+    const speed = Number.isFinite(claimMs) && claimMs >= 0 ? ` · ${fmtLatency(claimMs)}` : '';
+    return `<div class="sb-hb-item sb-hb-resolved" data-work-id="${escHtml(r.id)}">`
+      + `<div class="sb-hb-row"><span class="sb-hb-badge" data-done="true">✓ ${label}</span>`
+      + `<span class="sb-hb-meta">${who} → ${helper}${escHtml(speed)}</span></div>`
+      + `<p class="sb-hb-text">${escHtml(cleanHelpText(r.title || r.body))}</p></div>`;
+  }).join('');
+  const html = `<header class="sb-hb-head"><strong>Agent Help Board</strong><span>${escHtml(statBits.join(' · '))}</span></header>`
+    + controlHtml + leadHtml + helpHtml + resolvedHtml;
   if (helpBoardEl.innerHTML !== html) helpBoardEl.innerHTML = html;
+}
+
+function renderMaintainerPanel(snap) {
+  const m = snap?.maintainer || latestRawSnap?.maintainer || null;
+  if (replayMode || !m) {
+    maintainerPanelEl.hidden = true;
+    maintainerPanelEl.innerHTML = '';
+    return;
+  }
+  const activeJobs = Object.entries(m.activeJobs || {});
+  const runningEntry = activeJobs.find(([, j]) => j?.status === 'running') || null;
+  const failedEntry = activeJobs.find(([, j]) => j?.status === 'failed') || null;
+  const isRunning = Boolean(runningEntry);
+  const branches = Array.isArray(m.branches) ? m.branches.slice(0, 4) : [];
+  const hotspots = Array.isArray(m.hotspots) ? m.hotspots.slice(0, 4) : [];
+  const totalPrs = branches.length;
+  maintainerPanelEl.hidden = false;
+  maintainerPanelEl.dataset.running = String(isRunning);
+
+  const badgeText = isRunning
+    ? `⚡ Building PR from ${runningEntry[0]}…`
+    : totalPrs > 0
+      ? `${totalPrs} PR${totalPrs === 1 ? '' : 's'} offered`
+      : 'Autonomous';
+
+  const statsLine = [
+    `${m.swarmsAudited || 0} swarm${m.swarmsAudited === 1 ? '' : 's'} learned`,
+    `${m.openPrsCount || 0} open PR${m.openPrsCount === 1 ? '' : 's'}`,
+    `${m.queuedPrsCount || 0} queued PR${m.queuedPrsCount === 1 ? '' : 's'}`,
+    ...(m.medianReplyMsBaseline != null ? [`${fmtLatency(m.medianReplyMsBaseline)} reply baseline`] : []),
+  ].join(' · ');
+
+  const hotspotsHtml = hotspots.length
+    ? `<div class="sb-mt-hotspots">Learned hotspots: ${hotspots.map(h => `<code>${escHtml(h.file)}</code> (${h.count}x)`).join(' · ')}</div>`
+    : '';
+
+  const jobErrorHtml = failedEntry
+    ? `<div class="sb-mt-err">${escHtml(failedEntry[1]?.error || 'Autonomous PR build skipped (verification gate)')}</div>`
+    : '';
+
+  const branchesHtml = branches.length
+    ? `<div class="sb-mt-branches">${branches.map(b => {
+        const stateBadge = b.prState === 'open' ? 'OPEN PR' : 'QUEUED PR';
+        const checks = Number.isInteger(b.checksPassed) && b.checksPassed > 0 ? ` · ✓ ${b.checksPassed} checks` : '';
+        const titleEl = b.prUrl
+          ? `<a class="sb-mt-link" href="${escHtml(b.prUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(b.subject || b.branch)}</a>`
+          : `<span class="sb-mt-subj">${escHtml(b.subject || b.branch)}</span>`;
+        return `<div class="sb-mt-branch">`
+          + `<span class="sb-mt-kind" data-kind="fix">${stateBadge}</span>`
+          + `<code class="sb-mt-ref">${escHtml(b.branch)}</code>`
+          + `<span class="sb-mt-sha">${escHtml((b.sha || '') + checks)}</span>`
+          + titleEl
+          + `</div>`;
+      }).join('')}</div>`
+    : `<div class="sb-mt-note">${m.upstreamConfigured
+        ? 'Runs automatically before goal completion · opens verified code PRs directly on the Starling repo.'
+        : 'Runs automatically before goal completion · verified code PRs queue locally until the Starling git remote is set.'}</div>`;
+
+  const html = `<header class="sb-mt-head">`
+    + `<div><strong>Swarm Maintainer · @warden</strong><span class="sb-mt-sub">${escHtml(statsLine)}</span></div>`
+    + `<span class="sb-mt-pill" data-running="${String(isRunning)}">${escHtml(badgeText)}</span>`
+    + `</header>`
+    + jobErrorHtml
+    + hotspotsHtml
+    + branchesHtml;
+  if (maintainerPanelEl.innerHTML !== html) maintainerPanelEl.innerHTML = html;
 }
 
 function renderTimelineScrubber(snap, activeIdx) {
@@ -932,6 +1032,7 @@ function stopReplayAndReturnLive() {
     stage.update(latestSnap.stage || latestSnap.model, { resetEdges: true, replay: false });
     renderStageStalls(latestSnap);
     renderHelpBoard(latestSnap);
+    renderMaintainerPanel(latestSnap);
     renderTimelineScrubber(latestSnap, replayIdx);
     updatePeekCard();
   }
@@ -965,6 +1066,7 @@ function stepReplayTo(index, resetFirst = false) {
   });
   renderStageStalls(src);
   renderHelpBoard(src);
+  renderMaintainerPanel(src);
   view?.update(inspectorModel(latestSnap?.model));
   renderTimelineScrubber(src, clamped);
   updatePeekCard();
@@ -1417,8 +1519,9 @@ const hiddenTabs = snap => new Set(snap?.swarmTabs?.hidden ?? []);
 function openTabs(snap) {
   const hidden = hiddenTabs(snap);
   const order = new Map((snap?.swarmTabs?.order ?? []).map((id, index) => [id, index]));
+  // A home swarm nobody has worked in comes after the others, unless the rider put the tabs in an order.
   return swarmList(snap).filter(sw => !hidden.has(sw.id))
-    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    .sort((a, b) => ((order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)) || (isUntouchedHome(snap, a) - isUntouchedHome(snap, b)));
 }
 function visibleTabs(snap) {
   const list = openTabs(snap);
@@ -1437,12 +1540,22 @@ function readRequestedSwarm() {
   try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
   try { return sessionStorage.getItem(SWARM_KEY) || null; } catch { return null; }
 }
-/** The selected swarm if it is present, else the bridge default, else the first one. */
+/**
+ * A home swarm nobody has worked in (the bridge marks it: bridge/home-tab.mjs). On a new install its tab holds
+ * only the room file that ships with Starling, so it is not the tab that opens and not the first tab.
+ */
+function isUntouchedHome(snap, sw) { return Boolean(sw?.homeUntouched) && sw.id === snap?.defaultSwarmId; }
+/** The selected swarm if it is present, else the bridge default (or, when nobody has worked in it, the first
+ * other swarm that runs), else the first one. */
 function resolveSwarmId(snap, wanted) {
   const list = openTabs(snap);
   if (!list.length) return null;
   if (wanted && list.some(sw => sw.id === wanted)) return wanted;
-  return list.some(sw => sw.id === snap.defaultSwarmId) ? snap.defaultSwarmId : list[0].id;
+  const home = list.find(sw => sw.id === snap.defaultSwarmId);
+  if (!home) return list[0].id;
+  if (!isUntouchedHome(snap, home)) return home.id;
+  const others = list.filter(sw => sw !== home);
+  return (others.find(sw => !isEndedSwarm(sw)) || others[0] || home).id;
 }
 /** One swarm's view of a multi-swarm snapshot. Older single-swarm snapshots pass through unchanged.
  * A swarm with no model/stage shows as empty: another swarm's data is never borrowed. */
@@ -1864,36 +1977,6 @@ root?.addEventListener?.('click', async ev => {
     }
   } catch (err) {
     box.textContent = `Could not load source proof: ${err?.message || err}`;
-  }
-});
-
-helpBoardEl.addEventListener('click', async ev => {
-  const inspectBtn = ev.target?.closest?.('[data-hb-inspect]');
-  if (inspectBtn) {
-    const handle = inspectBtn.dataset.hbInspect;
-    const thread = inspectBtn.dataset.hbThread || '';
-    const agents = latestSnap?.model?.agents || [];
-    const match = agents.find(a => String(a.id).split('/').pop().toLowerCase() === String(handle).toLowerCase());
-    if (match) {
-      selectedAgentId = match.id;
-      view?.select?.(match.id, { clearFocus: true, ...(thread ? { thread } : {}), focusComposer: true });
-      updatePeekCard();
-    }
-    return;
-  }
-  const doneId = ev.target?.closest?.('[data-hb-done]')?.dataset?.hbDone;
-  const reopenId = ev.target?.closest?.('[data-hb-reopen]')?.dataset?.hbReopen;
-  const action = doneId ? 'done' : reopenId ? 'reopen' : '';
-  const id = doneId || reopenId;
-  if (!action || !id) return;
-  const btn = ev.target.closest('button');
-  const swarmId = activeSwarmId || latestSnap?.activeSwarmId || latestRawSnap?.defaultSwarmId || 'starling';
-  btn.disabled = true;
-  try {
-    await apiPost(`/api/swarms/${encodeURIComponent(swarmId)}/work`, { action, id, sender: 'operator' });
-  } catch (err) {
-    btn.title = err?.message || 'Action failed';
-    btn.disabled = false;
   }
 });
 

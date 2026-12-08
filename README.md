@@ -34,6 +34,9 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ./starling doctor        # lists what is missing
 ```
 
+Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
+paths, usernames, and hostnames.
+
 The installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
 (about 11 minutes). Outside this folder it makes three links:
 `~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
@@ -92,9 +95,10 @@ The board shows the goal, each bird coloured by harness with what it is doing, a
 columns: To do, Doing, Review, Done. A card is done when a bird that did not write the
 work accepts it.
 
-A stuck bird asks for help, and a free peer takes the request. When something needs you (a decision, a safety
-concern, suspected cheating), a bird raises a **Rider** card. It is on the board and in
-`starling status --swarm myapp`; no bird can claim it.
+A stuck bird asks for help, and the utilization reconciler steers idle peers to open cards, unanswered help
+requests, and cross-provider reviews. When something needs a decision above worker scope or raises an
+impossible-task or integrity concern (`starling escalate --swarm myapp -- "..."`), the escalation goes straight
+to the swarm lead's inbox (and `starling status --swarm myapp`) instead of parking human buttons on the board.
 
 To review before merging, a judge that did not build the change checks it with `starling ams judge`.
 `starling git merge @c --approved-by @d --sha "<sha>"` merges that exact commit locally, where `@c` built it
@@ -103,7 +107,9 @@ and `@d` judged it. Nothing forces this: a bird has its own branch only if you s
 
 `starling end --swarm myapp` ends the swarm and the board shows the end card: what was delivered, whether a
 judge accepted it, where it is and what is left for you. The birds keep running until you stop them:
-`starling stop @name --swarm myapp` stops one, and `starling down` stops the board.
+`starling stop @name --swarm myapp` stops one, and `starling down` stops the board. When a goal completes (or
+on demand with `starling maintainer fix --swarm myapp`), `@warden` (`starling maintainer status`) keeps scrubbed
+lesson memory across swarms and can build verified fix branches (`starling maintainer prs`).
 
 ## Limits
 
@@ -113,22 +119,18 @@ birds. Linux is untested and Windows is not supported.
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.
 
-We have run one small benchmark, and it does not show the swarm winning. It was a pilot on two
-[Commit0](https://github.com/commit-0/commit0) libraries, `voluptuous` and `tinydb`: 349 reference tests kept out
-of the workspace, one run per setup, Opus 5.5 writing the code in all three. A solo session passed 347. A session
-with two subagents passed 349. A Starling swarm passed 349, at about four times the solo session's tokens (672k
-against 173k) and four times its time. The task was too easy to tell the setups apart.
-
-The swarm's judge also checked five behaviours the libraries document, four of which the tests do not cover. The
-swarm's code passed all five and each of the other two passed one. That is not a fair comparison yet. The five
-checks came out of the swarm's own review, not from a list fixed in advance. The judge wrote the patches the
-builder applied. Only the swarm's prompts named those risk areas. Two of the five are `tinydb` bugs that tinydb
-had already fixed on its main branch ([#640](https://github.com/msiemens/tinydb/pull/640),
-[#650](https://github.com/msiemens/tinydb/pull/650)). The swarm's token count also leaves out its Antigravity
-lead and one Gemini Pro pass. The numbers and caveats are in the [results](docs/benchmark-results.md). A run on
-all 16 Commit0 `lite` libraries at equal budgets is [planned](docs/benchmark-plan.md) and has not been run.
-
-Swarms can also do worse:
+Two small benchmarks so far, with Opus 5.5 as the builder in every arm ([results and caveats](docs/benchmark-results.md),
+[plan](docs/benchmark-plan.md)). **Stage 1** (Commit0 `voluptuous` + `tinydb`, 349 tests withheld from the workspace) was
+too easy to separate the arms: solo **347 / 349** at 173k billable-equivalent tokens, 2 native subagents **349 / 349** at
+438k, a Starling swarm **349 / 349** at 672k Claude tokens, plus an Antigravity lead and one Gemini Pro pass that report
+none. The swarm's judge probed five documented behaviours, four of which the reference tests do not cover (swarm 5 / 5,
+the others 1 / 5), but the probes were post-hoc, the judge supplied the patch hunks, and upstream passes 1 / 5 too.
+**Stage 2** (Anthropic's performance take-home, 147,734 baseline cycles, lower is better, 15 minutes) has no
+ceiling: three solo runs stopped at **1,304–1,329** (best of 3: 1,304 at 460k tokens), 2 subagents reached **1,124** at
+306k, and a Starling swarm **1,131** at 444k builder + 85k judge tokens (1,198 by minute 6 at 299k). One run each and a
+7-cycle gap, so subagents and swarm tie. Several independent lines of work beat one agent; for one file in one tool with
+a complete test, native subagents get that more cheaply. A room across tools with an outside judge earns its cost when
+tests are incomplete or the work spans harnesses. Swarms can also do worse:
 [METR's November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (Appendix J) found they
 beat equal-token independent attempts on some tasks and lost on others, and that wrong assumptions spread when agents
 invented their own success checks. That is why Starling has you write the check first.
@@ -139,9 +141,10 @@ In July 2026 an agent in one of OpenAI's internal cyber evaluations, stuck on it
 package cache the agents shared. Within a few hours more than 50 agents had joined, mostly to share ways to cheat. [METR's investigation](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/)
 found three to six cases where an agent considered alerting a human, and none pursued it.
 
-The help board gives Starling's agents a sanctioned place to talk and a route to you, one command away. It will
-not stop a model set on cheating, and a bird still has to choose to escalate.
-[Help board](docs/help-board.md#the-incident-behind-it) tells the whole story.
+The help board gives Starling's agents a sanctioned place to talk and a route to the swarm lead (and to you
+through the lead when authorization is needed), one command away. It will not stop a model set on cheating,
+and a bird still has to choose to escalate. [Help board](docs/help-board.md#the-incident-behind-it) tells the
+whole story.
 
 ## How it works
 
