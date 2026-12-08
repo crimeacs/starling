@@ -12,6 +12,8 @@
 // Known limit: two swarms that use the same thread name in the same hours see each other's
 // messages on it. A card with no thread ties nobody, and with no known start of the goal no
 // message does (an old thread name would reach back into earlier goals).
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseUtcMs } from './goal-epoch.mjs';
 
 const rows = v => (Array.isArray(v) ? v : []);
@@ -19,6 +21,7 @@ const bare = v => String(v || '').split('/').at(-1).trim().replace(/^@/, '').toL
 const threadOf = v => String(v ?? '').trim().toLowerCase();
 // Starling's own senders and the rider at a terminal are not birds.
 const NOT_A_BIRD = /^(?:starling-.*|bigboss|room|operator|cli|\[.*\])$/;
+const WORK_THREAD = /(?:^|[\s(|`])#([a-z][a-z0-9_-]*)/gi;
 
 function iterableOf(v) {
   if (!v) return [];
@@ -36,46 +39,167 @@ function replyIdOf(ev) {
   return Number.isSafeInteger(id) && id > 0 ? id : 0;
 }
 
+const isRequestOrDispatch = ev =>
+  String(ev?.data?.intent || '').trim().toLowerCase() === 'request'
+  || /^\s*(?:DISPATCH|TASK)\b/i.test(String(ev?.data?.text || ''));
+
+/** Extract `#thread` tags from `## Work` markdown table rows in a PROJECT_ROOM.md string. */
+export function extractRoomWorkThreads(markdown) {
+  if (typeof markdown !== 'string' || !markdown) return [];
+  const threads = new Set();
+  let fence = null;
+  let inWork = false;
+  let pastHeader = false;
+  for (const line of markdown.split(/\r\n?|\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      continue;
+    }
+    if (marker) { fence = marker[1]; continue; }
+    const heading = /^ {0,3}(#{1,2})[ \t]+(.+?)\s*$/.exec(line);
+    if (heading) {
+      inWork = heading[1] === '##' && heading[2].replace(/\s+#+$/, '').trim().toLowerCase() === 'work';
+      pastHeader = false;
+      continue;
+    }
+    if (!inWork) continue;
+    if (!line.trim()) { pastHeader = false; continue; }
+    if (!line.includes('|')) continue;
+    if (!pastHeader) {
+      const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      if (cells.length && cells.every(c => /^:?-{3,}:?$/.test(c))) pastHeader = true;
+      continue;
+    }
+    for (const m of line.matchAll(WORK_THREAD)) threads.add(m[1].toLowerCase());
+  }
+  return [...threads];
+}
+
+function readRoomThreads(roomFile) {
+  if (!roomFile || !existsSync(roomFile)) return [];
+  try { return extractRoomWorkThreads(readFileSync(roomFile, 'utf-8')); }
+  catch { return []; }
+}
+
 /**
- * Build an `otherSwarms` map ({ [otherSwarmId]: string[] }) from known swarm registries
- * (`swarms.json` and `swarm-members.json`) and optional live descriptors, excluding `swarm`.
+ * Build an `otherSwarms` map from known swarm registries (`swarms.json`, `swarm-members.json`,
+ * `swarm-ends.json`), live descriptors/roster, and room threads, excluding `swarm`.
+ * When `includeThreads` is true, returns `{ [otherSwarmId]: { handles: string[], threads: string[] } }`;
+ * otherwise returns `{ [otherSwarmId]: string[] }`.
  */
-export function otherSwarmsOf({ swarm = '', registry = null, remembered = null, descriptors = null } = {}) {
+export function otherSwarmsOf({
+  swarm = '',
+  registry = null,
+  remembered = null,
+  ends = null,
+  descriptors = null,
+  roomThreads = null,
+  roster = null,
+  includeThreads = false,
+} = {}) {
   const self = String(swarm || '').trim().toLowerCase();
   const bySwarm = new Map();
-  const add = (rawId, handles) => {
+  const ensure = rawId => {
     const id = String(rawId || '').trim().toLowerCase();
-    if (!id || id === self) return;
-    let set = bySwarm.get(id);
-    if (!set) { set = new Set(); bySwarm.set(id, set); }
+    if (!id || id === self) return null;
+    let entry = bySwarm.get(id);
+    if (!entry) { entry = { handles: new Set(), threads: new Set() }; bySwarm.set(id, entry); }
+    return entry;
+  };
+  const addHandles = (rawId, handles) => {
+    const entry = ensure(rawId);
+    if (!entry) return;
     for (const raw of iterableOf(handles)) {
       const h = bare(raw);
-      if (h && !NOT_A_BIRD.test(h)) set.add(h);
+      if (h && !NOT_A_BIRD.test(h)) entry.handles.add(h);
     }
   };
+  const addThreads = (rawId, threads) => {
+    const entry = ensure(rawId);
+    if (!entry) return;
+    for (const raw of iterableOf(threads)) {
+      const th = threadOf(raw).replace(/^#/, '');
+      if (th) entry.threads.add(th);
+    }
+  };
+  const addBoard = (rawId, board) => {
+    const threads = [];
+    for (const card of rows(board)) {
+      if (card && !card.workType && card.thread) threads.push(card.thread);
+    }
+    if (threads.length) addThreads(rawId, threads);
+  };
+
   const regSwarms = registry?.swarms && typeof registry.swarms === 'object' && !Array.isArray(registry.swarms) ? registry.swarms : registry;
   if (regSwarms && typeof regSwarms === 'object') {
     const entries = regSwarms instanceof Map ? regSwarms.entries() : Object.entries(regSwarms);
-    for (const [id, info] of entries) add(id, [...rows(info?.handles), info?.lead?.handle]);
+    for (const [id, info] of entries) {
+      addHandles(id, [...rows(info?.handles), info?.lead?.handle]);
+      addThreads(id, info?.threads);
+      if (includeThreads) {
+        const rf = info?.roomFile || (info?.directory ? join(info.directory, 'PROJECT_ROOM.md') : '');
+        if (rf) addThreads(id, readRoomThreads(rf));
+      }
+    }
   }
   const remSwarms = remembered?.swarms && typeof remembered.swarms === 'object' && !Array.isArray(remembered.swarms) ? remembered.swarms : remembered;
   if (remSwarms && typeof remSwarms === 'object') {
     const entries = remSwarms instanceof Map ? remSwarms.entries() : Object.entries(remSwarms);
-    for (const [id, info] of entries) add(id, Array.isArray(info) || info instanceof Set ? info : info?.handles);
+    for (const [id, info] of entries) {
+      addHandles(id, Array.isArray(info) || info instanceof Set ? info : info?.handles);
+      addThreads(id, info?.threads);
+      addBoard(id, info?.board);
+    }
+  }
+  const endSwarms = ends?.swarms && typeof ends.swarms === 'object' && !Array.isArray(ends.swarms) ? ends.swarms : ends;
+  if (endSwarms && typeof endSwarms === 'object') {
+    const entries = endSwarms instanceof Map ? endSwarms.entries() : Object.entries(endSwarms);
+    for (const [id, rec] of entries) {
+      if (!rec) continue;
+      if (Array.isArray(rec.goalBirds)) {
+        addHandles(id, rec.goalBirds.filter(b => b?.tie === 'member').map(b => b.handle));
+      } else if (!rec.endFacts?.tied) {
+        addHandles(id, rec.endFacts?.members);
+      }
+      addBoard(id, rec.board);
+    }
   }
   if (descriptors) {
     for (const d of descriptors) {
       if (!d?.id) continue;
-      add(d.id, [
+      addHandles(d.id, [
         ...rows(d.roster).map(r => r?.base_name || r?.name),
         d.explicitLead?.handle,
         ...Object.keys(d.sessions || {}),
+        ...rows(d.stage?.agents).map(a => a?._rawName || a?.id),
       ]);
+      addBoard(d.id, d.board || d.stage?.board);
+      for (const row of rows(d.room?.work)) {
+        if (row?.thread) addThreads(d.id, [row.thread]);
+        for (const cell of [row?.state, row?.task]) {
+          if (typeof cell === 'string') {
+            for (const m of cell.matchAll(WORK_THREAD)) addThreads(d.id, [m[1]]);
+          }
+        }
+      }
+      if (d.roomMd) addThreads(d.id, extractRoomWorkThreads(d.roomMd));
+      else if (includeThreads && d.roomFile) addThreads(d.id, readRoomThreads(d.roomFile));
     }
+  }
+  if (roomThreads && typeof roomThreads === 'object') {
+    const entries = roomThreads instanceof Map ? roomThreads.entries() : Object.entries(roomThreads);
+    for (const [id, list] of entries) addThreads(id, list);
+  }
+  for (const row of rows(roster)) {
+    if (row?.tag) addHandles(row.tag, [row.base_name, row.name]);
   }
   if (!bySwarm.size) return null;
   const out = {};
-  for (const [id, set] of bySwarm) out[id] = [...set].sort();
+  for (const [id, entry] of bySwarm) {
+    const handles = [...entry.handles].sort();
+    out[id] = includeThreads ? { handles, threads: [...entry.threads].sort() } : handles;
+  }
   return out;
 }
 
@@ -108,39 +232,59 @@ export function goalTies({ board = [], events = [], goalStartedAt = null, endedA
   const who = v => { const h = spell(v); return h && !NOT_A_BIRD.test(h) ? h : ''; };
   const listed = new Set([...(members instanceof Set ? members : rows(members))].map(who).filter(Boolean));
 
-  const otherIds = new Set();
-  const otherMembers = new Set();
+  const others = [];
   if (otherSwarms) {
     const entries = otherSwarms instanceof Map ? otherSwarms.entries() : Object.entries(otherSwarms);
-    for (const [rawId, rawHandles] of entries) {
+    for (const [rawId, rawSpec] of entries) {
       const id = String(rawId || '').trim().toLowerCase();
       if (!id || id === swarmLower) continue;
-      otherIds.add(id);
+      const isScopedObj = Boolean(
+        rawSpec && typeof rawSpec === 'object' && !Array.isArray(rawSpec) && !(rawSpec instanceof Set)
+        && typeof rawSpec[Symbol.iterator] !== 'function' && ('handles' in rawSpec || 'threads' in rawSpec),
+      );
+      const rawHandles = isScopedObj ? rawSpec.handles : rawSpec;
+      const rawThreads = isScopedObj && rawSpec.threads != null ? rawSpec.threads : null;
+      const membersSet = new Set();
       const idPrefix = `${id}-`;
       for (const item of iterableOf(rawHandles)) {
         const b = bare(item);
         if (!b) continue;
         const stripped = b.startsWith(idPrefix) && b.length > idPrefix.length ? b.slice(idPrefix.length) : b;
-        if (!listed.has(stripped)) otherMembers.add(stripped);
-        if (!listed.has(b)) otherMembers.add(b);
+        if (!listed.has(stripped)) membersSet.add(stripped);
+        if (!listed.has(b)) membersSet.add(b);
         const spelled = who(item);
-        if (spelled && !listed.has(spelled)) otherMembers.add(spelled);
+        if (spelled && !listed.has(spelled)) membersSet.add(spelled);
       }
+      let threadsSet = null;
+      if (rawThreads !== null) {
+        threadsSet = new Set();
+        for (const t of iterableOf(rawThreads)) {
+          const th = threadOf(t).replace(/^#/, '');
+          if (th) threadsSet.add(th);
+        }
+      }
+      others.push({ id, prefix: idPrefix, members: membersSet, threads: threadsSet, claimedThreads: new Set() });
     }
   }
-  const hasOtherPrefix = raw => {
+  const hasOtherPrefix = (raw, otherPrefix) => {
     const b = bare(raw);
     if (!b || (prefix && b.startsWith(prefix) && b.length > prefix.length)) return false;
-    for (const id of otherIds) {
-      const p = `${id}-`;
-      if (b.startsWith(p) && b.length > p.length) return true;
-    }
-    return false;
+    return b.startsWith(otherPrefix) && b.length > otherPrefix.length;
   };
-  const ownedByOther = (ev, by) => {
-    if (!otherIds.size) return false;
-    if (otherMembers.has(by) && !listed.has(by)) return true;
-    return hasOtherPrefix(ev.data?.from) || hasOtherPrefix(ev.instance);
+  const owningSwarms = (ev, by) => {
+    if (!others.length) return [];
+    const matched = [];
+    for (const o of others) {
+      if ((o.members.has(by) && !listed.has(by)) || hasOtherPrefix(ev.data?.from, o.prefix) || hasOtherPrefix(ev.instance, o.prefix)) {
+        matched.push(o);
+      }
+    }
+    return matched;
+  };
+  const claimsThread = (other, thread) => {
+    if (other.threads === null) return true;
+    const norm = thread.replace(/^#/, '');
+    return other.threads.has(thread) || other.threads.has(norm) || thread.startsWith(other.prefix) || other.claimedThreads.has(thread);
   };
 
   const threads = new Set();
@@ -169,17 +313,47 @@ export function goalTies({ board = [], events = [], goalStartedAt = null, endedA
       matching.push({ ev, thread, at, id: Number.isSafeInteger(id) ? id : null, idx });
     }
     matching.sort((a, b) => (a.at - b.at) || (a.id !== null && b.id !== null ? a.id - b.id : 0) || (a.idx - b.idx));
-    for (const { ev, thread, id } of matching) {
-      const by = who(ev.data?.from || ev.instance);
+    const parsed = [];
+    for (const item of matching) {
+      const by = who(item.ev.data?.from || item.ev.instance);
       if (!by) continue;
-      const recipients = [...rows(ev.data?.delivered_to), ...rows(ev.data?.mentions)].map(who).filter(Boolean);
-      const replyId = replyIdOf(ev);
+      parsed.push({
+        ...item,
+        by,
+        recipients: [...rows(item.ev.data?.delivered_to), ...rows(item.ev.data?.mentions)].map(who).filter(Boolean),
+        replyId: replyIdOf(item.ev),
+        owners: owningSwarms(item.ev, by),
+      });
+    }
+    // For thread-scoped other swarms, an uninvited request/DISPATCH/TASK from an other-swarm bird
+    // on `#thread` also establishes that the other swarm uses `#thread`.
+    if (others.some(o => o.threads !== null)) {
+      const scanInvited = new Set();
+      const scanIds = new Set();
+      for (const { ev, thread, id, by, recipients, replyId, owners } of parsed) {
+        const connected = !listed.size
+          || listed.has(by)
+          || scanInvited.has(by)
+          || recipients.some(r => listed.has(r) || scanInvited.has(r))
+          || (replyId > 0 && scanIds.has(replyId));
+        if (!connected && owners.length && isRequestOrDispatch(ev)) {
+          for (const o of owners) o.claimedThreads.add(thread);
+        }
+        if (connected || !owners.some(o => claimsThread(o, thread))) {
+          if (id !== null) scanIds.add(id);
+        }
+        if (listed.has(by) || scanInvited.has(by)) {
+          for (const r of recipients) scanInvited.add(r);
+        }
+      }
+    }
+    for (const { thread, id, by, recipients, replyId, owners } of parsed) {
       const touchesThisSwarm = !listed.size
         || listed.has(by)
         || invited.has(by)
         || recipients.some(r => listed.has(r) || invited.has(r))
         || (replyId > 0 && goalEventIds.has(replyId));
-      if (!touchesThisSwarm && ownedByOther(ev, by)) continue;
+      if (!touchesThisSwarm && owners.some(o => claimsThread(o, thread))) continue;
       if (id !== null) {
         eventIds.add(id);
         goalEventIds.add(id);

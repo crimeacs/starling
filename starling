@@ -2335,9 +2335,19 @@ async function endFactsBase(record, { snap = null, ties = null } = {}) {
 // list does not change, and a bird the roster no longer knows keeps the name it has.
 async function goalTiesFor(record, { snap = null } = {}) {
   try {
-    const [es, { goalTies }] = await Promise.all([import('./bridge/end-summary.mjs'), import('./bridge/goal-ties.mjs')]);
+    const [es, { goalTies, otherSwarmsOf }, { loadSwarmEnds }] = await Promise.all([
+      import('./bridge/end-summary.mjs'),
+      import('./bridge/goal-ties.mjs'),
+      import('./bridge/swarm-end.mjs'),
+    ]);
     const who = summaryHandles(record.swarm, es);
-    const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms?.[record.swarm] || {};
+    const registry = loadSwarmsRegistry(RUNTIME_DIR);
+    const registered = registry.swarms?.[record.swarm] || {};
+    let remembered = null;
+    try { remembered = JSON.parse(readFileSync(join(RUNTIME_DIR, 'swarm-members.json'), 'utf-8')); } catch {}
+    const ends = loadSwarmEnds(RUNTIME_DIR);
+    const roster = readRosterSafe();
+    const otherSwarms = otherSwarmsOf({ swarm: record.swarm, registry, remembered, ends, roster, includeThreads: true });
     // The member list as endFactsFor reads it. Facts completed by the ties already hold the tied
     // birds among their members, so they are not read back as the member list.
     const members = [
@@ -2347,7 +2357,16 @@ async function goalTiesFor(record, { snap = null } = {}) {
       ...(Array.isArray(record.board) ? record.board : []).flatMap(card => [card?.ownerId, card?.judgedBy, ...(card?.contributors || [])]),
     ].map(who).filter(handle => handle && handle !== 'room');
     const whole = await readJournalEvents('');
-    const ties = goalTies({ board: record.board, events: whole, goalStartedAt: record.goalStartedAt, endedAt: record.endedAt, members, handle: who });
+    const ties = goalTies({
+      board: record.board,
+      events: whole,
+      goalStartedAt: record.goalStartedAt,
+      endedAt: record.endedAt,
+      members,
+      swarm: record.swarm,
+      handle: who,
+      otherSwarms,
+    });
     const stored = Array.isArray(record.goalBirds) ? spellGoalBirds(record.goalBirds, who) : null;
     return { birds: stored || ties.birds, computed: !stored, respelled: Boolean(stored) && JSON.stringify(stored) !== JSON.stringify(record.goalBirds),
       spell: list => spellGoalBirds(list, who), events: whole.filter(ev => ties.eventIds.has(Number(ev.id))) };

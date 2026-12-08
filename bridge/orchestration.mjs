@@ -70,7 +70,7 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
   };
 }
 
-export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
+export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getOtherSwarms = null, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
   deliveries = () => [], claimDeliveryNotices = () => [] }) {
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
@@ -545,7 +545,8 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, disp
             delivered, reports: { ...reports, unread }, nudge };
           quiet = readQuiet(reading);
           if (quiet?.left.neverStarted) {
-            const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id });
+            const otherSwarms = typeof getOtherSwarms === 'function' ? getOtherSwarms(entry.id, descriptors, swarms) : null;
+            const outside = outsideWork({ board, members, lead: leadHandle, events: allEvents(), goalStartedAt: entry.goal?.startedAt, swarm: entry.id, otherSwarms });
             if (outside.size) quiet = readQuiet({ ...reading, outside });
           }
           if (quiet) memory.set(quietKey, { since: Date.parse(quiet.since), ...(reports.ids.length ? { reports } : {}) });

@@ -2668,12 +2668,23 @@ function rememberedSwarmsForPartition() {
   for (const [id, v] of loadSeenSwarms()) out[id] = { handles: v.handles, directory: v.directory || null };
   return out;
 }
-function otherSwarmsFor(swarmId, descriptors = null) {
+function otherSwarmsFor(swarmId, descriptors = null, swarms = null) {
+  const roomThreads = {};
+  for (const sw of swarms || lastBuiltSnapshot?.swarms || []) {
+    if (!sw?.id || sw.id === swarmId) continue;
+    const list = (sw.stage?.board || [])
+      .filter(c => c && !c.workType && c.thread)
+      .map(c => c.thread);
+    if (list.length) roomThreads[sw.id] = list;
+  }
   return otherSwarmsOf({
     swarm: swarmId,
     registry: loadSwarmsRegistry(RUNTIME_DIR),
     remembered: loadSeenSwarms(),
+    ends: loadSwarmEnds(RUNTIME_DIR),
     descriptors,
+    roomThreads,
+    includeThreads: true,
   });
 }
 function rememberSwarmMembers(entries, descriptors) {
@@ -3462,7 +3473,7 @@ const orchestration = createOrchestration({
   runtimeDir: RUNTIME_DIR,
   getSnapshot: buildSnapshot,
   getRegistry: () => loadSwarmsRegistry(RUNTIME_DIR),
-  getOtherSwarms: (swarmId, descriptors) => otherSwarmsFor(swarmId, descriptors),
+  getOtherSwarms: (swarmId, descriptors, swarms) => otherSwarmsFor(swarmId, descriptors, swarms),
   getNativeStatus: conversationId => {
     const entry = agyConvCache.get(conversationId);
     // Quota evidence can remain valid while the conversation state is unverified.
