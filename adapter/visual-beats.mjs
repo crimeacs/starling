@@ -1030,7 +1030,8 @@ function isLeadAsk({ message, beat }, ctx) {
 function isResubmission(slot, { message, beat }, ctx = {}) {
   const { card } = slot;
   if (message.intent !== 'request' || message.judgeRequest || !beat.fromId || card.lane === 'cancelled') return false;
-  if (!['dispatch', 'finding', 'verified'].includes(beat.beatKind) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
+  const handoffOnProgress = beat.beatKind === 'handoff' && slot.progressBy === beat.fromId && !slot.ask;
+  if ((!['dispatch', 'finding', 'verified'].includes(beat.beatKind) && !handoffOnProgress) || message.ams?.verdict || message.ams?.objection || message.ams?.candidate) return false;
   if (card.ownerId ? card.ownerId !== beat.fromId : !slot.judgeIds?.length) return false;
   if (slot.judgeIds?.length) {
     return !slot.judgeIds.includes(beat.fromId) && beat.fromId !== slot.judgeAsker && beat.toIds.some(id => slot.judgeIds.includes(id));

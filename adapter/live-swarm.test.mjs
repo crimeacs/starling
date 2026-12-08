@@ -1054,5 +1054,21 @@ rule(30, () => {
   assert.equal(faceOf(boardOf([said(50460, 'claudelead', ['jude'], 'dock-c', 'request', '[task: Recheck the head of notice #50389] Rerun the merge check on 7d1e2aa and send the verdict.')]), 50460)?.[0], 'todo');
 });
 
+// 31. Window-evicted request stand-in: when the original request fell out of the 2000-event window, a bird's
+// "Progress: #<old> ..." stand-in Doing card moves to Review when that bird submits its branch head to a reviewer
+// on the same thread, instead of staying stranded in Doing behind a second hand-in card.
+rule(31, () => {
+  const progressStandIn = said(52338, 'dune', ['claudelead'], 'dock-a', 'inform', 'Progress: #34563 archive 1900/4365 (about 40 min left).');
+  const handIn = said(53788, 'dune', ['jude'], 'dock-a', 'request', 'SUBMISSION (lead #34563, research only): research/archive/notes/ on bird/dune @ 521db4d. README.md is the artifact.');
+  const cards = boardOf([progressStandIn, handIn]);
+  assert.equal(cards.filter(open).length, 1, 'hand-in reuses the progress stand-in card instead of stranding Doing + Review');
+  assert.deepEqual(faceOf(cards, 52338), ['review', 'dune', "Waiting for @jude's verdict"]);
+  // Counterfactual: a real lead request for a different slice on that thread is NOT hijacked by an unlinked hand-in.
+  const otherTask = said(52245, 'claudelead', ['dune'], 'dock-a', 'request', '@dune while your archive fetch finishes, explain the replay gap in research/replay/SCALE.md.');
+  const takenOther = said(52255, 'dune', ['claudelead'], 'dock-a', 'ack', 'Taken. Order: the archive for #34563 ends soon; meanwhile I start SCALE.md.', 52245);
+  const withOther = boardOf([otherTask, takenOther, progressStandIn, handIn]);
+  assert.equal(faceOf(withOther, 52245)?.[0], 'doing', 'real ask card for another slice stays in Doing');
+});
+
 if (failed.length) { console.log(`R12 live-swarm rules: ${failed.length} failed (${failed.join(', ')})`); process.exit(1); }
 console.log('R12 live-swarm rules: ok');

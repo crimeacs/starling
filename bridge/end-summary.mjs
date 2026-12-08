@@ -152,7 +152,7 @@ export function boardFacts({ board = [], merges = [], unmerged = [], check = nul
 }
 
 /** The line only Starling writes: what the board does not show as verified. Null when nothing is open. */
-export function notVerifiedLine(facts) {
+export function notVerifiedLine(facts, { finished = isFinished(facts) } = {}) {
   const { unverified, notStarted } = leftOpen(facts);
   const parts = [];
   if (unverified.length) parts.push(`${listLabels(unverified)} (closed unverified)`);
@@ -160,7 +160,7 @@ export function notVerifiedLine(facts) {
   if (!parts.length) return null;
   const open = unverified.length + notStarted.length;
   // The delivery was accepted after all of it: older work, said as such and never as a doubt about the file.
-  if (isFinished(facts)) return `Earlier work not verified, ${plural(open, 'card')} from before the accepted version: ${parts.join('; ')}.`;
+  if (finished) return `Earlier work not verified, ${plural(open, 'card')} from before the accepted version: ${parts.join('; ')}.`;
   return `Not verified, ${open} of ${plural(facts.cards.total, 'card')}: ${parts.join('; ')}.`;
 }
 
@@ -172,6 +172,25 @@ export function notVerifiedLine(facts) {
 export function isFinished(facts) {
   const d = facts?.delivery;
   return Boolean(d?.file && d.verdict?.accept && !(d.later > 0));
+}
+
+const UNFINISHED_LEAD = /^(?:not\b|part(?:ly|ial)\b|unfinished\b|incomplete\b|blocked\b|paused\b|abandoned\b)/i;
+
+/**
+ * For a goal that names no single file, Starling's own mechanical reader cannot tell what the whole
+ * deliverable is (`isFinished(facts)` is false). A bird-written summary establishes that the goal is
+ * finished when its citations resolve (`cited` or `checked`), at least one independent acceptance
+ * verdict backs it, no bird branch sits unmerged, and its conclusion does not open as unfinished.
+ * When a single-file delivery (`facts.delivery.file`) is present, `isFinished(facts)` still governs.
+ */
+function isBirdFinished(summary, facts) {
+  if (summary?.source !== 'bird') return false;
+  if (facts?.delivery?.file) return isFinished(facts);
+  if (summary.status !== 'cited' && summary.status !== 'checked') return false;
+  if (rows(facts?.unmerged).length > 0) return false;
+  if (!rows(summary.evidence).some(e => e?.ok && e.kind === 'verdict')) return false;
+  const conclusion = clean(summary.parts?.conclusion);
+  return Boolean(conclusion) && !UNFINISHED_LEAD.test(conclusion);
 }
 
 // The cards the board left without a verdict, less the card of the delivered version itself. The
@@ -895,11 +914,11 @@ function finalize(summary, facts, { deliverable = null } = {}) {
     ...summary,
     // The file the rider opens: Starling's reading of the journal and the board, never the author's wording.
     deliverable,
-    finished: isFinished(facts),
-    notVerified: notVerifiedLine(facts),
     facts: { cards: facts.cards, open: (left => left.unverified.length + left.notStarted.length)(leftOpen(facts)), merges: facts.merges.length, unmerged: facts.unmerged.length, check: Boolean(facts.check), activeMs: facts.activeMs, tokens: facts.tokens },
   };
   out.status = statusOf(out);
+  out.finished = out.source === 'bird' ? isBirdFinished(out, facts) : isFinished(facts);
+  out.notVerified = notVerifiedLine(facts, { finished: out.finished });
   out.statusLabel = out.status === 'checked' ? `Checked by @${out.check.by}`
     : out.status === 'rejected' ? `Rejected by @${out.check.by}`
     : out.status === 'board' ? boardLabel(out)
@@ -1089,6 +1108,14 @@ export function recordOutsideCheck(summary, { judge, verdict, reason = '', contr
   const next = { ...summary, check: { by, verdict: word, reason: clip(reason, 240), at: now(), eventId: Number(eventId) || null },
     ...(summary.checkRequest ? { note: '' } : {}) }; // the "no check yet" line has been answered
   next.status = statusOf(next);
+  if (next.status === 'rejected' && next.finished) {
+    next.finished = false;
+    if (typeof next.notVerified === 'string') {
+      const total = next.facts?.cards?.total;
+      next.notVerified = next.notVerified.replace(/^Earlier work not verified, (\d+) cards? from before [^:]+:/,
+        (_, n) => `Not verified, ${n} of ${plural(Number(total) || Number(n), 'card')}:`);
+    }
+  }
   next.statusLabel = next.status === 'checked' ? `Checked by @${by}` : next.status === 'rejected' ? `Rejected by @${by}` : SUMMARY_STATUS[next.status];
   return next;
 }

@@ -1165,3 +1165,73 @@ test('the git reader resolves commits and merges in a real repository, and fails
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a cited bird summary with an accepted verdict marks a fileless goal finished, while counterfactual doubts stay ended', () => {
+  const board = releaseBoard();
+  const baseFacts = boardFacts({ board, goal: 'Make this repository ready for public release with Apache-2.0 and a clean install' });
+  const make = (overrides = {}, factOverrides = {}) => birdSummary({
+    author: 'relead',
+    parts: {
+      conclusion: 'Starling v0.1.2 is published with README.md, per-agent guides and live board fixes.',
+      means: 'Anyone can clone, run the demo or install prebuilt binaries now.',
+      why: 'An outside judge accepted the install fix (#120) and every public commit scanned clean.',
+      next: ['Nothing: it is done.'],
+      ...(overrides.parts || {}),
+    },
+    evidence: overrides.evidence || [parseEvidence('verdict:#120')],
+    facts: { ...baseFacts, ...factOverrides },
+    ctx: ctx(board),
+    swarm: 'release',
+  });
+
+  const finished = make();
+  assert.equal(finished.status, 'cited');
+  assert.equal(finished.finished, true);
+  assert.match(finished.notVerified, /^Earlier work not verified, 8 cards from before the accepted version:/);
+
+  // COUNTERFACTUAL 1: conclusion opens with "Not finished" -> stays ended (finished: false).
+  const notDone = make({ parts: { conclusion: 'Not finished: README.md is merged, but the release cut has not run.' } });
+  assert.equal(notDone.status, 'cited');
+  assert.equal(notDone.finished, false);
+  assert.match(notDone.notVerified, /^Not verified, 8 of 10 cards:/);
+
+  // COUNTERFACTUAL 2: an unmerged bird branch remains -> stays ended.
+  const unmerged = make({}, { unmerged: [{ bird: 'tern', ahead: 1 }] });
+  assert.equal(unmerged.finished, false);
+
+  // COUNTERFACTUAL 3: only a commit citation (no independent verdict) -> stays ended.
+  const commitOnly = birdSummary({
+    author: 'relead',
+    parts: {
+      conclusion: 'Starling v0.1.2 is published with README.md, per-agent guides and live board fixes.',
+      means: 'Anyone can clone and run the demo.',
+      why: 'Merged commit abcdef1 on main.',
+      next: ['Nothing: it is done.'],
+    },
+    evidence: [parseEvidence('commit:abcdef1')],
+    facts: baseFacts,
+    ctx: { ...ctx(board), git: { commit: () => ({ sha: 'abcdef1'.padEnd(40, '0'), subject: 'merge', at: '2026-12-06T12:00:00Z', bird: 'lark', onMain: true }) } },
+    swarm: 'release',
+  });
+  assert.equal(commitOnly.status, 'cited');
+  assert.equal(commitOnly.finished, false);
+
+  // COUNTERFACTUAL 4: an outside check rejects the bird summary -> flips finished back to false.
+  const rejected = recordOutsideCheck(finished, {
+    judge: 'merl',
+    verdict: 'reject',
+    reason: 'The release tag was not pushed yet.',
+    contributors: contributorsOf({ board, author: 'relead', swarm: 'release' }),
+    known: ['relead', 'lark', 'kite', 'merl'],
+  });
+  assert.equal(rejected.status, 'rejected');
+  assert.equal(rejected.finished, false);
+  assert.match(rejected.notVerified, /^Not verified, 8 of 10 cards:/);
+
+  // COUNTERFACTUAL 5: when a single-file delivery exists with no verdict on its last version, bird prose cannot override isFinished(facts).
+  const unjudgedFile = make(
+    { parts: { conclusion: 'The pitch deck is ready: pitch.pptx, version 2.' } },
+    { delivery: { file: 'pitch.pptx', version: '2', candidate: { eventId: 120, by: 'lark' }, verdict: null, earlier: 1, later: 0 } },
+  );
+  assert.equal(unjudgedFile.finished, false);
+});
