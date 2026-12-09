@@ -11,6 +11,7 @@ import { harnessLaunchProblem } from './doctor.mjs';
 import { groundedHarness, HARNESS_NAMES, holds, readHarnessCapacity, refusal } from './harness-capacity.mjs';
 import { discoverAllHarnessModels, recommendModelsForTask } from './model-catalog.mjs';
 import { loadSwarmsRegistry, saveSwarmsRegistry } from './multi-swarm.mjs';
+import { sameFolder } from './runnable.mjs';
 
 const execFileAsync = promisify(execFile);
 const HARNESS_ORDER = ['claude', 'codex', 'antigravity'];
@@ -228,8 +229,8 @@ export function leadBrief({ root, swarm, dir, goal }) {
     `2. Run the CLI as \`${cli} <command> --swarm ${swarm}\`. Start with \`status\` to see your birds.`,
     '3. Write the goal and how to check it into PROJECT_ROOM.md, split the goal into tasks and dispatch them. Each task says what is true when it is done.',
     '4. A bird that did not write a piece of work reviews it before you count it done.',
-    '5. Decide operational choices autonomously within goal rails (do not wait on the Help Board: the Help Board is agent-only). Document any genuinely unresolved blocker or human choice in the final End Summary.',
-    `6. When the goal is met and checked, run \`${cli} end --swarm ${swarm} --reason "<one line>"\`.`,
+    '5. Resolve operational choices within the goal autonomously (the Help Board is agent-only); if a genuine blocker cannot be decided from the project, record the conservative choice in PROJECT_ROOM.md and list the decision for the rider under Do next in the end summary.',
+    `6. When the goal is met and checked, run \`${cli} end --swarm ${swarm} --reason "<one line>"\` and submit \`${cli} summary --swarm ${swarm} ...\`.`,
     "Write task titles, findings and the end summary in the language of the rider's goal.",
     'Nobody answers this message: start now. The end summary is your report.',
   ].join('\n');
@@ -316,13 +317,24 @@ export async function launchSwarm({
 
   let swarm = '';
   let lead = '';
-  let registeredSwarm = false;
   let spawnedLead = false;
   let createdRoomFile = '';
 
   try {
     const registry = loadSwarmsRegistry(runtimeDir).swarms || {};
-    swarm = swarmIdFor(folder, ['starling', ...Object.keys(registry)]);
+    let endedKeys = [];
+    if (runtimeDir) {
+      try {
+        const endsFile = process.env.STARLING_SWARM_ENDS_FILE || join(runtimeDir, 'swarm-ends.json');
+        if (existsSync(endsFile)) {
+          const parsed = JSON.parse(readFileSync(endsFile, 'utf-8'));
+          endedKeys = Object.keys(parsed?.swarms || {});
+        }
+      } catch {}
+    }
+    const takenIds = ['starling', ...Object.keys(registry), ...endedKeys];
+    swarm = swarmIdFor(folder, takenIds);
+    if (sameFolder(folder, root) && swarm === 'starling') swarm = swarmIdFor(folder, [...takenIds, 'starling']);
     lead = `lead${Math.random().toString(36).replace(/[^a-z]/g, '').slice(0, 4) || 'x'}`;
     const where = ['--swarm', swarm, '--dir', folder];
 
@@ -342,7 +354,6 @@ export async function launchSwarm({
     const wantAgy = antigravity ? 1 : 0;
 
     await run(['up', ...where, '--goal', text, '--lead', 'cli', '--claude', '0', '--codex', '0', '--antigravity', '0']);
-    registeredSwarm = true;
 
     await run(['spawn', chosenHarness, '--swarm', swarm, '--name', lead, '--model', chosenModel, ...(chosenHarness === 'claude' && trust ? ['--trust'] : [])]);
     spawnedLead = true;
@@ -361,7 +372,7 @@ export async function launchSwarm({
     if (spawnedLead) {
       await run(['stop', `@${lead}`, '--swarm', swarm]).catch(() => {});
     }
-    if (registeredSwarm && runtimeDir) {
+    if (swarm && runtimeDir) {
       try {
         const current = loadSwarmsRegistry(runtimeDir);
         if (Object.hasOwn(current.swarms, swarm)) {

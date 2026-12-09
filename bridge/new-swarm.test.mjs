@@ -71,10 +71,13 @@ test('swarmIdFor generates safe unique slugs and avoids reserving starling', () 
   assert.ok(swarmIdFor('/tmp/' + 'a'.repeat(40)).length <= 24);
 });
 
-test('leadBrief avoids agent-only Help Board Rider contradiction and passes cli prefix to end', () => {
+test('leadBrief avoids agent-only Help Board Rider contradiction and passes cli prefix to end and summary', () => {
   const brief = leadBrief({ root: '/srv/starling', swarm: 'app', dir: '/work/app', goal: 'Ship dark mode' });
   assert.match(brief, /node "\/srv\/starling\/starling" <command> --swarm app/);
   assert.match(brief, /node "\/srv\/starling\/starling" end --swarm app/);
+  assert.match(brief, /node "\/srv\/starling\/starling" summary --swarm app/);
+  assert.match(brief, /PROJECT_ROOM\.md/);
+  assert.match(brief, /Do next/);
   assert.match(brief, /Help Board is agent-only/i);
   assert.doesNotMatch(brief, /Rider card|watches the board, and answers only there/i);
 });
@@ -210,12 +213,12 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(calls[2][calls[2].indexOf('--claude') + 1], '2');
   assert.ok(calls[2].includes('--trust'));
 
-  // Counterfactual 3: existing swarm in registry for the same folder is never hijacked (and root never becomes 'starling').
+  // Counterfactual 3: existing or ended swarm in registry for the same folder is never hijacked (and root never becomes 'starling').
   saveSwarmsRegistry(runtimeDir, {
     defaultSwarmId: 'starling',
     swarms: {
       starling: { id: 'starling', directory: root },
-      'my-app': { id: 'my-app', directory: project },
+      'my-app': { id: 'my-app', directory: project, endedAt: '2026-12-01T00:00:00.000Z' },
     },
   });
   const calls2 = [];
@@ -233,6 +236,15 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(calls2[2][calls2[2].indexOf('--claude') + 1], '0');
   assert.equal(calls2[2][calls2[2].indexOf('--codex') + 1], '2');
 
+  // Legacy bare leadModel resolves harness via catalog/prefix.
+  const bareCodex = await launchSwarm({
+    root, runtimeDir, dir: project, goal: 'Run with legacy bare codex model',
+    leadModel: 'gpt-6.2-sol', catalog, capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
+    run: async () => '',
+  });
+  assert.equal(bareCodex.harness, 'codex');
+  assert.equal(bareCodex.model, 'gpt-6.2-sol');
+
   const resRoot = await launchSwarm({
     root, runtimeDir, dir: root, goal: 'Work inside starling checkout',
     catalog, capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
@@ -240,7 +252,30 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   });
   assert.equal(resRoot.swarm, 's-starling');
 
-  // Counterfactual 4: rollback cleans up spawned lead, registry entry, and newly created PROJECT_ROOM.md on step-3 failure.
+  // Counterfactual 4a: zombie registry cleanup on step-2 (spawn) failure.
+  const spawnFailDir = join(base, 'spawn-fail-proj');
+  mkdirSync(spawnFailDir);
+  const sfCalls = [];
+  await assert.rejects(() => launchSwarm({
+    root, runtimeDir, dir: spawnFailDir, goal: 'Fail during step 2 spawn',
+    catalog, capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
+    run: async args => {
+      sfCalls.push(args);
+      if (args[0] === 'up') {
+        const reg = loadSwarmsRegistry(runtimeDir);
+        reg.swarms['spawn-fail-proj'] = { id: 'spawn-fail-proj', directory: spawnFailDir };
+        saveSwarmsRegistry(runtimeDir, reg);
+        return '';
+      }
+      if (args[0] === 'spawn') throw new Error('simulated spawn failure');
+      return '';
+    },
+  }), /simulated spawn failure/);
+  assert.equal(sfCalls.some(a => a[0] === 'stop'), false, 'never calls stop when spawn itself failed');
+  assert.equal(Object.hasOwn(loadSwarmsRegistry(runtimeDir).swarms, 'spawn-fail-proj'), false);
+  assert.equal(existsSync(join(spawnFailDir, 'PROJECT_ROOM.md')), false);
+
+  // Counterfactual 4b: rollback cleans up spawned lead, registry entry, and newly created PROJECT_ROOM.md on step-3 failure.
   const freshDir = join(base, 'rollback-proj');
   mkdirSync(freshDir);
   const rbCalls = [];
@@ -351,6 +386,7 @@ test('newSwarmPage and route handle GET/POST, escape token, avoid broadcast on G
 
   const getNew = await fetch(`${baseUrl}/new`);
   assert.equal(getNew.status, 200);
+  assert.match(getNew.headers.get('content-security-policy') || '', /script-src 'self'/);
   assert.match(await getNew.text(), /Claude Code · opus/);
   assert.equal(broadcasts, 0);
 

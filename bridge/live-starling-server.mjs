@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
@@ -316,9 +316,8 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
   if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
   const bases = [...new Set([swarmDir, ROOT, ...extraDirs].filter(Boolean).map(p => resolve(p)))];
   const within = (cand, base) => {
-    const a = process.platform === 'win32' ? cand.toLowerCase() : cand;
-    const b = process.platform === 'win32' ? base.toLowerCase() : base;
-    return a === b || a.startsWith(`${b}${sep}`);
+    const rel = relative(base, cand);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   };
   let hasAllowedCandidate = false;
   for (const base of bases) {

@@ -37,7 +37,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
@@ -489,7 +489,8 @@ function isNodeBridgeCommand(cmd, bridgePath) {
   if (parts.length < 2) return false;
   const exe = parts[0].split(/[\\/]/).pop() || '';
   if (!/^node(?:\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(exe)) return false;
-  return parts.slice(1).some(tok => (process.platform === 'win32' ? tok.toLowerCase() === bridgePath.toLowerCase() : tok === bridgePath));
+  const norm = p => (process.platform === 'win32' ? p.replaceAll('/', '\\').toLowerCase() : p);
+  return parts.slice(1).some(tok => norm(tok) === norm(bridgePath));
 }
 
 function isOwnedLegacyFollowerCommand(cmd, hcomEnvPath) {
@@ -536,19 +537,29 @@ async function stopOwnedBridgeAndLegacyFollowers() {
     const { pid, port, startedAt, lstart } = recorded;
     const health = await checkBridgeHealth(port);
     let owned = health?.pid === pid && (!startedAt || health.startedAt === startedAt);
-    if (!owned && !health && (!startedAt || lstart) && process.platform !== 'win32') {
-      // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
-      try {
-        const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], { stdio: ['ignore', 'pipe', 'ignore'],
-          encoding: 'utf8', timeout: 3000,
-        }).trim();
-        const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
-        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'],
-          encoding: 'utf8', timeout: 3000,
-        }).trim();
-        owned = Boolean(match && (!lstart || actualStart === lstart)
-          && (currentUid === null || Number(match[1]) === currentUid) && isNodeBridgeCommand(match[2], bridgePath));
-      } catch {}
+    if (!owned && !health && (!startedAt || lstart)) {
+      if (process.platform === 'win32') {
+        try {
+          const cmdLine = execFileSync('powershell.exe', [
+            '-NoProfile', '-Command',
+            `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${Number(pid)}').CommandLine`,
+          ], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 4000, windowsHide: true }).trim();
+          owned = Boolean(cmdLine && isNodeBridgeCommand(cmdLine, bridgePath));
+        } catch {}
+      } else {
+        // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
+        try {
+          const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], { stdio: ['ignore', 'pipe', 'ignore'],
+            encoding: 'utf8', timeout: 3000,
+          }).trim();
+          const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
+          const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'],
+            encoding: 'utf8', timeout: 3000,
+          }).trim();
+          owned = Boolean(match && (!lstart || actualStart === lstart)
+            && (currentUid === null || Number(match[1]) === currentUid) && isNodeBridgeCommand(match[2], bridgePath));
+        } catch {}
+      }
     }
     if (!owned && isPidRunning(pid)) {
       throw new Error(`Cannot verify the Starling bridge at port ${port} (PID ${pid}). Inspect ${PID_FILE} and the bridge log.`);
@@ -561,7 +572,24 @@ async function stopOwnedBridgeAndLegacyFollowers() {
     } catch (err) { if (err.code !== 'ESRCH') throw err; }
   }
   // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    try {
+      const cimOut = execFileSync('powershell.exe', [
+        '-NoProfile', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }",
+      ], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 4000, windowsHide: true });
+      for (const line of cimOut.split(/\r?\n/)) {
+        const tab = line.indexOf('\t');
+        if (tab <= 0) continue;
+        const pid = Number(line.slice(0, tab).trim());
+        const cmd = line.slice(tab + 1);
+        if (!Number.isInteger(pid) || pid === process.pid || pid <= 1) continue;
+        if (isNodeBridgeCommand(cmd, bridgePath)) {
+          try { process.kill(pid, 'SIGTERM'); killedPids.add(pid); } catch {}
+        }
+      }
+    } catch {}
+  } else {
     try {
       const psOut = execFileSync('ps', ['-axo', 'uid=,pid=,command='], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 4000 });
       for (const line of psOut.split('\n')) {
@@ -990,7 +1018,9 @@ async function cmdUp(args) {
   // Release A1 (4): without --dir, a swarm that is already registered keeps its directory.
   const { antigravityPeerNotice, antigravitySpawnArgv, upDirectory } = await import('./bridge/spawn-launch.mjs');
   const cwd = process.cwd();
-  const implicitDir = !explicitDir && !swarmId && !sameFolder(cwd, ROOT) && !cwd.startsWith(`${ROOT}${sep}`) ? cwd : '';
+  const relToRoot = relative(ROOT, cwd);
+  const outsideRoot = Boolean(relToRoot) && (relToRoot.startsWith('..') || isAbsolute(relToRoot));
+  const implicitDir = !explicitDir && !swarmId && !sameFolder(cwd, ROOT) && outsideRoot ? cwd : '';
   const selectedDir = explicitDir || implicitDir;
   const requestedId = swarmId
     ? slugifySwarmId(swarmId)
@@ -2717,7 +2747,7 @@ async function verifySmoke(wantJson) {
   const checks = [
     [process.platform === 'win32' ? 'hcom answers through runtime/bin/hcom.exe' : 'hcom answers through runtime/hcom-env.sh', async () => {
       if (process.platform === 'win32') {
-        if (!existsSync(HCOM_BIN)) throw new Error('runtime/bin/hcom.exe is missing. Run .\\install.ps1 first.');
+        if (!existsSync(HCOM_BIN)) throw new Error('runtime/bin/hcom.exe is missing. Run powershell -File install.ps1 first.');
       } else if (!existsSync(HCOM_ENV)) {
         throw new Error('runtime/hcom-env.sh is missing. Run ./install.sh first.');
       }
@@ -3189,7 +3219,10 @@ async function cmdSpawn(args) {
   }
   const baseName = name && isHcomBird ? launch.birdBaseName(name, swarmId) : '';
   if (baseName && !hcomSupportsInstanceName()) {
-    throw new Error('This hcom cannot name a new bird (no --instance-name): it was built before this Starling. Rebuild it with ./install.sh --rebuild-hcom, or spawn without --name.');
+    const rebuildHint = process.platform === 'win32'
+      ? 'powershell -File install.ps1 -RebuildHcom'
+      : './install.sh --rebuild-hcom';
+    throw new Error(`This hcom cannot name a new bird (no --instance-name): it was built before this Starling. Rebuild it with ${rebuildHint}, or spawn without --name.`);
   }
   // --worktree: the bird works on its own branch bird/<handle> in <repo>/.worktrees/<handle> and reaches main only
   // through `./starling git merge` with an approver (git/flight.mjs). Release A1 (3): the tree belongs to the code
