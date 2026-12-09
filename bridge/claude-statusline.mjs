@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeTrustedKey } from './spawn-launch.mjs';
 
@@ -87,14 +87,19 @@ export function writeLimits(dir, sessionId, record) {
 }
 
 /** The status-line command in one Claude Code settings file, unless it is this script. */
-export function userStatusLineCommand(settingsPath = join(claudeConfigDir(), 'settings.json')) {
+export function userStatusLineCommand(settingsPath = join(claudeConfigDir(), 'settings.json'), { readFile = readFileSync } = {}) {
   try {
-    const cmd = JSON.parse(readFileSync(settingsPath, 'utf8'))?.statusLine;
+    const cmd = JSON.parse(readFile(settingsPath, 'utf8'))?.statusLine;
     const command = cmd?.type === 'command' && typeof cmd.command === 'string' ? cmd.command.trim() : '';
     return command && !command.includes(SELF) ? command : '';
   } catch {
     return '';
   }
+}
+
+/** True when `dir` is an absolute POSIX, Windows drive (`C:\...` / `C:/...`), or UNC path. */
+export function isAbsoluteProjectPath(dir) {
+  return typeof dir === 'string' && (isAbsolute(dir) || /^[A-Za-z]:[\\/]/.test(dir) || /^\\\\[^\\]/.test(dir));
 }
 
 /**
@@ -104,49 +109,80 @@ export function userStatusLineCommand(settingsPath = join(claudeConfigDir(), 'se
  * (~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR): Claude does not apply an untrusted folder's
  * settings, so neither does this, and a cloned repository cannot run a command through it.
  */
-export function ownStatusLineCommand(projectDir, { env = process.env, claudeJson = null } = {}) {
+export function ownStatusLineCommand(projectDir, {
+  env = process.env,
+  claudeJson = null,
+  platform = process.platform,
+  readFile = readFileSync,
+  trustedKey = claudeTrustedKey,
+} = {}) {
   const configDir = claudeConfigDir(env);
-  if (typeof projectDir === 'string' && projectDir.startsWith('/')) {
+  if (isAbsoluteProjectPath(projectDir)) {
     let config = null;
     try {
       const file = claudeJson || (env.CLAUDE_CONFIG_DIR ? join(configDir, '.claude.json') : join(homedir(), '.claude.json'));
-      config = JSON.parse(readFileSync(file, 'utf8'));
+      config = JSON.parse(readFile(file, 'utf8'));
     } catch {}
-    if (config && claudeTrustedKey(config, projectDir)) {
+    if (config && trustedKey(config, projectDir, { platform })) {
+      const isWinPath = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(projectDir) || projectDir.startsWith('\\\\');
+      const joinPath = isWinPath ? win32.join : join;
       for (const name of ['settings.local.json', 'settings.json']) {
-        const command = userStatusLineCommand(join(projectDir, '.claude', name));
+        const command = userStatusLineCommand(joinPath(projectDir, '.claude', name), { readFile });
         if (command) return command;
       }
     }
   }
-  return userStatusLineCommand(join(configDir, 'settings.json'));
+  return userStatusLineCommand(join(configDir, 'settings.json'), { readFile });
 }
 
-/** Run `command` in a shell with `stdin`, resolve its stdout; the whole process group is killed at the deadline. */
-export function runChained(command, stdin, { timeoutMs = CHAIN_MS, env = process.env } = {}) {
+/** Run `command` in a shell with `stdin`, resolve its stdout; kill child tree / process group at deadline. */
+export function runChained(command, stdin, {
+  timeoutMs = CHAIN_MS,
+  env = process.env,
+  platform = process.platform,
+  spawnFn = spawn,
+  killFn = process.kill,
+} = {}) {
   return new Promise(done => {
     let out = '';
     let child;
     let settled = false;
-    const finish = () => {
+    const isWin = platform === 'win32';
+    const finish = (timedOut = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // Always the whole group, even when the shell itself has exited: a background child
-      // (`cmd &`, `(cmd &)`) keeps running in it otherwise. ESRCH (group already gone) is caught.
-      try { if (child?.pid) process.kill(-child.pid, 'SIGKILL'); } catch {}
+      if (child?.pid) {
+        if (isWin) {
+          if (timedOut) {
+            try {
+              const killer = spawnFn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+              killer?.on?.('error', () => {});
+              killer?.unref?.();
+            } catch {}
+            try { child.kill?.(); } catch {}
+          }
+        } else {
+          // Always the whole group, even when the shell itself has exited: a background child
+          // (`cmd &`, `(cmd &)`) keeps running in it otherwise. ESRCH (group already gone) is caught.
+          try { killFn(-child.pid, 'SIGKILL'); } catch {}
+        }
+      }
       done(out);
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(() => finish(true), timeoutMs);
     try {
-      child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', 'pipe', 'ignore'], detached: true, env });
+      child = isWin
+        // Wrap command with windowsVerbatimArguments so cmd.exe /s strips outer quotes and keeps inner quotes intact.
+        ? spawnFn('cmd.exe', ['/d', '/s', '/c', `"${command}"`], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, windowsVerbatimArguments: true, env })
+        : spawnFn('/bin/sh', ['-c', command], { stdio: ['pipe', 'pipe', 'ignore'], detached: true, env });
       child.stdout.on('data', chunk => { if (out.length < 64 * 1024) out += chunk; });
-      child.on('error', finish);
-      child.on('close', finish);
+      child.on('error', () => finish(false));
+      child.on('close', () => finish(false));
       child.stdin.on('error', () => {});
       child.stdin.end(stdin);
     } catch {
-      finish();
+      finish(false);
     }
   });
 }
@@ -185,7 +221,14 @@ export async function main({ dir = process.env.STARLING_CLAUDE_LIMITS_DIR || DEF
   await new Promise(done => { try { process.stdout.write(line, () => done()); } catch { done(); } });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isEntryScript = (selfPath, argv1) => {
+  if (!argv1) return false;
+  const a = resolve(selfPath);
+  const b = resolve(argv1);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+
+if (process.argv[1] && isEntryScript(fileURLToPath(import.meta.url), process.argv[1])) {
   process.on('uncaughtException', () => process.exit(0));
   process.on('unhandledRejection', () => process.exit(0));
   const hard = setTimeout(() => process.exit(0), STDIN_MS + CHAIN_MS + 1000);
