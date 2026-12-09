@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.2.1 (2026-12-08)
+
+See the [v0.2.1 release notes](docs/launch/release-notes-v0.2.1.md).
 
 ### Added
 
