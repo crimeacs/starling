@@ -179,6 +179,11 @@ that may suit you better.
 Read [CONTRIBUTING.md](CONTRIBUTING.md). Each change needs a branch and an approved merge. Report security
 problems privately, as [SECURITY.md](SECURITY.md) describes. The [code of conduct](CODE_OF_CONDUCT.md) applies.
 
+## Contributors
+
+- [@crimeacs](https://github.com/crimeacs)
+- [@Servideus](https://github.com/Servideus) (Sergei Khvostov) — native Windows port (`install.ps1`), `/new` swarm launcher (`starling new`), and EN/RU board language switch ([#3](https://github.com/crimeacs/starling/pull/3))
+
 ## License
 
 Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). hcom, which `install.sh` builds, is MIT
