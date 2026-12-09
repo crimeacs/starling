@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  inspectLeadHarnesses,
   isWorkerEligibleModel,
   launchSwarm,
   leadBrief,
@@ -18,6 +19,8 @@ import {
   swarmIdFor,
   unavailableLeadNotice,
 } from './new-swarm.mjs';
+import { planBirdStop } from './bird-stop.mjs';
+import { accountKey } from './claude-statusline.mjs';
 import { loadSwarmsRegistry, saveSwarmsRegistry } from './multi-swarm.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -157,6 +160,53 @@ test('isWorkerEligibleModel and leadModelOptions filter advisor/deprecated model
     env: {},
   });
   assert.deepEqual(staleOpts, []);
+
+  // Account-scoped Claude capacity: exhausted acctA in harness-capacity.json must NOT block healthy acctB.
+  const capDir = makeTmp(t, 'starling-acct-cap-');
+  const acctADir = join(capDir, 'claude-a');
+  const acctBDir = join(capDir, 'claude-b');
+  mkdirSync(acctADir, { recursive: true });
+  mkdirSync(acctBDir, { recursive: true });
+  const keyA = accountKey({ CLAUDE_CONFIG_DIR: acctADir });
+  const keyB = accountKey({ CLAUDE_CONFIG_DIR: acctBDir });
+  writeFileSync(join(capDir, 'harness-capacity.json'), JSON.stringify({
+    version: 1,
+    accounts: {
+      [`claude:${keyA}`]: {
+        harness: 'claude',
+        account: keyA,
+        state: 'exhausted',
+        resetsAt: futureReset,
+        observedAt: new Date().toISOString(),
+        source: 'Claude Code status line',
+      },
+    },
+  }));
+  const acctAStatus = inspectLeadHarnesses({
+    runtimeDir: capDir,
+    catalog,
+    checkHarness: () => '',
+    hubs: [],
+    env: { CLAUDE_CONFIG_DIR: acctADir },
+  });
+  assert.equal(acctAStatus.claude.available, false);
+  const acctBStatus = inspectLeadHarnesses({
+    runtimeDir: capDir,
+    catalog,
+    checkHarness: () => '',
+    hubs: [],
+    env: { CLAUDE_CONFIG_DIR: acctBDir },
+  });
+  assert.equal(acctBStatus.claude.available, true);
+  assert.notEqual(keyA, keyB);
+  const acctBOpts = leadModelOptions({
+    runtimeDir: capDir,
+    catalog,
+    checkHarness: () => '',
+    hubs: [],
+    env: { CLAUDE_CONFIG_DIR: acctBDir },
+  });
+  assert.ok(acctBOpts.some(o => o.harness === 'claude'));
 });
 
 test('pickFolder handles Windows EnableVisualStyles, macOS cancel, and Linux error', async () => {
@@ -313,19 +363,25 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
       return '';
     },
   }), /simulated up failure/);
-  assert.equal(rbCalls.some(a => a[0] === 'stop' && a.includes('--swarm') && a.includes('rollback-proj')), true);
+  assert.equal(rbCalls.some(a => a[0] === 'stop' && /^@lead/.test(a[1]) && !a.includes('--swarm')), true);
   assert.equal(Object.hasOwn(loadSwarmsRegistry(runtimeDir).swarms, 'rollback-proj'), false);
   assert.equal(existsSync(join(freshDir, 'PROJECT_ROOM.md')), false);
 
-  // Counterfactual 4c: dispatch failure removes swarms[swarm] BEFORE stopping lead & Step-3 workers.
+  // Counterfactual 4c: dispatch failure removes swarms[swarm] BEFORE stopping lead & Step-3 workers,
+  // so real planBirdStop allows stopping @lead and Step-3 workers without lead-protection refusal.
   const dispFailDir = join(base, 'disp-fail-proj');
   mkdirSync(dispFailDir);
   let leadStillInRegistryAtStop = null;
+  let spawnedLeadHandle = '';
   const stoppedHandles = [];
   await assert.rejects(() => launchSwarm({
     root, runtimeDir, dir: dispFailDir, goal: 'Fail during step 4 dispatch',
     catalog, capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
     run: async args => {
+      if (args[0] === 'spawn') {
+        spawnedLeadHandle = args[args.indexOf('--name') + 1];
+        return '';
+      }
       if (args[0] === 'up') {
         const reg = loadSwarmsRegistry(runtimeDir);
         const leadFlagIdx = args.indexOf('--lead');
@@ -340,7 +396,18 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
       }
       if (args[0] === 'dispatch') throw new Error('simulated dispatch failure');
       if (args[0] === 'stop') {
-        leadStillInRegistryAtStop = Object.hasOwn(loadSwarmsRegistry(runtimeDir).swarms, 'disp-fail-proj');
+        const currentReg = loadSwarmsRegistry(runtimeDir);
+        leadStillInRegistryAtStop = Object.hasOwn(currentReg.swarms, 'disp-fail-proj');
+        assert.equal(args.includes('--swarm'), false, 'rollback stop must omit --swarm after deleting swarms[swarm]');
+        // Verify real planBirdStop accepts the stop call without lead-protection error.
+        planBirdStop({
+          handle: args[1],
+          swarms: currentReg.swarms,
+          roster: [
+            { name: `disp-fail-proj-${spawnedLeadHandle}`, base_name: spawnedLeadHandle, tag: 'disp-fail-proj', status: 'listening' },
+            { name: 'disp-fail-proj-worker1', base_name: 'worker1', tag: 'disp-fail-proj', status: 'listening' },
+          ],
+        });
         stoppedHandles.push(args[1]);
         return '';
       }
@@ -349,7 +416,7 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   }), /simulated dispatch failure/);
   assert.equal(leadStillInRegistryAtStop, false, 'swarms[swarm] must be deleted before calling stop on @lead');
   assert.equal(stoppedHandles.includes('@worker1'), true, 'non-lead handles in swarm must also be stopped on rollback');
-  assert.equal(stoppedHandles.some(h => /^@lead/.test(h)), true);
+  assert.equal(stoppedHandles.some(h => h === `@${spawnedLeadHandle}`), true);
 
   // Counterfactual 5: per-folder launch lock blocks concurrent double-submits.
   const lockDir = join(base, 'lock-proj');

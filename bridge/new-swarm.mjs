@@ -7,6 +7,7 @@ import { copyFileSync, constants as fsConstants, existsSync, readFileSync, rmSyn
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { liveHubs } from './agy-ls.mjs';
+import { accountKey } from './claude-statusline.mjs';
 import { harnessLaunchProblem } from './doctor.mjs';
 import { groundedHarness, HARNESS_NAMES, holds, readHarnessCapacity, refusal } from './harness-capacity.mjs';
 import { discoverAllHarnessModels, recommendModelsForTask } from './model-catalog.mjs';
@@ -57,14 +58,19 @@ export function inspectLeadHarnesses({
   env = process.env,
   now = Date.now(),
 } = {}) {
+  const claudeAccount = accountKey(env);
   const activeCapacity = capacity || (runtimeDir ? readHarnessCapacity(runtimeDir, now) : {});
   const groundedFor = harness => {
     if (capacity) {
       if (harness !== 'claude') return holds(activeCapacity[harness], now) ? activeCapacity[harness] : null;
+      const claudeKey = `claude:${claudeAccount}`;
+      if (Object.keys(activeCapacity).some(k => /^claude:[0-9a-f]{64}$/.test(k))) {
+        return holds(activeCapacity[claudeKey], now) ? activeCapacity[claudeKey] : null;
+      }
       const entries = Object.entries(activeCapacity).filter(([k, r]) => k.startsWith('claude:') && holds(r, now));
       return entries.length === 1 ? entries[0][1] : null;
     }
-    return runtimeDir ? groundedHarness(runtimeDir, harness, { now }) : null;
+    return runtimeDir ? groundedHarness(runtimeDir, harness, { account: harness === 'claude' ? claudeAccount : null, now }) : null;
   };
   const launchCheck = checkHarness || (harness => defaultCheckHarness(harness, { root }));
   const agyReady = hasAgyHub
@@ -283,6 +289,7 @@ export async function launchSwarm({
   capacity = null,
   checkHarness = null,
   hasAgyHub = null,
+  env = process.env,
   now = Date.now(),
 } = {}) {
   const rawDir = String(dir || '').trim();
@@ -301,7 +308,7 @@ export async function launchSwarm({
     }
   }
 
-  const harnesses = inspectLeadHarnesses({ root, runtimeDir, catalog, capacity, checkHarness, hasAgyHub, now });
+  const harnesses = inspectLeadHarnesses({ root, runtimeDir, catalog, capacity, checkHarness, hasAgyHub, env, now });
   let chosenHarness = parsed.harness;
   if (chosenHarness) {
     const info = harnesses[chosenHarness];
@@ -415,9 +422,11 @@ export async function launchSwarm({
     }
     if (spawnedLead || step3Started) {
       const dbHandles = taggedHandlesInDb(runtimeDir, swarm);
-      const handlesToStop = [...new Set([...registryHandles, ...dbHandles, ...(spawnedLead ? [lead] : [])])];
+      const handlesToStop = [...new Set([...registryHandles, ...dbHandles, ...(spawnedLead ? [lead] : [])])]
+        .map(h => String(h || '').replace(/^@/, '').trim())
+        .filter(h => h && h !== 'cli');
       for (const h of handlesToStop) {
-        await run(['stop', `@${h}`, '--swarm', swarm]).catch(() => {});
+        await run(['stop', `@${h}`]).catch(() => {});
       }
     }
     if (createdRoomFile) {
