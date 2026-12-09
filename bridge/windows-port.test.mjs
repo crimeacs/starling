@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { agentApiPrefix, defaultAgentApi } from './agy-ls.mjs';
 import { describeFailure } from './agy-relay.mjs';
-import { redactDoctorChecks, runDoctor } from './doctor.mjs';
+import { harnessLaunchProblem, redactDoctorChecks, runDoctor } from './doctor.mjs';
 import { assertAntigravityTosSafe, buildCleanHcomEnv, hcomEnvCall, hcomEnvShown } from './hcom-fast.mjs';
 import { runnableText, starlingCommand } from './runnable.mjs';
 import { claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey } from './spawn-launch.mjs';
@@ -267,16 +267,50 @@ test('doctor: Windows diagnostics, install.ps1 fixes, agentapi.bat probe, and --
     {
       name: 'leak',
       level: 'warn',
-      detail: `err at ${winUsers('d:', 'alice', 'starling', 'runtime')} and ~\\rooms\\x plus ${winUsers('C:', 'stranger', 'tools', 'cli')}`,
+      detail: `err at ${winUsers('d:', 'alice', 'starling', 'runtime')} and ~\\rooms\\x plus ${winUsers('C:', 'stranger', 'tools', 'cli')} and d:\\Profiles\\alice\\proj`,
       fix: `run powershell -ExecutionPolicy Bypass -File "${winUsers('C:', 'alice', 'rooms', 'myapp', 'sub')}" and ${winUsers('C:', 'alice', 'other')}`,
     },
-  ], { root, home, swarms: { myapp: { directory: swarmDir } }, username: 'alice', platform: 'win32' });
+  ], { root, home, swarms: { myapp: { directory: swarmDir } }, username: 'Alice', platform: 'win32' });
   const json = JSON.stringify(redacted);
   for (const secret of [root, home, swarmDir, 'alice', 'stranger', ['d:', 'Users'].join('/'), ['C:', 'Users', 'alice'].join('/'), ['C:', 'Users', 'stranger'].join('/')]) {
     assert.equal(json.toLowerCase().includes(secret.toLowerCase()), false, `redacted must hide ${secret}: ${json}`);
   }
   assert.equal(redacted.findLast(c => c.name === 'trust myapp').detail, '<swarm:myapp> (via <swarm:myapp>)');
   assert.match(redacted.find(c => c.name === 'leak').detail, /<starling-root>\/runtime/);
+  assert.match(redacted.find(c => c.name === 'leak').detail, /d:\\Profiles\\<user>\\proj/);
+
+  // Counterfactual PROBE_W1: harnessLaunchProblem passed through runnableText must emit the quoted install.ps1 path from root.
+  const spacedRoot = 'D:\\my tools\\starling';
+  const problem = runnableText(
+    harnessLaunchProblem('claude', { root: spacedRoot, exec: () => ({ status: 1, stdout: '', stderr: '' }), exists: () => false, platform: 'win32' }),
+    { root: spacedRoot, cli: 'starling', platform: 'win32' },
+  );
+  assert.match(problem, /powershell -ExecutionPolicy Bypass -File "D:\/my tools\/starling\/install\.ps1"/);
+  assert.doesNotMatch(problem, /-File install\.ps1\b/);
+  const plainProblem = runnableText(
+    harnessLaunchProblem('codex', { root: 'D:\\tools\\starling', exec: () => ({ status: 1, stdout: '', stderr: '' }), exists: () => false, platform: 'win32' }),
+    { root: 'D:\\tools\\starling', cli: 'starling', platform: 'win32' },
+  );
+  assert.match(plainProblem, /powershell -ExecutionPolicy Bypass -File D:\/tools\/starling\/install\.ps1\b/);
+
+  // Counterfactual PROBE_W2: runDoctor passes env into starlingCommand on win32 (STARLING_CLI_NAME override respected).
+  const spacedWinRoot = winUsers('D:', 'Alice Smith', 'starling').replaceAll('/', '\\');
+  const envChecks = runDoctor({
+    root: spacedWinRoot,
+    exec: fakeExec,
+    nodeVersion: '24.4.1',
+    hasSqlite: true,
+    home,
+    swarms: {},
+    readConfig: () => ({ projects: {} }),
+    gitTop: () => null,
+    exists: p => [`${spacedWinRoot}\\runtime\\bin\\hcom.exe`, `${spacedWinRoot}\\runtime\\bin\\claude.cmd`].includes(String(p)),
+    readFile: () => '{}',
+    alive: () => false,
+    platform: 'win32',
+    env: { STARLING_CLI_NAME: 'my-custom-starling' },
+  });
+  assert.match(envChecks.find(c => c.name === 'trust starling').fix, /^my-custom-starling spawn claude --trust\b/);
 });
 
 test('static contracts: install.ps1, live-room-check.mjs, project-to-swarm-board.mjs, and README.md', () => {

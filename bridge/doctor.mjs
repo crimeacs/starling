@@ -45,7 +45,20 @@ const HARNESSES = {
   codex: { label: 'Codex', pkg: '@openai/codex' },
 };
 
-function inspectLogin(harness, { root, exec, exists, platform = process.platform, installer = './install.sh' }) {
+const stripTrailingSlash = p => {
+  if (!p || p === '/' || /^[A-Za-z]:[\\/]$/.test(p)) return p;
+  return p.replace(/[\\/]+$/, '');
+};
+
+function installerCommand(root, platform = process.platform) {
+  if (platform !== 'win32') return './install.sh';
+  const ps1 = (root ? join(stripTrailingSlash(root), 'install.ps1') : 'install.ps1')
+    .replaceAll('\\', '/')
+    .replace(/([A-Za-z]:)\/+/g, '$1/');
+  return `powershell -ExecutionPolicy Bypass -File ${/\s/.test(ps1) ? `"${ps1}"` : ps1}`;
+}
+
+function inspectLogin(harness, { root, exec, exists, platform = process.platform, installer = installerCommand(root, platform) }) {
   const { label, pkg } = HARNESSES[harness];
   const candidates = platform === 'win32'
     ? [`${harness}.cmd`, `${harness}.exe`, harness].map(n => join(root, 'runtime', 'bin', n))
@@ -75,7 +88,7 @@ function inspectLogin(harness, { root, exec, exists, platform = process.platform
 }
 
 export function harnessLaunchProblem(harness, { root, exec = spawnSync, exists = existsSync, platform = process.platform } = {}) {
-  const installer = platform === 'win32' ? 'powershell -ExecutionPolicy Bypass -File install.ps1' : './install.sh';
+  const installer = installerCommand(root, platform);
   const { installation, login } = inspectLogin(harness, { root, exec, exists, platform, installer });
   if (!login) return `${installation.name} is not installed: ${installation.fix}`;
   if (login.level === 'ok') return '';
@@ -283,9 +296,7 @@ export function runDoctor({
   const hcomEnv = win ? join(root, 'runtime', 'bin', 'hcom.exe') : join(root, 'runtime', 'hcom-env.sh');
   const hcomArgs = (...args) => (win ? args : ['hcom', ...args]);
   const hcomVars = win ? { HCOM_DIR: join(root, 'runtime', 'hcom-state'), HCOM_UPDATE_VERIFY: '0' } : {};
-  const installPs1 = join(root, 'install.ps1');
-  const quotedPs1 = /\s/.test(installPs1) ? `"${installPs1.replaceAll('\\', '/')}"` : installPs1.replaceAll('\\', '/');
-  const installer = win ? `powershell -ExecutionPolicy Bypass -File ${quotedPs1}` : './install.sh';
+  const installer = installerCommand(root, platform);
   const rebuildCmd = win ? `${installer} -RebuildHcom` : './install.sh --rebuild-hcom';
 
   const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
@@ -337,7 +348,7 @@ export function runDoctor({
       const config = readConfig();
       if (config === null) add('Claude Code trust', 'warn', '~/.claude.json is not valid JSON', 'Run `claude` once; it rewrites the file.');
       else {
-        const cliCmd = win ? starlingCommand({ root, platform }) : './starling';
+        const cliCmd = win ? starlingCommand({ root, env, platform, exists, readFile }) : './starling';
         const dirs = [['starling', root], ...Object.entries(swarms).map(([id, sw]) => [id, sw?.directory]).filter(([, d]) => d && exists(d))];
         for (const [id, dir] of dirs) {
           const key = claudeTrustedKey(config || {}, dir, { repoTop: gitTop(dir), platform });
@@ -347,13 +358,9 @@ export function runDoctor({
         }
       }
     }
-  return redact ? redactDoctorChecks(checks, { root, home, swarms, platform }) : checks;
+  return redact ? redactDoctorChecks(checks, { root, home, swarms }) : checks;
 }
 
-const stripTrailingSlash = p => {
-  if (!p || p === '/' || /^[A-Za-z]:[\\/]$/.test(p)) return p;
-  return p.replace(/[\\/]+$/, '');
-};
 const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isWinDrivePath = p => /^[A-Za-z]:[\\/]/.test(String(p || ''));
 
@@ -461,7 +468,7 @@ export function redactDoctorChecks(checks, {
       .replace(/(\/(?:Users|home)\/)(?!Shared(?=$|\/))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/g, '$1<user>')
       .replace(/([A-Za-z]:[\\/]Users[\\/])(?!Public(?=$|[\\/]))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/gi, '$1<user>');
     for (const user of userCandidates) {
-      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(user)}(?=$|[^A-Za-z0-9_.-])`, 'g'), '$1<user>');
+      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(user)}(?=$|[^A-Za-z0-9_.-])`, 'gi'), '$1<user>');
     }
     return s;
   };
