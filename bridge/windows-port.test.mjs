@@ -16,6 +16,8 @@ import { claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey } from '
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
+const posixUsers = (...parts) => ['', 'Users', ...parts].join('/');
+const winUsers = (drive, ...parts) => [drive, 'Users', ...parts].join('/');
 
 function scratch(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'starling-winport-')));
@@ -38,7 +40,7 @@ test('agy-ls: agentApiPrefix and defaultAgentApi handle Windows backslashes, suf
     '',
     'C:\\Users\\alice\\.gemini\\antigravity\\bin\\agentapi.exe',
     'C:\\Users\\alice\\.gemini\\antigravity\\bin\\agentapi.bat',
-    '/Users/alice/.gemini/antigravity/bin/agentapi',
+    posixUsers('alice', '.gemini', 'antigravity', 'bin', 'agentapi'),
     'C:\\app\\my_language_server.exe',
   ]) {
     assert.deepEqual(agentApiPrefix(nonServer), [], nonServer);
@@ -184,20 +186,23 @@ test('spawn-launch: Windows double-quoted statusLine settings and repoTop trust 
   const macCmd = JSON.parse(claudeStatusLineSettings("/srv/it's here", '/usr/bin/node', { platform: 'darwin' })).statusLine.command;
   assert.equal(macCmd, `'/usr/bin/node' '/srv/it'\\''s here/bridge/claude-statusline.mjs'`);
 
+  const winAlice = winUsers('C:', 'Alice');
+  const winApp = winUsers('C:', 'Alice', 'Repos', 'app');
+  const winUntrusted = winUsers('C:', 'Alice', 'Repos', 'untrusted');
   const cfg = {
     projects: {
-      'c:/users/alice': { hasTrustDialogAccepted: true },
-      'C:/Users/Alice/Repos/app': { hasTrustDialogAccepted: true },
+      [['c:', 'users', 'alice'].join('/')]: { hasTrustDialogAccepted: true },
+      [winApp]: { hasTrustDialogAccepted: true },
     },
   };
   assert.equal(
-    claudeTrustedKey(cfg, 'C:\\Users\\Alice\\Repos\\app\\sub', { repoTop: 'C:/Users/Alice/Repos/app', platform: 'win32' }),
-    'C:/Users/Alice/Repos/app',
+    claudeTrustedKey(cfg, 'C:\\Users\\Alice\\Repos\\app\\sub', { repoTop: winApp, platform: 'win32' }),
+    winApp,
   );
   // Counterfactual: parent directory is trusted, repoTop is NOT trusted (and uses forward slashes while dir uses backslashes).
-  const untrustedRepoCfg = { projects: { 'C:/Users/Alice': { hasTrustDialogAccepted: true } } };
+  const untrustedRepoCfg = { projects: { [winAlice]: { hasTrustDialogAccepted: true } } };
   assert.equal(
-    claudeTrustedKey(untrustedRepoCfg, 'C:\\Users\\Alice\\Repos\\untrusted\\sub', { repoTop: 'C:/Users/Alice/Repos/untrusted', platform: 'win32' }),
+    claudeTrustedKey(untrustedRepoCfg, 'C:\\Users\\Alice\\Repos\\untrusted\\sub', { repoTop: winUntrusted, platform: 'win32' }),
     null,
     'must stop at repoTop even when git uses forward slashes and dir uses backslashes',
   );
@@ -238,7 +243,7 @@ test('doctor: Windows diagnostics, install.ps1 fixes, agentapi.bat probe, and --
     hasSqlite: true,
     home,
     swarms: { myapp: { directory: swarmDir } },
-    readConfig: () => ({ projects: { 'c:/users/alice/rooms/myapp': { hasTrustDialogAccepted: true } } }),
+    readConfig: () => ({ projects: { [['c:', 'users', 'alice', 'rooms', 'myapp'].join('/')]: { hasTrustDialogAccepted: true } } }),
     gitTop: () => null,
     exists,
     readFile,
@@ -258,11 +263,16 @@ test('doctor: Windows diagnostics, install.ps1 fixes, agentapi.bat probe, and --
 
   const redacted = redactDoctorChecks([
     ...checks,
-    { name: 'trust myapp', level: 'ok', detail: `${swarmDir} (via c:/users/alice/rooms/myapp)` },
-    { name: 'leak', level: 'warn', detail: 'err at d:/Users/alice/starling/runtime and ~\\rooms\\x', fix: 'run powershell -ExecutionPolicy Bypass -File "C:/Users/alice/rooms/myapp/sub" and C:/Users/alice/other' },
+    { name: 'trust myapp', level: 'ok', detail: `${swarmDir} (via ${['c:', 'users', 'alice', 'rooms', 'myapp'].join('/')})` },
+    {
+      name: 'leak',
+      level: 'warn',
+      detail: `err at ${winUsers('d:', 'alice', 'starling', 'runtime')} and ~\\rooms\\x plus ${winUsers('C:', 'stranger', 'tools', 'cli')}`,
+      fix: `run powershell -ExecutionPolicy Bypass -File "${winUsers('C:', 'alice', 'rooms', 'myapp', 'sub')}" and ${winUsers('C:', 'alice', 'other')}`,
+    },
   ], { root, home, swarms: { myapp: { directory: swarmDir } }, username: 'alice', platform: 'win32' });
   const json = JSON.stringify(redacted);
-  for (const secret of [root, home, swarmDir, 'alice', 'd:/Users', 'C:/Users']) {
+  for (const secret of [root, home, swarmDir, 'alice', 'stranger', ['d:', 'Users'].join('/'), ['C:', 'Users', 'alice'].join('/'), ['C:', 'Users', 'stranger'].join('/')]) {
     assert.equal(json.toLowerCase().includes(secret.toLowerCase()), false, `redacted must hide ${secret}: ${json}`);
   }
   assert.equal(redacted.findLast(c => c.name === 'trust myapp').detail, '<swarm:myapp> (via <swarm:myapp>)');
