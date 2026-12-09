@@ -10,6 +10,8 @@ import { normalizeTokens, tokenMix, tokenSummary, tokenHover, swarmTokens, forma
 import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
 import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
+import { renderEndSummary } from './end-summary.mjs';
+import { toRussian, translateCanvasText, WORDS } from './i18n.mjs';
 
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
@@ -2914,6 +2916,30 @@ test('Swarm Maintainer HUD (#fable-autonomous-maintainer-v59): autonomous code-P
   assert.equal(mp.hidden, true);
   page.api.exitReplay();
   assert.equal(mp.hidden, false);
+});
+
+test('i18n: EN/RU covers swarm-ui, end-summary data-labels, and canvas chrome while guarding prose', () => {
+  for (const label of Object.values(STATE_LABELS)) {
+    assert.ok(WORDS[label], `STATE_LABELS "${label}" must have a Russian translation`);
+  }
+  const summaryHtml = renderEndSummary({
+    status: 'checked',
+    statusLabel: 'Verified',
+    author: 'ibis',
+    finished: true,
+    parts: { conclusion: 'Done', means: 'Summary', why: 'Working', next: ['Nothing: it is done.'] },
+  });
+  for (const heading of ['Conclusion', 'What it means', 'Why it holds', 'Do next']) {
+    assert.ok(summaryHtml.includes(`data-label="${heading}"`), `end-summary renders data-label="${heading}"`);
+    assert.ok(toRussian(heading), `data-label "${heading}" must translate to Russian`);
+  }
+  const demoMarkup = render(createDemoModel());
+  assert.ok(demoMarkup.includes('Outer agents') && toRussian('Outer agents'));
+  assert.ok(demoMarkup.includes('Conversation') && toRussian('Conversation'));
+  // Canvas prose fence: card title "Done" and body "Review" stay untouched, while stage chrome translates.
+  assert.equal(translateCanvasText('Done', '600 12.5px sans-serif'), null);
+  assert.equal(translateCanvasText('Review', '500 11.5px sans-serif'), null);
+  assert.equal(translateCanvasText('No tasks yet', '600 14px sans-serif'), 'Задач пока нет');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');
