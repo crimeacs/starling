@@ -9,16 +9,17 @@
  * Never wraps Antigravity in a third-party PTY or modifies `~/.gemini/config/hooks.json`.
  */
 import { execFileSync } from 'node:child_process';
+import { HCOM_ENV_SHOWN, hcomEnvSync } from './hcom-fast.mjs';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { refreshLsCredentials } from './agy-ls.mjs';
+import { refreshLsCredentials, defaultAgentApi } from './agy-ls.mjs';
 import { runnableText, starlingCommand } from './runnable.mjs';
 import { antigravityBootstrapPrompt, antigravitySpawnInput } from './spawn-launch.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
+const HCOM_ENV = HCOM_ENV_SHOWN; // what the bird types: the bash wrapper, or its Node form on Windows
 const SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const LS_ENV_FILE = join(ROOT, 'runtime', 'agy-ls-env.json');
 
@@ -35,7 +36,7 @@ function resolveLsCredentials() {
       lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
       csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
       projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
-      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
+      agentApi: defaultAgentApi(),
       updatedAt: new Date().toISOString(),
     };
     writeFileSync(LS_ENV_FILE, JSON.stringify(creds, null, 2) + '\n', { mode: 0o600 });
@@ -57,7 +58,7 @@ if (!lsAddress || !csrfToken) {
 }
 
 // 1. Register identity in shared hcom room (plain CLI data command, no hooks/PTY)
-execFileSync(HCOM_ENV, ['hcom', 'start', '--as', name], { stdio: 'inherit' });
+hcomEnvSync(['hcom', 'start', '--as', name], { stdio: 'inherit' });
 
 // 2. Create official first-party Antigravity conversation via ConversationService
 // The prompt ends with "How a bird works" from templates/COLLABORATOR_BRIEF.md (R15), as an hcom bird's notes do.

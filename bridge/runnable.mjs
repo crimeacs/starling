@@ -8,11 +8,16 @@
 //     sends for the end summary: always, because Starling does not know which folder the reader is in;
 //   - what the CLI prints, when it was not run from the Starling folder.
 // It becomes `starling` when that name on the PATH is this checkout, and the full path when it is not.
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
 const real = path => { try { return realpathSync(path); } catch { return null; } };
-const quoted = path => (/\s/.test(path) ? `"${path}"` : path);
+const WINDOWS = process.platform === 'win32';
+// Forward slashes on Windows: Git Bash eats a backslash, and PowerShell takes either.
+const quoted = raw => {
+  const path = WINDOWS ? raw.replaceAll('\\', '/') : raw;
+  return /\s/.test(path) ? `"${path}"` : path;
+};
 
 /** True when the two folders are the same one (links resolved). */
 export function sameFolder(a, b) {
@@ -31,9 +36,15 @@ export function starlingCommand({ root, env = process.env } = {}) {
   for (const dir of String(env.PATH || '').split(delimiter).filter(Boolean)) {
     const candidate = join(dir, 'starling');
     // The first one the shell would find decides: another checkout earlier on the PATH is not this one.
+    // Windows: install.ps1 writes a starling.cmd shim that names this checkout, not a link.
+    if (WINDOWS) {
+      const shim = join(dir, 'starling.cmd');
+      if (existsSync(shim)) return readFileSync(shim, 'utf-8').includes(quoted(own)) ? 'starling' : `node ${quoted(own)}`;
+      continue;
+    }
     if (existsSync(candidate)) return real(candidate) === real(own) ? 'starling' : quoted(own);
   }
-  return quoted(own);
+  return WINDOWS ? `node ${quoted(own)}` : quoted(own);
 }
 
 // Not after a word, a dot, a slash, a tilde or a dash: `bird/./starling` and `../starling` are other things.
@@ -45,7 +56,9 @@ const FILE = new RegExp(`${BEFORE}\\.\\/(runtime\\/[\\w.-]*\\w|install\\.sh)(?![
 export function runnableText(text, { root, cli }) {
   if (typeof text !== 'string' || !text.includes('./')) return text;
   return text
-    .replace(FILE, (_, before, file) => `${before}${quoted(join(root, file))}`)
+    .replace(FILE, (_, before, file) => `${before}${WINDOWS && file === 'runtime/hcom-env.sh'
+      ? `node ${quoted(join(root, 'bridge', 'hcom-env.mjs'))}`
+      : WINDOWS && file === 'install.sh' ? `powershell -File ${quoted(join(root, 'install.ps1'))}` : quoted(join(root, file))}`)
     .replace(CLI, (_, before) => `${before}${cli}`);
 }
 
