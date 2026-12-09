@@ -10,6 +10,8 @@ import { normalizeTokens, tokenMix, tokenSummary, tokenHover, swarmTokens, forma
 import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
 import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
+import { renderEndSummary } from './end-summary.mjs';
+import { toRussian, translateCanvasText, WORDS } from './i18n.mjs';
 
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
@@ -2914,6 +2916,102 @@ test('Swarm Maintainer HUD (#fable-autonomous-maintainer-v59): autonomous code-P
   assert.equal(mp.hidden, true);
   page.api.exitReplay();
   assert.equal(mp.hidden, false);
+});
+
+test('i18n: EN/RU covers swarm-ui, end-summary data-labels, and canvas chrome while guarding prose', () => {
+  for (const label of Object.values(STATE_LABELS)) {
+    assert.ok(WORDS[label], `STATE_LABELS "${label}" must have a Russian translation`);
+  }
+  const summaryHtml = renderEndSummary({
+    status: 'checked',
+    statusLabel: 'Verified',
+    author: 'ibis',
+    finished: true,
+    parts: { conclusion: 'Done', means: 'Summary', why: 'Working', next: ['Nothing: it is done.'] },
+  });
+  for (const heading of ['Conclusion', 'What it means', 'Why it holds', 'Do next']) {
+    assert.ok(summaryHtml.includes(`data-label="${heading}"`), `end-summary renders data-label="${heading}"`);
+    assert.ok(toRussian(heading), `data-label "${heading}" must translate to Russian`);
+  }
+  const demoMarkup = render(createDemoModel());
+  assert.ok(demoMarkup.includes('Outer agents') && toRussian('Outer agents'));
+  assert.ok(demoMarkup.includes('Conversation') && toRussian('Conversation'));
+  // Canvas prose fence: card title "Done" and body "Review" stay untouched, while stage chrome translates.
+  assert.equal(translateCanvasText('Done', '600 12.5px sans-serif'), null);
+  assert.equal(translateCanvasText('Review', '500 11.5px sans-serif'), null);
+  assert.equal(translateCanvasText('No tasks yet', '600 14px sans-serif'), 'Задач пока нет');
+});
+
+test('cockpit-client SSE anti-thrash: localized DOM mutations do not rebuild swarmTabs, helpBoard, or maintainerPanel', async () => {
+  const snap = swarmSnapshot();
+  snap.swarms = [
+    { ...snap.swarms[0], id: 'alpha', label: 'Alpha', activeCount: 1 },
+    { id: 'beta', label: 'Beta', directory: '/tmp/beta', ended: false, activeCount: 0, stage: snap.swarms[0].stage },
+  ];
+  snap.swarms[0].stage.work = {
+    requests: [{ id: 'w1', type: 'help', state: 'open', requestedBy: 'dove', title: 'Check parser' }],
+    helpMetrics: { openHelp: 1, claimedHelp: 0, resolvedHelp: 0, openRider: 0, whistleblows: 0, takeovers: 0, medianClaimMs: null, medianResolveMs: null },
+  };
+  snap.maintainer = {
+    handle: 'warden',
+    title: 'Starling Swarm Maintainer',
+    autonomous: true,
+    upstreamConfigured: false,
+    swarmsAudited: 2,
+    openPrsCount: 0,
+    queuedPrsCount: 0,
+    hotspots: [],
+    branches: [],
+    activeJobs: {},
+  };
+  const tabs = {
+    hidden: true,
+    _html: '',
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    querySelectorAll() { return []; },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this.writes = (this.writes || 0) + 1; this._html = v; },
+    writes: 0,
+  };
+  const page = await loadCockpit({ snapshot: snap, elements: { 'swarm-tabs': tabs } });
+  const hb = page.api.helpBoard;
+  const mp = page.api.maintainerPanel;
+  const spyProp = el => {
+    let html = el.innerHTML;
+    let writes = 0;
+    Object.defineProperty(el, 'innerHTML', {
+      configurable: true,
+      get() { return html; },
+      set(v) { writes++; html = v; },
+    });
+    return { setTranslated(v) { html = v; }, get writes() { return writes; }, resetWrites() { writes = 0; } };
+  };
+  tabs.writes = 0;
+  const hbSpy = spyProp(hb);
+  const mpSpy = spyProp(mp);
+
+  // Simulate ui/i18n.mjs mutating text nodes inside rendered containers to Russian in place.
+  tabs._html = tabs._html.replace('Find', 'Найти').replace('Archived (0)', 'Архив (0)');
+  hbSpy.setTranslated(hb.innerHTML.replace('Agent Help Board', 'Доска взаимопомощи агентов'));
+  mpSpy.setTranslated(mp.innerHTML.replace('Autonomous', 'Автономно'));
+  hbSpy.resetWrites();
+  mpSpy.resetWrites();
+
+  // Identical SSE snapshot MUST NOT rewrite innerHTML on any of the localized containers.
+  page.send('snapshot', structuredClone(snap));
+  assert.equal(tabs.writes, 0, 'swarm-tabs should not rebuild when localized in place');
+  assert.equal(hbSpy.writes, 0, 'helpBoard should not rebuild when localized in place');
+  assert.equal(mpSpy.writes, 0, 'maintainerPanel should not rebuild when localized in place');
+
+  // Counterfactual: genuine state change OR external empty reset still updates innerHTML.
+  const nextSnap = structuredClone(snap);
+  nextSnap.maintainer.swarmsAudited = 3;
+  tabs._html = '';
+  page.send('snapshot', nextSnap);
+  assert.equal(tabs.writes, 1, 'empty reset triggers re-render on next snapshot');
+  assert.equal(hbSpy.writes, 0, 'unchanged helpBoard still stays untouched');
+  assert.equal(mpSpy.writes, 1, 'changed maintainerPanel updates on new data');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');

@@ -9,15 +9,36 @@
 //   - what the CLI prints, when it was not run from the Starling folder.
 // It becomes `starling` when that name on the PATH is this checkout, and the full path when it is not.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const real = path => { try { return realpathSync(path); } catch { return null; } };
 const WINDOWS = process.platform === 'win32';
 // Forward slashes on Windows: Git Bash eats a backslash, and PowerShell takes either.
-const quoted = raw => {
-  const path = WINDOWS ? raw.replaceAll('\\', '/') : raw;
+const quoted = (raw, platform = process.platform) => {
+  const path = platform === 'win32' ? String(raw).replaceAll('\\', '/') : String(raw);
   return /\s/.test(path) ? `"${path}"` : path;
 };
+
+const normalizeWinPath = p => String(p || '').replaceAll('\\', '/').replace(/\/+\.\//g, '/').replace(/\/+$/, '').toLowerCase();
+
+function parseCmdTarget(content) {
+  const match = String(content || '').match(/^\s*(?:call\s+)?node(?:\.exe)?\s+(?:"([^"\r\n]+)"|([^\s"\r\n]+))/im);
+  return match?.[1] || match?.[2] || '';
+}
+
+function sameCliTarget(target, own) {
+  const normTarget = normalizeWinPath(target);
+  const normOwn = normalizeWinPath(own);
+  if (normTarget === normOwn) return true;
+  return basename(normTarget) === basename(normOwn) && sameFolder(dirname(target), dirname(own));
+}
+
+function readPathEnv(env) {
+  for (const [k, v] of Object.entries(env || {})) {
+    if (k.toUpperCase() === 'PATH' && v) return String(v);
+  }
+  return '';
+}
 
 /** True when the two folders are the same one (links resolved). */
 export function sameFolder(a, b) {
@@ -30,21 +51,35 @@ export function sameFolder(a, b) {
  * checkout's (the link install.sh makes), else the full path of the file. STARLING_CLI_NAME, when set, is used
  * as it is: for a shell alias, and for a test that pins a text.
  */
-export function starlingCommand({ root, env = process.env } = {}) {
+export function starlingCommand({
+  root,
+  env = process.env,
+  platform = process.platform,
+  exists = existsSync,
+  readFile = readFileSync,
+} = {}) {
   if (env.STARLING_CLI_NAME) return env.STARLING_CLI_NAME;
+  const isWin = platform === 'win32';
+  const sep = isWin ? ';' : ':';
   const own = join(root, 'starling');
-  for (const dir of String(env.PATH || '').split(delimiter).filter(Boolean)) {
+  for (const dir of readPathEnv(env).split(sep).filter(Boolean)) {
     const candidate = join(dir, 'starling');
     // The first one the shell would find decides: another checkout earlier on the PATH is not this one.
     // Windows: install.ps1 writes a starling.cmd shim that names this checkout, not a link.
-    if (WINDOWS) {
+    if (isWin) {
       const shim = join(dir, 'starling.cmd');
-      if (existsSync(shim)) return readFileSync(shim, 'utf-8').includes(quoted(own)) ? 'starling' : `node ${quoted(own)}`;
+      if (exists(shim)) {
+        try {
+          const target = parseCmdTarget(readFile(shim, 'utf-8'));
+          if (target && sameCliTarget(target, own)) return 'starling';
+        } catch {}
+        return `node ${quoted(own, platform)}`;
+      }
       continue;
     }
-    if (existsSync(candidate)) return real(candidate) === real(own) ? 'starling' : quoted(own);
+    if (exists(candidate)) return real(candidate) === real(own) ? 'starling' : quoted(own, platform);
   }
-  return WINDOWS ? `node ${quoted(own)}` : quoted(own);
+  return isWin ? `node ${quoted(own, platform)}` : quoted(own, platform);
 }
 
 // Not after a word, a dot, a slash, a tilde or a dash: `bird/./starling` and `../starling` are other things.
@@ -53,13 +88,18 @@ const CLI = new RegExp(`${BEFORE}\\.\\/starling(?![\\w/-]|\\.\\w)`, 'g');
 const FILE = new RegExp(`${BEFORE}\\.\\/(runtime\\/[\\w.-]*\\w|install\\.sh)(?![\\w/-]|\\.\\w)`, 'g');
 
 /** The text with every `./starling`, `./runtime/<file>` and `./install.sh` in a form that runs from any folder. */
-export function runnableText(text, { root, cli }) {
+export function runnableText(text, { root, cli, platform = process.platform }) {
   if (typeof text !== 'string' || !text.includes('./')) return text;
-  return text
-    .replace(FILE, (_, before, file) => `${before}${WINDOWS && file === 'runtime/hcom-env.sh'
-      ? `node ${quoted(join(root, 'bridge', 'hcom-env.mjs'))}`
-      : WINDOWS && file === 'install.sh' ? `powershell -File ${quoted(join(root, 'install.ps1'))}` : quoted(join(root, file))}`)
+  const isWin = platform === 'win32';
+  let out = text
+    .replace(FILE, (_, before, file) => `${before}${isWin && file === 'runtime/hcom-env.sh'
+      ? `node ${quoted(join(root, 'bridge', 'hcom-env.mjs'), platform)}`
+      : isWin && file === 'install.sh' ? `powershell -ExecutionPolicy Bypass -File ${quoted(join(root, 'install.ps1'), platform)}` : quoted(join(root, file), platform)}`)
     .replace(CLI, (_, before) => `${before}${cli}`);
+  if (isWin) {
+    out = out.replace(/(powershell -ExecutionPolicy Bypass -File (?:"[^"\n]+install\.ps1"|[^\s\n]+install\.ps1)) --rebuild-hcom\b/g, '$1 -RebuildHcom');
+  }
+  return out;
 }
 
 /** A send function whose message bodies are runnable from any folder. */

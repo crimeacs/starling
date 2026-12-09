@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { hcomEnvSync } from '../bridge/hcom-fast.mjs';
-import { execFileSync } from 'node:child_process';
+import { HCOM_BIN, HCOM_ENV_SH, hcomEnvSync, WINDOWS } from '../bridge/hcom-fast.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +9,7 @@ import { JournalAccumulator, projectHcomState } from './project-hcom.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(here, '..');
-const hcomEnv = resolve(rootDir, 'runtime/hcom-env.sh');
+const hcomEntry = WINDOWS ? HCOM_BIN : HCOM_ENV_SH;
 const journalPath = resolve(rootDir, 'runtime/journal-stream.jsonl');
 
 // This check reads THIS machine's live starling room (birds zeno, nida, vega) through hcom.
@@ -21,7 +20,11 @@ async function skip(reason) {
   await new Promise(done => process.stdout.write(`LIVE_ROOM_CHECK_SKIPPED: ${reason}\n`, done));
   process.exit(0);
 }
-if (!existsSync(hcomEnv)) await skip('runtime/hcom-env.sh is missing (./install.sh writes it)');
+if (!existsSync(hcomEntry)) {
+  await skip(WINDOWS
+    ? 'runtime/bin/hcom.exe is missing (install.ps1 writes it)'
+    : 'runtime/hcom-env.sh is missing (./install.sh writes it)');
+}
 if (!existsSync(journalPath)) await skip('runtime/journal-stream.jsonl is missing (no live bridge has run in this checkout)');
 
 // 1. Capture live unbound `hcom list --json` snapshot without touching any agent inbox.

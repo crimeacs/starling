@@ -1,0 +1,5 @@
+# Enforce LF line endings for patches, shell scripts, and the Node CLI entrypoint
+# so Windows clones with core.autocrlf=true never corrupt install/hcom-starling.patch.
+*.patch text eol=lf
+*.sh text eol=lf
+starling text eol=lf

@@ -5,7 +5,6 @@
  * installed Antigravity `swarm_board` sidecar (`main.mjs`), WITHOUT touching
  * `~/.gemini/antigravity/brain/` or modifying builtin assets.
  */
-import { execFileSync } from 'node:child_process';
 import { hcomEnvSync } from './hcom-fast.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -17,7 +16,6 @@ import { homeRoomFile } from './multi-swarm.mjs';
 import { createFilePublisher } from './resilient-io.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
 const JOURNAL_FILE = join(ROOT, 'runtime', 'journal-stream.jsonl');
 const AGY_SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const SWARM_CONV_ID = '00000000-0000-4000-8000-000073746172';
