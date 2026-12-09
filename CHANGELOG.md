@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Native Windows port (`install.ps1`, `bridge/hcom-env.mjs`, `bridge/hcom-fast.mjs`):** PowerShell installer builds pinned, patched `hcom.exe`, writes `%USERPROFILE%\.local\bin\starling.cmd` and a Git Bash shim, creates user skill junctions and a desktop shortcut, runs the bridge in a single hidden console on Windows, resolves Antigravity `agentapi.bat` / `language_server*.exe` (`bridge/agy-ls.mjs`), normalizes Windows Claude folder-trust keys and double-quoted `statusLine` settings (`bridge/spawn-launch.mjs`, `bridge/claude-statusline.mjs`), redacts forward- and backslash Windows paths in `./starling doctor --redact` (`bridge/doctor.mjs`), and enforces LF line endings via `.gitattributes`. Contributed by [@Servideus](https://github.com/Servideus) in [#3](https://github.com/crimeacs/starling/pull/3), reviewed and hardened by the `pr3` Starling swarm.
+- **"New swarm" board page (`/new`, `./starling new [--url]`):** `bridge/new-swarm.mjs` and `ui/new-swarm.mjs` provide a browser launcher with OS folder picker, goal prompt, and capacity- and harness-aware workhorse model selection (excluding advisor-only models, respecting multi-account `CLAUDE_CONFIG_DIR` capacity, and atomically rolling back partial launches). Contributed by [@Servideus](https://github.com/Servideus) in [#3](https://github.com/crimeacs/starling/pull/3).
+- **Board language switch (`EN` / `RU`, `ui/i18n.mjs`):** translates board UI chrome, tooltips, and flock-stage canvas labels in place while keeping agent/operator prose untouched, preventing SSE `.innerHTML` rebuild thrash (`ui/cockpit-client.mjs`), and serving `/ui/i18n.mjs` and `/new` cleanly in `./starling demo` (`bridge/demo-server.mjs`). Contributed by [@Servideus](https://github.com/Servideus) in [#3](https://github.com/crimeacs/starling/pull/3).
+
+### Known limits
+
+- Windows support (`install.ps1`) was smoke-tested on Windows 11; full cross-platform unit suites (`bridge/windows-port.test.mjs`, `bridge/windows-statusline.test.mjs`, `bridge/new-swarm.test.mjs`, `ui/i18n.test.mjs`) run on macOS/Linux in `./starling verify`, while `--worktree` git-flight merges on a native Windows host remain untested end-to-end.
+
 ## v0.2.0 (2026-12-08)
 
 See the [v0.2.0 release notes](docs/launch/release-notes-v0.2.0.md).
