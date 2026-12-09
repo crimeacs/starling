@@ -16,6 +16,7 @@ const PROSE_SKIP_SELECTOR = [
   'samp',
   '#goal-criteria',
   '#pty-output',
+  '.pty-box',
   '.goal-text',
   '.sb-msg-body',
   '.sb-req-body',
@@ -37,9 +38,12 @@ const PROSE_SKIP_SELECTOR = [
   '.sb-cf-head strong',
   '.sb-cf-archive ul',
   '.es-text',
+  '.es-file',
   '.es-next',
   '.swarm-tab-label',
+  '#lead option',
   '[data-i18n-skip]',
+  '[data-no-i18n]',
 ].join(',');
 
 // Elements whose initial placeholder text is UI chrome, but once populated become user/agent prose.
@@ -47,6 +51,7 @@ const PLACEHOLDER_ONLY_PROSE = Object.freeze({
   '#goal-headline': 'Loading goal…',
   '.sb-task-text': 'No task reported.',
   '.sb-hero-status': 'No further status evidence.',
+  '.sb-room-goal': 'No goal recorded.',
 });
 
 export const WORDS = Object.freeze({
@@ -70,6 +75,17 @@ export const WORDS = Object.freeze({
   'No tasks yet': 'Задач пока нет',
   "The lead's first task appears in To do": 'Первая задача ведущего появится в «К работе»',
   'No board cards': 'Нет карточек на доске',
+  'No goal recorded.': 'Цель не записана.',
+  'Explore': 'Поиск',
+  'Prove': 'Доказательство',
+  'Backtrack': 'Откат',
+  'Build': 'Сборка',
+  'Overall Swarm Progress': 'Общий прогресс роя',
+  'Final Verification': 'Итоговая проверка',
+  'Verified Complete': 'Проверено и готово',
+  'Waiting in the swarm': 'Ждут в рое',
+  'Help (Unassigned To do)': 'Помощь (свободные «К работе»)',
+  'Combined check due': 'Нужна общая проверка',
   'Summary': 'Итог',
   'More': 'Ещё',
   'Less': 'Меньше',
@@ -333,11 +349,13 @@ const ROLE_RU = Object.freeze({
 
 const PHASE_RU = Object.freeze({
   Explore: 'изучение',
+  Prove: 'доказательство',
   Build: 'сборка',
   Implement: 'реализация',
   Verify: 'проверка',
   Judge: 'оценка',
   Decide: 'решение',
+  Backtrack: 'откат',
   Ended: 'завершён',
 });
 
@@ -495,6 +513,10 @@ export const PATTERNS = Object.freeze([
   [/^(\d+) whistleblows?$/, 'сигналов: $1'],
   [/^AMS · (\w+) Phase$/, (m, phase) => `AMS · фаза: ${PHASE_RU[phase] || phase}`],
   [/^AMS · Ended$/, 'AMS · завершён'],
+  [/^AMS · (Explore|Prove|Build|Judge|Backtrack)$/, (m, phase) => `AMS · ${WORDS[phase] || phase}`],
+  [/^All work done · (.+)$/, 'Вся работа готова · $1'],
+  [/^(To do|Doing|Review|Done|Closed) Column$/, (m, lane) => `Колонка «${WORDS[lane] || lane}»`],
+  [/^(\W*)Your decision$/, '$1Ваше решение'],
   [/^At risk: (.+)$/, 'Под риском: $1'],
   [/^Coupling (\d+%)$/, 'Связность $1'],
   [/^(\d+) candidates?$/, 'кандидатов: $1'],
@@ -547,7 +569,7 @@ export function toRussian(text, opts) {
 }
 
 // Canvas font strings used strictly for user/agent prose headers or body lines.
-const CANVAS_TITLE_CHROME_ONLY = /^(?:AMS · .+ Phase|.+ · weekly quota)$/;
+const CANVAS_TITLE_CHROME_ONLY = /^(?:AMS · .+ Phase|.+ · weekly quota|Overall Swarm Progress|Final Verification|Verified Complete|Waiting in the swarm|Help \(Unassigned To do\)|(?:To do|Doing|Review|Done|Closed) Column|\W*Your decision)$/;
 const CANVAS_BODY_CHROME_PREFIX = "The lead's first task appears in To do";
 const CANVAS_SEEDS_BODY = "The five seeds show how much of the harness's weekly limit is left: each filled seed is a fifth. Dashed seeds: the harness has not reported it.";
 
@@ -573,7 +595,7 @@ export function translateCanvasText(text, font = '') {
   return toRussian(text);
 }
 
-const ATTR_SKIP_SELECTOR = 'script,style,textarea,[contenteditable],pre,code,kbd,samp,#pty-output,.sb-panelv-raw,.sb-kid-head strong,.sb-name,.sb-bird-name,[data-i18n-skip]';
+const ATTR_SKIP_SELECTOR = 'script,style,textarea,[contenteditable],pre,code,kbd,samp,#pty-output,.pty-box,.es-file,.sb-panelv-raw,.sb-kid-head strong,.sb-name,.sb-bird-name,#lead option,[data-i18n-skip],[data-no-i18n]';
 
 export function isProseAttrNode(node, button = null) {
   const el = node?.nodeType === 1 ? node : node?.parentElement;
@@ -708,10 +730,20 @@ export function installI18n(env = {}) {
     button.style.cssText = 'font-weight:700;font-size:11.5px;letter-spacing:.03em;width:38px;height:38px';
     hudActions.append?.(button);
   } else {
-    button.style.cssText = 'font:inherit;color:inherit;background:none;border:0;border-left:1px solid var(--edge);padding:0 0 0 10px;cursor:pointer';
-    const anchor = doc.querySelector?.('a[href="/new"]') || doc.body.lastElementChild;
-    if (anchor?.after) anchor.after(button);
-    else doc.body.append?.(button);
+    const anchor = doc.querySelector?.('a[href="/new"]');
+    if (anchor?.classList?.contains?.('hud-panel')) {
+      button.className = 'hud-panel hud-btn';
+      button.style.cssText = 'font-weight:700;font-size:11.5px;letter-spacing:.03em;width:38px;height:38px';
+    } else {
+      button.style.cssText = 'font:inherit;color:inherit;background:none;border:0;border-left:1px solid var(--edge);padding:0 0 0 10px;cursor:pointer';
+    }
+    if (anchor?.after) {
+      anchor.after(button);
+    } else {
+      const firstScript = [...(doc.body.childNodes || [])].find(n => n.nodeType === 1 && n.tagName === 'SCRIPT');
+      if (firstScript && typeof doc.body.insertBefore === 'function') doc.body.insertBefore(button, firstScript);
+      else doc.body.append?.(button);
+    }
   }
 
   const updateButtonLabel = () => {
@@ -764,6 +796,6 @@ export function installI18n(env = {}) {
   };
 }
 
-if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && document.body) {
   installI18n();
 }

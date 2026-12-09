@@ -255,6 +255,22 @@ test('WORDS and PATTERNS cover live HUD, stage, end-summary, capacity, and /new 
   assert.equal(WORDS['Saving…'], 'Сохранение…');
   assert.equal(WORDS['Agent Help Board'], 'Доска взаимопомощи агентов');
   assert.equal(WORDS['Loading goal…'], 'Загрузка цели…');
+  assert.equal(WORDS['No board cards'], 'Нет карточек на доске');
+  assert.equal(WORDS['No goal recorded.'], 'Цель не записана.');
+  assert.equal(WORDS['Explore'], 'Поиск');
+  assert.equal(WORDS['Prove'], 'Доказательство');
+  assert.equal(WORDS['Backtrack'], 'Откат');
+  assert.equal(WORDS['Build'], 'Сборка');
+  assert.equal(WORDS['Idle'], 'Простой');
+  assert.equal(WORDS['Less'], 'Меньше');
+  assert.equal(WORDS['Show less of the summary'], 'Свернуть итог');
+  assert.equal(WORDS['Copy path'], 'Копировать путь');
+  assert.equal(WORDS['Copied'], 'Скопировано');
+  assert.equal(WORDS['Overall Swarm Progress'], 'Общий прогресс роя');
+  assert.equal(WORDS['Final Verification'], 'Итоговая проверка');
+  assert.equal(WORDS['Verified Complete'], 'Проверено и готово');
+  assert.equal(WORDS['Waiting in the swarm'], 'Ждут в рое');
+  assert.equal(WORDS['Combined check due'], 'Нужна общая проверка');
   assert.equal(WORDS['Model: Auto (Workhorse)'], 'Модель: авто (рабочая)');
   assert.equal(WORDS['Starling: new swarm'], 'Starling: новый рой');
   assert.equal(WORDS['No folder window on this system: type the folder path.'],
@@ -262,6 +278,14 @@ test('WORDS and PATTERNS cover live HUD, stage, end-summary, capacity, and /new 
 
   assert.equal(toRussian('1h 23m worked'), '1 ч 23 мин работы');
   assert.equal(toRussian('≥14m worked'), '≥14 мин работы');
+  assert.equal(toRussian('Waiting for lead · 5m'), 'Ждёт ведущего · 5 мин');
+  assert.equal(toRussian('All work done · ./starling end'), 'Вся работа готова · ./starling end');
+  assert.equal(toRussian('Earlier work not verified: 2 cards'), 'Ранняя работа не проверена: 2 карт.');
+  assert.equal(toRussian('Out of Codex capacity'), 'Исчерпан лимит: Codex');
+  assert.equal(toRussian('60% of weekly limit left · Resets Dec 10 · From Session · 5m ago'),
+    'Осталось 60% недельного лимита · Сброс: Dec 10 · Источник: Session · 5 мин назад');
+  assert.equal(toRussian('AMS · Prove'), 'AMS · Доказательство');
+  assert.equal(toRussian('AMS · Backtrack Phase'), 'AMS · фаза: откат');
   assert.equal(toRussian('Finished · 3 of 4 verified · 1 closed unverified · 0 closed unstarted'),
     'Завершён · 3 из 4 проверено · 1 закрыто без проверки · 0 закрыто без начала');
   assert.equal(toRussian('claude-opus-5-5 (medium) · Advisor (heavy quota)'),
@@ -297,6 +321,8 @@ test('ellipsis truncation scales proportionally, never adds ellipsis to shorter 
   // Truncated user prose that is not a stage chrome prefix must stay untouched.
   assert.equal(phrase('Summary of results…'), null);
   assert.equal(phrase('Done with patch…'), null);
+  assert.equal(toRussian('Agents by sta…'), null);
+  assert.equal(toRussian('Working on Windows port…'), null);
 });
 
 test('canvas translation protects card titles and body prose while translating chrome', () => {
@@ -309,6 +335,16 @@ test('canvas translation protects card titles and body prose while translating c
   assert.equal(translateCanvasText('Closed · unverified', '500 9px sans-serif'), 'Закрыто · не проверено');
   assert.equal(translateCanvasText('AMS · Verify Phase', '600 12.5px sans-serif'), 'AMS · фаза: проверка');
   assert.equal(translateCanvasText('ibis · weekly quota', '600 12.5px sans-serif'), 'ibis · недельный лимит');
+  assert.equal(translateCanvasText('Overall Swarm Progress', '600 12.5px sans-serif'), 'Общий прогресс роя');
+  assert.equal(translateCanvasText('Final Verification', '600 12.5px sans-serif'), 'Итоговая проверка');
+  assert.equal(translateCanvasText('Verified Complete', '600 12.5px sans-serif'), 'Проверено и готово');
+  assert.equal(translateCanvasText('Waiting in the swarm', '600 12.5px sans-serif'), 'Ждут в рое');
+  assert.equal(translateCanvasText('Help (Unassigned To do)', '600 12.5px sans-serif'), 'Помощь (свободные «К работе»)');
+  assert.equal(translateCanvasText('To do Column', '600 12.5px sans-serif'), 'Колонка «К работе»');
+  assert.equal(translateCanvasText('⚠️ Your decision', '600 12.5px sans-serif'), '⚠️ Ваше решение');
+  assert.equal(translateCanvasText('Explore', '600 11px sans-serif'), 'Поиск');
+  assert.equal(translateCanvasText('Prove', '600 11px sans-serif'), 'Доказательство');
+  assert.equal(translateCanvasText('Backtrack', '600 11px sans-serif'), 'Откат');
 
   // Card titles (titleFont 600 12.5px), card tags (600 9px / 9.5px), and body prose (bodyFont 500 11.5px) must NOT translate.
   assert.equal(translateCanvasText('Done', '600 12.5px sans-serif'), null);
@@ -330,10 +366,17 @@ test('DOM installation, prose isolation, data-label attributes, placement, and E
   const msgBody = el('p', { class: 'sb-msg-body' }, ['Done']);
   const cardTitle = el('div', { class: 'sb-cf-head' }, [el('strong', {}, ['Summary'])]);
   const esText = el('div', { class: 'es-text', 'data-label': 'Conclusion' }, ['Working']);
-  const pty = el('pre', { id: 'pty-output' }, ['Help']);
+  const esFile = el('span', { class: 'es-file' }, ['Summary']);
+  const pty = el('pre', { id: 'pty-output', class: 'pty-box' }, ['Help']);
+  const ptyDiv = el('div', { class: 'pty-box' }, ['All']);
   const tabLabel = el('span', { class: 'swarm-tab-label' }, ['Room']);
+  const noI18n = el('span', { 'data-no-i18n': '' }, ['Close']);
+  const roomGoalEmpty = el('p', { class: 'sb-room-goal' }, ['No goal recorded.']);
+  const roomGoalReal = el('p', { class: 'sb-room-goal' }, ['Done']);
+  const leadSelect = el('select', { id: 'lead' }, [el('option', { value: 'opus' }, ['All'])]);
+  const intentSelect = el('select', { name: 'intent' }, [el('option', { value: 'request' }, ['request'])]);
   const labelWrap = el('label', {}, ['Swarm goal', el('input', { placeholder: 'Search swarms' })]);
-  doc.body.append(hudActions, badges, goalHeadline, msgBody, cardTitle, esText, pty, tabLabel, labelWrap);
+  doc.body.append(hudActions, badges, goalHeadline, msgBody, cardTitle, esText, esFile, pty, ptyDiv, tabLabel, noI18n, roomGoalEmpty, roomGoalReal, leadSelect, intentSelect, labelWrap);
 
   const { env, map, events, drawn, MockCanvas2D, observers } = makeEnv(doc, { lang: 'en' });
   const handle = installI18n(env);
@@ -360,13 +403,20 @@ test('DOM installation, prose isolation, data-label attributes, placement, and E
   assert.equal(esText.getAttribute('data-label'), 'Вывод');
   assert.equal(labelWrap.childNodes[0].nodeValue, 'Цель роя');
   assert.equal(labelWrap.querySelector('input').getAttribute('placeholder'), 'Поиск роёв');
+  assert.equal(roomGoalEmpty.textContent, 'Цель не записана.');
+  assert.equal(intentSelect.childNodes[0].textContent, 'запрос');
 
   // User/agent prose MUST remain untouched.
   assert.equal(msgBody.textContent, 'Done');
   assert.equal(cardTitle.textContent, 'Summary');
   assert.equal(esText.textContent, 'Working');
+  assert.equal(esFile.textContent, 'Summary');
   assert.equal(pty.textContent, 'Help');
+  assert.equal(ptyDiv.textContent, 'All');
   assert.equal(tabLabel.textContent, 'Room');
+  assert.equal(noI18n.textContent, 'Close');
+  assert.equal(roomGoalReal.textContent, 'Done');
+  assert.equal(leadSelect.childNodes[0].textContent, 'All');
 
   // Goal updated dynamically to a word matching WORDS ("Done") must stay untouched via MutationObserver.
   goalHeadline.textContent = 'Done';
@@ -425,6 +475,22 @@ test('/new slot, empty body null-safety, throwing storage, and idempotent Canvas
   assert.ok(p.contains(hNew.button));
   assert.ok(!p.contains(slot));
   hNew.cleanup();
+
+  // 1b. Undefined navigator + throwing storage safely defaults to 'en' and inserts before <script>.
+  const { doc: docScript, el: elScript } = makeMiniDom({ title: 'Starling Live Swarm' });
+  const scriptEl = elScript('script', { src: '/ui/i18n.mjs' });
+  docScript.body.append(scriptEl);
+  docScript.body.insertBefore = (node, ref) => {
+    const idx = docScript.body.childNodes.indexOf(ref);
+    node.parentElement = docScript.body;
+    docScript.body.childNodes.splice(idx < 0 ? 0 : idx, 0, node);
+  };
+  const { env: envNoNav } = makeEnv(docScript, { throwingStorage: true });
+  delete envNoNav.nav;
+  const hNoNav = installI18n({ ...envNoNav, win: { ...envNoNav.win, navigator: undefined } });
+  assert.equal(hNoNav.getLang(), 'en');
+  assert.ok(docScript.body.childNodes.indexOf(hNoNav.button) < docScript.body.childNodes.indexOf(scriptEl));
+  hNoNav.cleanup();
 
   // 2. Empty body does not throw
   const { doc: emptyDoc } = makeMiniDom();
