@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
@@ -296,7 +296,7 @@ function endDelivery(desc, record, board, goal) {
   try {
     delivery = deliveryOf({ events: desc.events, goal: record?.goal || goal, board, goalStartedAt: record?.goalStartedAt, endedAt: record?.endedAt, swarm: desc.id });
     if (delivery?.file) {
-      const found = [delivery.file, ...[desc.directory, ROOT].filter(Boolean).map(folder => join(folder, delivery.file))].find(path => path.startsWith('/') && existsSync(path));
+      const found = [delivery.file, ...[desc.directory, ROOT].filter(Boolean).map(folder => join(folder, delivery.file))].find(path => isAbsolute(path) && existsSync(path));
       if (found) delivery = { ...delivery, path: found };
     }
   } catch (err) {
@@ -315,7 +315,10 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
   if (!first || /^https?:\/\//i.test(first) || /[*?<>|]/.test(first)) return null;
   if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
   const bases = [...new Set([swarmDir, ROOT, ...extraDirs].filter(Boolean).map(p => resolve(p)))];
-  const within = (cand, base) => cand === base || cand.startsWith(`${base}/`);
+  const within = (cand, base) => {
+    const rel = relative(base, cand);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  };
   let hasAllowedCandidate = false;
   for (const base of bases) {
     const abs = resolve(base, first);
@@ -326,7 +329,7 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
       if (st.isFile() || st.isDirectory()) {
         const rel = relative(base, abs) || basename(abs);
         return {
-          path: rel.startsWith('..') ? (relative(ROOT, abs) || basename(abs)) : rel,
+          path: rel === '..' || rel.startsWith(`..${sep}`) ? (relative(ROOT, abs) || basename(abs)) : rel,
           exists: true,
           modifiedAt: st.mtime.toISOString(),
           sizeBytes: st.isFile() ? st.size : null,
@@ -3411,7 +3414,6 @@ const CLIENT_HTML = `<!doctype html>
       <span class="hb" data-prov="Antigravity"><span class="bird-ico"></span>Antigravity</span>
       <span class="hb" data-prov="Codex"><span class="bird-ico"></span>Codex</span>
       <span class="hb" data-prov="Claude Code"><span class="bird-ico"></span>Claude</span>
-      <a href="/new" style="color:inherit;text-decoration:none;border-left:1px solid var(--edge);padding-left:10px" title="Start a swarm: pick a folder and write the goal">＋ New swarm</a>
     </div>
     <button type="button" class="hud-panel goal-pill" id="goal-pill" aria-expanded="false" aria-controls="goal-popover" title="Swarm goal & long-horizon checklist">
       <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>
@@ -3420,6 +3422,7 @@ const CLIENT_HTML = `<!doctype html>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">
+      <a href="/new" class="hud-panel hud-btn" style="width:auto;padding:0 11px;font:600 12.5px/1 var(--font-ui);text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center" title="Start a swarm: pick a folder and write the goal">＋ New swarm</a>
       <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" aria-pressed="true" title="Murmuration on. Click to turn off (M)" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/><path class="ico-strike" d="M2.6 13.4 13.4 2.6"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="run-verify" title="Run verification suites" aria-label="Run verification suites"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7 13 3.6v3.8c0 3.1-2 5.4-5 6.9-3-1.5-5-3.8-5-6.9V3.6Z"/><path d="m5.7 7.9 1.7 1.7 3-3.3"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="open-inspector" title="Inspector" aria-label="Open inspector"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4"/><path d="M10 2.6v10.8"/></svg></button>
@@ -3610,10 +3613,13 @@ const server = createServer(async (req, res) => {
     // The "New swarm" page: a folder, a goal and one button instead of the command line.
     if (await newSwarm.route(req, res, url, readJsonBody, {
       root: ROOT, runtimeDir: RUNTIME_DIR, token: CSRF_TOKEN,
-      models: () => (discoverAllHarnessModels().claude?.models || []).filter(m => m.section === 'main')
-        .map(m => ({ id: m.id, label: m.id, selected: /opus/i.test(m.id) })),
+      models: () => newSwarm.leadModelOptions({ root: ROOT, runtimeDir: RUNTIME_DIR, catalog: discoverAllHarnessModels() }),
+      capacityNotice: () => newSwarm.unavailableLeadNotice({ root: ROOT, runtimeDir: RUNTIME_DIR, catalog: discoverAllHarnessModels() }),
+      onLaunched: () => {
+        cachedRosterAt = 0;
+        scheduleBroadcast(true);
+      },
     })) {
-      scheduleBroadcast(true);
       return;
     }
 
@@ -4804,9 +4810,11 @@ function removeOwnedToken() {
 try {
   writeAtomic(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', 0o600);
   let lstart = '';
-  try {
-    lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 2000 }).trim();
-  } catch {}
+  if (process.platform !== 'win32') {
+    try {
+      lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 2000 }).trim();
+    } catch {}
+  }
   writeJsonAtomic(PID_FILE, { pid: process.pid, port: server.address().port, startedAt: BRIDGE_STARTED_AT, lstart, root: ROOT });
 } catch (err) {
   removeOwnedToken();
