@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, hostname as osHostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { liveHubs } from './agy-ls.mjs';
+import { liveHubs, defaultAgentApi } from './agy-ls.mjs';
+import { starlingCommand } from './runnable.mjs';
 import { claudeTrustedKey, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
 // node:sqlite loads without --experimental-sqlite from 22.13 (22.12 and 23.0-23.3 lack it), so doctor also
@@ -25,8 +26,13 @@ export function versionAtLeast(have, min) {
 }
 
 // exec has spawnSync's shape: (cmd, args, opts) -> { status, stdout, stderr, error }.
-const run = (exec, cmd, args) => {
-  const r = exec(cmd, args, { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }) || {};
+// On Windows npm installs a harness as a .cmd shim (codex.cmd), which only a shell can start. The arguments
+// given to a harness here are fixed words, so the shell has nothing to misread.
+const run = (exec, cmd, args, env = {}, platform = process.platform) => {
+  const win = platform === 'win32';
+  const viaShell = win && (/^(?:claude|codex)$/i.test(cmd) || /\.(?:cmd|bat)$/i.test(cmd));
+  const shellCmd = viaShell ? `${/\s/.test(cmd) ? `"${cmd}"` : cmd} ${args.join(' ')}` : cmd;
+  const r = exec(shellCmd, viaShell ? [] : args, { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: viaShell, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env } }) || {};
   return { ok: !r.error && r.status === 0, out: String(r.stdout || ''), err: String(r.stderr || r.error?.message || ''), code: r.error?.code };
 };
 const gitTopVia = exec => dir => {
@@ -39,18 +45,33 @@ const HARNESSES = {
   codex: { label: 'Codex', pkg: '@openai/codex' },
 };
 
-function inspectLogin(harness, { root, exec, exists }) {
+const stripTrailingSlash = p => {
+  if (!p || p === '/' || /^[A-Za-z]:[\\/]$/.test(p)) return p;
+  return p.replace(/[\\/]+$/, '');
+};
+
+function installerCommand(root, platform = process.platform) {
+  if (platform !== 'win32') return './install.sh';
+  const ps1 = (root ? join(stripTrailingSlash(root), 'install.ps1') : 'install.ps1')
+    .replaceAll('\\', '/')
+    .replace(/([A-Za-z]:)\/+/g, '$1/');
+  return `powershell -ExecutionPolicy Bypass -File ${/\s/.test(ps1) ? `"${ps1}"` : ps1}`;
+}
+
+function inspectLogin(harness, { root, exec, exists, platform = process.platform, installer = installerCommand(root, platform) }) {
   const { label, pkg } = HARNESSES[harness];
-  const linked = join(root, 'runtime', 'bin', harness);
-  const cmd = exists(linked) ? linked : harness;
-  const version = run(exec, cmd, ['--version']);
+  const candidates = platform === 'win32'
+    ? [`${harness}.cmd`, `${harness}.exe`, harness].map(n => join(root, 'runtime', 'bin', n))
+    : [join(root, 'runtime', 'bin', harness)];
+  const cmd = candidates.find(p => exists(p)) || harness;
+  const version = run(exec, cmd, ['--version'], {}, platform);
   const installation = version.ok
-    ? { name: label, level: 'ok', detail: `${version.out.trim().split('\n')[0]} (${cmd})` }
-    : { name: label, level: 'warn', detail: 'not found', fix: `npm i -g ${pkg}, then rerun ./install.sh` };
+    ? { name: label, level: 'ok', detail: `${version.out.trim().split(/\r?\n/)[0]} (${cmd})` }
+    : { name: label, level: 'warn', detail: 'not found', fix: `npm i -g ${pkg}, then rerun ${installer}` };
   const name = `${label} login`;
   if (!version.ok) return { installation };
   if (harness === 'claude') {
-    const result = run(exec, cmd, ['auth', 'status']);
+    const result = run(exec, cmd, ['auth', 'status'], {}, platform);
     let status = null;
     try { status = JSON.parse(result.out); } catch {}
     if (status?.loggedIn === true) return { installation, login: { name, level: 'ok', detail: `logged in (${status.authMethod || 'unknown method'})` } };
@@ -59,15 +80,16 @@ function inspectLogin(harness, { root, exec, exists }) {
       ? { name, level: 'fail', detail: 'not logged in', fix }
       : { name, level: 'warn', detail: 'could not read `claude auth status`', fix } };
   }
-  const result = run(exec, cmd, ['login', 'status']);
+  const result = run(exec, cmd, ['login', 'status'], {}, platform);
   const status = `${result.out}\n${result.err}`;
   return { installation, login: result.ok && /logged in/i.test(status) && !/not logged in/i.test(status)
-    ? { name, level: 'ok', detail: status.trim().split('\n')[0] }
+    ? { name, level: 'ok', detail: status.trim().split(/\r?\n/)[0] }
     : { name, level: 'fail', detail: 'not logged in', fix: 'run codex login, then spawn again.' } };
 }
 
-export function harnessLaunchProblem(harness, { root, exec = spawnSync, exists = existsSync } = {}) {
-  const { installation, login } = inspectLogin(harness, { root, exec, exists });
+export function harnessLaunchProblem(harness, { root, exec = spawnSync, exists = existsSync, platform = process.platform } = {}) {
+  const installer = installerCommand(root, platform);
+  const { installation, login } = inspectLogin(harness, { root, exec, exists, platform, installer });
   if (!login) return `${installation.name} is not installed: ${installation.fix}`;
   if (login.level === 'ok') return '';
   const issue = login.level === 'fail' ? `${installation.name} is ${login.detail}` : `Could not verify ${installation.name} login`;
@@ -264,49 +286,57 @@ export function runDoctor({
   readFile = readFileSync,
   alive = undefined,
   redact = false,
+  platform = process.platform,
+  env = process.env,
 } = {}) {
   const checks = [];
+  const win = platform === 'win32';
   const add = (name, level, detail, fix) => checks.push({ name, level, detail, ...(fix ? { fix } : {}) });
-  const hcomEnv = join(root, 'runtime', 'hcom-env.sh');
+  // Windows has no bash wrapper: hcom.exe is run directly, with its state kept inside this checkout.
+  const hcomEnv = win ? join(root, 'runtime', 'bin', 'hcom.exe') : join(root, 'runtime', 'hcom-env.sh');
+  const hcomArgs = (...args) => (win ? args : ['hcom', ...args]);
+  const hcomVars = win ? { HCOM_DIR: join(root, 'runtime', 'hcom-state'), HCOM_UPDATE_VERIFY: '0' } : {};
+  const installer = installerCommand(root, platform);
+  const rebuildCmd = win ? `${installer} -RebuildHcom` : './install.sh --rebuild-hcom';
 
   const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
   add('node', nodeOk ? 'ok' : 'fail', `node ${nodeVersion}${nodeOk || !versionAtLeast(nodeVersion, NODE_MIN) ? '' : ' (no built-in node:sqlite)'}`,
     nodeOk ? '' : `Starling needs Node >= ${NODE_MIN} (22 LTS or 24+), which has node:sqlite built in: https://nodejs.org or 'nvm install 22'`);
 
-  const git = run(exec, 'git', ['--version']);
+  const git = run(exec, 'git', ['--version'], {}, platform);
   const gitV = (git.out.match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || '';
   if (!git.ok) add('git', 'fail', 'git not found', 'Install git >= 2.38.');
   else add('git', versionAtLeast(gitV, GIT_MIN) ? 'ok' : 'fail', `git ${gitV}`,
     versionAtLeast(gitV, GIT_MIN) ? '' : `Bird worktree merges need git >= ${GIT_MIN} (merge-tree --write-tree); upgrade git.`);
   if (git.ok) {
     const hasIdentity = ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].every(name =>
-      run(exec, 'git', ['-C', root, 'var', name]).ok);
+      run(exec, 'git', ['-C', root, 'var', name], {}, platform).ok);
     if (hasIdentity) add('git identity', 'ok', 'Git author and committer identities are available');
     else add('git identity', 'warn', 'Git author or committer identity is incomplete',
       'Set `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`.');
   }
 
   if (!exists(hcomEnv)) {
-    add('hcom', 'fail', 'runtime/hcom-env.sh is missing (Starling is not installed in this checkout)', 'Run ./install.sh');
+    add('hcom', 'fail', `${win ? 'runtime/bin/hcom.exe' : 'runtime/hcom-env.sh'} is missing (Starling is not installed in this checkout)`, `Run ${installer}`);
   } else {
-    const v = run(exec, hcomEnv, ['hcom', '--version']);
-    if (!v.ok) add('hcom', 'fail', `hcom does not run: ${(v.err || v.out).trim().split('\n').pop() || v.code || 'error'}`, 'Run ./install.sh (it builds hcom and links it into runtime/bin).');
+    const v = run(exec, hcomEnv, hcomArgs('--version'), hcomVars, platform);
+    if (!v.ok) add('hcom', 'fail', `hcom does not run: ${(v.err || v.out).trim().split(/\r?\n/).pop() || v.code || 'error'}`, `Run ${installer} (it builds hcom and links it into runtime/bin).`);
     else {
-      const help = run(exec, hcomEnv, ['hcom', 'claude', '--help']);
+      const help = run(exec, hcomEnv, hcomArgs('claude', '--help'), hcomVars, platform);
       const named = help.ok && help.out.includes('--instance-name');
       add('hcom', named ? 'ok' : 'warn', `${v.out.trim()}${named ? '' : '; built before this Starling (cannot name a new bird)'}`,
-        named ? '' : 'Rebuild it: ./install.sh --rebuild-hcom   (needed for spawn --name)');
+        named ? '' : `Rebuild it: ${rebuildCmd}   (needed for spawn --name)`);
     }
   }
 
   // Harnesses: the links install.sh made, else the user's PATH.
-  const claude = inspectLogin('claude', { root, exec, exists });
-  const codex = inspectLogin('codex', { root, exec, exists });
+  const claude = inspectLogin('claude', { root, exec, exists, platform, installer });
+  const codex = inspectLogin('codex', { root, exec, exists, platform, installer });
   checks.push(claude.installation, codex.installation);
   if (!claude.login && !codex.login) {
-    add('harness', 'fail', 'neither Claude Code nor Codex is installed; no bird can be spawned', 'Install at least one harness, log in to it, then rerun ./install.sh');
+    add('harness', 'fail', 'neither Claude Code nor Codex is installed; no bird can be spawned', `Install at least one harness, log in to it, then rerun ${installer}`);
   }
-  const agentapi = process.env.ANTIGRAVITY_AGENTAPI_EXE || join(home, '.gemini', 'antigravity', 'bin', 'agentapi');
+  const agentapi = defaultAgentApi({ home, env, platform, readFile, exists });
   add('Antigravity', 'ok', exists(agentapi) ? 'agentapi found (runs only inside the official app)' : 'not installed (optional)');
   checks.push(...inspectAntigravity({ root, home, exists, readFile, alive }));
 
@@ -314,42 +344,50 @@ export function runDoctor({
   for (const harness of [claude, codex]) if (harness.login) checks.push(harness.login);
 
   // Claude Code folder trust: the Starling folder and every registered swarm's directory.
-  if (claude.login) {
-    const config = readConfig();
-    if (config === null) add('Claude Code trust', 'warn', '~/.claude.json is not valid JSON', 'Run `claude` once; it rewrites the file.');
-    else {
-      const dirs = [['starling', root], ...Object.entries(swarms).map(([id, sw]) => [id, sw?.directory]).filter(([, d]) => d && exists(d))];
-      for (const [id, dir] of dirs) {
-        const key = claudeTrustedKey(config || {}, dir, { repoTop: gitTop(dir) });
-        if (key) add(`trust ${id}`, 'ok', `${dir}${key !== dir ? ` (via ${key})` : ''}`);
-        else add(`trust ${id}`, 'warn', `${dir}: not trusted; a headless Claude bird would stop at the trust question`,
-          `./starling spawn claude${id === 'starling' ? '' : ` --swarm ${id}`} --trust   (records trust for that folder only), or run \`claude\` there once and answer Yes`);
+    if (claude.login) {
+      const config = readConfig();
+      if (config === null) add('Claude Code trust', 'warn', '~/.claude.json is not valid JSON', 'Run `claude` once; it rewrites the file.');
+      else {
+        const cliCmd = win ? starlingCommand({ root, env, platform, exists, readFile }) : './starling';
+        const dirs = [['starling', root], ...Object.entries(swarms).map(([id, sw]) => [id, sw?.directory]).filter(([, d]) => d && exists(d))];
+        for (const [id, dir] of dirs) {
+          const key = claudeTrustedKey(config || {}, dir, { repoTop: gitTop(dir), platform });
+          if (key) add(`trust ${id}`, 'ok', `${dir}${key !== dir ? ` (via ${key})` : ''}`);
+          else add(`trust ${id}`, 'warn', `${dir}: not trusted; a headless Claude bird would stop at the trust question`,
+            `${cliCmd} spawn claude${id === 'starling' ? '' : ` --swarm ${id}`} --trust   (records trust for that folder only), or run \`claude\` there once and answer Yes`);
+        }
       }
     }
-  }
   return redact ? redactDoctorChecks(checks, { root, home, swarms }) : checks;
 }
 
-const stripTrailingSlash = p => (p && p.length > 1 ? p.replace(/\/+$/, '') : p);
 const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isWinDrivePath = p => /^[A-Za-z]:[\\/]/.test(String(p || ''));
 
 function pathVariants(dir) {
   const clean = stripTrailingSlash(String(dir || ''));
   if (!clean || clean === '/') return [];
-  const out = [clean];
-  try {
-    const resolved = stripTrailingSlash(resolve(clean));
-    if (resolved && resolved !== '/' && !out.includes(resolved)) out.push(resolved);
-  } catch {}
-  try {
-    const real = stripTrailingSlash(realpathSync(clean));
-    if (real && real !== '/' && !out.includes(real)) out.push(real);
-  } catch {}
+  const out = [];
+  const push = p => {
+    const trimmed = stripTrailingSlash(p);
+    if (!trimmed || trimmed === '/') return;
+    if (!out.includes(trimmed)) out.push(trimmed);
+    if (trimmed.includes('\\') || isWinDrivePath(trimmed)) {
+      const fwd = stripTrailingSlash(trimmed.replaceAll('\\', '/'));
+      const bwd = stripTrailingSlash(trimmed.replaceAll('/', '\\'));
+      if (fwd && !out.includes(fwd)) out.push(fwd);
+      if (bwd && !out.includes(bwd)) out.push(bwd);
+    }
+  };
+  push(clean);
+  try { push(resolve(clean)); } catch {}
+  try { push(realpathSync(clean)); } catch {}
   return out;
 }
 
 function replacePathToken(text, target, token) {
-  const re = new RegExp(`(^|[^A-Za-z0-9_./~-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_.-]|\\.(?![A-Za-z0-9_.-]))`, 'g');
+  const flags = isWinDrivePath(target) ? 'gi' : 'g';
+  const re = new RegExp(`(^|[^A-Za-z0-9_./~-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_.-]|\\.(?![A-Za-z0-9_.-]))`, flags);
   return text.replace(re, (_, before) => `${before}${token}`);
 }
 
@@ -375,9 +413,14 @@ export function redactDoctorChecks(checks, {
   hostname = osHostname(),
 } = {}) {
   const byPath = new Map();
+  const byPathFold = new Map();
   const register = (dir, token, overwrite = false) => {
     for (const variant of pathVariants(dir)) {
       if (overwrite || !byPath.has(variant)) byPath.set(variant, token);
+      if (isWinDrivePath(variant)) {
+        const folded = variant.toLowerCase();
+        if (overwrite || !byPathFold.has(folded)) byPathFold.set(folded, token);
+      }
     }
   };
   if (root) register(root, '<starling-root>', true);
@@ -405,7 +448,7 @@ export function redactDoctorChecks(checks, {
     if (clean.length >= 3 && !SAFE_REDACT_TOKENS.has(clean.toLowerCase())) userSet.add(clean);
   };
   if (username) addUser(username);
-  const homeMatch = String(home || '').match(/^\/(?:Users|home)\/([^/]+)/) || String(home || '').match(/^[A-Za-z]:\\Users\\([^\\]+)/);
+  const homeMatch = String(home || '').match(/^\/(?:Users|home)\/([^/]+)/) || String(home || '').match(/^[A-Za-z]:[\\/]Users[\\/]([^\\/]+)/i);
   if (homeMatch && homeMatch[1] !== 'Shared' && homeMatch[1] !== 'Public') addUser(homeMatch[1]);
   try { addUser(userInfo().username); } catch {}
   addUser(process.env.USER);
@@ -423,9 +466,9 @@ export function redactDoctorChecks(checks, {
     }
     s = s
       .replace(/(\/(?:Users|home)\/)(?!Shared(?=$|\/))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/g, '$1<user>')
-      .replace(/([A-Za-z]:\\Users\\)(?!Public(?=$|\\))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/gi, '$1<user>');
+      .replace(/([A-Za-z]:[\\/]Users[\\/])(?!Public(?=$|[\\/]))[A-Za-z0-9._-]+(?=$|[^A-Za-z0-9._-])/gi, '$1<user>');
     for (const user of userCandidates) {
-      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(user)}(?=$|[^A-Za-z0-9_.-])`, 'g'), '$1<user>');
+      s = s.replace(new RegExp(`(^|[^<A-Za-z0-9_.-])${escapeRegExp(user)}(?=$|[^A-Za-z0-9_.-])`, 'gi'), '$1<user>');
     }
     return s;
   };
@@ -438,7 +481,7 @@ export function redactDoctorChecks(checks, {
   };
   const lookupToken = key => {
     for (const variant of pathVariants(key)) {
-      const hit = byPath.get(variant);
+      const hit = byPath.get(variant) || (isWinDrivePath(variant) ? byPathFold.get(variant.toLowerCase()) : undefined);
       if (hit && hit !== '~') return hit;
     }
     return '<parent-trust>';
@@ -450,7 +493,7 @@ export function redactDoctorChecks(checks, {
       const via = /^(.*) \(via (.+)\)$/.exec(detail);
       let head = via ? via[1] : detail;
       head = applyReplacements(head);
-      if (/^(?:\/|~\/)/.test(head) || /^[A-Za-z]:[\\/]/.test(head)) {
+      if (/^(?:\/|~[\\/])/.test(head) || /^[A-Za-z]:[\\/]/.test(head)) {
         const suffix = head.match(/(: not trusted;.*)$/)?.[1] || '';
         head = `${id === 'starling' ? '<starling-root>' : `<swarm:${id}>`}${suffix}`;
       }

@@ -2,7 +2,7 @@
 // address in runtime/agy-ls-env.json, so that file went stale (2026-12-05: it named :49284 for hours after the
 // LS restarted on :50728, #14466). Antigravity's own daemon files ~/.gemini/antigravity/daemon/hub_<port>.json
 // name each LS's pid, httpPort and csrfToken. A cached address whose LS is gone is replaced by a live one.
-import { chmodSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,53 @@ const pidAlive = pid => {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 };
+
+const LANGUAGE_SERVER_EXE_RE = /(^|[\\/])language_server(?:_[\w.-]+)?(?:\.exe)?$/i;
+const BAT_TARGET_RE = /(?:"([^"\r\n]*language_server[^"\r\n]*\.exe)"|([^\s"\r\n]*language_server[^\s"\r\n]*\.exe))\s+agentapi/i;
+
+function readAgentApiFromBat(batPath, readFile) {
+  try {
+    const match = String(readFile(batPath, 'utf-8')).match(BAT_TARGET_RE);
+    return match?.[1] || match?.[2] || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Antigravity's `agentapi` command. On macOS and Linux the app installs it as ~/.gemini/antigravity/bin/agentapi.
+ * On Windows it installs agentapi.bat, one line that runs `"<app>\language_server.exe" agentapi %*`; a .bat cannot
+ * be run without a shell, so the language server it names is returned and callers add the `agentapi` word.
+ */
+export function defaultAgentApi({
+  home = homedir(),
+  env = process.env,
+  platform = process.platform,
+  readFile = readFileSync,
+  exists = existsSync,
+} = {}) {
+  const override = env.ANTIGRAVITY_AGENTAPI_EXE;
+  if (override) {
+    if (/\.bat$/i.test(override)) {
+      const resolved = readAgentApiFromBat(override, readFile);
+      if (resolved) return resolved;
+    }
+    return override;
+  }
+  const bin = join(home, '.gemini', 'antigravity', 'bin');
+  if (platform === 'win32') {
+    const bat = join(bin, 'agentapi.bat');
+    const exe = readAgentApiFromBat(bat, readFile);
+    if (exe) return exe;
+    const standalone = join(bin, 'agentapi.exe');
+    if (exists(standalone)) return standalone;
+    return bat;
+  }
+  return join(bin, 'agentapi');
+}
+
+/** The words to put before an agentapi subcommand: `agentapi` when the command is the language server itself. */
+export const agentApiPrefix = agentApi => (LANGUAGE_SERVER_EXE_RE.test(String(agentApi || '').trim()) ? ['agentapi'] : []);
 
 /** Live language servers, newest daemon file first. */
 export function liveHubs({ home = homedir(), alive = pidAlive } = {}) {

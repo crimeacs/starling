@@ -10,6 +10,23 @@ const PAGE_UI_VERSION = document.querySelector('meta[name="starling-ui-version"]
 // Beats that need attention are amber on the scrubber; every other beat is plain ink.
 const ATTENTION_BEATS = new Set(['help', 'finding']);
 
+// Track the untranslated source HTML written into live containers so in-place i18n text/attribute
+// mutations do not cause `el.innerHTML !== html` to rebuild the DOM on every SSE snapshot.
+const lastSourceHtml = new WeakMap();
+function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  if (html === '') {
+    lastSourceHtml.delete(el);
+    if (el.innerHTML === '') return false;
+    el.innerHTML = '';
+    return true;
+  }
+  if (el.innerHTML !== '' && lastSourceHtml.get(el) === html) return false;
+  lastSourceHtml.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
+
 const svg = body => '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">' + body + '</svg>';
 const ICONS = {
   play: svg('<path d="M5.4 3.2v9.6L13 8Z" fill="currentColor"/>'),
@@ -463,10 +480,9 @@ function renderStageStalls(snap) {
     const threadAttr = stall.thread || stall.card?.thread ? ` data-stall-thread="${escHtml(stall.thread || stall.card?.thread)}"` : '';
     return `<button type="button" data-stalled-bird="${escHtml(stall.agentId)}"${parentAttr}${kindAttr}${threadAttr} title="${escHtml(label)} · Click to inspect">${escHtml(label)}</button>`;
   }).join('');
-  if (stallStrip.innerHTML !== html) {
-    const focused = document.activeElement?.dataset?.stalledBird;
-    stallStrip.innerHTML = html;
-    if (focused) [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
+  const focused = document.activeElement?.dataset?.stalledBird;
+  if (setHtmlIfChanged(stallStrip, html) && focused) {
+    [...stallStrip.querySelectorAll('button')].find(button => button.dataset.stalledBird === focused)?.focus();
   }
 }
 
@@ -489,7 +505,7 @@ function cleanHelpText(raw) {
 function renderHelpBoard(snap) {
   if (replayMode || !snap || snap?.stage?.lifecycle?.state === 'ended') {
     helpBoardEl.hidden = true;
-    helpBoardEl.innerHTML = '';
+    setHtmlIfChanged(helpBoardEl, '');
     return;
   }
   const reqs = Array.isArray(snap?.stage?.work?.requests) ? snap.stage.work.requests : [];
@@ -507,7 +523,7 @@ function renderHelpBoard(snap) {
   const hasAny = controlAlerts.length > 0 || leadEscalations.length > 0 || activeHelps.length > 0 || resolvedCount > 0 || recentResolved.length > 0;
   if (!hasAny) {
     helpBoardEl.hidden = true;
-    helpBoardEl.innerHTML = '';
+    setHtmlIfChanged(helpBoardEl, '');
     return;
   }
   helpBoardEl.hidden = false;
@@ -561,14 +577,14 @@ function renderHelpBoard(snap) {
   }).join('');
   const html = `<header class="sb-hb-head"><strong>Agent Help Board</strong><span>${escHtml(statBits.join(' · '))}</span></header>`
     + controlHtml + leadHtml + helpHtml + resolvedHtml;
-  if (helpBoardEl.innerHTML !== html) helpBoardEl.innerHTML = html;
+  setHtmlIfChanged(helpBoardEl, html);
 }
 
 function renderMaintainerPanel(snap) {
   const m = snap?.maintainer || latestRawSnap?.maintainer || null;
   if (replayMode || !m) {
     maintainerPanelEl.hidden = true;
-    maintainerPanelEl.innerHTML = '';
+    setHtmlIfChanged(maintainerPanelEl, '');
     return;
   }
   const activeJobs = Object.entries(m.activeJobs || {});
@@ -627,7 +643,7 @@ function renderMaintainerPanel(snap) {
     + jobErrorHtml
     + hotspotsHtml
     + branchesHtml;
-  if (maintainerPanelEl.innerHTML !== html) maintainerPanelEl.innerHTML = html;
+  setHtmlIfChanged(maintainerPanelEl, html);
 }
 
 function renderTimelineScrubber(snap, activeIdx) {
@@ -1645,12 +1661,9 @@ function renderSwarmTabs(snap = latestRawSnap) {
   // Replacing the bar while a button in it is held down removes that button, and the browser then drops the
   // click (press and release must land on the same element). The new markup waits for the release.
   if (tabPointerDown) { tabsRenderPending = true; return; }
-  if (swarmTabsEl.innerHTML !== markup) {
-    swarmTabsEl.innerHTML = markup;
-    if (focused) {
-      const key = ['swarmId', 'closeSwarm', 'tabMenu'].find(attr => focused[attr]);
-      if (key) [...swarmTabsEl.querySelectorAll('button')].find(b => b.dataset[key] === focused[key])?.focus?.();
-    }
+  if (setHtmlIfChanged(swarmTabsEl, markup) && focused) {
+    const key = ['swarmId', 'closeSwarm', 'tabMenu'].find(attr => focused[attr]);
+    if (key) [...swarmTabsEl.querySelectorAll('button')].find(b => b.dataset[key] === focused[key])?.focus?.();
   }
   if (tabMenu.open === true) renderTabMenu();
 }
@@ -1686,9 +1699,8 @@ function renderTabMenu() {
         + `<button type="button" data-tab-action="later" data-tab-target="${id}" aria-label="Move ${escHtml(label)} later"${index === list.length - 1 ? ' disabled' : ''}>↓</button>`)
       + '</li>';
   }).join('') || `<li class="swarm-tab-empty">${query ? 'No matching swarms' : tabMenuMode === 'archived' ? 'No archived tabs' : 'No open swarms'}</li>`;
-  if (tabMenuList.innerHTML === markup) return;
   const previous = document.activeElement?.dataset;
-  tabMenuList.innerHTML = markup;
+  if (!setHtmlIfChanged(tabMenuList, markup)) return;
   if (previous?.tabTarget) {
     const buttons = [...tabMenuList.querySelectorAll('button')];
     (buttons.find(el => el.dataset.tabTarget === previous.tabTarget && el.dataset.tabAction === previous.tabAction && !el.disabled)

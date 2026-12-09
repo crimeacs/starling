@@ -6,7 +6,7 @@
  * leads, goals, Kanban boards, flocks, or broadcasts.
  */
 import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve, win32 } from 'node:path';
 import { createRequire } from 'node:module';
 import { execHcomFastAsync, execHcomFastSync } from './hcom-fast.mjs';
 
@@ -437,28 +437,43 @@ export function swarmsForMessageEvent(ev, handleToSwarm, knownSwarmIds, defaultI
   return [...knownSwarmIds].filter(id => toSwarms.has(id) || (fromSwarm === id && !toSwarms.size));
 }
 
-function inferProjectRootFromPath(rawPath, rootDir) {
+const isWinAbsPath = p => /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
+const nativePathApi = { resolve, dirname, join, parse };
+
+/** Infer the external project root from a session directory or artifact path (POSIX or Windows). */
+export function inferProjectRootFromPath(rawPath, rootDir, { exists = existsSync } = {}) {
   if (!rawPath || typeof rawPath !== 'string') return null;
   const trimmed = rawPath.trim();
-  if (!trimmed.startsWith('/')) return null;
-  const abs = resolve(trimmed);
-  const normRoot = resolve(rootDir);
-  if (abs === normRoot || abs.startsWith(normRoot + '/')) return normRoot;
+  const winPath = isWinAbsPath(trimmed);
+  if (!winPath && !isAbsolute(trimmed)) return null;
+  const useWin = winPath || isWinAbsPath(String(rootDir || ''));
+  const pathApi = useWin ? win32 : nativePathApi;
+  const abs = pathApi.resolve(trimmed);
+  const normRoot = pathApi.resolve(rootDir);
+  const normCmp = p => {
+    const clean = p.replaceAll('\\', '/').replace(/\/+$/, '');
+    return useWin ? clean.toLowerCase() : clean;
+  };
+  const absCmp = normCmp(abs);
+  const rootCmp = normCmp(normRoot);
+  if (absCmp === rootCmp || (rootCmp && absCmp.startsWith(`${rootCmp}/`))) return normRoot;
+  if (normRoot === '/' && abs.startsWith('/')) return normRoot;
 
   // Walk up looking for .git or Documents/<repo> boundary
-  let cur = existsSync(abs) ? abs : dirname(abs);
-  const parts = abs.split('/').filter(Boolean);
-  const docsIdx = parts.indexOf('Documents');
+  let cur = exists(abs) ? abs : pathApi.dirname(abs);
+  const parsedRoot = pathApi.parse(abs).root;
+  const parts = abs.slice(parsedRoot.length).split(/[\\/]+/).filter(Boolean);
+  const docsIdx = parts.findIndex(part => (useWin ? part.toLowerCase() === 'documents' : part === 'Documents'));
   if (docsIdx >= 0 && parts.length > docsIdx + 1) {
-    return '/' + parts.slice(0, docsIdx + 2).join('/');
+    return pathApi.join(parsedRoot, ...parts.slice(0, docsIdx + 2));
   }
-  while (cur && cur !== '/' && cur !== dirname(cur)) {
-    if (existsSync(join(cur, '.git')) || existsSync(join(cur, 'PROJECT_ROOM.md'))) {
+  while (cur && cur !== parsedRoot && cur !== pathApi.dirname(cur)) {
+    if (exists(pathApi.join(cur, '.git')) || exists(pathApi.join(cur, 'PROJECT_ROOM.md'))) {
       return cur;
     }
-    cur = dirname(cur);
+    cur = pathApi.dirname(cur);
   }
-  return dirname(abs);
+  return pathApi.dirname(abs);
 }
 
 /**

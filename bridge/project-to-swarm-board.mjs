@@ -5,7 +5,7 @@
  * installed Antigravity `swarm_board` sidecar (`main.mjs`), WITHOUT touching
  * `~/.gemini/antigravity/brain/` or modifying builtin assets.
  */
-import { execFileSync } from 'node:child_process';
+import { hcomEnvSync } from './hcom-fast.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,6 @@ import { homeRoomFile } from './multi-swarm.mjs';
 import { createFilePublisher } from './resilient-io.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const HCOM_ENV = join(ROOT, 'runtime', 'hcom-env.sh');
 const JOURNAL_FILE = join(ROOT, 'runtime', 'journal-stream.jsonl');
 const AGY_SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const SWARM_CONV_ID = '00000000-0000-4000-8000-000073746172';
@@ -40,7 +39,7 @@ function readLiveRoster(rosterFile) {
   if (rosterFile && existsSync(rosterFile)) {
     rows = JSON.parse(readFileSync(rosterFile, 'utf-8'));
   } else {
-    const out = execFileSync(HCOM_ENV, ['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 8000 });
+    const out = hcomEnvSync(['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 8000 });
     rows = JSON.parse(out);
   }
   return rows.filter(r => r.tool !== 'antigravity');

@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'new', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');

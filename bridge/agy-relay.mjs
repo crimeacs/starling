@@ -17,6 +17,7 @@
 //     queued ("sending", then "retrying", then "failed") that the board reads, so a card never says
 //     "assigned" for an assignment that did not arrive. The record goes when the message arrives.
 import { execFile } from 'node:child_process';
+import { agentApiPrefix } from './agy-ls.mjs';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 export const RELAY_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 15000, 45000]);
@@ -58,9 +59,9 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
       reason: `the Antigravity language server did not answer within ${seconds} s, so Starling cannot tell whether the message arrived and did not send it again` };
   }
   if (typeof err?.code === 'string') {
-    // The command could not be started at all (ENOENT, EACCES): nothing was sent. Any other error code
-    // (an output overflow, say) came after it started, so it may have arrived.
-    const notStarted = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'E2BIG'].includes(err.code);
+    // The command could not be started at all (ENOENT, EACCES, EINVAL on Windows .bat): nothing was sent.
+    // Any other error code (an output overflow, say) came after it started, so it may have arrived.
+    const notStarted = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'E2BIG', 'EINVAL'].includes(err.code);
     return { ambiguous: !notStarted, gone: false, tail, short: `the agentapi command broke off (${err.code})`, reason: notStarted
       ? `the agentapi command could not be started (${err.code})`
       : `the agentapi command broke off (${err.code}), so Starling cannot tell whether the message arrived and did not send it again` };
@@ -72,7 +73,9 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
 
 function runCommand(file, args, { timeout, env }) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout, env, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    const opts = { timeout, env, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 };
+    if (process.platform === 'win32') opts.windowsHide = true;
+    execFile(file, args, opts, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stdout, stderr }));
       else resolve({ stdout, stderr });
     });
@@ -151,7 +154,7 @@ export function createAgyRelay({
     // `send-message` is a subcommand of the agentapi mode: the ~/.gemini wrapper adds it, the raw
     // language_server binary (what ANTIGRAVITY_AGENTAPI_EXE names inside Antigravity) does not, and
     // agentapi reads the LS address/token from the environment, not from flags.
-    const prefix = /(^|\/)language_server$/.test(agentApi || '') ? ['agentapi'] : [];
+    const prefix = agentApiPrefix(agentApi);
     const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: lsAddress || '', ANTIGRAVITY_CSRF_TOKEN: csrfToken || '' };
     let timer;
     const limit = new Promise((_, reject) => {

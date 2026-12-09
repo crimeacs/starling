@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
@@ -69,6 +69,8 @@ import {
   readSqliteEventsFromPathSync,
   spawnHcomFast,
   tailEventsFromSqliteSync,
+  HCOM_ENV_SHOWN,
+  hcomEnvAsync,
 } from './hcom-fast.mjs';
 import {
   observeAntigravityNativeChildren,
@@ -112,7 +114,8 @@ import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-ta
 import { openingSwarm, untouchedHome } from './home-tab.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger, readAntigravityTranscriptTokens } from './token-usage.mjs';
-import { refreshLsCredentials } from './agy-ls.mjs';
+import { refreshLsCredentials, agentApiPrefix, defaultAgentApi } from './agy-ls.mjs';
+import * as newSwarm from './new-swarm.mjs';
 import { createAgyRelay, RELAY_RETRY_DELAYS_MS } from './agy-relay.mjs';
 import { antigravitySpawnArgv, claudeTrustedKey, describeHcomError, explainLaunch, gitMainTop, launchEnv, readClaudeConfig, scaleClaudeArgv } from './spawn-launch.mjs';
 // Per bird: the last computed steps and the inputs they were computed from.
@@ -293,7 +296,7 @@ function endDelivery(desc, record, board, goal) {
   try {
     delivery = deliveryOf({ events: desc.events, goal: record?.goal || goal, board, goalStartedAt: record?.goalStartedAt, endedAt: record?.endedAt, swarm: desc.id });
     if (delivery?.file) {
-      const found = [delivery.file, ...[desc.directory, ROOT].filter(Boolean).map(folder => join(folder, delivery.file))].find(path => path.startsWith('/') && existsSync(path));
+      const found = [delivery.file, ...[desc.directory, ROOT].filter(Boolean).map(folder => join(folder, delivery.file))].find(path => isAbsolute(path) && existsSync(path));
       if (found) delivery = { ...delivery, path: found };
     }
   } catch (err) {
@@ -312,7 +315,10 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
   if (!first || /^https?:\/\//i.test(first) || /[*?<>|]/.test(first)) return null;
   if (!(/[\\/]/.test(first) || /\.[a-z0-9]{1,8}$/i.test(first))) return null;
   const bases = [...new Set([swarmDir, ROOT, ...extraDirs].filter(Boolean).map(p => resolve(p)))];
-  const within = (cand, base) => cand === base || cand.startsWith(`${base}/`);
+  const within = (cand, base) => {
+    const rel = relative(base, cand);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  };
   let hasAllowedCandidate = false;
   for (const base of bases) {
     const abs = resolve(base, first);
@@ -323,7 +329,7 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
       if (st.isFile() || st.isDirectory()) {
         const rel = relative(base, abs) || basename(abs);
         return {
-          path: rel.startsWith('..') ? (relative(ROOT, abs) || basename(abs)) : rel,
+          path: rel === '..' || rel.startsWith(`..${sep}`) ? (relative(ROOT, abs) || basename(abs)) : rel,
           exists: true,
           modifiedAt: st.mtime.toISOString(),
           sizeBytes: st.isFile() ? st.size : null,
@@ -642,7 +648,7 @@ if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
       lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
       csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
       projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
-      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
+      agentApi: defaultAgentApi(),
       updatedAt: new Date().toISOString(),
     },
     0o600,
@@ -657,7 +663,7 @@ function getLsCredentials(force = false) {
     lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
     csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
     projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
-    agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
+    agentApi: defaultAgentApi(),
   };
   if (existsSync(AGY_LS_ENV_FILE)) {
     try {
@@ -764,7 +770,7 @@ async function relayToOfficialAntigravity(ev) {
 
     const header = `[hcom #${replyToken || ev.id}${d.thread ? ` thread:${d.thread}` : ''}${d.intent ? ` intent:${d.intent}` : ''}] from ${d.from || ev.instance}:`;
     const replyFlag = replyToken ? ` --reply-to ${replyToken}` : '';
-    const prompt = `${header}\n${d.text || ''}\n\n(Reply in the shared room via: ${HCOM_ENV} hcom send --name ${recipient} --json${d.thread ? ` --thread ${d.thread}` : ''}${replyFlag} --intent inform @${d.from || 'orion'} -- "<your reply>")`;
+    const prompt = `${header}\n${d.text || ''}\n\n(Reply in the shared room via: ${HCOM_ENV_SHOWN} hcom send --name ${recipient} --json${d.thread ? ` --thread ${d.thread}` : ''}${replyFlag} --intent inform @${d.from || 'orion'} -- "<your reply>")`;
     // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
     void agyRelay.deliver({
       key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
@@ -3416,6 +3422,7 @@ const CLIENT_HTML = `<!doctype html>
       <span class="goal-horizon" id="goal-horizon"></span>
     </button>
     <div class="hud-actions">
+      <a href="/new" class="hud-panel hud-btn" style="width:auto;padding:0 11px;font:600 12.5px/1 var(--font-ui);text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center" title="Start a swarm: pick a folder and write the goal">＋ New swarm</a>
       <button type="button" class="hud-panel hud-btn" id="trigger-murmuration" aria-pressed="true" title="Murmuration on. Click to turn off (M)" aria-label="Murmuration"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.6 8q2.3 0 3.6 3.2q1.3-3.2 3.6-3.2" transform="rotate(-5 5.2 9.6)"/><path d="M8.2 3.4q1.8 0 2.8 2.5q1-2.5 2.8-2.5" transform="rotate(6 11 4.65)"/><path d="M10 10q1.35 0 2.1 1.9q.75-1.9 2.1-1.9" transform="rotate(14 12.1 10.95)"/><path class="ico-strike" d="M2.6 13.4 13.4 2.6"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="run-verify" title="Run verification suites" aria-label="Run verification suites"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7 13 3.6v3.8c0 3.1-2 5.4-5 6.9-3-1.5-5-3.8-5-6.9V3.6Z"/><path d="m5.7 7.9 1.7 1.7 3-3.3"/></svg></button>
       <button type="button" class="hud-panel hud-btn" id="open-inspector" title="Inspector" aria-label="Open inspector"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4"/><path d="M10 2.6v10.8"/></svg></button>
@@ -3489,6 +3496,7 @@ const CLIENT_HTML = `<!doctype html>
   </aside>
 
 <script type="module" src="/ui/cockpit-client.mjs"></script>
+<script type="module" src="/ui/i18n.mjs"></script>
 </body></html>`;
 
 const FAVICON_MINI = join(ROOT, 'ui', 'assets', 'favicon.svg');
@@ -3497,6 +3505,7 @@ const STATIC_FILES = new Map([
   ['/favicon.ico', [FAVICON_MINI, 'image/svg+xml; charset=utf-8']],
   ['/favicon.svg', [FAVICON_MINI, 'image/svg+xml; charset=utf-8']],
   ['/ui/cockpit-client.mjs', [join(ROOT, 'ui', 'cockpit-client.mjs'), 'application/javascript; charset=utf-8']],
+  ['/ui/i18n.mjs', [join(ROOT, 'ui', 'i18n.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', [join(ROOT, 'ui', 'starling.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', [join(ROOT, 'ui', 'flock-stage.mjs'), 'application/javascript; charset=utf-8']],
   ['/ui/end-summary.mjs', [join(ROOT, 'ui', 'end-summary.mjs'), 'application/javascript; charset=utf-8']],
@@ -3574,7 +3583,7 @@ const orchestration = createOrchestration({
       try {
         const { agentApi, lsAddress, csrfToken } = getLsCredentials();
         // Same invocation as relayToOfficialAntigravity: the app may name language_server itself.
-        const prefix = /(^|\/)language_server$/.test(agentApi) ? ['agentapi'] : [];
+        const prefix = agentApiPrefix(agentApi);
         await execFileAsync(agentApi, [
           ...prefix, 'send-message', `--title=Starling: swarm ${entry.label || entry.id} stopped`, '--', binding.conversationId,
           `[Starling stop report]\n${summary}\n\n(Sent because the swarm was stopped from the Starling board.)`,
@@ -3601,6 +3610,18 @@ const server = createServer(async (req, res) => {
     assertLocalSecurity(req, req.method === 'POST');
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (await orchestration.route(req, res, url, readJsonBody)) return;
+    // The "New swarm" page: a folder, a goal and one button instead of the command line.
+    if (await newSwarm.route(req, res, url, readJsonBody, {
+      root: ROOT, runtimeDir: RUNTIME_DIR, token: CSRF_TOKEN,
+      models: () => newSwarm.leadModelOptions({ root: ROOT, runtimeDir: RUNTIME_DIR, catalog: discoverAllHarnessModels() }),
+      capacityNotice: () => newSwarm.unavailableLeadNotice({ root: ROOT, runtimeDir: RUNTIME_DIR, catalog: discoverAllHarnessModels() }),
+      onLaunched: () => {
+        cachedRosterAt = 0;
+        scheduleBroadcast(true);
+      },
+    })) {
+      return;
+    }
 
     if (url.pathname === '/api/swarm-tabs' && ['GET', 'POST'].includes(req.method)) {
       const reply = (status, body) => {
@@ -4469,9 +4490,7 @@ const server = createServer(async (req, res) => {
           }));
         }
       } catch (sendErr) {
-        const { stdout: recentLines } = await execFileAsync(
-          HCOM_ENV,
-          ['hcom', 'events', '--type', 'message', '--full', '--last', '20'],
+        const { stdout: recentLines } = await hcomEnvAsync(['hcom', 'events', '--type', 'message', '--full', '--last', '20'],
           { timeout: 5000 },
         ).catch(() => ({ stdout: '' }));
         const matches = [];
@@ -4565,9 +4584,7 @@ const server = createServer(async (req, res) => {
           }));
         }
         // C1: through scaleClaudeArgv, so a board-added Claude bird gets the status line that reports its limits.
-        await execFileAsync(
-          HCOM_ENV,
-          scaleClaudeArgv({ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra }),
+        await hcomEnvAsync(scaleClaudeArgv({ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra }),
           { timeout: 25000, env: launchEnv(ROOT) }, // R15: a board-added bird starts with "How a bird works" too
         ).catch(err => { throw new Error(`hcom could not launch the Claude Code bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'codex') {
@@ -4582,9 +4599,7 @@ const server = createServer(async (req, res) => {
           ...(chosenModel ? ['-m', chosenModel] : []),
           ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
         ];
-        await execFileAsync(
-          HCOM_ENV,
-          ['hcom', '1', 'codex', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json', '-s', 'workspace-write', '-a', 'never', ...extra],
+        await hcomEnvAsync(['hcom', '1', 'codex', '--headless', ...scaleTagArgs, '--dir', scaleDir, '--json', '-s', 'workspace-write', '-a', 'never', '-c', 'check_for_update_on_startup=false', ...extra],
           { timeout: 25000, env: launchEnv(ROOT) },
         ).catch(err => { throw new Error(`hcom could not launch the Codex bird: ${describeHcomError(err).text}`); });
       } else if (provider === 'antigravity') {
@@ -4696,9 +4711,7 @@ const server = createServer(async (req, res) => {
         res.end(JSON.stringify({ summary, screen }));
         return;
       }
-      const { stdout: screen } = await execFileAsync(
-        HCOM_ENV,
-        ['hcom', 'term', '--', rawName],
+      const { stdout: screen } = await hcomEnvAsync(['hcom', 'term', '--', rawName],
         { timeout: 5000 },
       ).catch(e => ({ stdout: `PTY screen unavailable: ${e.message}` }));
       const controlGuide = [
@@ -4720,18 +4733,18 @@ const server = createServer(async (req, res) => {
       }
       let summary = '';
       if (action === 'enter') {
-        await execFileAsync(HCOM_ENV, ['hcom', 'term', 'inject', rawName, '--enter'], { timeout: 5000 });
+        await hcomEnvAsync(['hcom', 'term', 'inject', rawName, '--enter'], { timeout: 5000 });
         summary = `Injected Enter into ${rawName} PTY.`;
       } else if (action === 'approve_y') {
-        await execFileAsync(HCOM_ENV, ['hcom', 'term', 'inject', rawName, 'y', '--enter'], { timeout: 5000 });
+        await hcomEnvAsync(['hcom', 'term', 'inject', rawName, 'y', '--enter'], { timeout: 5000 });
         summary = `Injected 'y' + Enter into ${rawName} PTY.`;
       } else if (action === 'stop') {
-        await execFileAsync(HCOM_ENV, ['hcom', 'stop', rawName], { timeout: 8000 });
+        await hcomEnvAsync(['hcom', 'stop', rawName], { timeout: 8000 });
         summary = headless
           ? `Stopped headless participant ${rawName} (process group termination requested).`
           : `Disconnected room participation for ${rawName} (interactive TUI left running).`;
       } else if (action === 'kill') {
-        await execFileAsync(HCOM_ENV, ['hcom', 'kill', rawName, '--json'], { timeout: 8000 });
+        await hcomEnvAsync(['hcom', 'kill', rawName, '--json'], { timeout: 8000 });
         summary = `Sent termination signal to ${rawName} via hcom kill.`;
       } else {
         throw new Error(`Unsupported PTY action: ${action}`);
@@ -4740,7 +4753,7 @@ const server = createServer(async (req, res) => {
       scheduleBroadcast(true);
       const { stdout: screen } = agyBinding
         ? { stdout: '' }
-        : await execFileAsync(HCOM_ENV, ['hcom', 'term', '--', rawName], { timeout: 5000 }).catch(() => ({ stdout: '' }));
+        : await hcomEnvAsync(['hcom', 'term', '--', rawName], { timeout: 5000 }).catch(() => ({ stdout: '' }));
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, summary, screen }));
       return;
@@ -4797,9 +4810,11 @@ function removeOwnedToken() {
 try {
   writeAtomic(IPC_TOKEN_FILE, CSRF_TOKEN + '\n', 0o600);
   let lstart = '';
-  try {
-    lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { encoding: 'utf-8', timeout: 2000 }).trim();
-  } catch {}
+  if (process.platform !== 'win32') {
+    try {
+      lstart = execFileSync('ps', ['-p', String(process.pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 2000 }).trim();
+    } catch {}
+  }
   writeJsonAtomic(PID_FILE, { pid: process.pid, port: server.address().port, startedAt: BRIDGE_STARTED_AT, lstart, root: ROOT });
 } catch (err) {
   removeOwnedToken();

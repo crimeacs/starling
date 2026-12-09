@@ -302,7 +302,7 @@ test('scale-up: the server launches board-added Claude birds through scaleClaude
   const server = readFileSync(fileURLToPath(new URL('../bridge/live-starling-server.mjs', import.meta.url)), 'utf8');
   const scale = server.slice(server.indexOf("url.pathname === '/api/scale'"));
   const claudeBranch = scale.slice(0, scale.indexOf("provider === 'codex'"));
-  assert.match(claudeBranch, /execFileAsync\(\s*HCOM_ENV,\s*scaleClaudeArgv\(\{ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra \}\)/,
+  assert.match(claudeBranch, /hcomEnvAsync\(scaleClaudeArgv\(\{ root: ROOT, dir: scaleDir, tagArgs: scaleTagArgs, extra \}\)/,
     'the /api/scale Claude launch passes scaleClaudeArgv(...) as its argv');
   assert.doesNotMatch(claudeBranch, /'hcom', '1', 'claude'/, 'no second, hand-built Claude argv that could miss the status line');
 });

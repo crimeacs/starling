@@ -34,13 +34,22 @@ harness you are logged in to: [Claude Code](https://docs.anthropic.com/en/docs/c
 ./starling doctor        # lists what is missing
 ```
 
+On Windows, run the PowerShell installer instead. It also needs Rust (`cargo`) and the Build Tools for Visual Studio with the C++ workload, because it builds hcom (about 5 minutes):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+starling doctor
+```
+
+Windows support was smoke-tested on Windows 11 on 2026-12-08 with one Claude Code bird, one Codex bird and one Antigravity peer (each took a toy task and reported), and its path/quoting/redaction logic is covered by cross-platform unit tests. The full test suite, `--worktree` birds, `starling git merge` and the board's "add a bird" were *not run* live on Windows.
+
 Pass `--redact` (`./starling doctor --json --redact`) when sharing diagnostics in a bug report to strip local
 paths, usernames, and hostnames.
 
-The installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
-(about 11 minutes). Outside this folder it makes three links:
-`~/.local/bin/starling`, and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
-`--no-link` and `--no-skill` skip them. [To remove Starling](docs/guides/terminal.md#install-and-remove),
+On macOS and Linux, the installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
+(about 11 minutes); on Windows, `install.ps1` builds `hcom.exe` with Rust unless `-HcomBin` is given. Outside this folder it makes links at
+`~/.local/bin/starling` (`starling.cmd` and `starling` on Windows), and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
+`--no-link` and `--no-skill` skip them (`-NoLink` / `-NoSkill` on Windows). [To remove Starling](docs/guides/terminal.md#install-and-remove),
 delete those links and this folder. If your shell does not find `starling`, add `~/.local/bin` to your `PATH`.
 
 ## Start from your agent
@@ -114,7 +123,7 @@ lesson memory across swarms and can build verified fix branches (`starling maint
 ## Limits
 
 Starling is alpha. It was developed on macOS, largely by its own swarms of Claude Code, Codex and Antigravity
-birds. Linux is untested and Windows is not supported.
+birds. Linux is untested. Windows runs through `install.ps1` (smoke-tested once on Windows 11 on 2026-12-08).
 
 Antigravity runs only inside Google's official Antigravity app. Starling never wraps it in a third-party terminal
 or hooks, and the wrapper refuses to.
@@ -169,6 +178,11 @@ that may suit you better.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). Each change needs a branch and an approved merge. Report security
 problems privately, as [SECURITY.md](SECURITY.md) describes. The [code of conduct](CODE_OF_CONDUCT.md) applies.
+
+## Contributors
+
+- [@crimeacs](https://github.com/crimeacs)
+- [@Servideus](https://github.com/Servideus) (Sergei Khvostov) — native Windows port (`install.ps1`), `/new` swarm launcher (`starling new`), and EN/RU board language switch ([#3](https://github.com/crimeacs/starling/pull/3))
 
 ## License
 
