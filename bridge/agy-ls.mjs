@@ -11,6 +11,26 @@ const pidAlive = pid => {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 };
 
+/**
+ * Antigravity's `agentapi` command. On macOS and Linux the app installs it as ~/.gemini/antigravity/bin/agentapi.
+ * On Windows it installs agentapi.bat, one line that runs `"<app>\language_server.exe" agentapi %*`; a .bat cannot
+ * be run without a shell, so the language server it names is returned and callers add the `agentapi` word.
+ */
+export function defaultAgentApi({ home = homedir(), env = process.env, platform = process.platform } = {}) {
+  if (env.ANTIGRAVITY_AGENTAPI_EXE) return env.ANTIGRAVITY_AGENTAPI_EXE;
+  const bin = join(home, '.gemini', 'antigravity', 'bin');
+  if (platform === 'win32') {
+    try {
+      const exe = readFileSync(join(bin, 'agentapi.bat'), 'utf-8').match(/"([^"]*language_server\.exe)"\s+agentapi/i)?.[1];
+      if (exe) return exe;
+    } catch {}
+  }
+  return join(bin, 'agentapi');
+}
+
+/** The words to put before an agentapi subcommand: `agentapi` when the command is the language server itself. */
+export const agentApiPrefix = agentApi => (/(^|[\/])language_server(\.exe)?$/i.test(agentApi || '') ? ['agentapi'] : []);
+
 /** Live language servers, newest daemon file first. */
 export function liveHubs({ home = homedir(), alive = pidAlive } = {}) {
   const dir = join(home, '.gemini', 'antigravity', 'daemon');

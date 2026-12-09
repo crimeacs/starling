@@ -282,9 +282,15 @@ function listing(dir) {
     const page = await get(port, '/');
     assert.equal(page.status, 200);
     assert.match(page.body, /cockpit-client\.mjs/);
-    for (const asset of ['/ui/cockpit-client.mjs', '/ui/flock-stage.mjs', '/ui/swarm-ui.mjs', '/ui/starling.mjs', '/ui/swarm-ui.css']) {
-      assert.equal((await get(port, asset)).status, 200, asset);
+    for (const asset of ['/ui/cockpit-client.mjs', '/ui/i18n.mjs', '/ui/flock-stage.mjs', '/ui/swarm-ui.mjs', '/ui/starling.mjs', '/ui/swarm-ui.css']) {
+      const res = await get(port, asset);
+      assert.equal(res.status, 200, asset);
+      if (asset === '/ui/i18n.mjs') assert.match(res.type || '', /application\/javascript/);
     }
+    const demoNew = await get(port, '/new');
+    assert.equal(demoNew.status, 200, '/new in demo should not 404');
+    assert.match(demoNew.type || '', /text\/html/);
+    assert.match(demoNew.body, /href="\/"/);
     assert.equal(await post(port, '/api/send'), 403, 'a recording accepts no sends');
     // The live stream sends a snapshot frame first, as the bridge does.
     const frame = await new Promise((ok, fail) => {

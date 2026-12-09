@@ -100,6 +100,7 @@ const STATIC = new Map([
   ['/favicon.ico', ['ui/assets/favicon.svg', 'image/svg+xml; charset=utf-8']],
   ['/favicon.svg', ['ui/assets/favicon.svg', 'image/svg+xml; charset=utf-8']],
   ['/ui/cockpit-client.mjs', ['ui/cockpit-client.mjs', 'application/javascript; charset=utf-8']],
+  ['/ui/i18n.mjs', ['ui/i18n.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/starling.mjs', ['ui/starling.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/flock-stage.mjs', ['ui/flock-stage.mjs', 'application/javascript; charset=utf-8']],
   ['/ui/end-summary.mjs', ['ui/end-summary.mjs', 'application/javascript; charset=utf-8']],
@@ -589,6 +590,17 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, e
         'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
       });
       return res.end(html);
+    }
+    if (url.pathname === '/new') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+      });
+      return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Starling: new swarm</title>'
+        + '<style>body{margin:0;padding:48px 24px;font:14px/1.5 system-ui,sans-serif;background:#f7f5f0;color:#1d1f24}main{max-width:520px;margin:0 auto;padding:24px;border:1px solid #ddd6c9;border-radius:14px;background:#fff}a{color:#1b6b5a;font-weight:600;text-decoration:none}code{padding:1px 5px;border-radius:4px;background:#f0ece3}</style></head>'
+        + '<body><main><h1>Scripted demo replay</h1><p>This is a recorded replay of <code>./starling demo</code>: nothing runs and no new swarm can be launched here. Run <code>./starling new</code> or <code>./starling up</code> in a project folder to start a real swarm.</p>'
+        + '<p><a href="/">← To the board</a> <span data-lang-switch></span></p></main><script type="module" src="/ui/i18n.mjs"></script></body></html>');
     }
     if (STATIC.has(url.pathname)) {
       const [file, mime] = STATIC.get(url.pathname);

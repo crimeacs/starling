@@ -51,11 +51,13 @@ import {
 } from './bridge/multi-swarm.mjs';
 import {
   execHcomFastSync,
+  HCOM_BIN,
+  hcomEnvSync,
   HCOM_STATE_DIR,
   initFastSqliteTailer,
   readSqliteEventsFromPathSync,
 } from './bridge/hcom-fast.mjs';
-import { refreshLsCredentials } from './bridge/agy-ls.mjs';
+import { refreshLsCredentials, defaultAgentApi } from './bridge/agy-ls.mjs';
 import { runnableOutput, runnableText, sameFolder, starlingCommand } from './bridge/runnable.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
@@ -252,9 +254,24 @@ async function cmdBoard(args) {
     return;
   }
   if (urlOnly) return;
-  if (process.platform === 'darwin') execFileSync('open', [url.href]);
-  else if (process.platform === 'linux') execFileSync('xdg-open', [url.href]);
+  openInBrowser(url.href);
+}
+
+function openInBrowser(href) {
+  if (process.platform === 'darwin') execFileSync('open', [href]);
+  else if (process.platform === 'linux') execFileSync('xdg-open', [href]);
+  // rundll32 takes the URL as one argument: `cmd /c start` would read an & in it as a second command.
+  else if (process.platform === 'win32') execFileSync('rundll32', ['url.dll,FileProtocolHandler', href]);
   else throw new Error('Open the printed board URL in your browser');
+}
+
+// `starling new`: the board's "New swarm" page, with the board started first when it is not running.
+async function cmdNew(args) {
+  if (args.length) throw new Error('Usage: ./starling new');
+  await ensureBridgeRunning();
+  const href = `${BASE_URL}/new`;
+  console.log(href);
+  openInBrowser(href);
 }
 
 function refreshLsEnvIfPresent() {
@@ -280,7 +297,7 @@ function writeLsEnvFromAntigravity() {
       lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
       csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
       projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
-      agentApi: process.env.ANTIGRAVITY_AGENTAPI_EXE || join(homedir(), '.gemini', 'antigravity', 'bin', 'agentapi'),
+      agentApi: defaultAgentApi(),
       updatedAt: new Date().toISOString(),
     };
     writeFileSync(AGY_LS_ENV_FILE, JSON.stringify(creds, null, 2) + '\n', { mode: 0o600 });
@@ -513,11 +530,11 @@ async function stopOwnedBridgeAndLegacyFollowers() {
     if (!owned && !health && (!startedAt || lstart)) {
       // Older bridge records lack the endpoint. The OS can still verify the exact command and start time.
       try {
-        const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
+        const uidCmd = execFileSync('ps', ['-p', String(pid), '-o', 'uid=,command='], { stdio: ['ignore', 'pipe', 'ignore'],
           encoding: 'utf8', timeout: 3000,
         }).trim();
         const match = /^(\d+)\s+(.*)$/.exec(uidCmd);
-        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+        const actualStart = !lstart ? '' : execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { stdio: ['ignore', 'pipe', 'ignore'],
           encoding: 'utf8', timeout: 3000,
         }).trim();
         owned = Boolean(match && (!lstart || actualStart === lstart)
@@ -536,7 +553,7 @@ async function stopOwnedBridgeAndLegacyFollowers() {
   }
   // Scope scan strictly to current UID and exact node executable + script argv (never signal editors!)
   try {
-    const psOut = execFileSync('ps', ['-axo', 'uid=,pid=,command='], { encoding: 'utf-8', timeout: 4000 });
+    const psOut = execFileSync('ps', ['-axo', 'uid=,pid=,command='], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8', timeout: 4000 });
     for (const line of psOut.split('\n')) {
       const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
       if (!m) continue;
@@ -577,17 +594,24 @@ async function ensureBridgeRunning({ restart = false } = {}) {
     if (health) return health;
   }
   await stopOwnedBridgeAndLegacyFollowers();
-  const logFd = openSync(BRIDGE_LOG, 'a');
-  const child = spawn(process.execPath, [join(ROOT, 'bridge', 'live-starling-server.mjs')], {
-    cwd: ROOT,
-    env: { ...process.env, STARLING_PORT: String(PORT) },
-    detached: true,
-    stdio: ['ignore', logFd, logFd],
-  });
+  // Windows: the bridge runs in a console that has no window, and every child inherits it. A bridge with no console
+  // at all makes each of its git, hcom and node calls open a terminal window of its own.
+  const server = join(ROOT, 'bridge', 'live-starling-server.mjs');
+  const env = { ...process.env, STARLING_PORT: String(PORT) };
+  const WINDOWS = process.platform === 'win32';
+  // cmd appends to the log itself; a handle held here would lock the file against it.
+  const logFd = WINDOWS ? null : openSync(BRIDGE_LOG, 'a');
+  const child = WINDOWS
+    ? spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Process cmd.exe -WindowStyle Hidden -ArgumentList $env:STARLING_BRIDGE_CMD'], {
+      cwd: ROOT, stdio: 'ignore', windowsHide: true,
+      env: { ...env, STARLING_BRIDGE_CMD: `/d /s /c ""${process.execPath}" "${server}" >> "${BRIDGE_LOG}" 2>&1"` },
+    })
+    : spawn(process.execPath, [server], { cwd: ROOT, env, detached: true, stdio: ['ignore', logFd, logFd] });
   child.unref();
   // A busy machine can take well over 3 s to start the bridge. Wait up to 20 s, but stop at once if it exits.
   let exited = null;
-  child.once('exit', (code, signal) => { exited = signal || code; });
+  // On Windows this is the launcher: it ends at once with 0, and only a failure says the bridge will not come.
+  child.once('exit', (code, signal) => { if (!WINDOWS || code || signal) exited = signal || code; });
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline && exited === null) {
     await new Promise(r => setTimeout(r, 150));
@@ -1011,7 +1035,7 @@ async function cmdUp(args) {
       myHandle = !isSecondarySwarm && !sessions.orion
         ? 'orion'
         : `${isSecondarySwarm ? effectiveSwarmId.slice(0, 6) : 'agy'}${process.env.ANTIGRAVITY_CONVERSATION_ID.slice(0, 4)}`;
-      try { execFileSync(HCOM_ENV, ['hcom', 'start', '--as', myHandle], { stdio: 'ignore' }); } catch {}
+      try { hcomEnvSync(['hcom', 'start', '--as', myHandle], { stdio: 'ignore' }); } catch {}
     }
     boundMyHandle = myHandle;
     if (!isSecondarySwarm) {
@@ -1069,7 +1093,7 @@ async function cmdUp(args) {
   const modeArgs = useGhostty ? ['--terminal', 'ghostty'] : ['--headless'];
   const tagArgs = isSecondarySwarm ? ['--tag', effectiveSwarmId] : [];
   if (useGhostty) {
-    execFileSync(HCOM_ENV, ['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
+    hcomEnvSync(['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
   }
 
   // R14: no bird is started on a harness account that is out of capacity. A count the caller gave is refused;
@@ -1130,7 +1154,7 @@ async function cmdUp(args) {
     try {
       const { names, result } = await launchHcomBirds({
         harness: 'codex', directory: targetDir, command: 'up',
-        argv: [String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', ...modelFlags],
+        argv: [String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', '-c', 'check_for_update_on_startup=false', ...modelFlags],
       });
       startedBird ||= names.length > 0 || result?.launched > 0;
     } catch (err) {
@@ -2680,8 +2704,8 @@ async function verifySmoke(wantJson) {
   };
   const checks = [
     ['hcom answers through runtime/hcom-env.sh', async () => {
-      if (!existsSync(HCOM_ENV)) throw new Error('runtime/hcom-env.sh is missing. Run ./install.sh first.');
-      const listed = JSON.parse(execFileSync(HCOM_ENV, ['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
+      if (!existsSync(process.platform === 'win32' ? HCOM_BIN : HCOM_ENV)) throw new Error('runtime/hcom-env.sh is missing. Run ./install.sh first.');
+      const listed = JSON.parse(hcomEnvSync(['hcom', 'list', '--json'], { encoding: 'utf-8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
       if (!Array.isArray(listed)) throw new Error('hcom list --json did not return a list');
       return '';
     }],
@@ -2971,9 +2995,9 @@ async function cmdDown(args) {
 async function cmdReset() {
   console.log('Stopping bridge, follower, and hcom workers...');
   await stopOwnedBridgeAndLegacyFollowers();
-  try { execFileSync(HCOM_ENV, ['hcom', 'kill', 'all', '--json'], { stdio: 'ignore', timeout: 10000 }); } catch {}
+  try { hcomEnvSync(['hcom', 'kill', 'all', '--json'], { stdio: 'ignore', timeout: 10000 }); } catch {}
   // Surface hcom reset failure before deleting room journal & bindings so state never diverges silently
-  execFileSync(HCOM_ENV, ['hcom', 'reset', 'all'], { stdio: 'inherit', timeout: 10000 });
+  hcomEnvSync(['hcom', 'reset', 'all'], { stdio: 'inherit', timeout: 10000 });
   for (const f of [JOURNAL_FILE, AGY_SESSIONS_FILE, SWARM_LEAD_FILE, join(RUNTIME_DIR, 'agy-relayed-ids.json')]) {
     rmSync(f, { force: true });
   }
@@ -3183,6 +3207,7 @@ async function cmdSpawn(args) {
       ]
       : [
         ...(yolo ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', 'workspace-write', '-a', 'never']),
+        '-c', 'check_for_update_on_startup=false', // a headless bird cannot answer Codex's "Update available" question
         ...[...(roomDir ? [roomDir] : []), ...writable].flatMap(dir => ['--add-dir', dir]),
         '-m', chosenModel,
         ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
@@ -3246,7 +3271,7 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
   let result = null;
   try {
     // R15: the bird starts with "How a bird works" (templates/COLLABORATOR_BRIEF.md), as hcom bootstrap notes.
-    result = launch.parseLaunchJson(execFileSync(HCOM_ENV, ['hcom', ...argv], {
+    result = launch.parseLaunchJson(hcomEnvSync(['hcom', ...argv], {
       encoding: 'utf-8', timeout: 25000, stdio: ['ignore', 'pipe', 'pipe'], env: runnableNotes(launch.launchEnv(ROOT)),
     }));
   } catch (err) {
@@ -3267,7 +3292,7 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
     const stopped = [];
     if (state.state === 'blocked' && launch.TRUST_PROMPT_RE.test(state.details.join('\n'))) {
       for (const n of names) {
-        try { execFileSync(HCOM_ENV, ['hcom', 'kill', n], { stdio: 'ignore', timeout: 15000 }); stopped.push(n); } catch {}
+        try { hcomEnvSync(['hcom', 'kill', n], { stdio: 'ignore', timeout: 15000 }); stopped.push(n); } catch {}
       }
     }
     throw new Error(launch.explainLaunch({ ...state, harness, dir: directory, names, spawnArgs, stopped, command }));
@@ -3280,7 +3305,7 @@ let instanceNameSupport = null;
 function hcomSupportsInstanceName() {
   if (instanceNameSupport === null) {
     try {
-      const help = execFileSync(HCOM_ENV, ['hcom', 'claude', '--help'], { encoding: 'utf-8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const help = hcomEnvSync(['hcom', 'claude', '--help'], { encoding: 'utf-8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
       instanceNameSupport = help.includes('--instance-name');
     } catch {
       instanceNameSupport = false;
@@ -3998,6 +4023,7 @@ const CLI_COMMANDS = {
   verify: ['[--smoke] [--json] (the full test suite; --smoke runs two quick checks instead)', { switches: '--json --smoke' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
+  new: ['', {}],
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
   work: ['<list|add|done|reopen|integrate> ...'],
@@ -4235,6 +4261,7 @@ async function runStarling() {
   else if (sub === 'bench') await cmdBench(rest);
   else if (sub === 'verify') await cmdVerify(rest);
   else if (sub === 'board') await cmdBoard(rest);
+  else if (sub === 'new') await cmdNew(rest);
   else if (sub === 'board-sync') {
     const { writeSwarmBoardProjection } = await import('./bridge/project-to-swarm-board.mjs');
     console.log(JSON.stringify(await writeSwarmBoardProjection(), null, 2));

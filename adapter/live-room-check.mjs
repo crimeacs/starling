@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hcomEnvSync } from '../bridge/hcom-fast.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -26,7 +27,7 @@ if (!existsSync(journalPath)) await skip('runtime/journal-stream.jsonl is missin
 // 1. Capture live unbound `hcom list --json` snapshot without touching any agent inbox.
 let rawRosterJson = '';
 try {
-  rawRosterJson = execFileSync(hcomEnv, ['hcom', 'list', '--json'], { cwd: rootDir, encoding: 'utf8', timeout: 20000 });
+  rawRosterJson = hcomEnvSync(['hcom', 'list', '--json'], { cwd: rootDir, encoding: 'utf8', timeout: 20000 });
 } catch (err) {
   await skip(`hcom list failed (${String(err.stderr || err.message || err).trim().split('\n')[0].slice(0, 120)})`);
 }
