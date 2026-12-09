@@ -82,7 +82,7 @@ test('leadBrief avoids agent-only Help Board Rider contradiction and passes cli 
   assert.doesNotMatch(brief, /Rider card|watches the board, and answers only there/i);
 });
 
-test('isWorkerEligibleModel and leadModelOptions filter advisor/deprecated models, support alias fallback, and respect capacity', () => {
+test('isWorkerEligibleModel and leadModelOptions filter advisor/deprecated models, support alias fallback, and respect capacity', t => {
   const catalog = sampleCatalog({ mainClaude: true });
   assert.equal(isWorkerEligibleModel(catalog.claude.models[0]), false);
   assert.equal(isWorkerEligibleModel(catalog.claude.models[1]), true);
@@ -141,6 +141,22 @@ test('isWorkerEligibleModel and leadModelOptions filter advisor/deprecated model
   assert.match(notice, /Claude Code is not logged in/);
   assert.match(notice, /Codex is out of capacity/);
   assert.match(notice, /Antigravity desktop hub not detected/);
+
+  // Stale runtime/agy-ls-env.json with no live hubs must NOT advertise Antigravity.
+  const staleDir = makeTmp(t, 'starling-stale-agy-');
+  writeFileSync(join(staleDir, 'agy-ls-env.json'), JSON.stringify({ lsAddress: '127.0.0.1:9999', csrfToken: 'stale' }));
+  const staleOpts = leadModelOptions({
+    runtimeDir: staleDir,
+    catalog,
+    capacity: {
+      'claude:abc': { harness: 'claude', account: 'abc', state: 'exhausted', resetsAt: futureReset, observedAt: new Date().toISOString() },
+      codex: { harness: 'codex', state: 'exhausted', resetsAt: futureReset, observedAt: new Date().toISOString() },
+    },
+    checkHarness: () => '',
+    hubs: [],
+    env: {},
+  });
+  assert.deepEqual(staleOpts, []);
 });
 
 test('pickFolder handles Windows EnableVisualStyles, macOS cancel, and Linux error', async () => {
@@ -212,6 +228,7 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(calls[2][calls[2].indexOf('--codex') + 1], '0');
   assert.equal(calls[2][calls[2].indexOf('--claude') + 1], '2');
   assert.ok(calls[2].includes('--trust'));
+  assert.equal(calls[3][calls[3].indexOf('--thread') + 1], 'my-app-lead');
 
   // Counterfactual 3: existing or ended swarm in registry for the same folder is never hijacked (and root never becomes 'starling').
   saveSwarmsRegistry(runtimeDir, {
@@ -299,6 +316,40 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(rbCalls.some(a => a[0] === 'stop' && a.includes('--swarm') && a.includes('rollback-proj')), true);
   assert.equal(Object.hasOwn(loadSwarmsRegistry(runtimeDir).swarms, 'rollback-proj'), false);
   assert.equal(existsSync(join(freshDir, 'PROJECT_ROOM.md')), false);
+
+  // Counterfactual 4c: dispatch failure removes swarms[swarm] BEFORE stopping lead & Step-3 workers.
+  const dispFailDir = join(base, 'disp-fail-proj');
+  mkdirSync(dispFailDir);
+  let leadStillInRegistryAtStop = null;
+  const stoppedHandles = [];
+  await assert.rejects(() => launchSwarm({
+    root, runtimeDir, dir: dispFailDir, goal: 'Fail during step 4 dispatch',
+    catalog, capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
+    run: async args => {
+      if (args[0] === 'up') {
+        const reg = loadSwarmsRegistry(runtimeDir);
+        const leadFlagIdx = args.indexOf('--lead');
+        const leadVal = leadFlagIdx >= 0 ? args[leadFlagIdx + 1] : '';
+        reg.swarms['disp-fail-proj'] = {
+          id: 'disp-fail-proj',
+          directory: dispFailDir,
+          ...(leadVal.startsWith('@') ? { lead: { handle: leadVal.slice(1) }, handles: [leadVal.slice(1), 'worker1'] } : {}),
+        };
+        saveSwarmsRegistry(runtimeDir, reg);
+        return '';
+      }
+      if (args[0] === 'dispatch') throw new Error('simulated dispatch failure');
+      if (args[0] === 'stop') {
+        leadStillInRegistryAtStop = Object.hasOwn(loadSwarmsRegistry(runtimeDir).swarms, 'disp-fail-proj');
+        stoppedHandles.push(args[1]);
+        return '';
+      }
+      return '';
+    },
+  }), /simulated dispatch failure/);
+  assert.equal(leadStillInRegistryAtStop, false, 'swarms[swarm] must be deleted before calling stop on @lead');
+  assert.equal(stoppedHandles.includes('@worker1'), true, 'non-lead handles in swarm must also be stopped on rollback');
+  assert.equal(stoppedHandles.some(h => /^@lead/.test(h)), true);
 
   // Counterfactual 5: per-folder launch lock blocks concurrent double-submits.
   const lockDir = join(base, 'lock-proj');

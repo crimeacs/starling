@@ -53,6 +53,8 @@ export function inspectLeadHarnesses({
   capacity = null,
   checkHarness = null,
   hasAgyHub = null,
+  hubs = null,
+  env = process.env,
   now = Date.now(),
 } = {}) {
   const activeCapacity = capacity || (runtimeDir ? readHarnessCapacity(runtimeDir, now) : {});
@@ -67,7 +69,7 @@ export function inspectLeadHarnesses({
   const launchCheck = checkHarness || (harness => defaultCheckHarness(harness, { root }));
   const agyReady = hasAgyHub
     ? hasAgyHub
-    : () => Boolean((runtimeDir && existsSync(join(runtimeDir, 'agy-ls-env.json'))) || liveHubs().length > 0);
+    : () => Boolean((hubs ?? liveHubs()).length > 0 || (env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN));
   const recommended = recommendModelsForTask('', catalog).recommendations;
 
   const harnesses = {};
@@ -236,6 +238,34 @@ export function leadBrief({ root, swarm, dir, goal }) {
   ].join('\n');
 }
 
+function taggedHandlesInDb(runtimeDir, swarm) {
+  if (!runtimeDir || !swarm) return [];
+  const dbPath = join(runtimeDir, 'hcom-state', 'hcom.db');
+  if (!existsSync(dbPath) || typeof process.getBuiltinModule !== 'function') return [];
+  const origEmit = process.emitWarning;
+  let db = null;
+  try {
+    process.emitWarning = (warning, ...rest) => {
+      const msg = typeof warning === 'string' ? warning : warning?.message || '';
+      if (msg.includes('SQLite is an experimental feature')) return;
+      return origEmit.call(process, warning, ...rest);
+    };
+    const DatabaseSync = process.getBuiltinModule('node:sqlite')?.DatabaseSync;
+    if (!DatabaseSync) return [];
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    return db
+      .prepare("SELECT name FROM instances WHERE tag = ? AND (parent_name IS NULL OR parent_name = '')")
+      .all(swarm)
+      .map(r => String(r.name || '').trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    process.emitWarning = origEmit;
+    try { db?.close(); } catch {}
+  }
+}
+
 /**
  * Starts a swarm for `dir` with an available lead and capacity-safe workers, rolling back partial state on failure.
  */
@@ -318,6 +348,7 @@ export async function launchSwarm({
   let swarm = '';
   let lead = '';
   let spawnedLead = false;
+  let step3Started = false;
   let createdRoomFile = '';
 
   try {
@@ -359,6 +390,7 @@ export async function launchSwarm({
     spawnedLead = true;
 
     // The lead already counts as 1 bird on its harness, so "2" adds one worker beside it.
+    step3Started = true;
     await run([
       'up', ...where, '--goal', text, '--lead', `@${lead}`,
       '--claude', String(wantClaude), '--codex', String(wantCodex), '--antigravity', String(wantAgy),
@@ -366,20 +398,27 @@ export async function launchSwarm({
     ]);
 
     // Sent as information, not as a task: a task would be a card that nobody can review.
-    await run(['dispatch', `@${lead}`, '--swarm', swarm, '--thread', 'lead', '--intent', 'inform', '--', leadBrief({ root, swarm, dir: folder, goal: text })]);
+    await run(['dispatch', `@${lead}`, '--swarm', swarm, '--thread', `${swarm}-lead`, '--intent', 'inform', '--', leadBrief({ root, swarm, dir: folder, goal: text })]);
     return { swarm, lead, harness: chosenHarness, model: chosenModel, directory: folder };
   } catch (err) {
-    if (spawnedLead) {
-      await run(['stop', `@${lead}`, '--swarm', swarm]).catch(() => {});
-    }
+    let registryHandles = [];
     if (swarm && runtimeDir) {
       try {
         const current = loadSwarmsRegistry(runtimeDir);
         if (Object.hasOwn(current.swarms, swarm)) {
+          const prior = current.swarms[swarm];
+          if (Array.isArray(prior?.handles)) registryHandles = prior.handles.filter(Boolean);
           delete current.swarms[swarm];
           saveSwarmsRegistry(runtimeDir, current);
         }
       } catch {}
+    }
+    if (spawnedLead || step3Started) {
+      const dbHandles = taggedHandlesInDb(runtimeDir, swarm);
+      const handlesToStop = [...new Set([...registryHandles, ...dbHandles, ...(spawnedLead ? [lead] : [])])];
+      for (const h of handlesToStop) {
+        await run(['stop', `@${h}`, '--swarm', swarm]).catch(() => {});
+      }
     }
     if (createdRoomFile) {
       try { rmSync(createdRoomFile, { force: true }); } catch {}
