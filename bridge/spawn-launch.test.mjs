@@ -577,7 +577,7 @@ echo 'Logged in using fixture' >&2
     assert.equal(r.status, 0, r.out);
     assert.equal(r.launch.filter(a => a === '--settings').length, 1, `one --settings: ${JSON.stringify(r.launch)}`);
     assert.equal(argAfter(r.launch, '--settings'), claudeStatusLineSettings(root, process.execPath));
-    assert.match(JSON.parse(argAfter(r.launch, '--settings')).statusLine.command, /bridge\/claude-statusline\.mjs'$/);
+    assert.match(JSON.parse(argAfter(r.launch, '--settings')).statusLine.command, /bridge[\\/]claude-statusline\.mjs['"]$/);
     const codex = starling(['spawn', 'codex', '--model', 'x', '--swarm', 'council']);
     assert.equal(codex.status, 0, codex.out);
     assert.equal(argAfter(codex.launch, '--settings'), undefined, 'Codex has no Claude settings');

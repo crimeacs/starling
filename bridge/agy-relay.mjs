@@ -59,9 +59,9 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
       reason: `the Antigravity language server did not answer within ${seconds} s, so Starling cannot tell whether the message arrived and did not send it again` };
   }
   if (typeof err?.code === 'string') {
-    // The command could not be started at all (ENOENT, EACCES): nothing was sent. Any other error code
-    // (an output overflow, say) came after it started, so it may have arrived.
-    const notStarted = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'E2BIG'].includes(err.code);
+    // The command could not be started at all (ENOENT, EACCES, EINVAL on Windows .bat): nothing was sent.
+    // Any other error code (an output overflow, say) came after it started, so it may have arrived.
+    const notStarted = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'E2BIG', 'EINVAL'].includes(err.code);
     return { ambiguous: !notStarted, gone: false, tail, short: `the agentapi command broke off (${err.code})`, reason: notStarted
       ? `the agentapi command could not be started (${err.code})`
       : `the agentapi command broke off (${err.code}), so Starling cannot tell whether the message arrived and did not send it again` };
@@ -73,7 +73,9 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
 
 function runCommand(file, args, { timeout, env }) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout, env, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    const opts = { timeout, env, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 };
+    if (process.platform === 'win32') opts.windowsHide = true;
+    execFile(file, args, opts, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stdout, stderr }));
       else resolve({ stdout, stderr });
     });

@@ -8,10 +8,8 @@
  *
  * Never wraps Antigravity in a third-party PTY or modifies `~/.gemini/config/hooks.json`.
  */
-import { execFileSync } from 'node:child_process';
 import { HCOM_ENV_SHOWN, hcomEnvSync } from './hcom-fast.mjs';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshLsCredentials, defaultAgentApi } from './agy-ls.mjs';

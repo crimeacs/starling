@@ -14,7 +14,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { homeRoomFile } from './multi-swarm.mjs';
 
 /**
@@ -104,26 +104,30 @@ export function gitMainTop(dir, { exec = execFileSync } = {}) {
  * folder and its parents up to the repository's top. Returns the trusted key, or null.
  * This is a pre-check: hcom's launch_blocked event (with the prompt text) stays the authority.
  */
-const WINDOWS = process.platform === 'win32';
 /** A folder as Claude Code names it in ~/.claude.json; `fold` also lowers the case, for comparing on Windows. */
-function claudeProjectKey(path, fold = false) {
-  if (!WINDOWS) return path;
-  const key = path.replaceAll('\\', '/');
+function claudeProjectKey(path, fold = false, platform = process.platform) {
+  if (platform !== 'win32' && !/^[A-Za-z]:[\\/]/.test(String(path || ''))) return path;
+  const key = String(path).replaceAll('\\', '/');
   return fold ? key.toLowerCase() : key;
 }
 
-export function claudeTrustedKey(config, dir, { repoTop = null } = {}) {
+export function claudeTrustedKey(config, dir, { repoTop = null, platform = process.platform } = {}) {
   const projects = config?.projects || {};
+  const isWin = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(String(dir || ''));
+  const dirOf = isWin ? win32.dirname : dirname;
   // Windows: Claude Code writes the key with forward slashes (D:/code/app), and older entries differ in slashes
   // and in the drive letter's case, so keys are compared in one form there.
-  const trusted = new Map(Object.entries(projects).filter(([, v]) => v?.hasTrustDialogAccepted === true).map(([k]) => [claudeProjectKey(k, true), k]));
-  const starts = [...new Set([resolve(dir), realOrResolved(dir)])];
-  for (const start of starts) {
+  const trusted = new Map(Object.entries(projects).filter(([, v]) => v?.hasTrustDialogAccepted === true).map(([k]) => [claudeProjectKey(k, true, platform), k]));
+  const starts = isWin ? [String(dir), realOrResolved(dir)] : [resolve(dir), realOrResolved(dir)];
+  const repoFold = repoTop ? claudeProjectKey(repoTop, true, platform) : null;
+  const repoRealFold = repoTop && !isWin ? claudeProjectKey(realOrResolved(repoTop), true, platform) : repoFold;
+  for (const start of [...new Set(starts)]) {
     let cur = start;
     for (;;) {
-      if (trusted.has(claudeProjectKey(cur, true))) return trusted.get(claudeProjectKey(cur, true));
-      if (repoTop && (cur === repoTop || cur === realOrResolved(repoTop))) break;
-      const up = dirname(cur);
+      const folded = claudeProjectKey(cur, true, platform);
+      if (trusted.has(folded)) return trusted.get(folded);
+      if (repoTop && (folded === repoFold || folded === repoRealFold)) break;
+      const up = dirOf(cur);
       if (up === cur) break;
       cur = up;
     }
@@ -140,8 +144,8 @@ export function readClaudeConfig(path = claudeConfigPath()) {
  * Record Claude Code trust for exactly this directory (the user passed --trust). Keeps every other key;
  * writes through a temp file and a rename so a reader never sees half a file.
  */
-export function recordClaudeTrust(dir, { path = claudeConfigPath() } = {}) {
-  const key = claudeProjectKey(realOrResolved(dir));
+export function recordClaudeTrust(dir, { path = claudeConfigPath(), platform = process.platform } = {}) {
+  const key = claudeProjectKey(platform === 'win32' && /^[A-Za-z]:[\\/]/.test(String(dir || '')) ? dir : realOrResolved(dir), false, platform);
   const config = readClaudeConfig(path);
   if (config === null) throw new Error(`${path} is not valid JSON; not touching it. Fix or move it, then retry.`);
   const projects = config.projects || (config.projects = {});
@@ -295,7 +299,11 @@ export function birdBaseName(name, swarmId = '') {
  * No refreshInterval: the limits come from the last API response, so a timer would only rewrite old
  * numbers with a new time.
  */
-export function claudeStatusLineSettings(root, nodePath = process.execPath) {
+export function claudeStatusLineSettings(root, nodePath = process.execPath, { platform = process.platform } = {}) {
+  if (platform === 'win32') {
+    const qWin = value => `"${String(value).replaceAll('\\', '/').replace(/"/g, '\\"')}"`;
+    return JSON.stringify({ statusLine: { type: 'command', command: `${qWin(nodePath)} ${qWin(join(root, 'bridge', 'claude-statusline.mjs'))}` } });
+  }
   const q = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
   return JSON.stringify({ statusLine: { type: 'command', command: `${q(nodePath)} ${q(join(root, 'bridge', 'claude-statusline.mjs'))}` } });
 }
@@ -313,7 +321,7 @@ export function scaleClaudeArgv({ root, dir, tagArgs = [], extra = [], nodePath 
 /** Claude Code tools a headless bird may use without asking; node is whichever node runs Starling. */
 export function claudeAllowedTools(nodePath = process.execPath) {
   const nodes = [...new Set(['node', nodePath].filter(Boolean))].map(n => `Bash(${n} *)`);
-  return ['Read Edit Write Glob Grep Agent Task', ...nodes, 'Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)'].join(' ');
+  return ['Read Edit Write Glob Grep Agent Task', ...nodes, 'Bash(starling *) Bash(python3 *) Bash(pytest *) Bash(cargo *) Bash(git *) Bash(hcom *)'].join(' ');
 }
 
 /**
