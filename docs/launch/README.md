@@ -11,6 +11,7 @@ posts them.
 | [share-list.md](share-list.md) | 10 places and people to share with, and why |
 | [good-first-issues.md](good-first-issues.md) | Issues to file for new contributors |
 | [repo-metadata.md](repo-metadata.md) | The repository's description and topics |
+| [release-notes-v0.3.0.md](release-notes-v0.3.0.md) | Workload-based flock sizing |
 | [release-notes-v0.2.2.md](release-notes-v0.2.2.md) | Release notes for v0.2.2, with what was not verified |
 | [release-notes-v0.2.1.md](release-notes-v0.2.1.md) | Release notes for v0.2.1, with what was not verified |
 | [release-notes-v0.2.0.md](release-notes-v0.2.0.md) | Release notes for v0.2.0, with what was not verified |

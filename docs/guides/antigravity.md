@@ -47,8 +47,7 @@ starling up --goal "Dark mode toggle, persisted, tested"
 starling board --swarm myapp --url
 ```
 
-`up` names the swarm after the folder (`myapp` for `~/code/myapp`), starts one Claude Code bird and one Codex
-bird, and records the conversation you are typing in as the lead. It starts no second Antigravity conversation
+`up` names the swarm after the folder (`myapp` for `~/code/myapp`), sizes the Claude Code and Codex worker pool from the goal, and records the conversation you are typing in as the lead. It starts no second Antigravity conversation
 when Antigravity leads: the app sets `ANTIGRAVITY_CONVERSATION_ID` in the session, and `up` reads it (*not run*).
 
 `up` writes a `PROJECT_ROOM.md` into your repo, and the birds edit your working tree on the branch you are on.

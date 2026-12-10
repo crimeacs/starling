@@ -13,6 +13,7 @@ import { groundedHarness, HARNESS_NAMES, holds, readHarnessCapacity, refusal } f
 import { discoverAllHarnessModels, recommendModelsForTask } from './model-catalog.mjs';
 import { loadSwarmsRegistry, saveSwarmsRegistry } from './multi-swarm.mjs';
 import { sameFolder } from './runnable.mjs';
+import { allocateStaffing, claudeTrustedKey, estimateStaffing, gitMainTop, readClaudeConfig } from './spawn-launch.mjs';
 
 const execFileAsync = promisify(execFile);
 const HARNESS_ORDER = ['claude', 'codex', 'antigravity'];
@@ -226,16 +227,19 @@ export function swarmIdFor(dir, taken = []) {
 }
 
 /** What the lead is told. It runs the CLI as `node <file>`: that form is on a bird's list of allowed commands. */
-export function leadBrief({ root, swarm, dir, goal }) {
+export function leadBrief({ root, swarm, dir, goal, lead, staffing, trust = false }) {
   const cli = `node "${join(root, 'starling').replaceAll('\\', '/')}"`;
+  const scaleCommand = `${cli} up --swarm ${swarm} --lead @${lead} --ready N --antigravity 0${trust ? ' --trust' : ''}`;
   return [
     `You lead the Starling swarm "${swarm}" in ${dir} until its goal is met, then end it.`,
     'Nobody is at a keyboard. The rider started this swarm from the board with one goal.',
     `Goal, in the rider's words: ${goal}`,
     'How:',
-    '1. Load the starling-swarm skill and lead by it. The swarm is already up, its birds are started and you are its lead: do not run `up` again.',
+    '1. Load the starling-swarm skill. You already lead this swarm.',
     `2. Run the CLI as \`${cli} <command> --swarm ${swarm}\`. Start with \`status\` to see your birds.`,
-    '3. Write the goal and how to check it into PROJECT_ROOM.md, split the goal into tasks and dispatch them. Each task says what is true when it is done.',
+    ...(staffing ? [`The launch requested ${staffing.claude} Claude and ${staffing.codex} Codex workers beside you${staffing.antigravity ? ', plus an Antigravity peer' : ''}. The workload estimate was ${staffing.target} workers (${staffing.reason}).`] : []),
+    '3. Write the goal and its acceptance check in PROJECT_ROOM.md. Count independent slices that can run now. Give each available worker a bounded slice and a check. Queue remaining ready slices with work add.',
+    ...(lead ? [`When the ready work exceeds the staffed workers and the rider gave no fixed count or limit, run \`${scaleCommand}\`. Replace N with the total Claude/Codex workers needed, excluding you. If the queue contains all ready slices and current claims, use queue for N. Recheck status and dispatch the new workers.`] : []),
     '4. A bird that did not write a piece of work reviews it before you count it done.',
     '5. Resolve operational choices within the goal autonomously (the Help Board is agent-only); if a genuine blocker cannot be decided from the project, record the conservative choice in PROJECT_ROOM.md and list the decision for the rider under Do next in the end summary.',
     `6. When the goal is met and checked, run \`${cli} end --swarm ${swarm} --reason "<one line>"\` and submit \`${cli} summary --swarm ${swarm} ...\`.`,
@@ -289,6 +293,7 @@ export async function launchSwarm({
   capacity = null,
   checkHarness = null,
   hasAgyHub = null,
+  loadClaudeConfig = readClaudeConfig,
   env = process.env,
   now = Date.now(),
 } = {}) {
@@ -387,16 +392,28 @@ export async function launchSwarm({
       }
     }
 
-    const wantClaude = harnesses.claude.available ? (chosenHarness === 'claude' ? 2 : 1) : 0;
-    const wantCodex = harnesses.codex.available ? (chosenHarness === 'codex' ? 2 : 1) : 0;
+    const estimate = estimateStaffing({ goal: text });
+    // A Claude lead passes the CLI trust check at spawn. With another lead,
+    // route its workers around a known trust prompt before computing the split.
+    const checkTrust = harnesses.claude.available && chosenHarness !== 'claude' && !trust;
+    const config = checkTrust ? loadClaudeConfig() : null;
+    const claudeCanLaunch = harnesses.claude.available
+      && (!config || Boolean(claudeTrustedKey(config, folder, { repoTop: gitMainTop(folder) })));
+    const allocation = allocateStaffing({
+      target: estimate.target,
+      available: { claude: claudeCanLaunch, codex: harnesses.codex.available },
+    });
     const wantAgy = antigravity ? 1 : 0;
+    const staffing = { ...estimate, ...allocation, antigravity: wantAgy };
+    // Explicit CLI targets include the lead on its harness.
+    const wantClaude = allocation.claude + (chosenHarness === 'claude' ? 1 : 0);
+    const wantCodex = allocation.codex + (chosenHarness === 'codex' ? 1 : 0);
 
     await run(['up', ...where, '--goal', text, '--lead', 'cli', '--claude', '0', '--codex', '0', '--antigravity', '0']);
 
     await run(['spawn', chosenHarness, '--swarm', swarm, '--name', lead, '--model', chosenModel, ...(chosenHarness === 'claude' && trust ? ['--trust'] : [])]);
     spawnedLead = true;
 
-    // The lead already counts as 1 bird on its harness, so "2" adds one worker beside it.
     step3Started = true;
     await run([
       'up', ...where, '--goal', text, '--lead', `@${lead}`,
@@ -405,8 +422,8 @@ export async function launchSwarm({
     ]);
 
     // Sent as information, not as a task: a task would be a card that nobody can review.
-    await run(['dispatch', `@${lead}`, '--swarm', swarm, '--thread', `${swarm}-lead`, '--intent', 'inform', '--', leadBrief({ root, swarm, dir: folder, goal: text })]);
-    return { swarm, lead, harness: chosenHarness, model: chosenModel, directory: folder };
+    await run(['dispatch', `@${lead}`, '--swarm', swarm, '--thread', `${swarm}-lead`, '--intent', 'inform', '--', leadBrief({ root, swarm, dir: folder, goal: text, lead, staffing, trust })]);
+    return { swarm, lead, harness: chosenHarness, model: chosenModel, directory: folder, staffing };
   } catch (err) {
     let registryHandles = [];
     if (swarm && runtimeDir) {
@@ -544,7 +561,7 @@ export async function route(req, res, url, readJsonBody, {
       try {
         // STARLING_CLI_NAME unset and no bird's variables (keep CLAUDE_CONFIG_DIR): the CLI must see a plain terminal.
         const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(HCOM_|CLAUDECODE$|CLAUDE_CODE_|CLAUDE_SESSION_ID$|CODEX_|ANTIGRAVITY_|STARLING_CLI_NAME$)/.test(k)));
-        return (await execFileAsync(process.execPath, [join(root, 'starling'), ...args], { encoding: 'utf-8', timeout: 180000, env, windowsHide: true })).stdout;
+        return (await execFileAsync(process.execPath, [join(root, 'starling'), ...args], { encoding: 'utf-8', timeout: args[0] === 'up' ? 300000 : 180000, env, windowsHide: true })).stdout;
       } catch (err) {
         const said = String(err.stderr || err.stdout || err.message).trim().split(/\r?\n/).filter(Boolean);
         throw new Error(said.find(line => /starling error:/.test(line))?.replace(/^.*starling error:\s*/, '') || said.slice(-3).join('\n'));
