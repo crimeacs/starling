@@ -27,7 +27,7 @@ const workUnit = '(?:tasks?|slices?|workstreams?|tracks?|checks?|reviews?|module
 const qualifiedWidth = new RegExp(`\\b${quantity}\\s+(?:(?:independent|parallel|concurrent)\\s+${workUnit}|${workUnit}\\s+(?:in parallel|concurrently))\\b`, 'gi');
 const workerLimit = new RegExp(`\\b(?:at most|no more than|up to|only|maximum(?: of)?|limit(?:ed)? to)\\s+${quantity}\\s+(?:workers?|birds?|agents?)\\b`, 'gi');
 const concurrencyLimit = new RegExp(`\\b(?:concurrency limit (?:of |is )?|limit concurrency to )${quantity}\\b`, 'gi');
-const requestedWorkers = new RegExp(`\\b(?:use|start|launch|spawn) (?:exactly )?${quantity} (?:workers?|birds?)\\b`, 'i');
+const requestedWorkers = new RegExp(`\\b(?:use|start|launch|spawn) (?:exactly )?${quantity} (?:workers?|birds?)\\b(?!\\s+(?:per|for each|on each)\\b)`, 'i');
 
 function countValue(text) {
   const word = smallCounts.indexOf(text.toLowerCase());

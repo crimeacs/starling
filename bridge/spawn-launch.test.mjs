@@ -35,6 +35,8 @@ import { homeRoomFile } from './multi-swarm.mjs';
   assert.equal(target('Do not process 20 datasets in parallel. Run them one at a time.'), 1);
   assert.equal(target('Set a concurrency limit of 4 to process 16 independent shards.'), 4);
   assert.equal(target('Please use 17 birds.'), 17);
+  assert.equal(target('Review 12 independent reports. Use one worker per report.'), 12);
+  assert.equal(target('Use 1 worker for each of 8 independent checks.'), 8);
   assert.equal(target('Review 18 independent reports using a single worker.'), 1);
   assert.equal(target('Do not run in parallel:\n- A\n- B\n- C\n- D'), 1);
   assert.equal(estimateStaffing({ goal: 'Use only three workers.', ready: 8 }).target, 3);
