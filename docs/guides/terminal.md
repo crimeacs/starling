@@ -54,8 +54,8 @@ Starling selected the current directory ~/code/myapp for swarm "myapp". Room: ~/
 Launching 1 Claude Code worker(s) [swarm=myapp, model=claude-opus-5-5, effort=medium]...
 ```
 
-It starts the board on `http://127.0.0.1:4399` if it is not running, then one Claude Code bird and one Codex bird.
-The run shown had no Codex bird: that account was out of capacity.
+It starts the board on `http://127.0.0.1:4399` and sizes the available Claude Code and Codex workers from the
+parallel work in the goal. The example output above was recorded before automatic sizing, with Codex out of capacity.
 `--codex 0` or `--claude 0` leaves a harness out. The bird was listening 20 seconds later. `--goal` is what
 "finished" means, and the board shows it at the top.
 

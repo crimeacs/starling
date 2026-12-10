@@ -276,9 +276,13 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(calls[1][1], 'claude');
   assert.ok(calls[1].includes('--trust'));
   assert.equal(calls[2][calls[2].indexOf('--codex') + 1], '0');
-  assert.equal(calls[2][calls[2].indexOf('--claude') + 1], '2');
+  assert.equal(calls[2][calls[2].indexOf('--claude') + 1], '3', 'one lead and both fallback workers on Claude');
+  assert.equal(res1.staffing.target, 2);
+  assert.equal(res1.staffing.claude, 2);
+  assert.equal(res1.staffing.codex, 0);
   assert.ok(calls[2].includes('--trust'));
   assert.equal(calls[3][calls[3].indexOf('--thread') + 1], 'my-app-lead');
+  assert.ok(calls[3].at(-1).includes(`--lead @${res1.lead} --ready N --antigravity 0 --trust`));
 
   // Counterfactual 3: existing or ended swarm in registry for the same folder is never hijacked (and root never becomes 'starling').
   saveSwarmsRegistry(runtimeDir, {
@@ -301,7 +305,8 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   assert.equal(res2.model, 'gpt-6.2-sol');
   assert.ok(!calls2[1].includes('--trust'), 'codex spawn must never pass --trust');
   assert.equal(calls2[2][calls2[2].indexOf('--claude') + 1], '0');
-  assert.equal(calls2[2][calls2[2].indexOf('--codex') + 1], '2');
+  assert.equal(calls2[2][calls2[2].indexOf('--codex') + 1], '3', 'one lead and both fallback workers on Codex');
+  assert.doesNotMatch(calls2[3].at(-1), /--trust/);
 
   // Legacy bare leadModel resolves harness via catalog/prefix.
   const bareCodex = await launchSwarm({
@@ -435,6 +440,65 @@ test('launchSwarm respects capacity, blocks advisor models, isolates existing/ro
   }), /already in progress/);
   releaseFirst();
   await firstLaunch;
+});
+
+test('board estimates independent work and passes matching worker targets, lead and opt-in peer', async t => {
+  const root = makeTmp(t);
+  const dir = join(root, 'project');
+  mkdirSync(dir);
+  const calls = [];
+  const started = await launchSwarm({
+    root, runtimeDir: root, dir, goal: 'Review 17 independent workstreams',
+    leadHarness: 'codex', antigravity: true, catalog: sampleCatalog(),
+    capacity: {}, checkHarness: () => '', hasAgyHub: () => true,
+    loadClaudeConfig: () => ({ projects: { [dir]: { hasTrustDialogAccepted: true } } }),
+    run: async args => { calls.push(args); return ''; },
+  });
+  const { staffing, lead } = started;
+  const registration = calls[0];
+  const staffedUp = calls[2];
+  const cliTarget = harness => Number(staffedUp[staffedUp.indexOf(`--${harness}`) + 1]);
+  assert.equal(cliTarget('claude') + cliTarget('codex'), 18, '17 workers and a separate lead');
+  assert.equal(staffing.target, 17);
+  assert.equal(staffing.claude + staffing.codex, 17);
+  assert.ok(staffing.claude > 0 && staffing.codex > 0);
+  assert.equal(staffing.antigravity, 1);
+  for (const harness of ['claude', 'codex', 'antigravity']) {
+    const flag = `--${harness}`;
+    assert.equal(registration[registration.indexOf(flag) + 1], '0');
+    assert.equal(cliTarget(harness), staffing[harness] + (harness === 'codex' ? 1 : 0));
+  }
+  const brief = calls[3].at(-1);
+  assert.ok(brief.includes(`${staffing.claude} Claude and ${staffing.codex} Codex workers`));
+  assert.ok(brief.includes(staffing.reason));
+  assert.ok(brief.includes(`up --swarm project --lead @${lead} --ready N --antigravity 0`));
+  assert.match(brief, /fixed count or limit/);
+  assert.doesNotMatch(brief, /--trust/);
+});
+
+test('board allocates around a Claude folder trust prompt and respects explicit consent', async t => {
+  const root = makeTmp(t);
+  const dir = join(root, 'project');
+  mkdirSync(dir);
+  const calls = [];
+  const options = {
+    root, runtimeDir: root, dir, goal: 'Review 8 independent reports',
+    leadHarness: 'codex', catalog: sampleCatalog(),
+    capacity: {}, checkHarness: () => '', hasAgyHub: () => false,
+    loadClaudeConfig: () => ({ projects: {} }),
+    run: async args => { calls.push(args); return ''; },
+  };
+  const { staffing } = await launchSwarm(options);
+  assert.equal(staffing.claude, 0);
+  assert.equal(staffing.codex, 8);
+  assert.equal(calls[2][calls[2].indexOf('--claude') + 1], '0');
+  assert.equal(calls[2][calls[2].indexOf('--codex') + 1], '9');
+  assert.ok(calls.every(args => !args.includes('--trust')));
+  calls.length = 0;
+  const trusted = await launchSwarm({ ...options, trust: true });
+  assert.equal(trusted.staffing.claude, 4);
+  assert.equal(trusted.staffing.codex, 4);
+  assert.ok(calls[2].includes('--trust'));
 });
 
 test('newSwarmPage and route handle GET/POST, escape token, avoid broadcast on GET, and strip bird env', async t => {

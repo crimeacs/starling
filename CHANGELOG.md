@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.0 (2026-12-10)
+
+Starling now sizes CLI and board launches from the parallel work in a goal. The lead can resize a running flock from ready assignments or its work queue. [Release notes](docs/launch/release-notes-v0.3.0.md)
+
 ## v0.2.2 (2026-12-10)
 
 See the [v0.2.2 release notes](docs/launch/release-notes-v0.2.2.md).

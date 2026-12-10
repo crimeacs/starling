@@ -11,11 +11,58 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   antigravityBootstrapPrompt, antigravitySpawnArgv, antigravitySpawnInput, birdBaseName, birdNotes, claudeAllowedTools, claudeStatusLineSettings, claudeTrustedKey, describeHcomError, explainLaunch,
-  launchEnv, launchState, parseLaunchJson,
+  allocateStaffing, estimateStaffing, queueStaffing, launchEnv, launchState, parseLaunchJson,
   planWorktree, recordClaudeTrust, TRUST_PROMPT_RE, upDirectory, waitForLaunch,
 } from './spawn-launch.mjs';
 import { formatDoctor, redactDoctorChecks, runDoctor, versionAtLeast } from './doctor.mjs';
+import { projectWork } from './swarm-work.mjs';
 import { homeRoomFile } from './multi-swarm.mjs';
+
+// Worker targets describe independent work in one wave, excluding the lead.
+{
+  const target = goal => estimateStaffing({ goal }).target;
+  assert.equal(target('Review 17 independent modules.'), 17);
+  assert.equal(target('Run 5 checks in parallel, then write the report.'), 5);
+  assert.equal(target('Check 9000 records, then publish version 17.'), 2);
+  assert.equal(target('Run these in parallel:\n- West report\n  - Footnotes\n- East report\n- South report'), 3);
+  assert.equal(target('Run in order:\n1. Read\n2. Write\n3. Publish'), 2);
+  assert.equal(target('Review 100 independent modules.'), 24);
+  assert.equal(estimateStaffing({ goal: 'Review 8 independent modules.', ready: 1 }).target, 1);
+  assert.equal(estimateStaffing({ ready: 0 }).target, 0);
+  assert.equal(target('Review 5,000 datasets in parallel.'), 24);
+  assert.equal(target('Run six checks in parallel.'), 6);
+  assert.equal(target('Test 12 modules in parallel with at most 2 workers.'), 2);
+  assert.equal(target('Do not process 20 datasets in parallel. Run them one at a time.'), 1);
+  assert.equal(target('Set a concurrency limit of 4 to process 16 independent shards.'), 4);
+  assert.equal(target('Please use 17 birds.'), 17);
+  assert.equal(estimateStaffing({ goal: 'Use only three workers.', ready: 8 }).target, 3);
+  const available = { claude: true, codex: true };
+  assert.deepEqual(allocateStaffing({ target: 5, available }), { claude: 3, codex: 2 });
+  assert.deepEqual(allocateStaffing({ target: 4, available, have: { claude: 0, codex: 3 } }), { claude: 1, codex: 3 });
+  assert.deepEqual(allocateStaffing({ target: 3, have: { codex: 5 }, available }), { claude: 0, codex: 5 });
+  assert.deepEqual(allocateStaffing({ target: 17, available: { codex: true } }), { claude: 0, codex: 17 });
+  assert.deepEqual(allocateStaffing({ target: 5, available: {} }), { claude: 0, codex: 0 });
+  const requests = Array.from({ length: 15 }, () => ({ type: 'backlog', state: 'open' }));
+  for (const state of ['dispatching', 'claimed']) requests.push({ type: 'backlog', state, assignedTo: 'tern' });
+  requests.push({ type: 'backlog', state: 'done' }, { type: 'human', state: 'open' }, { type: 'help', state: 'open' });
+  assert.equal(queueStaffing({ requests }), 16);
+  assert.equal(queueStaffing({ requests, occupiedWorkers: 3 }), 18);
+  assert.equal(queueStaffing({ requests: [] }), 0);
+  assert.throws(() => queueStaffing({}), /queue/i);
+  const entry = { id: 'orbit', goal: { startedAt: 'wave' }, stage: {
+    board: ['busy', 'claimed', 'booting', 'extra'].map(id => ({ ownerId: `orbit/${id}`, lane: 'doing' })),
+  } };
+  const workers = ['busy', 'claimed', 'booting', 'extra'].map(handle => ({
+    handle, agent: {}, provider: handle === 'extra' ? 'antigravity' : 'codex',
+    state: handle === 'booting' ? 'launching' : 'active', sessionId: handle === 'booting' ? null : handle,
+  }));
+  const wave = ['open', 'open', 'claimed'].map(state => ({ type: 'backlog', swarm: 'orbit', startedAt: 'wave',
+    state, assignedTo: state === 'claimed' ? 'claimed' : null }));
+  const projected = projectWork({ entry, workers, requests: wave });
+  assert.equal(projected.occupiedWorkers, 2);
+  assert.equal(queueStaffing(projected), 4, 'two open slices, one queue owner and one directly assigned worker');
+
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');

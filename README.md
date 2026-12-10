@@ -89,8 +89,14 @@ starling up --goal "Dark mode toggle, persisted, tested"    # names the swarm af
 starling board --swarm myapp                                # http://127.0.0.1:4399
 ```
 
-One Claude Code bird and one Codex bird join; `--codex 0` or `--claude 0` leaves one out. With the Antigravity
-app open, `up` opens one new conversation in it and says so first; `--antigravity 0` leaves it out.
+Starling sizes the flock from the goal. “Review 8 reports in parallel” starts eight workers across available
+Claude Code and Codex accounts. A goal with no clear parallel split starts with two. Once the lead has queued
+the ready slices with `starling work add`, it can run `starling up --ready queue --antigravity 0` in the swarm’s
+folder to fill the shortfall. A lead with a plan can also pass `--ready 8` before dispatching eight assignments.
+
+Automatic sizing targets up to 24 Claude Code and Codex workers per swarm, in addition to the lead. To set
+provider counts yourself, pass `--claude N --codex N`. With the Antigravity app open, `up` can also open a
+peer conversation. Pass `--antigravity 0` to skip it.
 `up` writes a `PROJECT_ROOM.md` into the folder, and the birds edit your working tree on the branch you are on
 unless one gets its own branch with `--worktree`.
 

@@ -44,7 +44,7 @@ starling status --swarm myapp
 ```
 
 It asks before it runs a command it has not run before; allow the `starling` ones. `up` names the swarm after
-the folder (`myapp` for `~/code/myapp`), starts one Claude Code bird and one Codex bird, and records Claude Code
+the folder (`myapp` for `~/code/myapp`), sizes the Claude Code and Codex worker pool from the goal, and records Claude Code
 as the lead under the name `claudelead`. The board says "Lead and integrator @claudelead" at the top.
 
 `up` writes a `PROJECT_ROOM.md` into your repo, and the birds edit your working tree on the branch you are on.

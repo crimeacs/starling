@@ -17,6 +17,94 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { homeRoomFile } from './multi-swarm.mjs';
 
+// An estimate can open real harness sessions. Only count work the brief describes
+// as parallel, or the lead has actually made runnable. Dates, row counts, and
+// dependency-ordered checklists are poor proxies for the number of workers.
+const AUTO_WORKER_LIMIT = 24;
+const smallCounts = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const quantity = `(\\d{1,3}(?:,\\d{3})+|\\d+|${smallCounts.join('|')})`;
+const workUnit = '(?:tasks?|slices?|workstreams?|tracks?|checks?|reviews?|modules?|files?|reports?|analys(?:is|es)|datasets?|variants?|shards?)';
+const qualifiedWidth = new RegExp(`\\b${quantity}\\s+(?:(?:independent|parallel|concurrent)\\s+${workUnit}|${workUnit}\\s+(?:in parallel|concurrently))\\b`, 'gi');
+const workerLimit = new RegExp(`\\b(?:at most|no more than|up to|only|maximum(?: of)?|limit(?:ed)? to)\\s+${quantity}\\s+(?:workers?|birds?|agents?)\\b`, 'gi');
+const concurrencyLimit = new RegExp(`\\b(?:concurrency limit (?:of |is )?|limit concurrency to )${quantity}\\b`, 'gi');
+const requestedWorkers = new RegExp(`\\b(?:use|start|launch|spawn) (?:exactly )?${quantity} (?:workers?|birds?)\\b`, 'i');
+
+function countValue(text) {
+  const word = smallCounts.indexOf(text.toLowerCase());
+  return word >= 0 ? word : Number(text.replaceAll(',', ''));
+}
+
+export function estimateStaffing({ goal = '', ready } = {}) {
+  const text = String(goal);
+  const limits = [...text.matchAll(workerLimit), ...text.matchAll(concurrencyLimit)].map(match => countValue(match[1]));
+  if (/\bone at a time\b|\b(?:run|process|work) (?:them |these )?(?:sequentially|serially)\b/i.test(text)) limits.push(1);
+  const requested = requestedWorkers.exec(text);
+  const fixed = requested && !/\b(?:not|never|don't)\s*$/i.test(text.slice(0, requested.index)) ? countValue(requested[1]) : null;
+  if (fixed != null) limits.push(fixed);
+  const ceiling = Math.min(AUTO_WORKER_LIMIT, ...limits);
+  const plan = (width, reason) => ({
+    target: Math.min(width, ceiling),
+    reason: width > ceiling ? `${reason} (limit ${ceiling})` : reason,
+  });
+  if (ready != null) {
+    if (!Number.isSafeInteger(ready) || ready < 0) throw new Error('Ready work must be a nonnegative integer.');
+    return plan(ready, `${ready} ready slices`);
+  }
+  if (fixed != null) return plan(fixed, 'worker count in the goal');
+
+  let widest = 0;
+  for (const match of text.matchAll(qualifiedWidth)) {
+    const clause = text.slice(0, match.index).split(/[.!?;\n]/).at(-1);
+    if (!/\b(?:not|never|avoid|don't)\b/i.test(clause)) widest = Math.max(widest, countValue(match[1]));
+  }
+  // Count siblings in a marked list. A nested bullet is part of its parent's
+  // assignment. Separate waves use the largest width, never their sum.
+  let listIndent = null;
+  let listWidth = 0;
+  let inList = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const item = /^(\s*)(?:[-*+] |\d+[.)] )\S/.exec(line);
+    if (inList && item) {
+      listIndent ??= item[1].length;
+      if (item[1].length === listIndent) widest = Math.max(widest, ++listWidth);
+    } else {
+      inList = /\b(?:in parallel|independent (?:tasks|slices|checks|reviews|workstreams)|parallel (?:tasks|slices|checks|reviews|workstreams)|workstreams):\s*$/i.test(line);
+      listIndent = null;
+      listWidth = 0;
+    }
+  }
+  return widest > 0 ? plan(widest, `${widest} parallel slices in the goal`) : plan(2, 'initial pair until the work is split');
+}
+
+// projectWork supplies every request for the current epoch. The display board
+// has a ten-card window. Count each occupied worker once during handoffs.
+export function queueStaffing(work) {
+  if (!Array.isArray(work?.requests)) throw new Error('The live work queue is unavailable.');
+  const owners = new Set();
+  let open = 0;
+  for (const item of work.requests) {
+    if (item.type !== 'backlog') continue;
+    if (item.state === 'open') open++;
+    if (item.assignedTo && ['claimed', 'dispatching'].includes(item.state)) owners.add(item.assignedTo);
+  }
+  // A pre-upgrade bridge exposes claims but has no count of directly assigned workers.
+  return open + (work.occupiedWorkers ?? owners.size);
+}
+
+// Allocate only the deficit. Existing workers on a harness still count if that
+// harness cannot launch more. Ties give Claude and Codex one seat apiece.
+export function allocateStaffing({ target, have = {}, available }) {
+  const counts = { claude: have.claude || 0, codex: have.codex || 0 };
+  const providers = ['claude', 'codex'].filter(provider => available[provider]);
+  if (providers.length === 0) return counts;
+  while (counts.claude + counts.codex < target) {
+    const next = providers.length === 2 && counts.codex < counts.claude ? 'codex' : providers[0];
+    counts[next]++;
+  }
+  return counts;
+}
+
 /**
  * R15: what every new bird starts with. The numbered lines under "## How a bird works" in
  * templates/COLLABORATOR_BRIEF.md, read at launch so the template is the only copy. '' when the template or the

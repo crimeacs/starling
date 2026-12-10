@@ -45,8 +45,7 @@ starling board --swarm myapp
 starling status --swarm myapp
 ```
 
-`up` names the swarm after the folder (`myapp` for `~/code/myapp`), starts one Claude Code bird and one Codex
-bird, and records Codex as the lead under the name `codexlead` (*not run*).
+`up` names the swarm after the folder (`myapp` for `~/code/myapp`), sizes the Claude Code and Codex worker pool from the goal, and records Codex as the lead under the name `codexlead` (*not run*).
 
 `up` writes a `PROJECT_ROOM.md` into your repo, and the birds edit your working tree on the branch you are on.
 Commit or stash first if that matters.

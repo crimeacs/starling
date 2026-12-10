@@ -1163,7 +1163,13 @@ export function helpBoardMetrics(requests) {
 
 export function projectWork({ entry, workers, requests }) {
   const scoped = requests.filter(item => current(item, entry) && !['integration', 'integration-reminder'].includes(item.type));
+  const backlogOwners = new Set(scoped.filter(item => item.type === 'backlog' && holdsWorker(item)).map(item => item.assignedTo));
+  const doingOwners = new Set((entry.stage?.board || []).filter(card => !card.workType && card.lane === 'doing' && card.ownerId).map(card => handleOf(card.ownerId)));
+  const occupiedWorkers = workers.filter(worker => ['claude', 'codex'].includes(worker.provider)
+    && worker.sessionId && (backlogOwners.has(worker.handle)
+      || (worker.state === 'active' && doingOwners.has(worker.handle)))).length;
   return {
+    occupiedWorkers,
     requests: scoped.map(({ id, thread, title, body, requestedBy, assignedTo, state, createdAt, claimedAt, completedAt, error, type, reason, stall, takeover, autoWork, ask, asked, nobody }) => ({
       id, thread, title, requestedBy, assignedTo, state, createdAt, claimedAt,
       ...(completedAt ? { completedAt } : {}),

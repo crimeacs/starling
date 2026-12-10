@@ -4558,7 +4558,7 @@ const server = createServer(async (req, res) => {
       const targetSwarm = explicitSw || snap.defaultSwarmId || 'starling';
       const swObj = snap.swarms.find(s => s.id === targetSwarm);
       const scaleDir = swObj?.directory || ROOT;
-      const scaleTagArgs = targetSwarm !== 'starling' ? ['--tag', targetSwarm] : [];
+      const scaleTagArgs = ['--tag', targetSwarm];
       const catalog = discoverAllHarnessModels();
       const rec = recommendModelsForTask(reqTask || '', catalog).recommendations;
       const safeToken = v => (typeof v === 'string' && /^[a-zA-Z0-9._:-]{1,64}$/.test(v.trim()) ? v.trim() : '');

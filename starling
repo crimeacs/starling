@@ -3,7 +3,7 @@
  * Unified Starling v2 CLI (`./starling`).
  *
  * Commands:
- *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
+ *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
  *   ./starling status [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
@@ -314,11 +314,12 @@ function writeLsEnvFromAntigravity() {
   }
 }
 
-function readRosterSafe() {
+function readRosterSafe({ required = false } = {}) {
   try {
     return JSON.parse(execHcomFastSync(['list', '--json']))
       .filter(r => r.tool !== 'antigravity');
   } catch {
+    if (required) throw new Error('Cannot size this swarm: hcom list --json did not return a readable roster.');
     return [];
   }
 }
@@ -960,6 +961,36 @@ function printHumanStatus(snap) {
   }
 }
 
+// A per-swarm SQLite write lock covers the read-count-launch sequence across CLI processes.
+// The kernel releases it on exit, including a killed launch. It never locks hcom's database.
+function lockSwarmStartup(swarm) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const lock = new DatabaseSync(join(RUNTIME_DIR, `staffing-${swarm}.sqlite`));
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+  } catch (err) {
+    lock.close();
+    if (err.errcode === 5) throw new Error(`Another up is already staffing swarm "${swarm}". Retry after it finishes.`);
+    throw err;
+  }
+  process.once('exit', () => lock.close());
+}
+
+async function liveStaffingQueue(swarm) {
+  const unavailable = `Cannot size swarm "${swarm}" from the queue: a current board for its running goal is required.`;
+  if (!await checkBridgeHealth()) throw new Error(unavailable);
+  const url = new URL('/api/snapshot', BASE_URL);
+  url.searchParams.set('swarm', swarm);
+  url.searchParams.set('refresh', '1');
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+  const snapshot = response?.ok && await response.json().catch(() => null);
+  const entry = snapshot?.swarms?.find(row => row.id === swarm);
+  const work = entry?.stage?.work;
+  if (snapshot?.snapshotStale || !entry || entry.ended || entry.stage?.lifecycle?.state === 'ended'
+    || !Array.isArray(work?.requests) || !Number.isInteger(work.utilization?.active)) throw new Error(unavailable);
+  return work;
+}
+
 async function cmdUp(args) {
   let wantClaude = 1;
   let wantCodex = 1;
@@ -971,6 +1002,7 @@ async function cmdUp(args) {
   let originThread = '';
   let originReplyTo = '';
   let taskHint = '';
+  let ready;
   let swarmId = '';
   let swarmGoal = '';
   let swarmLabel = '';
@@ -987,6 +1019,10 @@ async function cmdUp(args) {
     const flag = args[i];
     if (flag === '--claude') { wantClaude = Number(args[++i]); asked.add('claude'); }
     else if (flag === '--codex') { wantCodex = Number(args[++i]); asked.add('codex'); }
+    else if (flag === '--ready') {
+      const value = args[++i];
+      ready = value === 'queue' ? value : Number(value);
+    }
     else if (flag === '--antigravity') { wantAgy = Number(args[++i]); asked.add('antigravity'); }
     else if (flag === '--force') force = true; // R14: start birds although their harness account is out of capacity
     else if (flag === '--claude-model') claudeModel = args[++i] || '';
@@ -1030,6 +1066,8 @@ async function cmdUp(args) {
   const reservedDirectoryName = !swarmId && selectedDir && resolve(selectedDir) !== ROOT && requestedId === 'starling';
   const effectiveSwarmId = reservedDirectoryName ? 'starling-project' : requestedId;
   const isSecondarySwarm = effectiveSwarmId !== 'starling';
+  const automatic = !asked.has('claude') && !asked.has('codex');
+  lockSwarmStartup(effectiveSwarmId);
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
   const registered = swarms[effectiveSwarmId];
   if ((implicitDir || reservedDirectoryName) && registered?.directory && resolve(registered.directory) !== resolve(selectedDir)) {
@@ -1044,8 +1082,17 @@ async function cmdUp(args) {
     || (originReplyTo && (!originThread || !/^\d+(?::[A-Z0-9]{4})?$/.test(originReplyTo)))) {
     throw new Error('Supply a valid origin thread and optional origin reply token');
   }
-  const roster = readRosterSafe();
-  const callerLead = detectCallerLead(explicitLead, roster);
+  const roster = readRosterSafe({ required: automatic });
+  const fromQueue = ready === 'queue';
+  if (fromQueue) {
+    if (registered?.directory && !sameFolder(registered.directory, targetDir)) throw new Error('Use the registered swarm folder when sizing from its queue.');
+    if (!registered) throw new Error(`Cannot size an unregistered swarm "${effectiveSwarmId}" from its queue.`);
+    if (swarmGoal && swarmGoal !== registered.goal) throw new Error('Use the running goal when sizing from its queue.');
+    const { queueStaffing } = await import('./bridge/spawn-launch.mjs');
+    ready = queueStaffing(await liveStaffingQueue(effectiveSwarmId));
+  }
+  const keepLead = ready !== undefined && explicitLead === 'auto' && registered?.lead?.handle;
+  const callerLead = keepLead ? registered.lead : detectCallerLead(explicitLead, roster);
   if (newHome || implicitDir) {
     const roomFile = registered?.roomFile || join(targetDir, 'PROJECT_ROOM.md');
     mkdirSync(dirname(roomFile), { recursive: true });
@@ -1069,7 +1116,7 @@ async function cmdUp(args) {
 
   // Auto-bind active Antigravity conversation if running inside Antigravity
   let boundMyHandle = '';
-  if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
+  if (!keepLead && process.env.ANTIGRAVITY_CONVERSATION_ID) {
     let myHandle = Object.keys(sessions).find(
       k => sessions[k]?.conversationId === process.env.ANTIGRAVITY_CONVERSATION_ID,
     );
@@ -1122,70 +1169,96 @@ async function cmdUp(args) {
     });
   }
 
-  const matchesSwarmRow = r => {
-    if (r.parent_name) return false;
-    if (isSecondarySwarm) {
-      return r.tag === effectiveSwarmId || (r.directory && resolve(r.directory) === targetDir);
-    }
-    return (!r.tag || r.tag === 'starling') && (!r.directory || resolve(ownerCheckout(r.directory)) === targetDir);
+  const matchesSwarmRow = row => {
+    if (row.parent_name || row.remote || row.device_id) return false;
+    if (row.tag) return row.tag === effectiveSwarmId;
+    // Before 0.3 home birds were untagged; manual counts continue to recognize local rows
+    // in that room. Auto sizing counts only owned workers the scheduler can actually dispatch.
+    return !automatic && row.directory && resolve(ownerCheckout(row.directory)) === targetDir;
   };
-  const haveClaude = roster.filter(r => r.tool === 'claude' && matchesSwarmRow(r)).length;
-  const haveCodex = roster.filter(r => r.tool === 'codex' && matchesSwarmRow(r)).length;
+  const { dispatchRefusal } = automatic && !force ? await import('./bridge/harness-capacity.mjs') : {};
+  const counts = { claude: 0, codex: 0 };
+  for (const row of roster) {
+    if (!Object.hasOwn(counts, row.tool) || !matchesSwarmRow(row)) continue;
+    if (automatic && ([row.base_name, row.name].includes(detectedLead.handle)
+      || !['listening', 'active', 'launching'].includes(row.status)
+      || !(row.session_id || row.process_bound || row.status === 'launching'))) continue;
+    if (dispatchRefusal?.(RUNTIME_DIR, [row.name || row.base_name], { roster: [row] })) continue;
+    counts[row.tool]++;
+  }
+  const { claude: haveClaude, codex: haveCodex } = counts;
 
   const modeArgs = useGhostty ? ['--terminal', 'ghostty'] : ['--headless'];
-  const tagArgs = isSecondarySwarm ? ['--tag', effectiveSwarmId] : [];
+  const tagArgs = ['--tag', effectiveSwarmId];
   if (useGhostty) {
     hcomEnvSync(['hcom', 'config', 'terminal', 'ghostty'], { stdio: 'ignore' });
   }
 
   // R14: no bird is started on a harness account that is out of capacity. A count the caller gave is refused;
   // the default bird of that harness is left out, with one line that says so.
-  if (!force) {
-    for (const [harness, want, have] of [['claude', wantClaude, haveClaude], ['codex', wantCodex, haveCodex], ['antigravity', wantAgy, null]]) {
-      if (!(want > 0) || (have !== null && want - have <= 0)) continue;
-      const refused = await harnessSpawnRefusal(harness);
-      if (!refused) continue;
+  const upArgs = args.filter(a => a !== '--trust').map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
+  const problems = { claude: '', codex: '' };
+  const available = { claude: true, codex: true };
+  const plan = automatic ? (await import('./bridge/spawn-launch.mjs')).estimateStaffing({
+    goal: swarmGoal || taskHint || registered?.goal || '', ready,
+  }) : null;
+  for (const [harness, want] of [['claude', wantClaude], ['codex', wantCodex], ['antigravity', wantAgy]]) {
+    const autoProvider = automatic && harness !== 'antigravity';
+    if (autoProvider ? !plan.target : !(want > (counts[harness] || 0))) continue;
+    const refused = !force && await harnessSpawnRefusal(harness);
+    if (refused) {
       if (asked.has(harness)) throw new Error(refused);
       console.log(`${refused.split(';')[0]}: starting no ${harness} bird (--force starts one anyway).`);
       if (harness === 'claude') wantClaude = 0;
-      else if (harness === 'codex') wantCodex = 0;
+      if (harness === 'codex') wantCodex = 0;
+      available[harness] = false;
     }
+  }
+  for (const [harness, want] of [['claude', wantClaude], ['codex', wantCodex]]) {
+    const needsWorkers = automatic ? plan.target > haveClaude + haveCodex : want > counts[harness];
+    if (!needsWorkers || !available[harness]) continue;
+    const { harnessLaunchProblem } = await import('./bridge/doctor.mjs');
+    let problem = harnessLaunchProblem(harness, { root: ROOT });
+    if (!problem && harness === 'claude' && !trust) problem = await claudeTrustGate(targetDir, { spawnArgs: upArgs, command: 'up' });
+    if (problem) {
+      problems[harness] = problem;
+      available[harness] = false;
+    }
+  }
+  if (automatic) {
+    const { allocateStaffing } = await import('./bridge/spawn-launch.mjs');
+    const targets = allocateStaffing({ target: plan.target, have: { claude: haveClaude, codex: haveCodex }, available });
+    wantClaude = targets.claude;
+    wantCodex = targets.codex;
+    console.log(`Staffing ${effectiveSwarmId}: ${plan.target} workers (${fromQueue ? 'live work queue; ' : ''}${plan.reason}). Claude ${wantClaude}, Codex ${wantCodex}; ${haveClaude + haveCodex} already in the swarm.`);
   }
   const addClaude = wantClaude - haveClaude;
   const addCodex = wantCodex - haveCodex;
-  const { harnessLaunchProblem } = addClaude > 0 || addCodex > 0 ? await import('./bridge/doctor.mjs') : {};
-  const claudeProblem = addClaude > 0 && harnessLaunchProblem('claude', { root: ROOT });
-  const codexProblem = addCodex > 0 && harnessLaunchProblem('codex', { root: ROOT });
-  const launchProblems = [claudeProblem, codexProblem].filter(Boolean);
+  const launchProblems = Object.values(problems).filter(Boolean);
   let startedBird = false;
 
-  if (addClaude > 0 && !claudeProblem) {
+  if (addClaude > 0 && available.claude) {
     const chosenClaude = !claudeModel || claudeModel === 'auto' ? autoRec.claude.model : claudeModel;
     const chosenEffort = effortFlag || (!claudeModel || claudeModel === 'auto' ? autoRec.claude.effort : '');
     const modelFlags = [
       ...(chosenClaude ? ['--model', chosenClaude] : []),
       ...(chosenEffort ? ['--effort', chosenEffort] : []),
     ];
-    const upArgs = args.filter(a => a !== '--trust').map(a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
-    const untrusted = await claudeTrustGate(targetDir, { trust, spawnArgs: upArgs, command: 'up' });
-    if (untrusted) {
-      launchProblems.push(untrusted);
-    } else {
-      console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
-      const { claudeAllowedTools, claudeStatusLineSettings } = await import('./bridge/spawn-launch.mjs');
-      try {
-        const { names, result } = await launchHcomBirds({
-          harness: 'claude', directory: targetDir, command: 'up',
-          argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath), '--settings', claudeStatusLineSettings(ROOT)],
-        });
-        startedBird ||= names.length > 0 || result?.launched > 0;
-      } catch (err) {
-        launchProblems.push(err.message);
-      }
+    if (trust) await claudeTrustGate(targetDir, { trust, spawnArgs: upArgs, command: 'up' });
+    console.log(`Launching ${addClaude} Claude Code worker(s) [swarm=${effectiveSwarmId}${chosenClaude ? `, model=${chosenClaude}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
+    const { claudeAllowedTools, claudeStatusLineSettings } = await import('./bridge/spawn-launch.mjs');
+    try {
+      const { names, result } = await launchHcomBirds({
+        harness: 'claude', directory: targetDir, command: 'up',
+        argv: [String(addClaude), 'claude', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', ...modelFlags, '--allowedTools', claudeAllowedTools(process.execPath), '--settings', claudeStatusLineSettings(ROOT)],
+      });
+      startedBird ||= names.length > 0 || result?.launched > 0;
+    } catch (err) {
+      launchProblems.push(err.message);
     }
   }
 
-  if (addCodex > 0 && !codexProblem) {
+  if (addCodex > 0 && available.codex) {
     const chosenCodex = !codexModel || codexModel === 'auto' ? autoRec.codex.model : codexModel;
     const chosenEffort = effortFlag || (!codexModel || codexModel === 'auto' ? autoRec.codex.effort : '');
     const modelFlags = [
@@ -1193,14 +1266,23 @@ async function cmdUp(args) {
       ...(chosenEffort ? ['-c', `model_reasoning_effort="${chosenEffort}"`] : []),
     ];
     console.log(`Launching ${addCodex} Codex worker(s) [swarm=${effectiveSwarmId}${chosenCodex ? `, model=${chosenCodex}${chosenEffort ? `, effort=${chosenEffort}` : ''}` : ''}]...`);
-    try {
-      const { names, result } = await launchHcomBirds({
-        harness: 'codex', directory: targetDir, command: 'up',
-        argv: [String(addCodex), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', '-c', 'check_for_update_on_startup=false', ...modelFlags],
-      });
-      startedBird ||= names.length > 0 || result?.launched > 0;
-    } catch (err) {
-      launchProblems.push(err.message);
+    // hcom's Codex launcher accepts up to ten workers per invocation.
+    let remaining = addCodex;
+    while (remaining > 0) {
+      const batch = Math.min(remaining, 10);
+      try {
+        const { names, result } = await launchHcomBirds({
+          harness: 'codex', directory: targetDir, command: 'up',
+          argv: [String(batch), 'codex', ...modeArgs, ...tagArgs, '--dir', targetDir, '--json', '--go', '-s', 'workspace-write', '-a', 'never', '-c', 'check_for_update_on_startup=false', ...modelFlags],
+        });
+        const launched = Math.min(batch, Number(result?.launched) || names.length);
+        startedBird ||= launched > 0;
+        remaining -= launched;
+        if (launched < batch) throw new Error(`hcom reported ${launched} of ${batch} launches.`);
+      } catch (err) {
+        launchProblems.push(`${err.message} ${remaining} of the ${addCodex} additional Codex workers are unconfirmed. Run up again to fill the remaining slots.`);
+        break;
+      }
     }
   }
 
@@ -1226,6 +1308,7 @@ async function cmdUp(args) {
   );
   const effectiveWantAgy = wantAgy !== null
     ? wantAgy
+    : ready !== undefined ? 0 // Replanning a running queue does not open another native conversation.
     : !force && await harnessSpawnRefusal('antigravity') ? 0 // R14: no default Antigravity peer on an account that is out
     : (detectedLead.provider !== 'Antigravity' && !haveRelayedAgyPeer && existsSync(AGY_LS_ENV_FILE) ? 1 : 0);
 
@@ -1253,7 +1336,7 @@ async function cmdUp(args) {
   }
   for (const problem of launchProblems) console.error(problem);
   if (detectedLead.provider === 'Claude Code') await recordClaudeLeadAccount(detectedLead.handle).catch(() => {});
-  await ensureBridgeRunning({ restart: restartBridge });
+  if (!fromQueue || restartBridge) await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
   const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');
   printHumanStatus(snap);
@@ -2834,6 +2917,7 @@ async function cmdVerify(args) {
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
     // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
     ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
+    ['validation/staffing-cli.test.mjs', join(ROOT, 'validation', 'staffing-cli.test.mjs'), 60000],
     // R17: every command and flag the README and the guides show has a usage line.
     // R17: a command Starling shows runs from the folder its reader is in (bridge/runnable.mjs).
     ['bridge/runnable.test.mjs', join(ROOT, 'bridge', 'runnable.test.mjs')],
@@ -3240,7 +3324,7 @@ async function cmdSpawn(args) {
     worktree = ensureBirdWorktree({ root: plan.repo, handle: wtHandle });
   }
   const directory = worktree?.path || swarmDir;
-  const tag = swarmId || (isHcomBird ? '' : name);
+  const tag = swarmId || (isHcomBird ? 'starling' : name);
   const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : []), ...(baseName ? ['--instance-name', baseName] : [])];
 
   const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');
@@ -4052,8 +4136,8 @@ const CLI_COMMANDS = {
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json] [--redact]', { switches: '--json --redact' }],
   down: [''],
-  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
-    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
+    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
@@ -4256,7 +4340,14 @@ function validateInvocation([command = 'status', ...args]) {
     cliUsageError(label, 'Missing swarm id. Pass --swarm <id>, or run it from the swarm\'s folder.');
   }
   if (sub === 'up') for (const flag of ['--claude', '--codex', '--antigravity']) {
-    if (options.has(flag) && !/^\d+$/.test(options.get(flag))) cliUsageError(label, `${flag} requires a non-negative integer.`);
+    if (options.has(flag) && (!/^\d+$/.test(options.get(flag)) || !Number.isSafeInteger(Number(options.get(flag))))) cliUsageError(label, `${flag} requires a non-negative integer.`);
+  }
+  if (sub === 'up' && options.has('--ready')) {
+    const value = options.get('--ready');
+    if (value !== 'queue' && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))))
+      cliUsageError(label, '--ready requires a positive integer or queue.');
+    if (options.has('--claude') || options.has('--codex'))
+      cliUsageError(label, 'Choose --ready or explicit --claude / --codex counts.');
   }
   if (spec.message) {
     const hasRecipient = positions.some(value => value.startsWith('@') && value.slice(1).split(',').some(name => name.trim()));
