@@ -3328,7 +3328,7 @@ async function cmdSpawn(args) {
     worktree = ensureBirdWorktree({ root: plan.repo, handle: wtHandle });
   }
   const directory = worktree?.path || swarmDir;
-  const tag = swarmId || (isHcomBird ? 'starling' : name);
+  const tag = swarmId || (isHcomBird ? '' : name);
   const scopeArgs = ['--dir', directory, ...(tag ? ['--tag', tag] : []), ...(baseName ? ['--instance-name', baseName] : [])];
 
   const { discoverAllHarnessModels, recommendModelsForTask } = await import('./bridge/model-catalog.mjs');

@@ -10,8 +10,8 @@ the lead breaks it into independent assignments.
 - Automatic sizing spreads work across eligible Claude Code and Codex providers and targets a maximum of
   24 workers besides the lead. The existing provider flags let the operator set exact counts. An optional
   Antigravity peer is separate. Codex starts large flocks in batches of up to ten.
-- Starling counts existing workers before launching more and checks which swarm owns them. New home-swarm
-  workers get the tag the scheduler uses to deliver queued work. On upgrade, existing untagged home workers
+- Starling counts existing workers before launching more and checks which swarm owns them. Workers started by `up` in the home swarm
+  get the tag the scheduler uses to deliver queued work. On upgrade, existing untagged home workers
   can finish their direct assignments. Automatic queue sizing can start tagged workers beside them.
 
 The estimator uses the wording of the goal and the work the lead has made ready. A larger flock requires
