@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.2 (2026-12-10)
+
+See the [v0.2.2 release notes](docs/launch/release-notes-v0.2.2.md).
+
+### Fixed
+
+- **Codex skill installation and UI metadata (`install.sh`, `install.ps1`, `.agents/skills/starling-swarm/agents/openai.yaml`):** `./install.sh` and `install.ps1` now link `starling-swarm` into `${CODEX_HOME:-$HOME/.codex}/skills/starling-swarm` (`%USERPROFILE%\.codex\skills\starling-swarm` or `%CODEX_HOME%\skills\starling-swarm` on Windows) alongside `~/.claude/skills` and `~/.agents/skills`, so Codex's `$CODEX_HOME/skills` directory, custom `CODEX_HOME` profiles, and `$skill-installer` recognize `starling-swarm` as installed while Codex's `skills/list` canonical-path deduplication keeps a single entry. Populated `display_name`, `short_description`, and `default_prompt` (`$starling-swarm`) in `agents/openai.yaml` so Codex Desktop renders the skill title, summary, and starter prompt without missing-metadata warnings.
+
 ## v0.2.1 (2026-12-08)
 
 See the [v0.2.1 release notes](docs/launch/release-notes-v0.2.1.md).

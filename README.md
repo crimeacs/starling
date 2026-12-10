@@ -48,7 +48,7 @@ paths, usernames, and hostnames.
 
 On macOS and Linux, the installer downloads a verified binary of hcom, or builds it with Rust when none fits your machine
 (about 11 minutes); on Windows, `install.ps1` builds `hcom.exe` with Rust unless `-HcomBin` is given. Outside this folder it makes links at
-`~/.local/bin/starling` (`starling.cmd` and `starling` on Windows), and the `starling-swarm` skill in `~/.claude/skills` and `~/.agents/skills`.
+`~/.local/bin/starling` (`starling.cmd` and `starling` on Windows), and the `starling-swarm` skill in `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`.
 `--no-link` and `--no-skill` skip them (`-NoLink` / `-NoSkill` on Windows). [To remove Starling](docs/guides/terminal.md#install-and-remove),
 delete those links and this folder. If your shell does not find `starling`, add `~/.local/bin` to your `PATH`.
 

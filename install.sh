@@ -313,6 +313,7 @@ if [[ $LINK_SKILL == 1 ]]; then
   skill="$ROOT/.agents/skills/starling-swarm"
   if [[ -f "$skill/SKILL.md" ]]; then
     user_link "$skill" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/starling-swarm" || true
+    user_link "$skill" "${CODEX_HOME:-$HOME/.codex}/skills/starling-swarm" || true
     user_link "$skill" "$HOME/.agents/skills/starling-swarm" || true
     # Antigravity finds a user's skills in ~/.agents/skills, the link above (seen from inside the app, R17).
     # Installs up to v0.1.1 also linked ~/.gemini/config/skills, which the app does not read.

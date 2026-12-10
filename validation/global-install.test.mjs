@@ -48,8 +48,8 @@ function fixture(t, { board = false } = {}) {
     cwd: checkout, env, encoding: 'utf-8',
   });
   const cli = join(home, '.local/bin/starling');
-  // Claude Code reads ~/.claude/skills; Codex and Antigravity both read ~/.agents/skills.
-  const skills = ['.claude/skills', '.agents/skills'].map(path => join(home, path, 'starling-swarm'));
+  // Claude Code reads ~/.claude/skills; Codex reads ~/.codex/skills ($CODEX_HOME/skills) and ~/.agents/skills; Antigravity reads ~/.agents/skills.
+  const skills = ['.claude/skills', '.codex/skills', '.agents/skills'].map(path => join(home, path, 'starling-swarm'));
   // Where installs up to v0.1.1 also linked the skill; Antigravity does not read it.
   const oldSkill = join(home, '.gemini/config/skills/starling-swarm');
   // The installer as a newcomer runs it: no --no-verify. Resolves with its exit code, its output, and when each
@@ -102,6 +102,17 @@ test('install offers independent opt-outs and preserves a foreign command and sk
   assert.equal(readFileSync(f.cli, 'utf8'), 'foreign command\n');
   assert.equal(readlinkSync(f.skills[0]), foreignSkill);
   for (const path of f.skills.slice(1)) assert.equal(realpathSync(path), join(f.checkout, '.agents/skills/starling-swarm'));
+
+  // CLAUDE_CONFIG_DIR and CODEX_HOME overrides redirect their respective per-harness skill links.
+  const customClaude = join(f.home, 'custom-claude');
+  const customCodex = join(f.home, 'custom-codex');
+  execFileSync('bash', ['install.sh', '--hcom-bin', join(f.root, 'tools/hcom'), '--no-verify'], {
+    cwd: f.checkout,
+    env: { ...f.env, CLAUDE_CONFIG_DIR: customClaude, CODEX_HOME: customCodex },
+    encoding: 'utf-8',
+  });
+  assert.equal(realpathSync(join(customClaude, 'skills/starling-swarm')), join(f.checkout, '.agents/skills/starling-swarm'));
+  assert.equal(realpathSync(join(customCodex, 'skills/starling-swarm')), join(f.checkout, '.agents/skills/starling-swarm'));
 });
 
 test('install makes no link in ~/.gemini/config/skills, and removes an older install\'s link there only when it is its own', t => {
@@ -111,7 +122,7 @@ test('install makes no link in ~/.gemini/config/skills, and removes an older ins
   // TMPDIR itself may contain ".gemini" (e.g. an Antigravity scratch dir); strip f.root so only HOME entries match.
   const stripRoot = s => s.replaceAll(f.root, '<tmp>');
 
-  // A fresh install: two skill links, and nothing under ~/.gemini.
+  // A fresh install: three skill links, and nothing under ~/.gemini.
   const fresh = f.install();
   for (const path of f.skills) assert.equal(realpathSync(path), ours);
   assert.equal(existsSync(join(f.home, '.gemini')), false, 'no folder is made for a link nothing reads');
@@ -240,11 +251,10 @@ test('the installed command resolves its checkout when called from another direc
   assert.equal(existsSync(join(dirname(f.cli), 'runtime')), false);
 });
 
-test('the installed skill carries its bird icon for Antigravity and Codex', t => {
+test('the installed skill carries its bird icon and Codex UI metadata for Antigravity and Codex', t => {
   const f = fixture(t);
   f.install();
-  const [, codex] = f.skills;
-  const antigravity = codex; // one folder for both: ~/.agents/skills
+  const [, codex, antigravity] = f.skills;
 
   // Antigravity reads metadata.logo from the SKILL.md frontmatter: a path inside the skill folder, never absolute.
   const frontmatter = readFileSync(join(antigravity, 'SKILL.md'), 'utf8').match(/^---\n([\s\S]*?)\n---\n/)[1];
@@ -252,9 +262,15 @@ test('the installed skill carries its bird icon for Antigravity and Codex', t =>
   assert.equal(logo, 'assets/starling.svg');
   assert.deepEqual(frontmatter.match(/^[a-z_-]+(?=:)/gm), ['name', 'description', 'metadata'], 'only metadata is added to the frontmatter');
 
-  // Codex reads interface.icon_small and icon_large from agents/openai.yaml: relative paths under assets/.
+  // Codex reads interface metadata and relative icon paths under assets/ from agents/openai.yaml.
   const openai = readFileSync(join(codex, 'agents/openai.yaml'), 'utf8');
   assert.match(openai, /^interface:\n/);
+  const displayName = openai.match(/^  display_name: "([^"]+)"$/m)?.[1];
+  const shortDescription = openai.match(/^  short_description: "([^"]+)"$/m)?.[1];
+  const defaultPrompt = openai.match(/^  default_prompt: "([^"]+)"$/m)?.[1];
+  assert.equal(displayName, 'Starling Swarm');
+  assert.ok(shortDescription && shortDescription.length >= 25 && shortDescription.length <= 64, `short_description must be 25-64 chars: ${shortDescription}`);
+  assert.ok(defaultPrompt && defaultPrompt.includes('$starling-swarm'), `default_prompt must reference $starling-swarm: ${defaultPrompt}`);
   for (const field of ['icon_small', 'icon_large']) {
     const icon = openai.match(new RegExp(`^  ${field}: "\\./(assets/[^"]+)"$`, 'm'))?.[1];
     assert.equal(icon, logo, `${field} is the same file Antigravity draws`);

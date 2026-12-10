@@ -1,3 +1,6 @@
 interface:
+  display_name: "Starling Swarm"
+  short_description: "Coordinate a cross-harness Starling coding swarm"
   icon_small: "./assets/starling.svg"
   icon_large: "./assets/starling.svg"
+  default_prompt: "Use $starling-swarm to lead a cross-harness Starling swarm on this goal."
