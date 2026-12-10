@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -80,4 +80,45 @@ test('up sizes the real launch from ready work, eligible workers, and available 
   writeFileSync(join(fixture, 'roster.json'), 'unreadable');
   await assert.rejects(up('--ready', '5'), /readable roster/);
   assert.equal(launches().length, afterQueue);
+});
+
+test('replanning from the project or a subdirectory keeps its registered swarm and staffing limit', async t => {
+  const { fixture, env, roster, calls } = fixtureOf(t);
+  for (const path of ['adapter', 'bridge', 'ui', 'templates']) cpSync(join(root, path), join(fixture, path), { recursive: true });
+  const project = mkdtempSync(join(dirname(fixture), 'report-builder-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const subdir = join(project, 'src');
+  mkdirSync(subdir);
+  const swarm = 'reports-2';
+  const registration = { id: swarm, directory: project, goal: 'Run at most two workers.', lead: { provider: 'Codex', handle: 'chief' } };
+  const registryFile = join(fixture, 'runtime', 'swarms.json');
+  const register = swarms => writeFileSync(registryFile, JSON.stringify({ swarms }));
+  const registry = () => JSON.parse(readFileSync(registryFile, 'utf8')).swarms;
+  register({ [swarm]: registration });
+  roster([row('chief', 'codex', 'active', swarm)]);
+  const stage = { lifecycle: { state: 'running' }, work: { utilization: { active: 0 },
+    requests: Array.from({ length: 5 }, () => ({ type: 'backlog', state: 'open' })) } };
+  const server = createServer((req, res) => {
+    res.setHeader('connection', 'close');
+    res.end(JSON.stringify(req.url === '/api/health' ? { ok: true, root: fixture } : { stage, swarms: [{ id: swarm, stage }] }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const up = (cwd, ...flags) => exec(process.execPath, [join(fixture, 'starling'), 'up', '--antigravity', '0', ...flags],
+    { cwd, env: { ...env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, STARLING_PORT: String(server.address().port) } });
+  for (const [cwd, width] of [[project, 'queue'], [subdir, '8']]) {
+    const { stdout } = await up(cwd, '--ready', width, '--task', 'Build eight independent reports.');
+    assert.match(stdout, /Staffing reports-2: 2 workers/);
+    assert.deepEqual(Object.keys(registry()), [swarm]);
+    assert.equal(registry()[swarm].directory, project);
+    assert.equal(registry()[swarm].lead.handle, 'chief');
+  }
+  assert.ok(calls().filter(args => Number(args[1]) > 0).every(args => args[args.indexOf('--tag') + 1] === swarm));
+  register({ [swarm]: registration, another: { ...registration, id: 'another' } });
+  await assert.rejects(up(subdir, '--ready', '2'), /2 swarms use.*--swarm/);
+
+  register({});
+  const fresh = await up(project, '--ready', '1');
+  assert.match(fresh.stdout, /1 worker\b/);
+  assert.equal(Object.values(registry())[0].directory, project, 'a fresh project can still start with a known width');
 });

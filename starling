@@ -136,10 +136,11 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
  * home swarm, as before. Two swarms registered on that folder: the command asks, it does not pick.
  * The Starling checkout is the home swarm's folder whatever is registered on it (swarms started with no folder
  * of their own sit there, and every bird in a worktree is below it): the walk ends there with ''.
+ * A staffing replan also checks registered ownership of the checkout itself.
  * Says once on stderr which swarm the folder gave, so that a wrong pick is seen.
  */
 let folderSwarmSaid = false;
-function swarmOfCwd() {
+function swarmOfCwd({ includeCheckout = false } = {}) {
   const real = path => { try { return realpathSync(path); } catch { return resolve(path); } };
   const byFolder = new Map();
   for (const [id, swarm] of Object.entries(loadSwarmsRegistry(RUNTIME_DIR).swarms)) {
@@ -150,7 +151,7 @@ function swarmOfCwd() {
   const here = real(process.cwd());
   const checkout = real(ROOT);
   for (let folder = here; ; folder = dirname(folder)) {
-    if (folder === checkout) return '';
+    if (folder === checkout && !includeCheckout) return '';
     const ids = byFolder.get(folder);
     if (ids?.length > 1) {
       throw new Error(`${ids.length} swarms use ${folder === here ? 'this folder' : `the folder ${folder}`} (${ids.sort().join(', ')}). Say which with --swarm <id>.`);
@@ -160,7 +161,7 @@ function swarmOfCwd() {
       folderSwarmSaid = true;
       return ids[0];
     }
-    if (dirname(folder) === folder) return '';
+    if (folder === checkout || dirname(folder) === folder) return '';
   }
 }
 
@@ -1056,6 +1057,9 @@ async function cmdUp(args) {
   const cwd = process.cwd();
   const relToRoot = relative(ROOT, cwd);
   const outsideRoot = Boolean(relToRoot) && (relToRoot === '..' || relToRoot.startsWith(`..${sep}`) || isAbsolute(relToRoot));
+  // A resize belongs to the running swarm, including one registered under a custom
+  // slug. A fresh, unregistered folder still takes its name from the folder below.
+  if (ready !== undefined && !swarmId && !explicitDir) swarmId = swarmOfCwd({ includeCheckout: true });
   const implicitDir = !explicitDir && !swarmId && !sameFolder(cwd, ROOT) && outsideRoot ? cwd : '';
   const selectedDir = explicitDir || implicitDir;
   const requestedId = swarmId
@@ -1200,7 +1204,7 @@ async function cmdUp(args) {
   const problems = { claude: '', codex: '' };
   const available = { claude: true, codex: true };
   const plan = automatic ? (await import('./bridge/spawn-launch.mjs')).estimateStaffing({
-    goal: swarmGoal || taskHint || registered?.goal || '', ready,
+    goal: swarmGoal || registered?.goal || taskHint || '', ready,
   }) : null;
   for (const [harness, want] of [['claude', wantClaude], ['codex', wantCodex], ['antigravity', wantAgy]]) {
     const autoProvider = automatic && harness !== 'antigravity';
@@ -1230,7 +1234,7 @@ async function cmdUp(args) {
     const targets = allocateStaffing({ target: plan.target, have: { claude: haveClaude, codex: haveCodex }, available });
     wantClaude = targets.claude;
     wantCodex = targets.codex;
-    console.log(`Staffing ${effectiveSwarmId}: ${plan.target} workers (${fromQueue ? 'live work queue; ' : ''}${plan.reason}). Claude ${wantClaude}, Codex ${wantCodex}; ${haveClaude + haveCodex} already in the swarm.`);
+    console.log(`Staffing ${effectiveSwarmId}: ${plan.target} worker${plan.target === 1 ? '' : 's'} (${fromQueue ? 'live work queue; ' : ''}${plan.reason}). Claude ${wantClaude}, Codex ${wantCodex}; ${haveClaude + haveCodex} already in the swarm.`);
   }
   const addClaude = wantClaude - haveClaude;
   const addCodex = wantCodex - haveCodex;

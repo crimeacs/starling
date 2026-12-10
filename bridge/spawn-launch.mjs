@@ -37,7 +37,10 @@ function countValue(text) {
 export function estimateStaffing({ goal = '', ready } = {}) {
   const text = String(goal);
   const limits = [...text.matchAll(workerLimit), ...text.matchAll(concurrencyLimit)].map(match => countValue(match[1]));
-  if (/\bone at a time\b|\b(?:run|process|work) (?:them |these )?(?:sequentially|serially)\b/i.test(text)) limits.push(1);
+  const serial = /\bone at a time\b|\b(?:run|process|work) (?:them |these )?(?:sequentially|serially)\b/i;
+  const singleWorker = /\b(?:use|using|with|only|just) (?:a single|one|1) (?:worker|bird|agent)\b(?!\s+(?:per|for each|on each)\b)/i;
+  const noParallel = /\b(?:do not|don't|never) (?:run|work|execute|process)(?:\s+[^.!?;:\n]{1,80}?)?\s+in parallel\b/i;
+  if (serial.test(text) || singleWorker.test(text) || noParallel.test(text)) limits.push(1);
   const requested = requestedWorkers.exec(text);
   const fixed = requested && !/\b(?:not|never|don't)\s*$/i.test(text.slice(0, requested.index)) ? countValue(requested[1]) : null;
   if (fixed != null) limits.push(fixed);
@@ -69,7 +72,7 @@ export function estimateStaffing({ goal = '', ready } = {}) {
       listIndent ??= item[1].length;
       if (item[1].length === listIndent) widest = Math.max(widest, ++listWidth);
     } else {
-      inList = /\b(?:in parallel|independent (?:tasks|slices|checks|reviews|workstreams)|parallel (?:tasks|slices|checks|reviews|workstreams)|workstreams):\s*$/i.test(line);
+      inList = !/\b(?:not|never|avoid|don't)\b/i.test(line) && /\b(?:in parallel|independent (?:tasks|slices|checks|reviews|workstreams)|parallel (?:tasks|slices|checks|reviews|workstreams)|workstreams):\s*$/i.test(line);
       listIndent = null;
       listWidth = 0;
     }
