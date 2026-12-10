@@ -24,8 +24,9 @@ from source with Rust (`cargo`): about 11 minutes and 760 MB of disk. `./install
 test suite (*not run* for this page; earlier runs took 12 to 16 minutes on a busy laptop and can fail a suite on
 timing alone).
 
-Outside the Starling folder the installer makes three links: `~/.local/bin/starling`, and the `starling-swarm`
-skill in `~/.claude/skills` (for Claude Code) and `~/.agents/skills` (for Codex and Antigravity). An install up
+Outside the Starling folder the installer makes four links: `~/.local/bin/starling`, and the `starling-swarm`
+skill in `~/.claude/skills` (for Claude Code), `~/.codex/skills` (for Codex) and `~/.agents/skills` (for Codex
+and Antigravity). An install up
 to v0.1.1 also linked `~/.gemini/config/skills`, which Antigravity does not read; the installer removes that
 link if it points at this folder. `./install.sh --no-link` and
 `./install.sh --no-skill` skip them. If your shell does not find `starling`, add `~/.local/bin` to your `PATH`;
@@ -35,7 +36,7 @@ the installer prints the line.
 missing. When a harness is missing or not logged in, the install ends with a line such as "Installed. Fix the 1
 problem above before up/spawn."
 
-To remove Starling, delete the three links and the Starling folder. A swarm leaves a `PROJECT_ROOM.md` in the
+To remove Starling, delete the four links and the Starling folder. A swarm leaves a `PROJECT_ROOM.md` in the
 repo it worked on, and a swarm started from the Starling folder itself without `--dir` creates
 `~/.starling/rooms`.
 

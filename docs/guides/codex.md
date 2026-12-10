@@ -10,12 +10,12 @@ itself does is written from reading Starling's code and Codex's source, not from
 ## Before you start
 
 Install Starling once ([terminal guide](terminal.md#install-and-remove)). The installer links a skill named
-`starling-swarm` into `~/.agents/skills`, the folder Codex reads a user's skills from, and links `starling` into
-`~/.local/bin`. From the repo you want to work on:
+`starling-swarm` into `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills`, where Codex reads a
+user's skills, and links `starling` into `~/.local/bin`. From the repo you want to work on:
 
 ```bash
 starling doctor
-ls ~/.agents/skills/starling-swarm
+ls ~/.codex/skills/starling-swarm
 ```
 
 In Codex, `/skills` lists the skills it found (*not run*).

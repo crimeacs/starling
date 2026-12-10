@@ -20,7 +20,7 @@ one. Then run `starling up` in any project directory: the folder name becomes th
 Pass `--dir` or `--swarm` to pick a directory or registered swarm explicitly.
 
 New harness sessions find the `starling-swarm` skill through links in `~/.claude/skills` (or
-`$CLAUDE_CONFIG_DIR/skills`) and `~/.agents/skills`, which Codex and Antigravity both read. `./install.sh --no-link
+`$CLAUDE_CONFIG_DIR/skills`), `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills`. `./install.sh --no-link
 --no-skill` skips them. The installer leaves existing files and links from other checkouts alone. To remove its
 links later, `unlink` each one whose `readlink` target is this checkout.
 

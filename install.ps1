@@ -157,7 +157,8 @@ if (-not $NoLink) {
 if (-not $NoSkill) {
   $skill = Join-Path $Root '.agents\skills\starling-swarm'
   $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
-  foreach ($dest in @((Join-Path $claudeDir 'skills\starling-swarm'), (Join-Path $env:USERPROFILE '.agents\skills\starling-swarm'))) {
+  $codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+  foreach ($dest in @((Join-Path $claudeDir 'skills\starling-swarm'), (Join-Path $codexDir 'skills\starling-swarm'), (Join-Path $env:USERPROFILE '.agents\skills\starling-swarm'))) {
     $item = Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
     if ($null -ne $item) {
       $target = if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { ($item.Target -join '') } else { '' }

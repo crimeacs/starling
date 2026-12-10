@@ -320,6 +320,8 @@ test('static contracts: install.ps1, live-room-check.mjs, project-to-swarm-board
   assert.match(ps1, /--instance-name/);
   assert.match(ps1, /leaving existing entry at \$Path/);
   assert.match(ps1, /CLAUDE_CONFIG_DIR/);
+  assert.match(ps1, /CODEX_HOME/);
+  assert.match(ps1, /Join-Path \$codexDir 'skills\\starling-swarm'/);
   assert.match(ps1, /Get-Item -LiteralPath \$dest -Force/);
 
   const liveRoom = readFileSync(join(REPO, 'adapter', 'live-room-check.mjs'), 'utf8');
