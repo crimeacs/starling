@@ -5,28 +5,70 @@ commit. The same rule applies to people and to the agents ("birds") in a swarm.
 
 ## Set up
 
+Use Node 22.13+ (built-in SQLite) and Git 2.38+. [AGENTS.md](AGENTS.md) maps the
+main code paths and describes how to work alongside other sessions.
+Starling uses ES modules and the Node standard library. Keep it free of npm dependencies.
+
 ```bash
 git clone https://github.com/crimeacs/starling.git starling && cd starling
-./install.sh          # checks Node, git and your harnesses, installs hcom, runs a short smoke check
-./starling verify     # the full test suite; it must be green before and after your change
+./starling verify --quick
 ```
 
-Starling has no npm dependencies and should stay that way. Use Node's standard library, and put tests next to
-the code they cover (`*.test.mjs`) so `./starling verify` picks them up.
+The quick check exercises the board, projection, coordination rules and documented CLI examples.
+It needs no login, hcom, running bridge or installation. Use `./starling verify --quick --json`
+for per-suite results and timings. The docs check uses Bash.
+On Windows run `node starling verify --quick` from Git Bash.
 
-The installer also links `~/.local/bin/starling` to this checkout and prints the shell `PATH` line if you need
-one. Then run `starling up` in any project directory: the folder name becomes the swarm ID, your
-`PROJECT_ROOM.md` is kept (or created from the template), and `starling board --swarm <id>` opens the board.
-Pass `--dir` or `--swarm` to pick a directory or registered swarm explicitly.
+For the full suite, [choose your working branch](#make-a-change) first and check the
+[installation prerequisites](README.md#install). Each worktree has its own ignored `runtime/`,
+but the acceptance suite can still probe a bridge on port 4399. On macOS or Linux,
+run the following in your fresh worktree. Using an unused port skips live board checks.
 
-New harness sessions find the `starling-swarm` skill through links in `~/.claude/skills` (or
-`$CLAUDE_CONFIG_DIR/skills`), `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills`. `./install.sh --no-link
---no-skill` skips them. The installer leaves existing files and links from other checkouts alone. To remove its
-links later, `unlink` each one whose `readlink` target is this checkout.
+```bash
+./install.sh --no-link --no-skill
+STARLING_PORT=1 ./starling verify
+```
+
+The installer runs `./starling verify --smoke` to check installed hcom and the demo server.
+Run the full suite before and after code changes. It takes several minutes. Some live checks
+can print a skip reason on a passing line. Include those reasons in your handoff. There is no
+need to start a swarm to clear a skip. If a check fails, use the printed rerun command to see the full error.
+For an intended live check, run `./starling verify` in the corresponding checkout with its bridge port.
+
+For a personal install, plain `./install.sh` also links the CLI and the `starling-swarm` skill.
+It preserves existing entries from other checkouts. See [install and remove](docs/guides/terminal.md#install-and-remove)
+for the link locations and [starting a swarm](README.md#start-from-your-agent) for live operation.
+
+## Focused checks
+
+Choose the row for the behavior you changed. Put regression tests beside the code
+(`*.test.mjs`) or in `validation/` for cross-module behavior. Add new product suites to
+`fullSuites` inside `cmdVerify` in [starling](starling). A filename alone won't register a test.
+
+| Change | Where to look | Run from the checkout root |
+| --- | --- | --- |
+| Command or flag | `CLI_COMMANDS`, `CLI_GROUPS`, handlers in `starling` | `node --test validation/cli-regressions.test.mjs` |
+| CLI examples or agent instructions | [AGENTS.md](AGENTS.md), README and guides | `node --test validation/docs-commands.test.mjs` |
+| Verification modes and timeouts | `cmdVerify` | `node --test validation/verify-slow.test.mjs` |
+| Worker startup and sizing | `bridge/spawn-launch.mjs`, CLI staffing | `node --test bridge/spawn-launch.test.mjs validation/staffing-cli.test.mjs` |
+| Journal, tasks and review | `adapter/project-hcom.mjs`, `visual-beats.mjs`, `ams.mjs` | `node --test adapter/acceptance.test.mjs adapter/ams.test.mjs adapter/live-swarm.test.mjs` |
+| Bridge, snapshots and recovery from I/O errors | `bridge/live-starling-server.mjs`, `resilient-io.mjs` | `node --test validation/bridge-resilience.test.mjs` |
+| Stage, inspector and replay | [UI notes](ui/README.md), `bridge/demo-server.mjs` | `node ui/validate-ui.mjs` and `node --test ui/flock-stage.test.mjs bridge/demo.test.mjs` |
+| [Repair policy](docs/recovery.md) | `bridge/recovery.mjs`, `recovery-policy.mjs` | `node --test bridge/recovery-policy.test.mjs validation/recovery.test.mjs` |
+| [Worktrees and merges](docs/git-flight.md) | `git/flight.mjs` | `node --test git/flight.test.mjs` |
+| Install or skill links | `install.sh`, `install.ps1`, `install/hcom-starling.patch` | `node --test validation/global-install.test.mjs bridge/windows-port.test.mjs` |
+
+For launch and dispatch tests, [fixtureOf](validation/harness-fixture.mjs) supplies a temporary
+checkout, fake harnesses and a log of hcom calls. Many fixtures copy a fixed list of modules.
+When adding a top-level import, check the fixture's copy list if CLI help fails there.
+
+For benchmark changes, follow the experiment's reproduction instructions, e.g.
+[repair scoring](bench/recovery/README.md#reproduce-locally) or
+[route exchange](bench/route-exchange/REPRODUCE.md). The product suite doesn't run those trials.
 
 ## Make a change
 
-1. Create your branch and folder, and work there (for example, as `@heron`):
+1. If you need a branch and worktree, create them from the root checkout (for example, as `@heron`):
    ```bash
    ./starling git start @heron            # creates branch bird/heron in .worktrees/heron
    cd .worktrees/heron
@@ -39,7 +81,7 @@ links later, `unlink` each one whose `readlink` target is this checkout.
    git add bridge/doctor.mjs
    git commit -m "doctor: describe your change"
    ```
-3. Run `./starling verify` before every code commit. If a suite fails for a reason outside your change, put
+3. Run the [full suite](#set-up) before every code commit. If a suite fails for a reason outside your change, put
    the failing line in your review request. Do not skip or weaken the test.
 4. Never rewrite shared history: no `git push --force`, no `git rebase` of commits others have, no
    `git reset --hard` or `git stash` on files you do not own.

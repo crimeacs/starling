@@ -1,10 +1,23 @@
-# Code-drawn starlings and the compact Swarm board
+# Starling board and components
+
+To see the board that ships, run `./starling demo --no-open` from the repo root and
+open the printed URL. It serves the real board with scripted events and no live agents.
+Stop the replay with Ctrl-C. Check both themes and the affected interaction in a browser.
+
+The live page comes from `CLIENT_HTML` in [the bridge](../bridge/live-starling-server.mjs).
+[The demo](../bridge/demo-server.mjs) reads that same HTML. When adding a browser
+module, serve it from both servers. Open tabs use `UI_VERSION` to detect a new client.
+See [focused checks](../CONTRIBUTING.md#focused-checks) for the mock and replay tests.
+
+## Standalone component demo
 
 This folder draws Starling's birds and the compact board that lists them. The birds are drawn in code, to SVG or Canvas, with no image files, downloaded fonts, or framework dependencies.
 
 To see it, double-click **[demo.html](demo.html)**. It needs no server and makes no provider calls. Pick **3, 24, or 50 simulated outer agents**, select a row, and send a message. Demo messages stay in the page and are marked simulated. "Open native session" is disabled because the demo has no native-session adapter.
 
-This is presentation code. It provides no live bridge or server and installs no pane extension. The Antigravity pane's mixed-harness integration API is still unverified.
+This standalone page has no live connection. Edit its source modules and rebuild it with
+`node ui/build-demo.mjs` from the repo root. Changes to the live board can be tested
+through the scripted replay above.
 
 ## Draw a bird
 

@@ -1,4 +1,7 @@
-# Reproduce and use the tested changes
+# Reproducing the original hcom experiments
+
+> **Archived prototype instructions.** Run today's [focused checks](../CONTRIBUTING.md#focused-checks)
+> for Starling. The installer uses [install/hcom-starling.patch](../install/hcom-starling.patch).
 
 This directory contains source patches, disposable test drivers, results, and a passive Mac preflight. It contains no executable hcom build, agent credentials, provider transcripts, or Google renderer assets.
 
@@ -86,8 +89,8 @@ python3 -B "/absolute/path/to/handover/validation/messaging/campaign.py" \
 
 Keep new result files separate from the supplied evidence. The expected failures in baseline reports establish the defects; they are not failed patched gates.
 
-## 4. Move to the real collaboration proof
+## Limits of this evidence
 
-Return to `FIRST_MILESTONE.md`. Choose the actual locally built hcom entrypoint deliberately and verify environment/saved dev-root overrides so launch does not silently select another build. Preserve existing runtime configuration; the first agy launch can install persistent hooks. Use the same selected room/state for all three participants, with normal authentication and native controls.
-
-The next test is a useful task across three real harnesses and their native children. These isolated checks do not establish Mac terminal behavior, installed provider compatibility, mixed Swarm rendering, or M1 capacity.
+These isolated checks did not establish Mac terminal behavior, installed provider compatibility,
+mixed Swarm rendering or M1 capacity. See the [current Antigravity guide](../docs/guides/antigravity.md)
+for the supported integration.

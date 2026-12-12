@@ -14,7 +14,7 @@
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
- *   ./starling verify [--smoke] [--json]   (--smoke: two checks in a few seconds, what ./install.sh runs)
+ *   ./starling verify [--quick|--smoke] [--json]   (--quick: no install, --smoke: installer checks)
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
@@ -3028,10 +3028,21 @@ async function verifySmoke(wantJson) {
   setTimeout(() => process.exit(), 2000).unref();
 }
 
+function suiteFailure(err) {
+  const output = String(err.stderr || err.stdout || err.message || err).trim();
+  if (output.length <= 400) return output;
+  // Long node:test reports often start with pages of passing checks. Prefer the
+  // final spec reporter failure block, or the first failed TAP test on older Node.
+  const summary = output.lastIndexOf('✖ failing tests:');
+  const start = summary >= 0 ? summary : output.search(/^(?:not ok \d+\b|✖ )/m);
+  return output.slice(Math.max(0, start)).slice(0, 400);
+}
+
 async function cmdVerify(args) {
   const wantJson = args.includes('--json');
   if (args.includes('--smoke')) return verifySmoke(wantJson);
-  const suites = [
+  const quick = args.includes('--quick');
+  const fullSuites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
     ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
     ...(existsSync(join(ROOT, 'ui', 'flock-stage.test.mjs'))
@@ -3217,6 +3228,15 @@ async function cmdVerify(args) {
       : []),
   ];
 
+  // A fresh clone can run these without runtime/, a listening socket, hcom or a harness.
+  // Reuse the full suite's timeouts. If a guarded file is missing, still try it so the
+  // caller gets a failure naming the file instead of passing with fewer checks.
+  const suites = quick ? [
+    'ui/validate-ui.mjs', 'ui/flock-stage.test.mjs', 'adapter/acceptance.test.mjs', 'adapter/ams.test.mjs',
+    'bridge/assignment.test.mjs', 'bridge/goal-ties.test.mjs', 'bridge/recovery-policy.test.mjs',
+    'validation/docs-commands.test.mjs',
+  ].map(file => fullSuites.find(([name]) => name === file) ?? [file, join(ROOT, file)]) : fullSuites;
+
   const results = [];
   const tStart = performance.now();
   // A busy machine (a running swarm is one) can push a healthy suite past its cap. A suite that times
@@ -3236,11 +3256,12 @@ async function cmdVerify(args) {
       return {
         ok: false,
         timedOut: err.code === 'ETIMEDOUT',
-        error: String(err.stderr || err.stdout || err.message || err).trim().slice(0, 400),
+        error: suiteFailure(err),
       };
     }
   };
-  if (!wantJson) console.log(`Running ${suites.length} suites, one at a time. Each is printed as it finishes.`);
+  const label = quick ? 'quick ' : '';
+  if (!wantJson) console.log(`Running ${suites.length} ${label}suites, one at a time. Each is printed as it finishes.`);
   for (const [name, scriptPath, baseTimeout = 25000] of suites) {
     const timeout = Math.round(baseTimeout * scale);
     const t0 = performance.now();
@@ -3258,18 +3279,18 @@ async function cmdVerify(args) {
     // Printed now, not at the end: the whole run takes minutes.
     const r = results.at(-1);
     if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
-    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
+    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}\n    Rerun: node ${r.name}`);
   }
   const totalMs = Math.round(performance.now() - tStart);
   const passed = results.filter(r => r.ok).length;
   const ok = passed === results.length;
   const slowCount = results.filter(r => r.slow).length;
   const summary = ok
-    ? `PASS: All ${results.length}/${results.length} Starling verification suites passed in ${totalMs}ms${slowCount ? ` (${slowCount} slow: passed on a rerun; the machine is busy)` : ''}.`
-    : `FAIL: ${passed}/${results.length} suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
+    ? `PASS: All ${results.length}/${results.length} Starling ${label}verification suites passed in ${totalMs}ms${slowCount ? ` (${slowCount} slow: passed on a rerun; the machine is busy)` : ''}.`
+    : `FAIL: ${passed}/${results.length} ${label}suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
 
   if (wantJson) {
-    console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
+    console.log(JSON.stringify({ ok, ...(quick && { quick }), passed, total: results.length, totalMs, summary, suites: results }, null, 2));
   } else {
     console.log(summary);
   }
@@ -4323,7 +4344,7 @@ const CLI_COMMANDS = {
     switches: '--dry-run', values: '--swarm --as', min: 1, max: 1, noun: '@<bird>',
   }],
   bench: ['[--json]', { switches: '--json' }],
-  verify: ['[--smoke] [--json] (the full test suite; --smoke runs two quick checks instead)', { switches: '--json --smoke' }],
+  verify: ['[--quick|--smoke] [--json] (full suite by default, --quick uses Node and Bash, --smoke checks installed hcom and the demo)', { switches: '--json --quick --smoke' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   new: ['[--url]', { switches: '--url' }],
@@ -4494,6 +4515,9 @@ function validateInvocation([command = 'status', ...args]) {
   if (sub === 'spawn' && !['claude', 'codex', 'antigravity', 'agy'].includes((before[0] || '').toLowerCase())) {
     cliUsageError(label, 'Specify claude, codex, or antigravity before the options.');
   }
+  if (sub === 'verify' && before.includes('--quick') && before.includes('--smoke')) {
+    cliUsageError(label, 'Choose either --quick or --smoke.');
+  }
   if (sub === 'end' && !positions.length && !options.has('--swarm') && !swarmOfCwd()) {
     cliUsageError(label, 'Missing swarm id. Pass --swarm <id>, or run it from the swarm\'s folder.');
   }
@@ -4559,8 +4583,8 @@ async function runStarling() {
     console.log(JSON.stringify(pairwiseCases(dimensions)));
     return;
   }
-  // The demo and room move manage their own state. Help and argument errors never initialize runtime.
-  if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move')) {
+  // Quick checks need no state. The demo and room move manage their own.
+  if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move') && !(sub === 'verify' && rest.includes('--quick'))) {
     mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
   }
   if (sub === 'up') await cmdUp(rest);

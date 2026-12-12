@@ -1,5 +1,7 @@
 # Collaboration-first build brief
 
+> **Archived prototype brief.** For current development, start with [AGENTS.md](AGENTS.md).
+
 ## 1. What the user asked for
 
 The user enjoyed Antigravity's Swarm UI and wants a larger swarm combining actual Claude Code, Codex, and Antigravity sessions on their Mac. Each outer harness must retain its own native subagents. They prefer reusing the existing pane to avoid mistakes in replication, and are open to a branch if needed.
