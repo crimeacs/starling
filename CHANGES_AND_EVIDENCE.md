@@ -1,5 +1,7 @@
 # De-risking sprint: what now has evidence
 
+> **Archived prototype results.** For current checks, see [CONTRIBUTING.md](CONTRIBUTING.md#focused-checks).
+
 Updated December 3, 2026. **The communication candidate now has actual source fixes and reproducible checks. The three-provider Mac product is still the next milestone.**
 
 ## Native character UI added to this revision

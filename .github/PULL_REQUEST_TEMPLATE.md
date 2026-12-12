@@ -4,7 +4,8 @@
 
 ## How you checked it
 
-<!-- For code changes, paste the ./starling verify summary, including any suite that failed. -->
+<!-- For code changes, paste the full ./starling verify summary. Include failures and live checks
+     marked skipped, even on PASS lines. Label --quick or --smoke results separately. -->
 
 ```text
 Commands:

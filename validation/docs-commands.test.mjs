@@ -1,26 +1,27 @@
-// R17: the Starling commands and flags that README.md and docs/guides/ show exist, so the pages cannot drift.
+// Check the Starling commands in the operator, agent and contributor guides against CLI help.
 // Run: node --test validation/docs-commands.test.mjs
 //
 // What is checked, and against what:
 //   - A command: a line of a fenced block, or an inline code span, that starts with `starling` or `./starling`
-//     (and `./install.sh` for the installer's flags). Checked against the CLI's own usage,
+//     (also `node starling`, a STARLING_PORT override, and `./install.sh` for the installer's flags).
+//     Checked against the CLI's own usage,
 //     `./starling <command> --help`, which prints the usage line and starts nothing. The command or action must
 //     have a usage line and each flag must be in it. Where the usage names a fixed list for the first word after
 //     the command (`spawn <claude|codex|antigravity>`), the page's word must be one of the list.
 //   - A flag named alone: an inline code span that starts with `--` (`--codex 0`, `--no-link`). The page does not
 //     say which command it belongs to, so it must be in some usage line of the CLI or be a flag of install.sh.
 // What is not checked: prose, a flag's value, other positional words, and whether a command does what the page
-// says. Nothing here runs a command.
+// says. We query CLI help and check Bash syntax without running any examples.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const PAGES = ['README.md', ...readdirSync(join(root, 'docs', 'guides')).filter(name => name.endsWith('.md')).sort().map(name => `docs/guides/${name}`)];
-const STARTS = /^(?:\$\s+)?((?:\.\/)?starling|\.\/install\.sh)(?=\s|$)/;
+const STARTS = /^(?:\$\s+)?(?:STARLING_PORT=\d+\s+)?((?:\.\/|node\s+)?starling|\.\/install\.sh)(?=\s|$)/;
 
 // Shell words: quotes keep their spaces, and an unquoted " # " starts a comment.
 function words(line) {
@@ -190,6 +191,8 @@ test('COUNTERFACTUAL: a flag (on a command or alone), a command, an action, a ha
   ]);
   const real = 'Leave one out with `--codex 0`; `--no-link` skips the link; `--worktree` gives a branch; pass `--trust`. `starling spawn claude --swarm myapp`, `starling spawn <claude|codex|antigravity> --swarm myapp`';
   assert.deepEqual(commandsIn(real).map(problemOf), [null, null, null, null, null, null]);
+  const checkout = 'Use `node starling verify --quick` or `STARLING_PORT=1 ./starling verify --typo`.';
+  assert.deepEqual(commandsIn(checkout).map(problemOf), [null, '"verify" has no --typo in its usage']);
 });
 
 function bashBlocksIn(markdown) {
@@ -210,8 +213,8 @@ function bashBlocksIn(markdown) {
   return blocks;
 }
 
-test('CONTRIBUTING.md and SECURITY.md show valid commands and copyable bash blocks', () => {
-  for (const page of ['CONTRIBUTING.md', 'SECURITY.md']) {
+test('agent, contributor and security instructions show valid commands and copyable bash blocks', () => {
+  for (const page of ['AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md']) {
     const markdown = readFileSync(join(root, page), 'utf-8');
     const problems = [];
     for (const command of commandsIn(markdown)) {
@@ -233,4 +236,18 @@ test('CONTRIBUTING.md and SECURITY.md show valid commands and copyable bash bloc
   }
   // COUNTERFACTUAL: unquoted angle-bracket placeholders fail bash -n.
   assert.throws(() => execFileSync('bash', ['-n', '-c', './starling git review @<your-handle>'], { stdio: 'pipe' }));
+});
+
+test('Claude imports the shared instructions and the focused Node checks point to real files', () => {
+  assert.match(readFileSync(join(root, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md\s*$/m);
+  for (const page of ['AGENTS.md', 'CONTRIBUTING.md']) {
+    const markdown = readFileSync(join(root, page), 'utf8');
+    // Inspect paths only. Never execute a command copied from Markdown.
+    const files = [...markdown.matchAll(/`node (?:--test )?([^`\n]+)`/g)]
+      .flatMap(([, args]) => words(args)).filter(arg => arg.endsWith('.mjs'));
+    assert.ok(files.length, `${page}: expected a focused Node check`);
+    for (const file of files) {
+      assert.ok(statSync(join(root, file), { throwIfNoEntry: false })?.isFile(), `${page}: missing ${file}`);
+    }
+  }
 });

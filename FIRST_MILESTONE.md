@@ -1,16 +1,17 @@
 # First milestone: one goal, three real collaborators
 
-This is the next build target. It has not been executed.
+> **Archived prototype plan.** See [AGENTS.md](AGENTS.md) for today's workflow.
+> The old launcher proposal below is obsolete. Starling requires the official Google app for Antigravity.
 
 ## A. Inspect the actual environment
 
 Read existing project instructions. Identify the selected repository, macOS/chip/RAM, installed `claude`, `codex`, `agy`, and any `hcom` installation. Start with `bash validation/preflight/preflight.sh`; it does not execute these tools. Use existing authentication without collecting credential contents. Follow `validation/README.md` for the pinned source and patch. The 0.7.31 version label alone is insufficient; ordinary hcom help/version execution may also enter update-check logic.
 
-Use the same deliberately selected hcom state directory for the three participants. Keep it outside protected tool directories and outside an unrelated project; do not inadvertently give each worktree a different room. Inspect existing overrides before launch. The first hcom/agy launch can modify persistent Antigravity hooks; preserve the prior configuration and check coexistence as part of the real trial.
+The initial proposal used a single hcom state directory for all three participants.
 
 If no project has been selected, use an isolated small fixture for the communication proof rather than modifying an unrelated repository. Keep any chosen example and its synthetic nature explicit.
 
-The hcom README's basic launch forms are `hcom claude`, `hcom codex`, and `hcom agy`. Verify current help and local behavior before building around them. The handover does not contain an installer or invoke these commands automatically.
+For the supported integration, see the [Antigravity guide](docs/guides/antigravity.md).
 
 ## B. Prove one exchange first
 

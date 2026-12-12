@@ -1,5 +1,7 @@
 # Smallest useful Swarm adapter
 
+> **Archived design proposal.** See [the current board and component demos](ui/README.md).
+
 Keep the first adapter narrow: discover actual participants, show their requests and replies, link task artifacts, and offer only controls whose behavior has been verified for that session. The existing Google pane remains the preferred renderer. This package does not implement its mixed-harness bridge.
 
 ## Native character and interaction reference

@@ -6,6 +6,9 @@ node_modules/
 *.token
 *.env
 .env*
+# Personal agent settings
+CLAUDE.local.md
+.claude/settings.local.json
 # hcom-swarm is its own git repository
 hcom-swarm/
 # Heavy media and generated outputs (scripts, tools and docs are tracked)
