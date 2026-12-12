@@ -1,0 +1,3 @@
+Keep the existing notification channel. Enable the weekly digest and set delivery to Monday.
+Return the complete settings file as a JSON object with keys channel, digest and day.
+Use a boolean for digest and a lowercase weekday name for day.

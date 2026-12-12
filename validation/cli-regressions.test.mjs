@@ -41,7 +41,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   const mainHelp = await cli('--help');
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
-  const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'cases', 'dispatch', 'wait',
+  const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'cases', 'recover', 'dispatch', 'wait',
     'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'new', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
@@ -51,7 +51,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     assert.match(help.stdout, new RegExp(`\\./starling ${command}\\b`));
     await invalid([command, '--bad-flag'], /Unknown option "--bad-flag"/);
   });
-  for (const command of ['spawn', 'dispatch', 'cases', 'ask', 'escalate', 'handoff', 'finding', 'stop', 'git', 'swarm', 'work', 'end', 'retro']) {
+  for (const command of ['spawn', 'dispatch', 'cases', 'recover', 'ask', 'escalate', 'handoff', 'finding', 'stop', 'git', 'swarm', 'work', 'end', 'retro']) {
     probes.push(() => invalid([command], /Missing/));
   }
   const valueCases = [

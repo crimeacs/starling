@@ -1,0 +1,9 @@
+{
+  "category": "configuration",
+  "spec": "requirements.txt",
+  "files": ["settings.json"],
+  "verify": ["node", "verify.mjs"],
+  "first": "auto",
+  "patience": 1,
+  "attempts": 3
+}
