@@ -10,6 +10,7 @@
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<lead escalation>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
+ *   ./starling recover <plan.json> [--check] [--json]   (verified cross-model repairs)
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
@@ -2918,6 +2919,8 @@ async function cmdVerify(args) {
     ['validation/lead-inbox.test.mjs', join(ROOT, 'validation', 'lead-inbox.test.mjs')],
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     // The CLI and installer fixtures exercise startup in fresh processes.
+    ['bridge/recovery-policy.test.mjs', join(ROOT, 'bridge', 'recovery-policy.test.mjs')],
+    ['validation/recovery.test.mjs', join(ROOT, 'validation', 'recovery.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
     // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
     ['validation/capacity-cli.test.mjs', join(ROOT, 'validation', 'capacity-cli.test.mjs'), 60000],
@@ -4147,6 +4150,8 @@ const CLI_COMMANDS = {
   status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
+  recover: ['<plan.json> [--check] [--json]', { min: 1, max: 1, noun: 'trusted recovery plan', switches: '--check --json',
+    more: 'Run the plan’s trusted verifier and request repairs from local Codex and Claude CLIs. Source files stay untouched.\n  --check  Only verify the original files. No model calls.\n  See docs/recovery.md for the plan and verifier format.' }],
   dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
     more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
@@ -4366,6 +4371,35 @@ function validateInvocation([command = 'status', ...args]) {
 async function runStarling() {
   const { sub, rest, help } = validateInvocation(process.argv.slice(2));
   if (help) { console.log(help); return; }
+  if (sub === 'recover') {
+    const { recover } = await import('./bridge/recovery.mjs');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
+    try {
+      const checkOnly = rest.includes('--check');
+      const report = await recover(rest.find(a => !a.startsWith('-')), {
+        runtime: RUNTIME_DIR, checkOnly, capacity: harnessSpawnRefusal, signal: controller.signal,
+      });
+      if (rest.includes('--json')) console.log(JSON.stringify(report));
+      else {
+        console.log(`Original: ${report.initialPassed}/${report.total} checks passed.`);
+        for (const a of report.attempts) {
+          const change = a.gained ? ` (+${a.gained.length}, -${a.lost.length})` : '';
+          console.log(`${a.index}. ${a.model}: ${a.status}${change} · ${a.elapsedMs}ms${a.reason ? ' · ' + a.reason : ''}`);
+          if (a.salvage) console.log(`   Rechecked ${a.salvage.files.length} selected file(s) · ${a.salvage.status ?? 'verification-error'}`);
+        }
+        console.log(`Retained: ${report.passed}/${report.total} · ${report.best}`);
+        console.log(`Report: ${join(report.run, 'report.json')}`);
+      }
+      if (!checkOnly && !report.solved) process.exitCode = 1;
+    } finally {
+      process.off('SIGINT', cancel);
+      process.off('SIGTERM', cancel);
+    }
+    return;
+  }
   // The demo and room move manage their own state. Help and argument errors never initialize runtime.
   if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move')) {
     mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });

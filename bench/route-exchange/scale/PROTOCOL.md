@@ -1,0 +1,5 @@
+# Larger public cases
+
+Use every CVRPLIB X instance with dimension 400–499 (including depot), regardless of optimality status. Ten new instances, all disjoint from the earlier trials. Use only the exact DIMACS rounded inputs in manifest.json. Freeze identifiers, data digests and analysis locally before scoring. The synthetic run is already in progress.
+
+Reuse the five fixed arms, seeds 11, 47, 83, rotating order and 384 proposals from [the synthetic protocol](../confirmation/PROTOCOL.md). Score final distance. For each case take the mean of 100 × (control − merge) / control over the three paired seeds. Report all ten case effects, equal-weight mean, wins, ties and losses. Winner is the main comparator. Include filtered, serial and the single-session portfolio with equal transparency. This is a descriptive stress test on one fixed size range. Do not pool with synthetic or earlier data or infer population significance. No outcome exclusions or retries for poor performance. Recompute every plan's feasibility and distance. Solver CPU totals exclude grading and compilation.

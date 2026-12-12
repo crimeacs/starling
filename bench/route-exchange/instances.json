@@ -1,0 +1,86 @@
+{
+  "X-n200-k36": {
+    "optimum": 58578,
+    "sha256": "c9524bedaf4b9aac542538ca56fffd33ae935f667f3580fbd1d61f1c2c5988f9"
+  },
+  "X-n204-k19": {
+    "optimum": 19565,
+    "sha256": "5a32c193d08072abfe967a6e7582693d44238f05a4a3814902bf893cd80044db"
+  },
+  "X-n209-k16": {
+    "optimum": 30656,
+    "sha256": "56cc5baa783e30efe91cb22af399e16564b5433de6cd15dbb87289a72d0d024b"
+  },
+  "X-n214-k11": {
+    "optimum": 10856,
+    "sha256": "06b7785ed1286046fefdead4f108e92564ab968b21eae82e79509c5e0125ffcf"
+  },
+  "X-n219-k73": {
+    "optimum": 117595,
+    "sha256": "36099c8e8dcfa8318b1fdf7601aa0449ffdf45f4cc08ae6b65200637a59aa31b"
+  },
+  "X-n223-k34": {
+    "optimum": 40437,
+    "sha256": "279877f821a1fc20e3baa0e12fd006eb898622e69b475762306b00b71e77565c"
+  },
+  "X-n228-k23": {
+    "optimum": 25742,
+    "sha256": "b3d33f7d6f7a59e36aff4147ff979479e1767426aa2fe2f3ee26a0476d05bcd8"
+  },
+  "X-n233-k16": {
+    "optimum": 19230,
+    "sha256": "62d6ef0f3c76c27cfddaf5faee8d38e2d22df99aa6646102c7fb700cd070ca68"
+  },
+  "X-n237-k14": {
+    "optimum": 27042,
+    "sha256": "b41f20eb4c7cb1a56caad157088932414a1a9b9639e52b60a68a99110d19b532"
+  },
+  "X-n242-k48": {
+    "optimum": 82751,
+    "sha256": "905c49fc4d14d4aa93a1a76e304c426d5e73fc7f29c35b583827e4c95b1fc3bc"
+  },
+  "X-n247-k50": {
+    "optimum": 37274,
+    "sha256": "3a060ca546c1dc6b2beb090faf273b0604462db748d6d5a27c921b31e499d682"
+  },
+  "X-n251-k28": {
+    "optimum": 38684,
+    "sha256": "0084bfb89fe74798cbd940f7524eee794a6f3118d4e850c1c2371ad4e080efeb"
+  },
+  "X-n256-k16": {
+    "optimum": 18839,
+    "sha256": "774ef0c981ba462682475062ba4202af574ab0f8370280e54e5fc494755d0963"
+  },
+  "X-n261-k13": {
+    "optimum": 26558,
+    "sha256": "5df52625eda44d10e36389c0502d0f5e06205c8527b747071e79de37a5d6d738"
+  },
+  "X-n266-k58": {
+    "optimum": 75478,
+    "sha256": "95d9f5a6eb2f9f5e0d2552eb9f68da51ae415d991f572f38bf920e1ed5488388"
+  },
+  "X-n270-k35": {
+    "optimum": 35291,
+    "sha256": "c0e13d7a19a2c2b3601a6dff64836290efba5d07fb3e53c8530379e4d549ac93"
+  },
+  "X-n275-k28": {
+    "optimum": 21245,
+    "sha256": "0df1b5614b3e09bca7f9839069160116a806c8cb9fa1631f834cad861a6e0fae"
+  },
+  "X-n284-k15": {
+    "optimum": 20215,
+    "sha256": "1e0c78f1ed5da8f431cdc9bacfa79b4bfa2ecf86502a4f992daaabef7d565ad3"
+  },
+  "X-n289-k60": {
+    "optimum": 95151,
+    "sha256": "d8f4465978cca02c6bc50df8cc2de4d7ce2e49b62a6c717b4d86163367d10957"
+  },
+  "X-n294-k50": {
+    "optimum": 47161,
+    "sha256": "49aa7365653be5efea48e963322356a3198e50b1d15c18f02c71d241a854fb49"
+  },
+  "X-n298-k31": {
+    "optimum": 34231,
+    "sha256": "265dc1161296eef96fae425ee12f794d36eba05d92f0ab2ed8f9c0ac5dd404a8"
+  }
+}

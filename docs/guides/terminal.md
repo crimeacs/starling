@@ -103,6 +103,16 @@ starling work list --swarm myapp
 
 `work add` was run with no bird in the swarm; a bird picking the item up was *not run*.
 
+### Recover a stalled repair
+
+In the Starling checkout, try the [example recovery plan](../../templates/recovery/plan.json) without calling a model.
+
+```bash
+./starling recover templates/recovery/plan.json --check
+```
+
+Remove `--check` to request repairs. Starling keeps each verified improvement and switches between Codex and Claude when progress stalls. Review the copy in `best/` before applying it. See [recovery plans and verifier safety](../recovery.md).
+
 ## Watch
 
 ```bash

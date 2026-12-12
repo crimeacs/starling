@@ -1,0 +1,319 @@
+{
+  "solo": {
+    "key": "solo",
+    "model": "gpt-6.2-sol",
+    "lanes": [
+      [
+        [
+          0,
+          2,
+          0.18,
+          2,
+          0.05,
+          0.012,
+          2
+        ],
+        [
+          0,
+          2,
+          0.12,
+          3,
+          0.025,
+          0.005,
+          1
+        ],
+        [
+          0,
+          2,
+          0.07,
+          3,
+          0.01,
+          0.002,
+          1
+        ]
+      ],
+      [
+        [
+          1,
+          4,
+          0.26,
+          2,
+          0.1,
+          0.018,
+          3
+        ],
+        [
+          1,
+          4,
+          0.19,
+          3,
+          0.06,
+          0.009,
+          1
+        ],
+        [
+          1,
+          4,
+          0.12,
+          3,
+          0.03,
+          0.004,
+          1
+        ]
+      ],
+      [
+        [
+          2,
+          1,
+          0.29,
+          3,
+          0.08,
+          0.018,
+          2
+        ],
+        [
+          2,
+          0,
+          0.18,
+          2,
+          0.08,
+          0.01,
+          1
+        ],
+        [
+          2,
+          1,
+          0.16,
+          3,
+          0.035,
+          0.005,
+          1
+        ]
+      ],
+      [
+        [
+          0,
+          3,
+          0.32,
+          2,
+          0.12,
+          0.024,
+          2
+        ],
+        [
+          0,
+          3,
+          0.28,
+          3,
+          0.09,
+          0.016,
+          1
+        ],
+        [
+          0,
+          3,
+          0.22,
+          3,
+          0.055,
+          0.009,
+          1
+        ]
+      ]
+    ],
+    "idea": "Costly removal targets expensive links, string removal shifts route boundaries, and geographic and random removal explore different customer exchanges. Whole-route removal keeps exploring larger changes in route composition and truck count, adding alternatives for the partitioner. First-round restarts diversify the starting routes. Single restarts and lower temperatures in later rounds concentrate proposals on refining strong incumbents.",
+    "tokens": {
+      "input": 15208,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 850
+    },
+    "costUsd": null,
+    "elapsedMs": 20482,
+    "promptSha256": "b5c590581c30d29cbc86a8a5a518e800d0f43e4123e59f19cf85d431c916a3a6",
+    "responseSha256": "52583c454e0068fc8abedc7ebea02e68e3517aea5dd8c3e017514042e9cb3cd9"
+  },
+  "A": {
+    "key": "A",
+    "model": "gpt-6.2-sol",
+    "lanes": [
+      [
+        [
+          0,
+          1,
+          0.18,
+          3,
+          0.025,
+          0.012,
+          2
+        ],
+        [
+          0,
+          4,
+          0.12,
+          3,
+          0.012,
+          0.006,
+          1
+        ],
+        [
+          0,
+          2,
+          0.08,
+          3,
+          0.005,
+          0.002,
+          1
+        ]
+      ]
+    ],
+    "idea": "Start with savings routes and use geographic ruin to explore alternative customer groupings. Carry the validated incumbent into single-start rounds. Use contiguous-string ruin to rebuild route segments, then target costly customers with smaller removals. Regret-3 prioritizes customers with few good insertion options, while declining noise and temperature concentrate the final proposals near the incumbent.",
+    "tokens": {
+      "input": 15180,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 334
+    },
+    "costUsd": null,
+    "elapsedMs": 10351,
+    "promptSha256": "57351b567f4519e97fcb17b95226d1121db5dd57c7c34bafc15f313feb7168e2",
+    "responseSha256": "ea9b829bf0178d4930470a2a9f3c0ad6eb21880f383ebd3982916dd60eb534d3"
+  },
+  "B": {
+    "key": "B",
+    "model": "gpt-6.2-sol",
+    "lanes": [
+      [
+        [
+          0,
+          2,
+          0.25,
+          3,
+          0.12,
+          0.025,
+          3
+        ],
+        [
+          2,
+          3,
+          0.22,
+          3,
+          0.08,
+          0.015,
+          1
+        ],
+        [
+          0,
+          2,
+          0.12,
+          3,
+          0.035,
+          0.006,
+          1
+        ]
+      ]
+    ],
+    "idea": "Start with savings and target costly customers across several starts. Then dissolve whole routes so regret-3 reinsertion can redistribute poorly grouped customers and generate new routes for the partitioner. Finish with smaller cost-focused removals, less noise, and a lower acceptance temperature to refine the incumbent.",
+    "tokens": {
+      "input": 5837,
+      "cacheRead": 9344,
+      "cacheWrite": 0,
+      "output": 330
+    },
+    "costUsd": null,
+    "elapsedMs": 9292,
+    "promptSha256": "b46165265e8d33f662fb67b5ac610c837cde10e7513eb6b6e87f12b4efd43792",
+    "responseSha256": "a81691786889303e46af822f02c63eac61acb0f179c375362dcedf6937103aa1"
+  },
+  "C": {
+    "key": "C",
+    "model": "claude-opus-5-5",
+    "lanes": [
+      [
+        [
+          1,
+          1,
+          0.3,
+          2,
+          0.15,
+          0.04,
+          4
+        ],
+        [
+          0,
+          4,
+          0.22,
+          3,
+          0.1,
+          0.025,
+          2
+        ],
+        [
+          0,
+          1,
+          0.12,
+          3,
+          0.04,
+          0.01,
+          1
+        ]
+      ]
+    ],
+    "idea": "Round one diversifies with sweep starts, large geographic removals, noisy insertion and warm acceptance across four restarts. Round two switches to contiguous string removals on savings-based starts, which breaks route boundaries for both short and long routes. Round three makes one restart that refines the incumbent with small geographic removals, regret-3 insertion and cool acceptance, leaving the partitioner to recombine the routes.",
+    "tokens": {
+      "input": 2,
+      "cacheRead": 649,
+      "cacheWrite": 31696,
+      "output": 508
+    },
+    "costUsd": 0.26386580000000004,
+    "elapsedMs": 15499,
+    "promptSha256": "6007ba9497f274bb8ff2561564fcec6d09117403f65834c6121dcb508f8bec4e",
+    "responseSha256": "a39b8b14e5af0677c51b83dbfdcbd88948cd7f0b17f13e66fd22b01711df675e"
+  },
+  "D": {
+    "key": "D",
+    "model": "claude-opus-5-5",
+    "lanes": [
+      [
+        [
+          2,
+          4,
+          0.32,
+          3,
+          0.15,
+          0.04,
+          4
+        ],
+        [
+          2,
+          3,
+          0.2,
+          2,
+          0.08,
+          0.02,
+          2
+        ],
+        [
+          2,
+          1,
+          0.1,
+          2,
+          0.03,
+          0.008,
+          1
+        ]
+      ]
+    ],
+    "idea": "Wildcard counter to savings: start from regret-3 insertion and diversify hard with contiguous-string ruin, noise and warm acceptance across four restarts. Round two rebuilds whole routes on the incumbent to rebalance loads and feed the route-set partitioner. Round three uses one restart and small geographic ruin with near-greedy acceptance, polishing short and long routes for either depot placement.",
+    "tokens": {
+      "input": 2,
+      "cacheRead": 2560,
+      "cacheWrite": 29728,
+      "output": 793
+    },
+    "costUsd": 0.254204,
+    "elapsedMs": 18483,
+    "promptSha256": "d42f059556cf75bc3909658110f35783ffdda4d68e5bf4f803fdd592b99a8fba",
+    "responseSha256": "e38e6ee9db19020facbd96e2fc4f457ea9e3391ac8d714da9f1d8cd33d620116"
+  }
+}

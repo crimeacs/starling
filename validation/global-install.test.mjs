@@ -243,9 +243,11 @@ test('the installed command resolves its checkout when called from another direc
 
   const runtime = join(f.checkout, 'runtime/hcom-state');
   rmSync(runtime, { recursive: true });
-  const env = { ...f.env, PATH: `${dirname(f.cli)}${delimiter}${f.env.PATH}` };
+  // This fixture is a fresh offline install. A real bridge on 4399 may have archived
+  // its own home tab and would make the assertion depend on another checkout's state.
+  const env = { ...f.env, STARLING_PORT: '1', PATH: `${dirname(f.cli)}${delimiter}${f.env.PATH}` };
   const board = execFileSync('starling', ['board', '--url'], { cwd: f.project, env, encoding: 'utf8' });
-  assert.match(board, /127\.0\.0\.1:4399.*swarm=starling/);
+  assert.equal(board.trim(), 'http://127.0.0.1:1/?swarm=starling');
   assert.equal(existsSync(runtime), true);
   assert.equal(existsSync(join(f.project, 'runtime')), false);
   assert.equal(existsSync(join(dirname(f.cli), 'runtime')), false);
