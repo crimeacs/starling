@@ -50,7 +50,7 @@ import { readCodexNativeChildren } from './codex-children.mjs';
 import { createLeadNotice, leadNudgeRelayOn } from './lead-notice.mjs';
 import { runnableSender, runnableText, starlingCommand } from './runnable.mjs';
 import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orchestration.mjs';
-import { createJournalMessages, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
+import { createJournalMessages, createSwarmEndsReader, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { otherSwarmsOf } from './goal-ties.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
 import { journalBoard } from './swarm-work.mjs';
@@ -110,7 +110,7 @@ import { findStalls, newestStatus, waitOfStatus } from './stalls.mjs';
 import { createMergeReceipts } from './swarm-review.mjs';
 import { findRelayedMessage, readAntigravityTrajectoryCapacity } from './agy-trajectory.mjs';
 import { verifiedCardsReady } from './integrator.mjs';
-import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from './swarm-tabs.mjs';
+import { autoArchiveSwarmTabs, loadSwarmTabs, snapshotView, updateSwarmTabs } from './swarm-tabs.mjs';
 import { openingSwarm, untouchedHome } from './home-tab.mjs';
 import { agentSteps, beatFirsts, spawnFirsts, swarmFirsts } from './agent-steps.mjs';
 import { createTokenLedger, readAntigravityTranscriptTokens } from './token-usage.mjs';
@@ -188,7 +188,7 @@ const BRIDGE_REVISION = (() => {
   } catch { return null; }
 })();
 const CSRF_TOKEN = randomBytes(24).toString('hex');
-const UI_VERSION = 'fable-v020-v90';
+const UI_VERSION = 'fable-v020-v91';
 
 const autoMaintainerEpochs = new Set();
 
@@ -2160,7 +2160,7 @@ function buildStageData(model, cleanedAgents, roster, sessions, replaceIdentity,
 let inFlightSnapshot = null;
 let lastVerification = null;
 
-async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors = null }) {
+async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors = null, readEnds }) {
   const canonRoomPath = p => {
     if (!p) return '';
     const abs = typeof resolve === 'function' ? resolve(p) : String(p);
@@ -2292,8 +2292,10 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
   const rawGoalForEnd = desc.explicitGoal || withRoom.room?.goal || model.room?.goal || fallbackGoal;
   let lifeRes = null;
   try {
+    const ends = readEnds();
     lifeRes = resolveSwarmLifecycle({
       runtimeDir: RUNTIME_DIR,
+      ends,
       swarmId: desc.id,
       isDefault: desc.id === 'starling',
       goal: rawGoalForEnd,
@@ -2308,7 +2310,7 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       persist: true,
       lead: String(cleaned._lead?.agentId || '').split('/').pop().toLowerCase(),
       members: loadSeenSwarms().get(desc.id)?.handles || [],
-      otherSwarms: otherSwarmsFor(desc.id, descriptors),
+      otherSwarms: () => otherSwarmsFor(desc.id, descriptors, null, ends),
       journalMessages: wholeJournalMessages,
     });
   } catch (err) {
@@ -2727,7 +2729,7 @@ function rememberedSwarmsForPartition() {
   for (const [id, v] of loadSeenSwarms()) out[id] = { handles: v.handles, directory: v.directory || null };
   return out;
 }
-function otherSwarmsFor(swarmId, descriptors = null, swarms = null) {
+function otherSwarmsFor(swarmId, descriptors = null, swarms = null, ends = loadSwarmEnds(RUNTIME_DIR)) {
   const roomThreads = {};
   for (const sw of swarms || lastBuiltSnapshot?.swarms || []) {
     if (!sw?.id || sw.id === swarmId) continue;
@@ -2740,7 +2742,7 @@ function otherSwarmsFor(swarmId, descriptors = null, swarms = null) {
     swarm: swarmId,
     registry: loadSwarmsRegistry(RUNTIME_DIR),
     remembered: loadSeenSwarms(),
-    ends: loadSwarmEnds(RUNTIME_DIR),
+    ends,
     descriptors,
     roomThreads,
     includeThreads: true,
@@ -2787,10 +2789,9 @@ function rememberSwarmMembers(entries, descriptors) {
     }
   }
 }
-function endVanishedSwarms(descriptors, events) {
+function endVanishedSwarms(descriptors, events, ends) {
   const seen = loadSeenSwarms();
   const present = new Set(descriptors.filter(d => d.roster.length || Object.keys(d.sessions).length).map(d => d.id));
-  const ends = loadSwarmEnds(RUNTIME_DIR).swarms;
   const { swarms } = loadSwarmsRegistry(RUNTIME_DIR);
   let ended = 0;
   for (const [id, info] of seen) {
@@ -2843,11 +2844,12 @@ async function buildSnapshot(forceRoster = false) {
       remembered: rememberedSwarmsForPartition(),
     });
     let partitioned = partitionNow();
+    const readEnds = createSwarmEndsReader(RUNTIME_DIR);
     // A swarm whose terminated birds hcom already removed ends instead of vanishing.
-    if (endVanishedSwarms(partitioned.descriptors, eventsSnap)) partitioned = partitionNow();
+    if (endVanishedSwarms(partitioned.descriptors, eventsSnap, readEnds().swarms)) partitioned = partitionNow();
     const builtSwarms = await Promise.all(
       partitioned.descriptors.map(desc =>
-        buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors: partitioned.descriptors }),
+        buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, forceRoster, descriptors: partitioned.descriptors, readEnds }),
       ),
     );
     const swarms = builtSwarms.map(b => b.entry);
@@ -2932,7 +2934,33 @@ function snapshotFreshness(snapshot) {
 }
 
 // SSE client management & serialized, generation-fenced publication + auto swarm_board projection sync
+function displayPayload(snap, chosen = null, swarmTabs = swarmTabPreferences(),
+  maintainerNow = readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR })) {
+  return {
+    uiVersion: UI_VERSION,
+    swarmTabs,
+    defaultSwarmId: snap.defaultSwarmId,
+    swarms: snap.swarms,
+    goal: chosen ? chosen.goal : snap.goal,
+    ams: chosen ? (chosen.ams || null) : (snap.ams || null),
+    model: chosen ? chosen.model : snap.model,
+    stage: chosen ? chosen.stage : snap.stage,
+    lead: chosen ? chosen.lead : snap.lead,
+    gen: snap.gen,
+    cursor: snap.cursor,
+    evicted: snap.evicted,
+    subagentCount: chosen ? chosen.subagentCount : snap.subagentCount,
+    rssMb: snap.rssMb,
+    ...snapshotFreshness(snap),
+    verification: snap.verification,
+    maintainer: maintainerNow,
+    commStats: summarizeCommStats(),
+  };
+}
+
 const sseClients = new Set();
+// Browsers request a compact view. Existing stream subscribers still get the full wire format.
+const boardPreviews = new WeakMap();
 const MAX_SSE_CLIENTS = 32;
 let broadcastTimer = null;
 let broadcastRunning = false;
@@ -2954,7 +2982,7 @@ function writeSseFrame(res, eventName, payloadObj) {
     sseClients.delete(res);
     return;
   }
-  const json = JSON.stringify(payloadObj);
+  const json = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj);
   res.write(`event: ${eventName}\ndata: ${json}\n\n`);
 }
 
@@ -3006,26 +3034,7 @@ async function runSerializedBroadcast() {
       }
       if (!snap.snapshotStale) scheduleBoardSync(snap);
       if (!sseClients.size) continue;
-      const payload = {
-        uiVersion: UI_VERSION,
-        swarmTabs: swarmTabPreferences(),
-        defaultSwarmId: snap.defaultSwarmId,
-        swarms: snap.swarms,
-        goal: snap.goal,
-        ams: snap.ams || null,
-        model: snap.model,
-        stage: snap.stage,
-        lead: snap.lead,
-        gen: snap.gen,
-        cursor: snap.cursor,
-        evicted: snap.evicted,
-        subagentCount: snap.subagentCount,
-        rssMb: snap.rssMb,
-        ...snapshotFreshness(snap),
-        verification: snap.verification,
-        maintainer: readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR }),
-        commStats: summarizeCommStats(),
-      };
+      const payload = displayPayload(snap);
       const fp = JSON.stringify({
         g: snap.gen,
         c: snap.cursor,
@@ -3044,6 +3053,10 @@ async function runSerializedBroadcast() {
           s.stage?.summary,
           s.stage?.lifecycle?.state,
           s.stage?.lifecycle?.endedAt,
+          s.stage?.lifecycle?.awaitingIntegration,
+          s.hasAttention, s.activeCount, s.stage?.lastBeatAt,
+          s.stage?.quiet?.state, s.stage?.quiet?.line, s.stage?.quiet?.asked,
+          s.stage?.endSummary?.finished, s.stage?.endSummary?.writtenAt,
           s.model.agents.map(x => [x.id, x.state, x.stateDetail, x.task, x.children, x.thread.length]),
           s.stage?.work,
           s.stage?.control,
@@ -3059,8 +3072,16 @@ async function runSerializedBroadcast() {
       });
       if (!doForce && fp === lastPushedFingerprint) continue;
       lastPushedFingerprint = fp;
+      const frames = new Map();
+      const hidden = new Set(payload.swarmTabs.hidden);
       for (const client of sseClients) {
-        writeSseFrame(client, 'snapshot', payload);
+        const requested = boardPreviews.get(client);
+        const key = requested === undefined ? null : hidden.has(requested) ? requested : '';
+        if (!frames.has(key)) {
+          const view = key === null ? payload : snapshotView(payload, 'board', key);
+          frames.set(key, JSON.stringify(view));
+        }
+        writeSseFrame(client, 'snapshot', frames.get(key));
       }
     } while (broadcastQueued || pendingForceBroadcast);
   } catch (err) {
@@ -3645,7 +3666,8 @@ const server = createServer(async (req, res) => {
       }
       const swarmTabs = updateSwarmTabs(SWARM_TABS_FILE, body, snap.swarms.map(sw => sw.id));
       scheduleBroadcast(true);
-      return reply(200, { ok: true, swarmTabs });
+      const restored = body.action === 'show' && body.includeSwarm === true ? entry : undefined;
+      return reply(200, { ok: true, swarmTabs, restored });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -3687,33 +3709,16 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       const swarmTabs = swarmTabPreferences();
       const maintainerNow = readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR });
-      const cacheKey = !requestedSwarm && !snap.snapshotStale
+      const view = url.searchParams.get('view');
+      const cacheKey = !view && !requestedSwarm && !snap.snapshotStale
         ? `${UI_VERSION}:${snap.verification?.at || ''}:${swarmTabs.revision}:${maintainerNow.entriesCount}:${Object.keys(maintainerNow.activeJobs || {}).length}`
         : '';
       if (cacheKey && snap._defaultSnapKey === cacheKey && typeof snap._defaultSnapJson === 'string') {
         res.end(snap._defaultSnapJson);
         return;
       }
-      const bodyJson = JSON.stringify({
-        uiVersion: UI_VERSION,
-        swarmTabs,
-        defaultSwarmId: snap.defaultSwarmId,
-        swarms: snap.swarms,
-        goal: chosen ? chosen.goal : snap.goal,
-        ams: chosen ? (chosen.ams || null) : (snap.ams || null),
-        model: chosen ? chosen.model : snap.model,
-        stage: chosen ? chosen.stage : snap.stage,
-        lead: chosen ? chosen.lead : snap.lead,
-        gen: snap.gen,
-        cursor: snap.cursor,
-        evicted: snap.evicted,
-        subagentCount: chosen ? chosen.subagentCount : snap.subagentCount,
-        rssMb: snap.rssMb,
-        ...snapshotFreshness(snap),
-        verification: snap.verification,
-        maintainer: maintainerNow,
-        commStats: summarizeCommStats(),
-      });
+      const payload = displayPayload(snap, chosen, swarmTabs, maintainerNow);
+      const bodyJson = JSON.stringify(snapshotView(payload, view, url.searchParams.get('preview')));
       if (cacheKey) {
         snap._defaultSnapKey = cacheKey;
         snap._defaultSnapJson = bodyJson;
@@ -4394,26 +4399,11 @@ const server = createServer(async (req, res) => {
       req.on('close', () => sseClients.delete(res));
       req.on('error', () => sseClients.delete(res));
 
-      writeSseFrame(res, 'snapshot', {
-        uiVersion: UI_VERSION,
-        swarmTabs: swarmTabPreferences(),
-        defaultSwarmId: snap.defaultSwarmId,
-        swarms: snap.swarms,
-        goal: snap.goal,
-        ams: snap.ams || null,
-        model: snap.model,
-        stage: snap.stage,
-        lead: snap.lead,
-        gen: snap.gen,
-        cursor: snap.cursor,
-        evicted: snap.evicted,
-        subagentCount: snap.subagentCount,
-        rssMb: snap.rssMb,
-        ...snapshotFreshness(snap),
-        verification: snap.verification,
-        maintainer: readMaintainerStatus({ root: ROOT, runtimeDir: RUNTIME_DIR }),
-        commStats: summarizeCommStats(),
-      });
+      const board = url.searchParams.get('view') === 'board';
+      const preview = url.searchParams.get('preview') || '';
+      if (board) boardPreviews.set(res, preview);
+      const payload = displayPayload(snap);
+      writeSseFrame(res, 'snapshot', board ? snapshotView(payload, 'board', preview) : payload);
       return;
     }
 

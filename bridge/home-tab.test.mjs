@@ -37,6 +37,8 @@ test('what a page or a command opens when no swarm is named', () => {
   assert.equal(openingSwarm([home, repo, lib], 'starling'), 'myapp');
   // The home swarm has been worked in (the machine that builds Starling): the home swarm, as before.
   assert.equal(openingSwarm([used, repo, lib], 'starling'), 'starling');
+  assert.equal(openingSwarm([used, repo, lib], 'starling', { hidden: ['starling'], order: ['lib'] }), 'lib');
+  assert.equal(openingSwarm([used], 'starling', { hidden: ['starling'] }), null);
   // Nothing but the home swarm: it is all there is.
   assert.equal(openingSwarm([home], 'starling'), 'starling');
   // The rider closed the other tabs: a closed tab is not opened in its place.

@@ -56,7 +56,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   }
   const valueCases = [
     ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'], ['up', '--integrator'],
-    ['status', '--swarm'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
+    ['status', '--swarm'], ['status', '--find'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'], ['stop', '@bird', '--swarm'], ['stop', '@bird', '--as'],
     ['git', 'merge', '--sha'], ['git', 'commits', '--since'], ['git', '--root'], ['board', '--swarm'],
     ['swarm', 'move', 'orbit', '--to'], ['work', 'add', '--thread'], ['end', '--swarm'], ['retro', '--swarm'], ['maintainer', 'run', '--swarm'],
@@ -64,6 +64,8 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   for (const args of valueCases) probes.push(() => invalid(args, /Missing value/));
   probes.push(
     () => invalid(['status', '--swarm', '--json'], /Missing value for --swarm/),
+    () => invalid(['status', '--swarm', 'orbit', '--all'], /--swarm/),
+    () => invalid(['status', '--find', 'orbit', '--swarm', 'lib'], /--swarm/),
     () => invalid(['git', 'merge', '@bird', '--approved-by', '@judge'], /Missing required option --sha/),
     () => invalid(['git', 'commits', '--bogus'], /Unknown option "--bogus"/),
     () => invalid(['work', 'add'], /Missing message/),
@@ -279,6 +281,88 @@ test('status prints each bird\'s @handle, the name dispatch takes', async t => {
   assert.doesNotMatch(stdout, /undefined/);
 });
 
+test('status gives a scoped link and a short overview, with one ranked directory across bridge versions', async t => {
+  const { fixture } = cliFixture(t);
+  const old = { state: 'ended', endedAt: '2026-01-01T12:00:00Z' };
+  const swarms = [
+    { id: 'past', label: 'Old queue', stage: { lifecycle: old }, hasAttention: true },
+    { id: 'starling', label: 'Home', lead: { agentId: 'starling-room/heron', displayName: 'Builder', provider: 'Codex' },
+      stage: { lifecycle: { state: 'live' } } },
+    { id: 'release', label: 'Ship', goal: { headline: 'Fix the queue' }, lead: { handle: 'tern' },
+      model: { agents: [{}, {}] }, activeCount: 1, stage: { summary: { total: 4, done: 2 } } },
+    { id: 'done', label: 'Recent', stage: { lifecycle: { ...old, endedAt: '2026-02-02T12:00:00Z' }, endSummary: { finished: true } } },
+    { id: 'blocked', label: 'Paused\nwork', stage: { stalls: [{ text: 'Worker stuck' }] }, hasAttention: true },
+  ];
+  const seen = [];
+  const reply = { swarms, swarmTabs: { hidden: ['past'] }, defaultSwarmId: 'starling', cursor: 7 };
+  const server = createHttpServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    seen.push([url.pathname, ...['view', 'swarm', 'refresh'].map(key => url.searchParams.get(key))]);
+    res.end(JSON.stringify(reply));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: String(port) };
+  const status = async (...args) => (await exec(process.execPath, ['starling', 'status', ...args], { cwd: fixture, env })).stdout;
+  const scoped = await status('--swarm', 'release', '--refresh');
+  assert.deepEqual(seen, [['/api/snapshot', 'status', 'release', '1']]);
+  assert.ok(scoped.includes(`http://127.0.0.1:${port}/?swarm=release`));
+  assert.match(scoped, /3 live.*1 needs attention.*2 ended/);
+  assert.match(scoped, /blocked.*Stalled/);
+  assert.match(scoped, /\.\/starling status --all/);
+  assert.doesNotMatch(scoped, /Old queue|Recent|Parallel swarms/);
+  const list = await status('--all');
+  assert.deepEqual([...list.matchAll(/\?swarm=([\w-]+)/g)].map(m => m[1]), ['blocked', 'release', 'starling', 'done', 'past']);
+  assert.match(list, /Paused work/);
+  assert.match(list, /2\/4/);
+  assert.match(list, /Finished/);
+  assert.match(list, /Archived/);
+  assert.doesNotMatch(list, /Journal cursor/);
+  assert.match(await status('--find', 'nothing-here'), /No swarms match/);
+  const filtered = JSON.parse(await status('--find', 'QuEuE', '--json'));
+  assert.deepEqual(filtered.swarms.map(s => [s.id, s.state, s.archived]), [['release', 'working', false], ['past', 'ended', true]]);
+  assert.equal(filtered.swarms[0].url, `http://127.0.0.1:${port}/?swarm=release`);
+  assert.equal(filtered.swarms[0].agentCount, 2);
+  assert.deepEqual(JSON.parse(await status('--find', '@tern', '--json')).swarms.map(s => s.id), ['release']);
+  assert.match(await status('-f', 'Codex @heron'), /@heron Builder/);
+  assert.deepEqual(JSON.parse(await status('-f', 'live', '--json')).swarms.map(s => s.id), ['blocked', 'release', 'starling']);
+  assert.deepEqual(JSON.parse(await status('-f', 'ended archived', '--json')).swarms.map(s => s.id), ['past']);
+  assert.equal(await status('-a'), list);
+  // Compact responses omit other boards, rosters and quiet/stall details. The bridge's state wins.
+  reply.swarms = swarms.map(({ model, stage, ...sw }, i) => ({ ...sw, agentCount: model?.agents.length ?? 0,
+    stage: { lifecycle: stage.lifecycle, summary: stage.summary },
+    overview: { state: ['ended', 'idle', 'working', 'finished', 'stalled'][i], attention: sw.id === 'blocked' } }));
+  assert.equal(await status('--all'), list);
+  const json = JSON.parse(await status('--json'));
+  assert.equal(json.url, `http://127.0.0.1:${port}/`);
+  assert.deepEqual(json.swarms.map(s => s.id), swarms.map(s => s.id), 'default JSON keeps the bridge order');
+  assert.deepEqual(json.swarms[2], { id: 'release', label: 'Ship', goal: 'Fix the queue', lead: { handle: 'tern' },
+    agentCount: 2, subagentCount: 0, activeCount: 1, summary: { total: 4, done: 2 }, ams: null, lifecycle: null });
+  assert.equal('directory' in json, false);
+  assert.ok(seen.every(([path, view]) => path === '/api/snapshot' && view === 'status'));
+});
+
+test('offline directory searches local swarms without claiming live activity or offering a dead link', async t => {
+  const { fixture, run } = cliFixture(t);
+  for (const name of ['adapter', 'ui', 'bridge']) cpSync(join(root, name), join(fixture, name), { recursive: true });
+  const directory = join(fixture, 'orbit');
+  mkdirSync(directory);
+  writeFileSync(join(directory, 'PROJECT_ROOM.md'), '# Index\n');
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({ swarms: { orbit: {
+    directory, label: 'Parser', goal: 'Adjust the parser\nPrivate follow-up',
+    lead: { handle: 'tern', provider: 'Codex', conversationId: 'private-id', originThread: 'private-thread' },
+  } } }));
+  const offline = run('status', '--all', '--json');
+  assert.doesNotMatch(offline, /private/i);
+  assert.equal(JSON.parse(offline).swarms.find(sw => sw.id === 'orbit').goal, 'Adjust the parser');
+  const result = run('status', '--find', 'parser');
+  assert.match(result, /offline/i);
+  assert.match(result, /orbit/);
+  assert.doesNotMatch(result, /http:|Working|Idle|Ended|Finished/);
+  assert.equal(JSON.parse(run('status', '--swarm', 'orbit', '--json')).serverUp, false);
+});
+
 // Release, heron #40302 item 2: only `up` knew the folder. From a user's repo, "starling board --url" and
 // "starling ask --human" went to the home swarm, every later command needed --swarm, and dispatch had none.
 // A command run from a swarm's folder, or from a folder inside it, means that swarm when --swarm is absent.
@@ -454,6 +538,11 @@ test('plain board opens the tab the bridge names when nobody has worked in the h
   const port = server.address().port;
   assert.deepEqual(await board(port), ['myapp', ['Swarm "myapp": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.']]);
   assert.deepEqual(await board(port, '--swarm', 'starling'), ['starling', []], 'asked for by name, the home swarm opens');
+  reply.swarmTabs = { hidden: ['starling'] };
+  assert.match((await board(port))[1][0], /home swarm is archived/);
+  reply = { ...reply, open: null, swarmTabs: { hidden: ['starling', 'myapp'] } };
+  assert.deepEqual(await board(port), [null, []], 'with all tabs archived, plain board lets the page show its empty state');
+  assert.deepEqual(await board(port, '--swarm', 'starling'), ['starling', []]);
   // The home swarm is in use, an older bridge that names no tab, an id that is no swarm id, no bridge: the home swarm, as before.
   for (const next of [{ ...reply, open: 'starling' }, { ok: true, swarms: reply.swarms }, { ...reply, open: '../x' }, { ...reply, open: 7 }]) {
     reply = next;
@@ -468,7 +557,7 @@ function cliFixture(t) {
   mkdirSync(join(fixture, 'bridge'));
   mkdirSync(join(fixture, 'runtime', 'bin'), { recursive: true });
   for (const path of ['starling', 'bridge/hcom-fast.mjs', 'bridge/model-catalog.mjs', 'bridge/multi-swarm.mjs',
-    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs', 'bridge/runnable.mjs']) {
+    'bridge/spawn-launch.mjs', 'bridge/doctor.mjs', 'bridge/agy-ls.mjs', 'bridge/harness-capacity.mjs', 'bridge/claude-statusline.mjs', 'bridge/assignment.mjs', 'bridge/runnable.mjs', 'bridge/swarm-tabs.mjs']) {
     copyFileSync(join(root, path), join(fixture, path));
   }
   writeFileSync(join(fixture, 'runtime/bin/claude'), `#!/bin/sh

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Search open and archived swarms with **⌘K** or **Ctrl+K**. Filter for work that needs attention and preview archived boards without restoring them for everyone. Direct links now open the requested board even when its tab is hidden.
+- `starling status` puts the selected swarm and its link first. `starling status --all` lists every swarm, with alerts first. `starling status --find "dark mode"` searches the directory from any folder.
+- The board streams summaries of archived rooms and loads their details on demand. The bridge shares unchanged end records within a snapshot and skips redundant cross-swarm lookups. Existing API clients keep their full snapshots.
+- Pending decisions, unanswered reports and stalls keep idle swarms visible. Automatic archiving still respects tabs you closed yourself.
+
 ## v0.3.0 (2026-12-10)
 
 Starling now sizes CLI and board launches from the parallel work in a goal. The lead can resize a running flock from ready assignments or its work queue. [Release notes](docs/launch/release-notes-v0.3.0.md)

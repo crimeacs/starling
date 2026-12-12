@@ -12,7 +12,7 @@
 // board, so a bridge restart or hcom roster cleanup shows the same Ended stage. Records are never
 // deleted: a reopen (`--undo`, a `SWARM-REOPEN:` marker, a new goal, or an auto-ended member
 // coming back) moves the record into `history`.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
 import { idleEndReopens, outsideByThread } from './swarm-quiet.mjs';
@@ -28,9 +28,7 @@ export function swarmEndsFile(runtimeDir) {
   return process.env.STARLING_SWARM_ENDS_FILE || join(runtimeDir, 'swarm-ends.json');
 }
 
-export function loadSwarmEnds(runtimeDir) {
-  const file = swarmEndsFile(runtimeDir);
-  if (!existsSync(file)) return { swarms: {}, history: [] };
+function readSwarmEnds(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf-8'));
     return {
@@ -38,8 +36,39 @@ export function loadSwarmEnds(runtimeDir) {
       history: Array.isArray(parsed?.history) ? parsed.history : [],
     };
   } catch {
-    return { swarms: {}, history: [] };
+    return null;
   }
+}
+
+export function loadSwarmEnds(runtimeDir) {
+  return readSwarmEnds(swarmEndsFile(runtimeDir)) ?? { swarms: {}, history: [] };
+}
+
+// Share a read-only parse within one snapshot. Per-swarm builds can await other work, and a
+// lifecycle transition can replace the file while a frame is being built. Check the identity
+// on every lookup. Writers always use loadSwarmEnds to get their own fresh, mutable copy.
+export function createSwarmEndsReader(runtimeDir) {
+  let stamp;
+  let cached;
+  return () => {
+    const file = swarmEndsFile(runtimeDir);
+    let next;
+    try {
+      const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!stat) {
+        cached = null;
+        return { swarms: {}, history: [] };
+      }
+      next = [file, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    } catch {
+      cached = null;
+      return loadSwarmEnds(runtimeDir);
+    }
+    if (cached && next === stamp) return cached;
+    stamp = next;
+    cached = readSwarmEnds(file);
+    return cached ?? { swarms: {}, history: [] };
+  };
 }
 
 function writeSwarmEnds(runtimeDir, data) {
@@ -259,17 +288,19 @@ export function liveLifecycle(stillRunning = []) {
 /**
  * Resolve a swarm's lifecycle and, when ended, its settled final board.
  * Pure apart from optional persistence (`persist: true` writes/archives records).
+ * `ends` can be the snapshot's current read-only records. `otherSwarms` accepts a map or a
+ * function that builds one only when a complete journal can establish the goal's participants.
  * @returns {{ lifecycle, record, board, ended, changed }}
  */
 export function resolveSwarmLifecycle({
   runtimeDir, swarmId, isDefault = false, goal = '', epoch = {}, events = [], agents = [], board = [],
   settleBoard, label = '', directory = null, persist = false, now = () => new Date().toISOString(),
   lastLiveBoard = null, lead = '', members = [], journalMessages = null, otherSwarms = null,
+  ends = loadSwarmEnds(runtimeDir),
 }) {
   const goalKey = epoch.goalKey || normalizeGoalKey(goal);
   const goalStartedAt = epoch.startedAt || null;
   const goalGen = Number.isInteger(epoch.gen) ? epoch.gen : 0;
-  const ends = loadSwarmEnds(runtimeDir);
   let record = ends.swarms[swarmId] || null;
   let changed = false;
   const terminal = memberTerminalState(agents, events);
@@ -346,7 +377,8 @@ export function resolveSwarmLifecycle({
       const covered = !Number.isFinite(from) || (messages.length > 0 && Date.parse(messages[0].ts) <= from);
       if (covered) {
         const { birds } = goalTies({ board: finalBoard, events: messages, goalStartedAt: record.goalStartedAt || goalStartedAt,
-          endedAt: record.endedAt, members: listed, swarm: swarmId, otherSwarms });
+          endedAt: record.endedAt, members: listed, swarm: swarmId,
+          otherSwarms: typeof otherSwarms === 'function' ? otherSwarms() : otherSwarms });
         finalBoard = closeOutsideWork(finalBoard, birds);
         record = { ...record, goalBirds: birds, board: finalBoard };
         changed = true;

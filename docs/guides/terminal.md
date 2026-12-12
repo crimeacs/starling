@@ -4,7 +4,8 @@ Starling lets you run several coding agents on one goal, working together. We ca
 is for leading a swarm by hand from a shell. If you have [Claude Code](claude-code.md), [Codex](codex.md) or
 [Antigravity](antigravity.md) open, let it lead: it runs these same commands for you.
 
-Every command here was run on a fresh install on 2026-12-06 with one Claude Code bird, unless it says *not run*.
+The examples were run on a fresh install on 2026-12-06 with one Claude Code bird, except for the swarm
+directory commands tested separately and commands marked *not run*.
 The example repo is `~/code/myapp` and its swarm is `myapp`.
 
 ## Install and remove
@@ -113,6 +114,31 @@ starling status --swarm myapp
 
 Set `STARLING_PORT` to move the board. Over SSH, forward the port (`ssh -L 4399:127.0.0.1:4399 host`) and open
 it locally.
+
+### Find another swarm
+
+`starling status` gives you a direct link to the current swarm and a short list of other live swarms.
+To see every swarm, including archived tabs, use the directory from any folder.
+
+```bash
+starling status --all
+starling status --find "dark mode"
+starling status --find stalled --json
+```
+
+Swarms needing attention come first, followed by working and idle swarms. Ended swarms appear last, most
+recent first. **Finished** means the end summary records success. **Ended** alone means the swarm stopped.
+Open a row's link to see that board, or use its ID with `starling status --swarm myapp`.
+
+On the board, press **⌘K** or **Ctrl+K** to find a swarm by name, goal, lead or delivered file.
+Use **Needs attention** to see stalled birds, unanswered reports and pending decisions across tabs.
+Arrow keys move through the results. Enter opens the selected board. An archived result opens in this
+browser tab without changing anyone's tab list. Choose **Restore** to put it back on the shared strip.
+
+`--find` searches IDs, names, goal headlines, lead handles and states. It matches every word in any order,
+ignoring case. Try `starling status -f "@tern live"` to find a lead's live swarms. The short forms are
+`-a` for `--all` and `-f` for `--find`. Add `--json` for the matching rows in `swarms`. With the bridge offline,
+you can still search local swarm names and open their saved status from the terminal.
 
 ## Add or stop a bird
 
