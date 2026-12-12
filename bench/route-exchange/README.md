@@ -4,6 +4,14 @@
 
 [Reproduce the tables and interactive maps](REPRODUCE.md) · [Machine-readable results](summary.json) · [Example with every proposal](evidence/example.json)
 
+## What survived further testing?
+
+**The selected example has an exact proof. The broader advantage remains uncertain.** A [new synthetic replication](confirmation/README.md) with 120 cases and 1,800 verified plans estimated a 0.017% distance saving versus winner selection. Its 95% interval crossed zero. On [ten larger public cases](scale/README.md), merging saved 0.132% on average, winning eight of ten against sharing a winner and five of ten against a single-session Codex portfolio.
+
+[Check all 512 subsets](exhaustive.mjs) in the example below. Only 28 are compatible. The best splice is unique, costing 95,884. Forbid B8 and the minimum becomes 95,890. Forbid C2 and it becomes 95,914. Forbid every losing proposal and it becomes 95,920. These are exact optima over the recorded positive components at one search step. A single change from C2 already beats the best full plan. Neither the example nor the replication establishes a need for multiple model families.
+
+Software has a different constraint. Changed files can interact. [Starling recovery](../../docs/recovery.md#combine-saved-proposals) now takes an optional set of saved proposals and checks each proposed combination with the user's verifier. [Two incomplete repair runs](../recovery/live/README.md) passed 5,483 checks in combination. On [50 exercises with reserved tests](../recovery/composition/README.md), strict file selection trailed unconditionally accepting fresh Codex.
+
 ## The case you can check
 
 On X-n313-k71, seed 17, block three, the retained plan cost 96,192. The best new plan cost 96,068. Two other plans had these properties.
@@ -55,6 +63,6 @@ Repeated exchange closed 5.36% of the gap versus private search. Its 95% interva
 
 ## Scope and sources
 
-Starling used GPT-6.2 Sol high and Claude Opus 5.5 high to design numeric search schedules once, before the runs. Each worker in the benchmark executes a schedule through the same local search engine. The study measures how proposed solutions are coordinated. It does not establish superiority to an unrestricted coding agent, a benefit from model diversity itself or a new best routing solution. This is a standalone research harness. The production recovery command keeps its existing all-checks gate.
+Starling used GPT-6.2 Sol high and Claude Opus 5.5 high to design numeric search schedules once, before the runs. Each worker in the benchmark executes a schedule through the same local search engine. The study measures how proposed solutions are coordinated. It does not establish superiority to an unrestricted coding agent, a benefit from model diversity itself or a new best routing solution. This is a standalone research harness. The recovery command applies a related rule to whole files with a separate verifier.
 
 The [CVRPLIB table](https://galgos.inf.puc-rio.br/cvrplib/en/cvrp/instances) supplies proven optima. [DIMACS](https://dimacs.rutgers.edu/programs/implementation-challenges/vehicle-routing/implementation-challenge-vehicle-routing/capacitated-vrp/) supplies the distance convention and unlimited fleet formulation. Inputs come from its [controller repository](https://github.com/laser-ufpb/CVRPController/tree/358050d5695175dc950a6f89454a6f4d5e9e0878/InstancesRounded). The study draws on established ideas in [local search with set partitioning](https://doi.org/10.1007/s12532-022-00224-2) and [partition crossover](https://pubmed.ncbi.nlm.nih.gov/30900928/). The contribution here is the controlled comparison and replayable evidence about which parts of losing proposals were used.

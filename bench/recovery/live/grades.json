@@ -1,0 +1,825 @@
+{
+  "protocol": "48862e42566abba4ede9b30cfb6ad6ed564bae61a91533f413efd3b36df5116d",
+  "order": [
+    "91.py",
+    "99.py",
+    "116.py",
+    "122.py",
+    "124.py",
+    "141.py"
+  ],
+  "counts": {
+    "91.py": {
+      "base_input": 6,
+      "plus_input": 1000
+    },
+    "99.py": {
+      "base_input": 5,
+      "plus_input": 710
+    },
+    "116.py": {
+      "base_input": 8,
+      "plus_input": 722
+    },
+    "122.py": {
+      "base_input": 5,
+      "plus_input": 1000
+    },
+    "124.py": {
+      "base_input": 16,
+      "plus_input": 985
+    },
+    "141.py": {
+      "base_input": 26,
+      "plus_input": 1000
+    }
+  },
+  "files": {
+    "91.py": {
+      "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c": [
+        130
+      ],
+      "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148": [],
+      "b1cd3152ef08f99ff7a5080471b48334b63892f3ebac87e7576140e2dee20078": [
+        623
+      ],
+      "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770": [
+        130
+      ]
+    },
+    "99.py": {
+      "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c": [
+        174,
+        176,
+        248,
+        249,
+        255,
+        431,
+        432,
+        436,
+        437,
+        577,
+        602,
+        614,
+        624,
+        641,
+        662
+      ],
+      "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362": [],
+      "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2": []
+    },
+    "116.py": {
+      "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7": [
+        1
+      ],
+      "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5": [],
+      "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226": []
+    },
+    "122.py": {
+      "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28": [
+        106,
+        111,
+        123,
+        127,
+        137,
+        139,
+        161,
+        162,
+        171,
+        182,
+        185,
+        199,
+        206,
+        208,
+        219,
+        230,
+        232,
+        234,
+        255,
+        262,
+        263,
+        277,
+        286,
+        287,
+        291,
+        293,
+        309,
+        311,
+        319,
+        336,
+        339,
+        342,
+        351,
+        363,
+        369,
+        377,
+        379,
+        381,
+        388,
+        419,
+        421,
+        422,
+        431,
+        488,
+        491,
+        523,
+        528,
+        531,
+        543,
+        549,
+        562,
+        564,
+        570,
+        572,
+        580,
+        586,
+        588,
+        601,
+        603,
+        606,
+        613,
+        622,
+        633,
+        635,
+        640,
+        641,
+        647,
+        650,
+        652,
+        657,
+        661,
+        664,
+        668,
+        673,
+        674,
+        682,
+        700,
+        705,
+        718,
+        720,
+        723,
+        726,
+        727,
+        729,
+        734,
+        744,
+        752,
+        755,
+        763,
+        764,
+        765,
+        766,
+        769,
+        770,
+        773,
+        790,
+        794,
+        795,
+        796,
+        801,
+        805,
+        807,
+        809,
+        817,
+        821,
+        829,
+        832,
+        839,
+        843,
+        846,
+        850,
+        853,
+        855,
+        861,
+        862,
+        864,
+        866,
+        878,
+        882,
+        887,
+        900,
+        902,
+        905,
+        911,
+        914,
+        916,
+        921,
+        923,
+        925,
+        938,
+        940,
+        948,
+        949,
+        951,
+        953,
+        954,
+        956,
+        957,
+        958,
+        960,
+        966,
+        969,
+        971,
+        972,
+        978,
+        986,
+        996,
+        998,
+        999,
+        1000,
+        1002
+      ],
+      "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d": [],
+      "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f": []
+    },
+    "124.py": {
+      "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2": [
+        25,
+        485,
+        544,
+        546,
+        547,
+        548,
+        570,
+        610,
+        653,
+        717,
+        720,
+        747,
+        852,
+        872,
+        970
+      ],
+      "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092": [],
+      "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9": [
+        546,
+        548
+      ]
+    },
+    "141.py": {
+      "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614": [
+        130,
+        650,
+        747,
+        864
+      ],
+      "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e": []
+    }
+  },
+  "runs": {
+    "codex": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5479,
+      "solved": false,
+      "elapsedMs": 102073,
+      "costUsd": null,
+      "timeToVerifiedMs": null,
+      "costPerSolveUsd": null,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+      "ranked": [
+        "gpt-6.2-sol",
+        "claude-opus-5-5"
+      ],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": null,
+          "tokens": {
+            "input": 17087,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 2787
+          },
+          "candidate": "61c64aac7258008fefa3d858516159a8c864eaa39cfc4c1893b8e5e10b0c4ef8",
+          "status": "improved",
+          "gained": 168,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 65025,
+          "retained": "61c64aac7258008fefa3d858516159a8c864eaa39cfc4c1893b8e5e10b0c4ef8"
+        },
+        {
+          "index": 2,
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "from": "61c64aac7258008fefa3d858516159a8c864eaa39cfc4c1893b8e5e10b0c4ef8",
+          "category": "python-repair",
+          "costUsd": null,
+          "tokens": {
+            "input": 17008,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 1483
+          },
+          "candidate": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "status": "improved",
+          "gained": 15,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 35432,
+          "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-2": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        }
+      }
+    },
+    "claude": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5480,
+      "solved": false,
+      "elapsedMs": 146313,
+      "costUsd": null,
+      "timeToVerifiedMs": null,
+      "costPerSolveUsd": null,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+      "ranked": [
+        "claude-opus-5-5",
+        "gpt-6.2-sol"
+      ],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": 0.32661599999999996,
+          "tokens": {
+            "input": 2,
+            "cacheRead": 2560,
+            "cacheWrite": 32352,
+            "output": 3364
+          },
+          "candidate": "cbf31a971a29e660cde27f67624e6a1f97de0ddc716ddeda04d91ec53ada4fb4",
+          "status": "regressed",
+          "gained": 168,
+          "lost": 1,
+          "missing": 0,
+          "added": 0,
+          "salvage": {
+            "files": [
+              "99.py",
+              "116.py",
+              "122.py"
+            ],
+            "candidate": "e3223a829c205ecd980ffdab99f35188005c253436783402e0725c6616a0d53d",
+            "status": "improved",
+            "gained": 167,
+            "lost": 0,
+            "missing": 0,
+            "added": 0
+          },
+          "elapsedMs": 50591,
+          "retained": "e3223a829c205ecd980ffdab99f35188005c253436783402e0725c6616a0d53d"
+        },
+        {
+          "index": 2,
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "from": "e3223a829c205ecd980ffdab99f35188005c253436783402e0725c6616a0d53d",
+          "category": "python-repair",
+          "costUsd": null,
+          "tokens": {
+            "input": 17079,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 4477
+          },
+          "candidate": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "status": "improved",
+          "gained": 17,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 94087,
+          "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "b1cd3152ef08f99ff7a5080471b48334b63892f3ebac87e7576140e2dee20078",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "salvage-1": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-2": {
+          "91.py": "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        }
+      }
+    },
+    "codex-gate": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5479,
+      "solved": false,
+      "elapsedMs": 2449,
+      "costUsd": 0,
+      "timeToVerifiedMs": null,
+      "costPerSolveUsd": null,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+      "ranked": [],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "local",
+          "model": "local",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "codex",
+          "candidate": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "status": "improved",
+          "gained": 183,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 812,
+          "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95"
+        },
+        {
+          "index": 2,
+          "provider": "local",
+          "model": "local",
+          "from": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "claude",
+          "candidate": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "status": "regressed",
+          "gained": 4,
+          "lost": 3,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 853,
+          "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-2": {
+          "91.py": "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        }
+      }
+    },
+    "codex-combine": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5483,
+      "solved": true,
+      "elapsedMs": 2690,
+      "costUsd": 0,
+      "timeToVerifiedMs": 2690,
+      "costPerSolveUsd": 0,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "ecd8eade39dafb731f68d1db5d5b245ee701fa2d4c1f397a2c98d1fc36742ab6",
+      "ranked": [],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "local",
+          "model": "local",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "codex",
+          "candidate": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "status": "improved",
+          "gained": 183,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 622,
+          "retained": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95"
+        },
+        {
+          "index": 2,
+          "provider": "local",
+          "model": "local",
+          "from": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "claude",
+          "candidate": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "status": "regressed",
+          "gained": 4,
+          "lost": 3,
+          "missing": 0,
+          "added": 0,
+          "salvage": {
+            "files": [
+              "141.py"
+            ],
+            "candidate": "ecd8eade39dafb731f68d1db5d5b245ee701fa2d4c1f397a2c98d1fc36742ab6",
+            "status": "solved",
+            "gained": 4,
+            "lost": 0,
+            "missing": 0,
+            "added": 0
+          },
+          "elapsedMs": 1429,
+          "retained": "ecd8eade39dafb731f68d1db5d5b245ee701fa2d4c1f397a2c98d1fc36742ab6"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-2": {
+          "91.py": "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        },
+        "salvage-2": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        }
+      }
+    },
+    "claude-gate": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5480,
+      "solved": false,
+      "elapsedMs": 2500,
+      "costUsd": 0,
+      "timeToVerifiedMs": null,
+      "costPerSolveUsd": null,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+      "ranked": [],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "local",
+          "model": "local",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "claude",
+          "candidate": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "status": "improved",
+          "gained": 184,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 692,
+          "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f"
+        },
+        {
+          "index": 2,
+          "provider": "local",
+          "model": "local",
+          "from": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "codex",
+          "candidate": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "status": "regressed",
+          "gained": 3,
+          "lost": 4,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 1135,
+          "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        },
+        "attempt-2": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        }
+      }
+    },
+    "claude-combine": {
+      "category": "python-repair",
+      "specificationSha256": "0274f59600a4c391527c326b81bd05d5732c66dabed145071ca52a85bf41eadd",
+      "checkOnly": false,
+      "total": 5483,
+      "initialPassed": 5296,
+      "passed": 5483,
+      "solved": true,
+      "elapsedMs": 3161,
+      "costUsd": 0,
+      "timeToVerifiedMs": 3161,
+      "costPerSolveUsd": 0,
+      "initial": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+      "retained": "d4b5b66cdaf342600d1b76e57bc690145656592c27aeab40d711517c1effeb3b",
+      "ranked": [],
+      "attempts": [
+        {
+          "index": 1,
+          "provider": "local",
+          "model": "local",
+          "from": "518a626220fd7e29d321e744827efdd11227cc37dbc85e8b3cbe33a314ffcccf",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "claude",
+          "candidate": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "status": "improved",
+          "gained": 184,
+          "lost": 0,
+          "missing": 0,
+          "added": 0,
+          "elapsedMs": 821,
+          "retained": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f"
+        },
+        {
+          "index": 2,
+          "provider": "local",
+          "model": "local",
+          "from": "e364e147bc4841767b79625fb94b5b40baffcefcb37f0fb8599657031923214f",
+          "category": "python-repair",
+          "costUsd": 0,
+          "directory": "codex",
+          "candidate": "c34f53c922b24dae90fad54f009a360eb07f9fc3d0fb421e9436ee990756af95",
+          "status": "regressed",
+          "gained": 3,
+          "lost": 4,
+          "missing": 0,
+          "added": 0,
+          "salvage": {
+            "files": [
+              "91.py",
+              "124.py"
+            ],
+            "candidate": "d4b5b66cdaf342600d1b76e57bc690145656592c27aeab40d711517c1effeb3b",
+            "status": "solved",
+            "gained": 3,
+            "lost": 0,
+            "missing": 0,
+            "added": 0
+          },
+          "elapsedMs": 1671,
+          "retained": "d4b5b66cdaf342600d1b76e57bc690145656592c27aeab40d711517c1effeb3b"
+        }
+      ],
+      "snapshots": {
+        "baseline": {
+          "91.py": "20d521050e116d8fe9a72a5db8ad5a3b0a7704d8d98a5af3ec1a8f06b0ac0d6c",
+          "99.py": "954c5a03fa9a0feee8c5113510327bbc7878a984bf129d0a0ea84fcb750ac18c",
+          "116.py": "4f64edbe29b33c586e24437821698a80fe9c1a5786f52aa14684c4606eee30a7",
+          "122.py": "80884549fdb4b6aede3af9aed6e7b9954ee9ab6d6ec3b1462b27f8efa270af28",
+          "124.py": "49a3469d4cd363b09bb463dde82b06a70cd8a71aed766e5030947a5aa40f6dc2",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "attempt-1": {
+          "91.py": "842e08dd3be6a4b7437acb172249622e18cc60c0421a06c45d49b53fa873c770",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "cd92450f65b601668adaad8bd999f8f07abfd3c49b57204d0a2f6bf69c71eee9",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        },
+        "attempt-2": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "5732eddd6999bd0080c9c59cf8ae23239d80fc31cf10bfbd4e2eab93acb65362",
+          "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+          "122.py": "50a6c1f9962c47ad984396dbd07afe977e60455405c8828ba13713304e0f4c4d",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "ec0ab545fbc530a7fb72cedc72fb437040eedaa68b986c9df3ea99c04a682614"
+        },
+        "salvage-2": {
+          "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+          "99.py": "75bc29a7487a86982dc34ccc3e3351fd1bb4e1f951c3fcc1ab0604626fdc10c2",
+          "116.py": "b93729a64a41514b1b1f8b8cfcb65cc342a086375d6307d0bae6857cf72b2226",
+          "122.py": "d986a1c7b6f806b06a9d3a366203a611d321d161d3b150cecb464c790b88a51f",
+          "124.py": "ecc86479ba669e0f202a5982d62e83f338cfd214f09f161a55e3f1ad0ebe3092",
+          "141.py": "05f6b1cb23ea545361f5c8b8bc8201bc1f2bbc5bf0f672015589a053f1348d8e"
+        }
+      }
+    }
+  }
+}

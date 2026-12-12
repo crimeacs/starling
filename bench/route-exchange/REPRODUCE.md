@@ -13,6 +13,8 @@ run=$(mktemp -d)
 python3 -B inputs.py "$run/data"
 shasum -a 256 -c freeze.sha256
 shasum -a 256 -c followup.sha256
+node exhaustive.mjs "$run/data" > "$run/proof.json"
+node exhaustive.test.mjs "$run/data"
 node replay.mjs "$run/data" "$run/checked"
 cmp summary.json "$run/checked/summary.json"
 printf '%s\n' "$run/checked/routes.html" "$run/checked/components.html"

@@ -2,6 +2,8 @@
 
 **Fresh Codex solved the most problems on the first pass. Claude returned both batches fastest.** The largest observed gain came from sending just the four remaining failures back for a focused repair. The [recovery command](../../docs/recovery.md) solved them with Codex alone and also recovered from a Claude regression by switching to Codex.
 
+Later experiments examined [combining two saved repairs](live/README.md) and [the cost of relying on incomplete tests](composition/README.md).
+
 ## First pass on 50 archived failures
 
 Each arm received the same two blocks of 25 Python programs, public specifications and repair instructions. All 50 original submissions failed at least one check. We reproduced 12,237 failures across 36,893 named checks. All reference controls passed. The [frozen protocol](PROTOCOL.md) set full solves as the primary outcome.
