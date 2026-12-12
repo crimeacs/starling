@@ -40,6 +40,55 @@ function save(file, next) {
 export const AUTO_ARCHIVE_ENDED_MS = 60 * 60 * 1000;
 export const AUTO_ARCHIVE_IDLE_MS = 12 * 60 * 60 * 1000;
 
+// The same signal drives the directory, terminal and idle-tab policy. Review queues and
+// help requests handled by the birds are ordinary work. A quiet goal is never proof of success.
+export function swarmOverview(sw) {
+  const stage = sw.stage;
+  if (sw.ended || stage?.lifecycle?.state === 'ended') {
+    return { state: stage?.endSummary?.finished === true ? 'finished' : 'ended', attention: false };
+  }
+  const quiet = stage?.quiet?.state;
+  if (quiet === 'waiting' || quiet === 'lead') return { state: quiet, attention: true };
+  if (stage?.stalls?.length) return { state: 'stalled', attention: true };
+  if (stage?.lifecycle?.awaitingIntegration) return { state: 'integration', attention: true };
+  if (sw.hasAttention) return { state: 'attention', attention: true };
+  if (Number(sw.activeCount) > 0) return { state: 'working', attention: false };
+  return { state: quiet === 'finished' ? 'quiet' : 'idle', attention: false };
+}
+
+// A board can switch instantly between open tabs. Only a deliberate deep link needs the
+// full contents of a hidden room. The CLI already has its selected room at the top level.
+export function snapshotView(payload, view, preview = '') {
+  if (!['board', 'status'].includes(view) || !payload.swarms?.length) return payload;
+  const hidden = new Set(payload.swarmTabs?.hidden);
+  const swarms = payload.swarms.map(sw => {
+    const overview = swarmOverview(sw);
+    if (view === 'board' && (!hidden.has(sw.id) || sw.id === preview)) return { ...sw, overview };
+    const { stage = {}, goal = {} } = sw;
+    const entry = {
+      id: sw.id, label: sw.label, agentCount: sw.model?.agents?.length || 0,
+      activeCount: sw.activeCount, subagentCount: sw.subagentCount, hasAttention: sw.hasAttention,
+      lead: sw.lead, overview, ended: sw.ended, homeUntouched: sw.homeUntouched,
+      goal: { headline: goal.headline, startedAt: goal.startedAt },
+      stage: { summary: stage.summary, lifecycle: stage.lifecycle, lastBeatAt: stage.lastBeatAt },
+    };
+    if (view === 'status') {
+      entry.ams = sw.ams ?? stage.ams ?? sw.model?.ams ?? null;
+    } else {
+      entry.compact = true;
+      entry.goal.full = goal.full;
+      entry.stage.endSummary = stage.endSummary && {
+        finished: stage.endSummary.finished, deliverable: { path: stage.endSummary.deliverable?.path },
+        parts: { conclusion: stage.endSummary.parts?.conclusion },
+      };
+    }
+    return entry;
+  });
+  if (view === 'status') return { ...payload, swarms };
+  const { model, stage, goal, lead, ams, ...shared } = payload;
+  return { ...shared, swarms };
+}
+
 /**
  * Arc-style tidying: archive a tab an hour after its swarm ended, or after 12 h with no beat and no active
  * bird. A tab Starling archived comes back when its swarm is active again; a tab the rider closed is
@@ -57,7 +106,7 @@ export function autoArchiveSwarmTabs(file, swarms, now = Date.now()) {
   let changed = false;
   for (const sw of swarms) {
     if (!idPattern.test(sw.id || '') || !Object.hasOwn(auto, sw.id) || !hidden.has(sw.id) || ended(sw)) continue;
-    if (lastActive(sw) > ms(auto[sw.id]) || Number(sw.activeCount) > 0) {
+    if (lastActive(sw) > ms(auto[sw.id]) || Number(sw.activeCount) > 0 || swarmOverview(sw).attention) {
       hidden.delete(sw.id);
       delete auto[sw.id];
       changed = true;
@@ -66,7 +115,7 @@ export function autoArchiveSwarmTabs(file, swarms, now = Date.now()) {
   const open = swarms.filter(sw => idPattern.test(sw.id || '') && !hidden.has(sw.id));
   const stale = open.filter(sw => (ended(sw)
     ? now - Math.max(ms(sw.stage?.lifecycle?.endedAt), ms(kept[sw.id])) >= AUTO_ARCHIVE_ENDED_MS
-    : !(Number(sw.activeCount) > 0) && now - lastActive(sw) >= AUTO_ARCHIVE_IDLE_MS));
+    : !(Number(sw.activeCount) > 0) && !swarmOverview(sw).attention && now - lastActive(sw) >= AUTO_ARCHIVE_IDLE_MS));
   if (stale.length && stale.length === open.length) {
     stale.splice(stale.indexOf(stale.reduce((best, sw) => (lastActive(sw) > lastActive(best) ? sw : best))), 1);
   }

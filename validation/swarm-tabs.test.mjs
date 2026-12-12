@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { autoArchiveSwarmTabs, loadSwarmTabs, updateSwarmTabs } from '../bridge/swarm-tabs.mjs';
+import { autoArchiveSwarmTabs, loadSwarmTabs, snapshotView, swarmOverview, updateSwarmTabs } from '../bridge/swarm-tabs.mjs';
 import { saveSwarmEnd } from '../bridge/swarm-end.mjs';
 
 const rootSource = fileURLToPath(new URL('..', import.meta.url));
@@ -166,6 +166,82 @@ test('tab API and CLI keep archived goals alive and persist across a bridge rest
   assert.equal((await fixture.get('/api/snapshot')).swarms.find(sw => sw.id === 'qa-other').stage.lifecycle.state, 'live');
 });
 
+test('the directory distinguishes an ended goal from success, and ordinary review from an alert', () => {
+  for (const [swarm, state, attention] of [
+    [{ activeCount: 2, stage: { summary: { review: 2 } } }, 'working', false],
+    [{ stage: { quiet: { state: 'finished' } } }, 'quiet', false],
+    [{ stage: { quiet: { state: 'lead' } } }, 'lead', true],
+    [{ stage: { quiet: { state: 'waiting' } } }, 'waiting', true],
+    [{ hasAttention: true, activeCount: 2 }, 'attention', true],
+    [{ stage: { lifecycle: { awaitingIntegration: true } } }, 'integration', true],
+    [{ stage: { stalls: [{}] } }, 'stalled', true],
+    [{ ended: true, hasAttention: true, stage: { stalls: [{}] } }, 'ended', false],
+    [{ ended: true, stage: { endSummary: { finished: true } } }, 'finished', false],
+  ]) assert.deepEqual(swarmOverview(swarm), { state, attention });
+});
+
+test('board payload stays small with large archived rooms and still indexes the deliverable', () => {
+  const swarms = Array.from({ length: 40 }, (_, i) => ({
+    id: 'room-' + i, ended: i !== 0, goal: { headline: 'Planner', full: 'Build a planner' },
+    model: { agents: [{ thread: ['x'.repeat(50000)] }] },
+    stage: { board: [], endSummary: { deliverable: { path: 'planner.mjs' }, parts: { conclusion: 'Planner ready' } } },
+  }));
+  const full = { swarms, swarmTabs: { hidden: swarms.slice(1).map(sw => sw.id) } };
+  const compact = snapshotView(full, 'board');
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 10);
+  assert.deepEqual(compact.swarms[1].stage.endSummary.deliverable, { path: 'planner.mjs' });
+  assert.equal(snapshotView(full, null), full);
+  assert.equal(full.swarms[1].overview, undefined);
+});
+
+test('compact board and status snapshots keep open, previewed and scoped details separate from the archive', { timeout: 20000 }, async t => {
+  const fixture = await setup(t);
+  for (const id of retired) await fixture.post('/api/swarm-tabs', { action: 'hide', id });
+  const get = fixture.get;
+  const original = await get('/api/snapshot');
+  const board = await get('/api/snapshot?view=board');
+  const archived = snap => snap.swarms.find(sw => sw.id === retired[0]);
+  const live = snap => snap.swarms.find(sw => sw.id === 'qa-live');
+  assert.ok(live(board).model.agents.length);
+  assert.equal(board.model, undefined, 'no duplicate of the home room');
+  assert.equal(archived(board).model, undefined);
+  assert.equal(archived(board).stage.board, undefined);
+  assert.equal(archived(board).overview.state, 'ended');
+  assert.equal(archived(board).overview.attention, false);
+  assert.deepEqual(archived(board).stage.summary, archived(original).stage.summary);
+  const preview = await get('/api/snapshot?view=board&preview=' + retired[0]);
+  assert.ok(archived(preview).stage.board);
+  assert.equal(preview.swarms.find(sw => sw.id === retired[1]).model, undefined);
+  assert.deepEqual(preview.swarmTabs.hidden, retired);
+  const status = await get('/api/snapshot?view=status&swarm=' + retired[0]);
+  assert.equal(status.stage.lifecycle.state, 'ended');
+  assert.equal(live(status).agentCount, live(original).model.agents.length);
+  assert.equal(live(status).model, undefined);
+  assert.ok(archived(await get('/api/snapshot')).model, 'compact views cannot poison the legacy cache');
+  const sse = await fetch(fixture.base + '/api/stream?view=board');
+  const reader = sse.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  async function frame() {
+    while (!pending.includes('\n\n')) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false);
+      pending += value;
+    }
+    const [event, ...rest] = pending.split('\n\n');
+    pending = rest.join('\n\n');
+    return JSON.parse(event.split('\ndata: ')[1]);
+  }
+  try {
+    assert.equal(archived(await frame()).model, undefined);
+    const [, response] = await fixture.post('/api/swarm-tabs', { action: 'show', id: retired[0], includeSwarm: true });
+    assert.ok(response.restored.stage.board);
+    let next;
+    do { next = await frame(); } while (next.swarmTabs.revision < response.swarmTabs.revision);
+    assert.ok(archived(next).model);
+    assert.equal(next.swarms.find(sw => sw.id === retired[1]).model, undefined);
+  } finally { await reader.cancel(); }
+});
+
 test('a duplicate bind preserves the running bridge token and CLI access', { timeout: 20000 }, async t => {
   const fixture = await setup(t);
   const readToken = () => readFileSync(join(fixture.runtime, 'bridge-ipc.token'), 'utf8');
@@ -192,7 +268,7 @@ test('Chrome tab management and counterfactual capture', { skip: !process.env.ST
   const { chromium } = await import(pathToFileURL(process.env.STARLING_PLAYWRIGHT_MODULE).href);
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const evidence = resolve(rootSource, 'work/manage/evidence');
+  const evidence = resolve(rootSource, 'runtime/tab-evidence');
   mkdirSync(evidence, { recursive: true });
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
   page.setDefaultTimeout(8500);
@@ -239,11 +315,38 @@ test('Chrome tab management and counterfactual capture', { skip: !process.env.ST
   assert.equal(stopCalls.length, 0);
   await page.reload({ waitUntil: 'load' });
   await page.getByRole('button', { name: 'Archived (1)', exact: true }).waitFor();
+  const prefs = (await fixture.get('/api/swarm-tabs')).swarmTabs;
+  // history.replaceState changes the URL on a switch. A new document would lose drafts.
+  const openedAt = await page.evaluate(() => performance.timeOrigin);
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('searchbox', { name: 'Search swarms' });
+  await search.fill('no match anywhere');
+  await page.getByText('No matching swarms').waitFor();
+  await search.fill('verify ' + endedLabel);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator(':focus').getAttribute('data-tab-action'), 'preview');
+  await page.keyboard.press('Enter');
+  await waitVisible('[data-preview] [aria-selected=true]');
+  assert.equal(await page.evaluate(() => performance.timeOrigin), openedAt, 'preview preserves the page and its drafts');
+  const previewId = new URL(page.url()).searchParams.get('swarm');
+  assert.equal(previewId, prefs.hidden[0]);
+  assert.equal(await page.locator('[data-preview] .swarm-tab-label').innerText(), endedLabel);
+  await page.reload({ waitUntil: 'load' });
+  await waitVisible('[data-preview] [aria-selected=true]');
+  assert.deepEqual((await fixture.get('/api/swarm-tabs')).swarmTabs, prefs, 'preview writes no preference');
   await archive().click();
   await page.getByRole('button', { name: `Restore ${endedLabel} tab` }).waitFor();
   await shot('04-archived-restore.png');
   await page.getByRole('button', { name: `Restore ${endedLabel} tab` }).click();
+  await page.locator('[data-preview]').waitFor({ state: 'detached' });
   await page.getByRole('tab', { name: new RegExp(endedLabel) }).waitFor();
+  assert.deepEqual((await fixture.get('/api/swarm-tabs')).swarmTabs.hidden, []);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.keyboard.press('Control+k');
+  await search.waitFor();
+  await shot('06-directory-dark.png');
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ colorScheme: 'light' });
 
   await page.getByRole('button', { name: 'Find and reorder swarms' }).click();
   await page.getByRole('dialog', { name: 'Find swarms' }).locator('[data-tab-action=select][data-tab-target=qa-end]').click();
@@ -264,6 +367,20 @@ test('Chrome tab management and counterfactual capture', { skip: !process.env.ST
   await shot('05-narrow-overflow.png');
   assert.equal((await fixture.get('/api/snapshot?swarm=qa-other')).stage.lifecycle.state, 'live');
   assert.deepEqual(errors, []);
+});
+
+test('open alerts survive tidying, wake automatic archives, and respect a manual hide', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-tab-alert-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'swarm-tabs.json');
+  const swarms = [{ id: 'live', activeCount: 1 }, { id: 'decision', stage: { quiet: { state: 'waiting' } } },
+    { id: 'review', hasAttention: true }, { id: 'reports', stage: { quiet: { state: 'lead' } } },
+    { id: 'manual' }, { id: 'integrate' }, { id: 'old', ended: true, hasAttention: true }];
+  updateSwarmTabs(path, { action: 'hide', id: 'manual' }, swarms.map(sw => sw.id));
+  assert.deepEqual(autoArchiveSwarmTabs(path, swarms).hidden, ['manual', 'integrate', 'old']);
+  swarms[4].hasAttention = true;
+  swarms[5].stage = { lifecycle: { awaitingIntegration: true } };
+  assert.deepEqual(autoArchiveSwarmTabs(path, swarms).hidden, ['manual', 'old']);
 });
 
 test('stale tabs tidy themselves away (Arc-style) and come back when their swarm is active again', t => {

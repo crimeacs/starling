@@ -243,7 +243,9 @@ function makeEnv(doc, { lang = null, navLang = 'en-US', throwingStorage = false 
 }
 
 test('WORDS and PATTERNS cover live HUD, stage, end-summary, capacity, and /new labels', () => {
-  assert.equal(WORDS['Finished'], 'Завершён');
+  assert.equal(WORDS['Finished'], 'Выполнено');
+  assert.equal(WORDS['Ended'], 'Завершён');
+  assert.equal(toRussian('Needs attention (2)'), 'Требуют внимания (2)');
   assert.equal(WORDS['No tasks yet'], 'Задач пока нет');
   assert.equal(WORDS["The lead's first task appears in To do"], 'Первая задача ведущего появится в «К работе»');
   assert.equal(WORDS['Closed · unverified'], 'Закрыто · не проверено');
@@ -287,7 +289,7 @@ test('WORDS and PATTERNS cover live HUD, stage, end-summary, capacity, and /new 
   assert.equal(toRussian('AMS · Prove'), 'AMS · Доказательство');
   assert.equal(toRussian('AMS · Backtrack Phase'), 'AMS · фаза: откат');
   assert.equal(toRussian('Finished · 3 of 4 verified · 1 closed unverified · 0 closed unstarted'),
-    'Завершён · 3 из 4 проверено · 1 закрыто без проверки · 0 закрыто без начала');
+    'Выполнено · 3 из 4 проверено · 1 закрыто без проверки · 0 закрыто без начала');
   assert.equal(toRussian('claude-opus-5-5 (medium) · Advisor (heavy quota)'),
     'claude-opus-5-5 (medium) · советник (большой расход)');
   assert.equal(toRussian('Antigravity — 3 collaborators (2 working) · 1 native subagent · Model: g4\nClick to filter board & flock to Antigravity'),

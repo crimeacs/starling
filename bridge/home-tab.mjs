@@ -27,10 +27,11 @@ export function openingSwarm(swarms, defaultId, { hidden = [], order = [] } = {}
   const list = (Array.isArray(swarms) ? swarms.filter(swarm => swarm?.id) : [])
     .slice()
     .sort((a, b) => ((rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)) || 0);
-  const home = list.find(swarm => swarm.id === defaultId);
-  if (!home) return list[0]?.id || defaultId;
-  if (!home.homeUntouched) return home.id;
   const closed = new Set(hidden);
-  const others = list.filter(swarm => swarm !== home && !closed.has(swarm.id));
+  const visible = list.filter(swarm => !closed.has(swarm.id));
+  const home = visible.find(swarm => swarm.id === defaultId);
+  if (!home) return visible[0]?.id ?? (list.length ? null : defaultId);
+  if (!home.homeUntouched) return home.id;
+  const others = visible.filter(swarm => swarm !== home);
   return (others.find(swarm => !ended(swarm)) || others[0] || home).id;
 }

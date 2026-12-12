@@ -1,17 +1,19 @@
 // Swarm end: settleBoard, the settled summary, AMS phase 'ended', member detection and the
 // durable lifecycle record (bridge/swarm-end.mjs). Run: node adapter/swarm-end.test.mjs
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { distillBoardCards, settleBoard, summarizeBoardProgress } from './visual-beats.mjs';
 import { summarizeAmsHealth } from './ams.mjs';
 import {
+  createSwarmEndsReader,
   freezeCandidate,
   journalLifecycle,
   journalStoppedMembers,
   loadSwarmEnds,
   memberTerminalState,
+  reopenSwarmEnd,
   resolveSwarmLifecycle,
   saveSwarmEnd,
   vanishedSwarmEndRecord,
@@ -171,6 +173,73 @@ const orbit = [
     assert.ok(loadSwarmEnds(dir).history.some(h => h.swarm === 'demo' && h.reopenReason === 'a member is running again'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Cross-swarm thread ownership is needed exactly once, when a final board gets its goal birds.
+{
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'swarm-end-lazy-'));
+  try {
+    let reads = 0;
+    const goalStartedAt = '2026-12-04T14:00:00Z';
+    const messages = [{ id: 1, type: 'message', ts: goalStartedAt,
+      data: { from: 'finch', thread: 'docs', delivered_to: ['wren'] } }];
+    const options = {
+      runtimeDir, swarmId: 'orbit', persist: true, members: ['kiri'], settleBoard,
+      journalMessages: () => messages,
+      otherSwarms: () => { reads++; return { grove: ['finch', 'wren'] }; },
+    };
+    assert.equal(resolveSwarmLifecycle(options).ended, false);
+    assert.equal(reads, 0, 'a live swarm does not read every room');
+    saveSwarmEnd(runtimeDir, { swarm: 'orbit', goalStartedAt, endedAt: '2026-12-04T14:01:00Z',
+      source: 'operator', board: [card('docs', 'todo', { thread: 'docs' })] });
+    resolveSwarmLifecycle({ ...options, journalMessages: () => [] });
+    assert.equal(reads, 0, 'the journal does not yet cover the goal');
+    const first = resolveSwarmLifecycle(options);
+    assert.deepEqual(first.record.goalBirds.map(b => b.handle), ['kiri'], 'another swarm used the same thread');
+    assert.equal(reads, 1);
+    assert.deepEqual(resolveSwarmLifecycle(options).record.goalBirds, first.record.goalBirds);
+    assert.equal(reads, 1, 'a settled swarm already has its goal birds');
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+}
+
+// A single snapshot shares one parse across swarms. A write during the build is visible immediately.
+{
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'swarm-end-read-'));
+  const file = join(runtimeDir, 'swarm-ends.json');
+  try {
+    const readEnds = createSwarmEndsReader(runtimeDir);
+    assert.deepEqual(readEnds(), { swarms: {}, history: [] });
+    const end = { swarm: 'orbit', source: 'operator', board: [], reason: 'done' };
+    saveSwarmEnd(runtimeDir, end);
+    const first = readEnds();
+    for (let i = 0; i < 40; i++) assert.equal(readEnds(), first);
+    const result = resolveSwarmLifecycle({ runtimeDir, swarmId: 'orbit', ends: readEnds() });
+    assert.equal(result.record, first.swarms.orbit, 'a lifecycle resolution reuses the snapshot records');
+    assert.notEqual(createSwarmEndsReader(runtimeDir)(), first, 'snapshots have separate lifetimes');
+    saveSwarmEnd(runtimeDir, { ...end, swarm: 'grove' });
+    assert.deepEqual(Object.keys(readEnds().swarms), ['orbit', 'grove']);
+    assert.deepEqual(Object.keys(first.swarms), ['orbit'], 'a write never mutates the published frame');
+    reopenSwarmEnd(runtimeDir, 'grove');
+    assert.equal(readEnds().swarms.grove, undefined);
+    assert.equal(readEnds().history.length, 1);
+    const stamp = new Date('2026-12-04T14:00:00Z');
+    utimesSync(file, stamp, stamp);
+    assert.equal(readEnds().swarms.orbit.reason, 'done');
+    writeFileSync(file + '.new', readFileSync(file, 'utf8').replace('done', 'stop'));
+    utimesSync(file + '.new', stamp, stamp);
+    renameSync(file + '.new', file);
+    assert.equal(readEnds().swarms.orbit.reason, 'stop', 'detect a same-size replacement with the same mtime');
+    rmSync(file);
+    assert.deepEqual(readEnds(), { swarms: {}, history: [] });
+    writeFileSync(file, 'broken');
+    assert.deepEqual(readEnds(), { swarms: {}, history: [] });
+    saveSwarmEnd(runtimeDir, end);
+    assert.deepEqual(readEnds().swarms.orbit, end, 'a recovered file is visible');
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
   }
 }
 

@@ -714,6 +714,22 @@ const swarmSnapshot = () => ({
 });
 const tabIds = html => [...html.matchAll(/data-swarm-id="([^"]*)"/g)].map(m => m[1]);
 
+test('archived links show the requested swarm locally, even with no open tabs, without restoring it for everyone', async () => {
+  for (const hidden of [['orbit'], ['starling', 'orbit']]) {
+    const snap = { ...swarmSnapshot(), swarmTabs: { hidden, revision: 2 } };
+    const page = await loadCockpit({ snapshot: snap, search: '?swarm=orbit' });
+    assert.equal(page.api.active, 'orbit');
+    assert.equal(page.viewCalls[0][1].agents[0].id, 'm1');
+    assert.match(page.tabs.innerHTML, /data-preview/);
+    page.send('snapshot', snap);
+    assert.equal(page.api.active, 'orbit');
+    assert.deepEqual(page.posts, []);
+    assert.deepEqual(page.urls, []);
+    const plain = await loadCockpit({ snapshot: snap, stored: 'orbit' });
+    assert.equal(plain.api.active, hidden.length === 1 ? 'starling' : null, 'a remembered selection respects a later hide');
+  }
+});
+
 test('swarm tabs: active swarm comes from ?swarm=, then sessionStorage, then the default; unknown ids fall back', async () => {
   for (const [opts, want] of [
     [{}, 'starling'], [{ search: '?swarm=orbit' }, 'orbit'], [{ stored: 'orbit' }, 'orbit'],

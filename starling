@@ -5,7 +5,7 @@
  * Commands:
  *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
- *   ./starling status [--json]
+ *   ./starling status [--swarm <id> | --all | --find <text>] [--refresh] [--json]
  *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<lead escalation>"
@@ -211,6 +211,7 @@ function swarmTargets(swarmId, targets) {
 async function cmdBoard(args) {
   let swarm = '';
   let urlOnly = false;
+  let allArchived = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--swarm' && args[i + 1]) swarm = args[++i];
     else if (args[i] === '--url') urlOnly = true;
@@ -236,15 +237,17 @@ async function cmdBoard(args) {
     // home swarm, whose tab holds only the room file that ships with Starling (bridge/home-tab.mjs).
     try {
       const response = await fetch(`${BASE_URL}/api/swarm-tabs`, { signal: AbortSignal.timeout(2500) });
-      const open = response.ok ? (await response.json()).open : null;
+      const { open, swarmTabs } = response.ok ? await response.json() : {};
+      allArchived = open === null && Boolean(swarmTabs?.hidden?.length);
       if (typeof open === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(open) && open !== 'starling') {
         swarm = open;
-        console.error(`Swarm "${open}": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.`);
+        const why = swarmTabs?.hidden?.includes('starling') ? 'the home swarm is archived' : 'nobody has worked in the home swarm yet';
+        console.error(`Swarm "${open}": ${why}, so the board opens here. Pass --swarm starling for the home swarm.`);
       }
     } catch {} // No bridge: the home swarm, and the line below says that no board is running.
   }
   const url = new URL(BASE_URL);
-  url.searchParams.set('swarm', swarm || 'starling');
+  if (!allArchived) url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);
   // A stranger whose `up` refused (no login yet) must not be sent to a page that never loads.
   let bridgeUp = false;
@@ -665,16 +668,17 @@ async function ensureBridgeRunning({ restart = false } = {}) {
     : `Starling Live Bridge exited (${exited}) before answering on ${BASE_URL} (inspect ${BRIDGE_LOG})`);
 }
 
-async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
+async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '', display = '') {
   refreshLsEnvIfPresent();
   try {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ view: 'status' });
     if (forceRefresh) params.set('refresh', '1');
     if (swarmFilter) params.set('swarm', swarmFilter);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`${BASE_URL}/api/snapshot${qs}`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`${BASE_URL}/api/snapshot?${params}`, { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
       const snap = await res.json();
+      const directory = display ? await statusDirectory(snap) : null;
+      if (display === 'directory') return directory;
       let pid = null;
       if (existsSync(PID_FILE)) {
         try { pid = JSON.parse(readFileSync(PID_FILE, 'utf-8'))?.pid || null; } catch {}
@@ -682,6 +686,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
       return {
         ok: true,
         serverUp: true,
+        ...(directory && { directory }),
         url: `${BASE_URL}/`,
         pid,
         defaultSwarmId: snap.defaultSwarmId || 'starling',
@@ -691,7 +696,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
               label: s.label,
               goal: s.goal?.headline || '',
               lead: s.lead,
-              agentCount: s.model?.agents?.length || 0,
+              agentCount: s.agentCount ?? s.model?.agents?.length ?? 0,
               subagentCount: s.subagentCount || 0,
               activeCount: s.activeCount || 0,
               summary: s.stage?.summary || null,
@@ -767,6 +772,15 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     events: acc.events,
     defaultLead: loadSwarmLead(),
   });
+  if (display === 'directory') {
+    // Room identity survives a stopped bridge. Do not guess which workers are live from a saved roster.
+    return { ok: true, serverUp: false, swarms: partitioned.descriptors.map(sw => {
+      const { provider, handle, displayName } = sw.explicitLead || {};
+      const headline = String(sw.explicitGoal || sw.inferredGoal?.headline || '').split(/[\r\n]/, 1)[0];
+      return { id: sw.id, label: sw.explicitLabel || sw.id, goal: statusText(headline).slice(0, 110),
+        lead: sw.explicitLead ? { provider, handle, displayName } : null, state: 'offline', url: null };
+    }) };
+  }
   const wantedId = swarmFilter ? swarmFilter.trim().toLowerCase() : (partitioned.defaultSwarmId || 'starling');
   const desc = partitioned.descriptors.find(d => d.id === wantedId) || (!swarmFilter ? partitioned.descriptors[0] : null);
   if (swarmFilter && !desc) throw new Error(`Unknown swarm id: ${swarmFilter}`);
@@ -897,21 +911,97 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   };
 }
 
+const statusLabels = {
+  waiting: 'Waiting for you', lead: 'Waiting for lead', stalled: 'Stalled', attention: 'Needs attention',
+  integration: 'Awaiting integration', working: 'Working', quiet: 'Quiet', idle: 'Idle', live: 'Live',
+  ended: 'Ended', finished: 'Finished', offline: 'Offline',
+};
+const endedRow = row => row.state === 'ended' || row.state === 'finished';
+const statusUrl = id => `${BASE_URL}/?swarm=${encodeURIComponent(id)}`;
+const statusText = value => String(value || '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim();
+function statusLead(lead) {
+  const handle = statusText(lead?.handle || lead?.agentId).split('/').pop().replace(/^@/, '');
+  const name = statusText(lead?.displayName || lead?.provider);
+  return [handle && '@' + handle, name].filter(Boolean).join(' ');
+}
+
+// Older bridges ignore view=status and return complete snapshots. Apply the same classification locally.
+// Keep this directory separate from the established status --json contract and snapshot order.
+async function statusDirectory(snap) {
+  const swarms = Array.isArray(snap.swarms) ? snap.swarms : [{ ...snap, id: snap.defaultSwarmId || 'starling' }];
+  const hidden = new Set(snap.swarmTabs?.hidden || []);
+  const { swarmOverview } = swarms.some(sw => !sw.overview) && existsSync(join(ROOT, 'bridge/swarm-tabs.mjs'))
+    ? await import('./bridge/swarm-tabs.mjs') : {};
+  const rows = swarms.map(sw => {
+    const overview = sw.overview || swarmOverview?.(sw);
+    return {
+      id: sw.id, label: sw.label || sw.id, goal: sw.goal?.headline || '', lead: sw.lead,
+      state: overview?.state || 'live', attention: Boolean(overview?.attention), archived: hidden.has(sw.id),
+      agentCount: sw.agentCount ?? sw.model?.agents?.length ?? 0, activeCount: sw.activeCount || 0,
+      summary: sw.stage?.summary || null, lastBeatAt: sw.stage?.lastBeatAt || null,
+      endedAt: sw.stage?.lifecycle?.endedAt || null, url: statusUrl(sw.id),
+    };
+  });
+  const rank = row => endedRow(row) ? 3 : row.attention ? 0 : row.state === 'working' ? 1 : 2;
+  const time = row => Date.parse(row.endedAt || row.lastBeatAt) || 0;
+  rows.sort((a, b) => rank(a) - rank(b) || time(b) - time(a) || a.id.localeCompare(b.id));
+  return { ok: true, serverUp: true, snapshotStale: snap.snapshotStale === true, swarms: rows };
+}
+
+function statusCounts(rows) {
+  const ended = rows.filter(endedRow).length;
+  const count = rows.filter(row => row.attention).length;
+  return `${rows.length - ended} live · ${count} need${count === 1 ? 's' : ''} attention · ${ended} ended`;
+}
+
+function statusRow(row, { detail = false } = {}) {
+  const title = statusText(row.label !== row.id ? row.label : row.goal);
+  const progress = row.summary?.total ? `${row.summary.done || 0}/${row.summary.total} cards done` : '';
+  const working = !endedRow(row) && row.activeCount ? `${row.activeCount} active` : '';
+  const lead = detail && statusLead(row.lead);
+  const date = detail && endedRow(row) && statusText(row.endedAt).slice(0, 10);
+  return [`[${row.id}]`, statusLabels[row.state], date, progress, working, lead, row.archived && 'Archived',
+    title.length > 60 ? title.slice(0, 59) + '…' : title].filter(Boolean).join(' · ');
+}
+
+function printStatusDirectory(directory, search, json) {
+  const terms = statusText(search).toLowerCase().split(' ');
+  const rows = directory.swarms.filter(row => {
+    const text = [row.id, row.label, row.goal, statusLead(row.lead), row.lead?.provider, row.state, statusLabels[row.state],
+      directory.serverUp && (endedRow(row) ? 'ended' : 'live'), row.archived && 'archived',
+      row.attention && 'needs attention'].filter(Boolean).join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+  if (json) return console.log(JSON.stringify({ ...directory, swarms: rows }, null, 2));
+  if (!directory.serverUp) console.log('Bridge offline · showing locally known swarms');
+  else if (directory.snapshotStale) console.log('Showing the last known snapshot. Live updates are unavailable.');
+  if (!rows.length) return console.log(search ? `No swarms match "${statusText(search)}". Try ./starling status --all` : 'No swarms yet.');
+  if (directory.serverUp) console.log(statusCounts(rows));
+  for (const row of rows) {
+    console.log(statusRow(row, { detail: true }));
+    console.log('  ' + (row.url || `./starling status --swarm ${row.id}`));
+  }
+}
+
 function printHumanStatus(snap) {
   const provider = snap.lead?.provider || 'Auto';
   const displayName = snap.lead?.displayName;
   const leadName = provider === 'CLI' || !displayName || displayName === provider ? provider
     : displayName.startsWith(`${provider} (`) ? displayName : `${provider} (${displayName})`;
   const leadLabel = `👑 Lead: ${leadName}`;
-  console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
+  const rows = snap.directory?.swarms || [];
+  const current = rows.find(row => row.id === snap.swarmId);
+  console.log(`=== Starling ${current ? statusRow(current) : `[${snap.swarmId}]`} (${leadLabel}) ===`);
+  if (snap.directory?.snapshotStale) console.log('Showing the last known snapshot. Live updates are unavailable.');
+  console.log(snap.serverUp ? statusUrl(snap.swarmId) : 'Bridge Offline');
   if (snap.integrator?.handle) console.log(`Integrator: @${snap.integrator.handle}`);
   if (snap.integrator?.warning) console.log(snap.integrator.warning);
   if (snap.lifecycle?.awaitingIntegration) console.log(snap.lifecycle.hint);
-  if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
-    const tabs = snap.swarms
-      .map(s => `[${s.id}] ${s.label} (${s.agentCount} birds${s.summary?.total ? `, ${s.summary.done}/${s.summary.total} ✓` : ''})`)
-      .join('  ·  ');
-    console.log(`Parallel swarms:   ${tabs}`);
+  if (rows.length > 1) {
+    console.log(`Swarms: ${statusCounts(rows)} · ./starling status --all`);
+    for (const row of rows.filter(row => row !== current && !endedRow(row)).slice(0, 3)) {
+      console.log(`  ${statusRow(row)}`);
+    }
   }
   console.log(
     `Journal cursor:    #${snap.cursor} · ${snap.agents.length} outer collaborators · ${snap.subagentCount} native subagents${snap.rssMb ? ` · ${snap.rssMb} MB RSS` : ''}`,
@@ -1342,7 +1432,7 @@ async function cmdUp(args) {
   if (detectedLead.provider === 'Claude Code') await recordClaudeLeadAccount(detectedLead.handle).catch(() => {});
   if (!fromQueue || restartBridge) await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
-  const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');
+  const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '', 'human');
   printHumanStatus(snap);
 }
 
@@ -4144,7 +4234,10 @@ const CLI_COMMANDS = {
     switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
-  status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
+  status: ['[--swarm <id> | --all | --find <text>] [--refresh] [--json]', {
+    switches: `${SNAPSHOT_SWITCHES} --all -a`, values: `${ENDPOINT_OPTIONS} --find -f`,
+    more: '  --all, -a       List all swarms, including archived ones, with board links.\n  --find, -f      Search by ID, name, goal headline, lead or status.',
+  }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
   dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
@@ -4343,6 +4436,9 @@ function validateInvocation([command = 'status', ...args]) {
   if (sub === 'end' && !positions.length && !options.has('--swarm') && !swarmOfCwd()) {
     cliUsageError(label, 'Missing swarm id. Pass --swarm <id>, or run it from the swarm\'s folder.');
   }
+  if (sub === 'status' && options.has('--swarm') && before.some(arg => ['--all', '-a', '--find', '-f'].includes(arg))) {
+    cliUsageError(label, 'Choose --swarm for one swarm or --all / --find for the directory.');
+  }
   if (sub === 'up') for (const flag of ['--claude', '--codex', '--antigravity']) {
     if (options.has(flag) && (!/^\d+$/.test(options.get(flag)) || !Number.isSafeInteger(Number(options.get(flag))))) cliUsageError(label, `${flag} requires a non-negative integer.`);
   }
@@ -4389,11 +4485,17 @@ async function runStarling() {
   else if (sub === 'lead') await cmdLead(rest);
   else if (sub === 'status') {
     let swArg = '';
+    let find = '';
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '--swarm') swArg = rest[++i] || '';
+      if (rest[i] === '--swarm') swArg = rest[++i].trim().toLowerCase();
+      else if (rest[i] === '--find' || rest[i] === '-f') find = rest[++i];
+    }
+    if (find || rest.includes('--all') || rest.includes('-a')) {
+      const directory = await loadStatusSnapshot(rest.includes('--refresh'), '', 'directory');
+      return printStatusDirectory(directory, find, rest.includes('--json'));
     }
     swArg ||= swarmOfCwd();
-    const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
+    const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg, rest.includes('--json') ? '' : 'human');
     // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
     const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
     snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));

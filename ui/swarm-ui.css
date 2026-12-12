@@ -418,19 +418,73 @@ button.stop-goal { color: var(--bad); }
 
 /* Tab management sits above the stage but uses its existing HUD palette. */
 .stop-goal-actions { flex-wrap: wrap; }
-.swarm-tab-menu { width: min(430px, calc(100% - 32px)); box-sizing: border-box; }
-.swarm-tab-menu header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.swarm-tab-menu input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--raised); color: var(--ink); font: 13px var(--font-ui); }
-.swarm-tab-menu ul { display: grid; gap: 4px; padding: 0; margin: 10px 0 0; max-height: min(58vh, 420px); overflow: auto; }
-.swarm-tab-menu li { display: flex; align-items: center; gap: 3px; padding: 3px; border-radius: 8px; }
-.swarm-tab-menu li:is(:hover, :focus-within) { background: var(--track); }
-.swarm-tab-menu li > button { background: transparent; color: var(--ink); border: 0; border-radius: 6px; min-height: 32px; padding: 0 8px; font: 600 12px var(--font-ui); cursor: pointer; }
-.swarm-tab-menu li > button:first-child { display: grid; flex: 1; min-width: 0; justify-items: start; text-align: left; gap: 4px; padding-block: 6px; }
-.swarm-tab-menu li > button span { overflow-wrap: anywhere; }
-.swarm-tab-menu li > button small, .swarm-tab-empty { color: var(--ink2); }
-.swarm-tab-menu li > button:disabled { opacity: .32; cursor: default; }
-.swarm-tab-menu li > button:hover:not(:disabled) { background: var(--raised); }
-.swarm-tab-menu .swarm-tab-empty { padding: 8px; }
+#swarm-tabs .swarm-tab-slot[data-preview] .swarm-tab { padding-right: 8px; border-style: dashed; border-color: var(--ink3); }
+#swarm-tabs [data-tab-menu=attention] { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); }
+#swarm-tabs [data-tab-menu=attention] i { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+.swarm-tab-menu {
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  background: var(--surface);
+  font: 500 13px/1.4 var(--font-ui);
+  box-sizing: border-box;
+}
+.swarm-tab-menu[open] { display: flex; flex-direction: column; }
+.swarm-tab-menu header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px 22px; }
+.swarm-tab-menu h2 { font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
+.swarm-tab-menu header button { font-size: 21px; }
+.swarm-menu-search { display: flex; align-items: center; gap: 9px; margin: 0 20px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 9px; color: var(--ink2); background: var(--raised); }
+.swarm-menu-search:focus-within { border-color: var(--ink2); box-shadow: 0 0 0 2px var(--track); }
+.swarm-menu-search input { flex: 1; height: 40px; padding: 0; min-width: 0; background: transparent; border: 0; outline: none; font: 500 14px var(--font-ui); color: var(--ink); }
+.swarm-menu-search input::placeholder { color: var(--ink2); }
+.swarm-menu-filters { display: flex; gap: 16px; padding: 6px 20px 0; border-bottom: 1px solid var(--edge); flex: none; flex-wrap: wrap; row-gap: 0; }
+.swarm-tab-menu button { cursor: pointer; }
+.swarm-menu-filters button { display: inline-flex; align-items: center; gap: 5px; background: transparent; padding: 9px 1px; color: var(--ink2); border: 0; border-bottom: 2px solid transparent; font: 600 13px var(--font-ui); }
+.swarm-menu-filters button:hover, .swarm-menu-filters button[aria-pressed=true] { color: var(--ink); }
+.swarm-menu-filters button[aria-pressed=true] { border-bottom-color: currentColor; }
+.swarm-menu-filters b { background: var(--raised); padding: 2px 5px; border-radius: 5px; font: 650 12px/1 var(--font-num); font-variant-numeric: tabular-nums; }
+.swarm-tab-menu ul { padding: 5px 10px; margin: 0; max-height: min(52dvh, 452px); min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 6px; }
+.swarm-tab-menu li { display: flex; align-items: center; gap: 14px; padding: 0 10px; border-radius: 8px; }
+.swarm-tab-menu li:is(:hover, :focus-within) { background: var(--raised); }
+.swarm-tab-menu li button { background: transparent; color: var(--ink); border: 0; border-radius: 6px; }
+.swarm-tab-menu li > button {
+  flex: 1; min-width: 0; padding: 11px 0; display: grid; align-items: center; text-align: left;
+  grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; row-gap: 3px;
+}
+.swarm-menu-name { display: flex; align-items: center; gap: 7px; }
+.swarm-menu-name strong, .swarm-menu-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swarm-menu-name strong { font-size: 14px; font-weight: 650; }
+.swarm-menu-name small, .swarm-menu-info, .swarm-menu-progress { font-size: 12px; color: var(--ink2); font-weight: 500; }
+.swarm-menu-name small { flex: none; font-size: 11px; }
+.swarm-menu-info { grid-column: 1; }
+.swarm-menu-state { display: flex; align-items: center; justify-self: end; gap: 6px; grid-area: 1 / 2; font-weight: 600; font-size: 12px; }
+.swarm-menu-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); }
+[data-attention] .swarm-menu-state::before { background: var(--amber); }
+:is([data-state=working], [data-state=finished]) .swarm-menu-state::before { background: light-dark(#0e8265,#43cc9f); }
+.swarm-menu-progress { display: flex; gap: 4px; grid-area: 2 / 2; justify-self: end; font-variant-numeric: tabular-nums; }
+.swarm-menu-actions { display: flex; width: 70px; justify-content: center; gap: 2px; }
+.swarm-menu-actions button { height: 32px; min-width: 32px; font: 600 16px var(--font-ui); }
+.swarm-menu-actions .swarm-restore { width: 100%; font-size: 12px; border: 1px solid var(--edge); }
+.swarm-menu-actions button:hover:enabled { background: var(--track); }
+.swarm-tab-menu button:disabled { opacity: .42; cursor: default; }
+.swarm-tab-menu .swarm-tab-empty { justify-content: center; padding: 36px 8px; color: var(--ink2); }
+.swarm-tab-menu footer { display: flex; align-items: center; gap: 4px; padding: 11px 20px; border-top: 1px solid var(--edge); color: var(--ink2); font-size: 12px; }
+.swarm-tab-menu kbd { border-radius: 4px; border: 1px solid var(--edge); font: 600 11px var(--font-ui); padding: 0 5px; }
+.swarm-tab-menu footer span { margin-left: 2px; margin-right: 12px; }
+.swarm-tab-menu .swarm-menu-status { padding: 0 20px; color: var(--bad); }
+@media (max-width: 550px) {
+  .swarm-tab-menu header { padding: 10px 12px; }
+  .swarm-menu-search { margin: 0 12px; }
+  .swarm-menu-filters { padding-inline: 12px; column-gap: 10px; }
+  .swarm-menu-filters button { font-size: 12px; gap: 3px; }
+  .swarm-tab-menu ul { padding: 4px; }
+  .swarm-tab-menu li { padding-inline: 8px; gap: 8px; }
+  .swarm-tab-menu li > button { grid-template-columns: minmax(0, 1fr) auto; }
+  .swarm-menu-name, .swarm-menu-info { grid-column: 1 / -1; }
+  .swarm-menu-state { grid-area: 3 / 1; justify-self: start; }
+  .swarm-menu-progress { grid-area: 3 / 2; }
+  .swarm-tab-menu footer { display: none; }
+}
 .swarm-tab-toast { position: fixed; bottom: 66px; right: 14px; z-index: 15; max-width: calc(100vw - 28px); box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; color: var(--ink); font: 600 12px var(--font-ui); }
 .swarm-tab-toast[hidden], .swarm-tab-toast [hidden] { display: none; }
 .swarm-tab-toast [role="status"] { min-width: 0; overflow-wrap: anywhere; }

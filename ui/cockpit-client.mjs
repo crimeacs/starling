@@ -1364,7 +1364,13 @@ document.addEventListener('pointerdown', e => {
 });
 
 window.addEventListener('keydown', e => {
-  if (stopDialog.open) return;
+  if (stopDialog.open || tabMenu.open) return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === 'k'
+      && !e.target?.closest?.('input, textarea, select, [contenteditable]') && hasTabManagement(latestRawSnap)) {
+    e.preventDefault();
+    openTabMenu('all');
+    return;
+  }
   if (e.key === 'Escape' && goalPopover && !goalPopover.hidden) {
     closeGoalPopover();
     return;
@@ -1521,11 +1527,17 @@ for (const btn of document.querySelectorAll('button[data-pty]')) {
   });
 }
 
-// ---- Multi-swarm tabs: one live snapshot carries every swarm; the page shows one at a time. ----
+// ---- Multi-swarm tabs. The board gets open rooms and searchable summaries for the archive. ----
 const SWARM_KEY = 'starling:swarm';
 const SWARM_PULSE_MS = 2200;
 const swarmTabsEl = document.getElementById('swarm-tabs');
 let activeSwarmId = null;
+// Only an explicit URL may preview a hidden tab. A stored selection must respect a later hide.
+const linkedSwarm = new URLSearchParams(location.search).get('swarm');
+let previewId = null;
+function boardUrl(path, preview = previewId) {
+  return path + '?view=board' + (preview ? '&preview=' + encodeURIComponent(preview) : '');
+}
 const backgroundPulseSwarms = new Map(); // swarmId -> expiry timer
 const escHtml = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const swarmList = snap => (Array.isArray(snap?.swarms) ? snap.swarms : []).filter(sw => sw && typeof sw.id === 'string' && sw.id);
@@ -1541,9 +1553,14 @@ function openTabs(snap) {
 }
 function visibleTabs(snap) {
   const list = openTabs(snap);
+  if (previewId && hiddenTabs(snap).has(previewId)) {
+    const preview = swarmList(snap).find(sw => sw.id === previewId && !sw.compact);
+    if (preview) list.unshift(preview);
+  }
   if (!hasTabManagement(snap)) return list;
   const width = swarmTabsEl?.parentElement?.clientWidth;
-  const count = width ? Math.max(1, Math.floor((Math.min(width, 1120) - 160) / 174)) : list.length;
+  const toolsWidth = swarmList(snap).some(sw => tabOverview(sw).attention) ? 205 : 160;
+  const count = width ? Math.max(1, Math.floor((Math.min(width, 1120) - toolsWidth) / 174)) : list.length;
   if (list.length <= count) return list;
   const selected = list.find(sw => sw.id === activeSwarmId);
   const priority = list.filter(sw => sw !== selected);
@@ -1553,7 +1570,7 @@ function visibleTabs(snap) {
 }
 
 function readRequestedSwarm() {
-  try { const q = new URLSearchParams(location.search).get('swarm'); if (q) return q; } catch {}
+  if (linkedSwarm) return linkedSwarm;
   try { return sessionStorage.getItem(SWARM_KEY) || null; } catch { return null; }
 }
 /**
@@ -1564,6 +1581,7 @@ function isUntouchedHome(snap, sw) { return Boolean(sw?.homeUntouched) && sw.id 
 /** The selected swarm if it is present, else the bridge default (or, when nobody has worked in it, the first
  * other swarm that runs), else the first one. */
 function resolveSwarmId(snap, wanted) {
+  if (previewId && wanted === previewId && swarmList(snap).some(sw => sw.id === previewId && !sw.compact)) return previewId;
   const list = openTabs(snap);
   if (!list.length) return null;
   if (wanted && list.some(sw => sw.id === wanted)) return wanted;
@@ -1619,7 +1637,7 @@ function swarmTabMeta(sw) {
   if (ended && sw.stage?.endSummary?.finished === true) return 'Finished';
   if (ended) return Number(sum?.total) > 0 ? `Ended · ${Number(sum.done) || 0}/${Number(sum.total)}` : 'Ended';
   if (Number(sum?.total) > 0) return `${Number(sum.done) || 0}/${Number(sum.total)}`;
-  const n = (sw.model?.agents || sw.stage?.agents || []).length;
+  const n = sw.agentCount ?? (sw.model?.agents || sw.stage?.agents || []).length;
   return `${n} agent${n === 1 ? '' : 's'}`;
 }
 let tabPointerDown = false;
@@ -1637,7 +1655,8 @@ function renderSwarmTabs(snap = latestRawSnap) {
   const list = visibleTabs(snap);
   const manage = hasTabManagement(snap);
   const archived = hiddenTabs(snap).size;
-  const overflow = openTabs(snap).length - list.length;
+  const overflow = openTabs(snap).length - list.filter(sw => sw.id !== previewId).length;
+  const alerts = swarmList(snap).filter(sw => tabOverview(sw).attention).length;
   swarmTabsEl.hidden = !list.length && !archived;
   const focused = document.activeElement?.closest?.('#swarm-tabs') && document.activeElement.dataset;
   const tabs = list.map(sw => {
@@ -1645,18 +1664,20 @@ function renderSwarmTabs(snap = latestRawSnap) {
     const ended = isEndedSwarm(sw);
     const label = sw.label || sw.id;
     const dot = ['swarm-tab-dot', !ended && Number(sw.activeCount) > 0 && 'is-working',
-      !ended && sw.hasAttention && 'is-attention', !ended && !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
+      tabOverview(sw).attention && 'is-attention', !ended && !active && backgroundPulseSwarms.has(sw.id) && 'is-pulse'].filter(Boolean).join(' ');
     const title = sw.goal?.headline || label;
     const tab = `<button type="button" role="tab" class="swarm-tab${active ? ' is-active' : ''}" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-swarm-id="${escHtml(sw.id)}" title="${escHtml(title)}">`
       + `<span class="${dot}" aria-hidden="true"></span><span class="swarm-tab-label">${escHtml(label)}</span>`
-      + `<span class="swarm-tab-meta">${escHtml(swarmTabMeta(sw))}</span></button>`;
+      + `<span class="swarm-tab-meta">${sw.id === previewId ? 'Archived' : escHtml(swarmTabMeta(sw))}</span></button>`;
     if (!manage) return tab;
+    if (sw.id === previewId) return `<div class="swarm-tab-slot" data-preview role="presentation">${tab}</div>`;
     return `<div class="swarm-tab-slot" role="presentation">${tab}`
       + `<button type="button" class="swarm-tab-close" data-close-swarm="${escHtml(sw.id)}" aria-label="Close ${escHtml(label)} tab" title="Close tab">×</button></div>`;
   }).join('');
   const markup = swarmTabsEl.hidden ? '' : !manage ? tabs : `<div role="tablist" aria-label="Open swarms" class="swarm-tab-list">${tabs}</div>`
     + '<div class="swarm-tab-tools">'
-    + `<button type="button" data-tab-menu="open" class="swarm-tab-tool" aria-label="Find and reorder swarms" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
+    + (alerts ? `<button type="button" data-tab-menu="attention" class="swarm-tab-tool" aria-haspopup="dialog" title="Needs attention" aria-label="Needs attention (${alerts})"><i aria-hidden="true"></i>${alerts}</button>` : '')
+    + `<button type="button" data-tab-menu="all" class="swarm-tab-tool" aria-label="Find and reorder swarms" title="Find swarms (⌘/Ctrl K)" aria-keyshortcuts="Meta+k Control+k" aria-haspopup="dialog">${overflow ? `More (${overflow})` : 'Find'}</button>`
     + `<button type="button" data-tab-menu="archived" class="swarm-tab-tool" aria-haspopup="dialog">Archived (${archived})</button></div>`;
   // Replacing the bar while a button in it is held down removes that button, and the browser then drops the
   // click (press and release must land on the same element). The new markup waits for the release.
@@ -1668,38 +1689,86 @@ function renderSwarmTabs(snap = latestRawSnap) {
   if (tabMenu.open === true) renderTabMenu();
 }
 
+const stateLabels = {
+  waiting: 'Waiting for you', lead: 'Waiting for lead', stalled: 'Stalled', integration: 'Combined check due',
+  attention: 'Needs attention', working: 'Working', quiet: 'Quiet', idle: 'Idle', finished: 'Finished', ended: 'Ended',
+};
+function tabOverview(sw) {
+  if (sw.overview) return sw.overview;
+  // Demo recordings and bridges from before the directory serve full entries only.
+  if (isEndedSwarm(sw)) return { state: sw.stage?.endSummary?.finished ? 'finished' : 'ended' };
+  if (sw.hasAttention) return { state: 'attention', attention: true };
+  return { state: sw.activeCount > 0 ? 'working' : 'idle' };
+}
 const tabMenu = document.createElement('dialog');
 tabMenu.className = 'hud-panel stop-dialog swarm-tab-menu';
 tabMenu.setAttribute('aria-labelledby', 'swarm-tab-menu-title');
 tabMenu.innerHTML = `<header><h2 id="swarm-tab-menu-title">Find swarms</h2>
   <button type="button" class="icon-btn" aria-label="Close swarm menu" data-close-tab-menu>×</button></header>
-  <input type="search" aria-label="Search swarms" placeholder="Search swarms" autofocus>
-  <ul></ul><p class="swarm-menu-status" role="status" hidden></p>`;
+  <label class="swarm-menu-search">${svg('<circle cx="6.7" cy="6.7" r="4.7"/><path d="M10.2 10.2 14 14"/>')}
+    <input type="search" aria-label="Search swarms" placeholder="Search by name, goal, lead or file" autofocus>
+  </label>
+  <div class="swarm-menu-filters" role="group" aria-label="Filter swarms"></div>
+  <ul></ul><p class="swarm-menu-status" role="status" hidden></p>
+  <footer><kbd>↑</kbd><kbd>↓</kbd><span>Navigate</span><kbd>↵</kbd><span>Open</span><kbd>Esc</kbd><span>Close</span></footer>`;
 document.body.append(tabMenu);
 const tabSearch = tabMenu.querySelector('input');
+const tabFilters = tabMenu.querySelector('.swarm-menu-filters');
 const tabMenuList = tabMenu.querySelector('ul');
 const tabMenuStatus = tabMenu.querySelector('.swarm-menu-status');
-let tabMenuMode = 'open';
+let tabMenuMode = 'all';
+let menuRequest = 0;
 
 function renderTabMenu() {
-  const query = tabSearch.value.trim().toLowerCase();
-  const all = swarmList(latestRawSnap);
-  const list = tabMenuMode === 'archived'
-    ? [...hiddenTabs(latestRawSnap)].map(id => all.find(sw => sw.id === id) || { id }) : openTabs(latestRawSnap);
-  const openIds = new Set(visibleTabs(latestRawSnap).map(sw => sw.id));
-  const markup = list.map((sw, index) => {
+  const words = tabSearch.value.trim().toLowerCase().split(/\s+/);
+  const all = new Map(swarmList(latestRawSnap).map(sw => [sw.id, sw]));
+  const hidden = hiddenTabs(latestRawSnap);
+  const open = openTabs(latestRawSnap);
+  const visible = new Set(visibleTabs(latestRawSnap).map(sw => sw.id));
+  const recent = sw => Date.parse(sw.stage?.lifecycle?.endedAt || sw.stage?.lastBeatAt || sw.goal?.startedAt) || 0;
+  const archived = [...hidden].map(id => all.get(id) || { id }).sort((a, b) => recent(b) - recent(a));
+  const labels = { all: 'All', attention: 'Needs attention', open: 'Open', archived: 'Archived' };
+  const rows = [...open, ...archived].map((sw, index) => {
     const label = sw.label || sw.id;
-    if (!label.toLowerCase().includes(query) && !sw.id.includes(query)) return '';
-    const id = escHtml(sw.id);
-    const availability = tabMenuMode === 'archived' && !all.includes(sw) ? 'Unavailable' : swarmTabMeta(sw);
-    return `<li><button type="button" data-tab-action="${tabMenuMode === 'archived' ? 'show' : 'select'}" data-tab-target="${id}">`
-      + `<span>${escHtml(label)}</span><small>${escHtml(availability)}${tabMenuMode === 'open' && !openIds.has(sw.id) ? ' · In overflow' : ''}</small></button>`
-      + (tabMenuMode === 'archived' ? `<button type="button" data-tab-action="show" data-tab-target="${id}" aria-label="Restore ${escHtml(label)} tab">Restore</button>`
-        : `<button type="button" data-tab-action="earlier" data-tab-target="${id}" aria-label="Move ${escHtml(label)} earlier"${index === 0 ? ' disabled' : ''}>↑</button>`
-        + `<button type="button" data-tab-action="later" data-tab-target="${id}" aria-label="Move ${escHtml(label)} later"${index === list.length - 1 ? ' disabled' : ''}>↓</button>`)
-      + '</li>';
-  }).join('') || `<li class="swarm-tab-empty">${query ? 'No matching swarms' : tabMenuMode === 'archived' ? 'No archived tabs' : 'No open swarms'}</li>`;
+    const lead = String(sw.lead?.handle || sw.lead?.agentId || '').split('/').pop().replace(/^@/, '');
+    const end = sw.stage?.endSummary;
+    const file = end?.deliverable?.path;
+    const heading = sw.goal?.headline;
+    const details = [label, sw.id, heading, sw.goal?.full, lead && '@' + lead, sw.lead?.displayName, sw.lead?.provider,
+      file, end?.parts?.conclusion].filter(Boolean).join(' ').toLowerCase();
+    return { sw, index, label, lead, heading, file, archived: hidden.has(sw.id), ...tabOverview(sw), details };
+  }).filter(row => words.every(word => row.details.includes(word)));
+  const groups = { all: rows, attention: rows.filter(row => row.attention),
+    open: rows.filter(row => !row.archived), archived: rows.filter(row => row.archived) };
   const previous = document.activeElement?.dataset;
+  const filterBar = Object.entries(labels).map(([mode, label]) =>
+    `<button type="button" data-filter="${mode}" aria-pressed="${mode === tabMenuMode}"><span>${label}</span><b>${groups[mode].length}</b></button>`).join('');
+  if (setHtmlIfChanged(tabFilters, filterBar) && previous?.filter) {
+    tabFilters.querySelector(`[data-filter="${previous.filter}"]`)?.focus();
+  }
+  const empty = { open: 'No open swarms', attention: 'No swarms need attention', archived: 'No archived tabs', all: 'No matching swarms' };
+  const markup = groups[tabMenuMode].map(({ sw, index, label, lead, heading, file, archived, attention, state }) => {
+    const id = escHtml(sw.id);
+    const available = all.has(sw.id);
+    const current = sw.id === activeSwarmId;
+    const verb = archived ? 'preview' : 'select';
+    const status = available ? stateLabels[state] : 'Unavailable';
+    const sum = sw.stage?.summary;
+    const progress = Number(sum?.total) > 0
+      ? `<span class="swarm-menu-progress"><span>${Number(sum.done) || 0}/${Number(sum.total)}</span><span>verified</span></span>` : '';
+    const sub = [label !== sw.id && sw.id, lead && '@' + lead, file || (heading !== label && heading)].filter(Boolean).join(' · ');
+    const overflow = !archived && !visible.has(sw.id) ? '<small>In overflow</small>' : '';
+    const actions = archived
+      ? `<button type="button" class="swarm-restore" data-tab-action="show" data-tab-target="${id}" aria-label="Restore ${escHtml(label)} tab">Restore</button>`
+      : `<button type="button" data-tab-action="earlier" data-tab-target="${id}" aria-label="Move ${escHtml(label)} earlier"${index === 0 ? ' disabled' : ''}>↑</button>`
+        + `<button type="button" data-tab-action="later" data-tab-target="${id}" aria-label="Move ${escHtml(label)} later"${index === open.length - 1 ? ' disabled' : ''}>↓</button>`;
+    return `<li data-state="${escHtml(state)}"${attention ? ' data-attention' : ''}>`
+      + `<button type="button" data-tab-action="${verb}" data-tab-target="${id}"${current ? ' aria-current="true"' : ''}${available ? '' : ' disabled'}>`
+      + `<span class="swarm-menu-name"><strong data-i18n-skip>${escHtml(label)}</strong>${current ? '<small>Current</small>' : overflow}</span>`
+      + `<span class="swarm-menu-info" data-i18n-skip title="${escHtml(sub)}">${escHtml(sub)}</span>`
+      + `<span class="swarm-menu-state">${escHtml(status)}</span>${progress}</button>`
+      + `<div class="swarm-menu-actions">${actions}</div></li>`;
+  }).join('') || `<li class="swarm-tab-empty">${words[0] ? 'No matching swarms' : empty[tabMenuMode]}</li>`;
   if (!setHtmlIfChanged(tabMenuList, markup)) return;
   if (previous?.tabTarget) {
     const buttons = [...tabMenuList.querySelectorAll('button')];
@@ -1708,22 +1777,46 @@ function renderTabMenu() {
   }
 }
 
-function openTabMenu(mode) {
+function filterTabMenu(mode) {
+  menuRequest++;
   tabMenuMode = mode;
   tabMenu.querySelector('h2').textContent = mode === 'archived' ? 'Archived tabs' : 'Find swarms';
-  tabSearch.value = '';
   tabMenuStatus.hidden = true;
   renderTabMenu();
+  tabMenuList.scrollTop = 0;
+}
+function openTabMenu(mode) {
+  tabSearch.value = '';
+  filterTabMenu(mode);
   tabMenu.showModal();
+  tabSearch.focus();
 }
 
-tabSearch.addEventListener('input', renderTabMenu);
+tabSearch.addEventListener('input', () => filterTabMenu(tabMenuMode));
+tabMenu.addEventListener('keydown', ev => {
+  if (ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  const search = ev.target === tabSearch;
+  if (ev.key === 'Enter' && search) {
+    ev.preventDefault();
+    tabMenuList.querySelector('li > button:not(:disabled)')?.click();
+  }
+  if (!['ArrowUp', 'ArrowDown'].includes(ev.key) || (!search && !ev.target.closest('[data-tab-action]'))) return;
+  const items = [...tabMenuList.querySelectorAll('li > button:not(:disabled)')];
+  if (!items.length) return;
+  ev.preventDefault();
+  const i = items.indexOf(ev.target.closest('li')?.querySelector('button'));
+  const next = i < 0 ? (ev.key === 'ArrowDown' ? 0 : items.length - 1) : i + (ev.key === 'ArrowDown' ? 1 : -1);
+  (items[next] || tabSearch).focus();
+});
 tabMenu.addEventListener('click', async ev => {
   if (ev.target.closest('[data-close-tab-menu]')) return tabMenu.close();
+  const filter = ev.target.closest('[data-filter]');
+  if (filter) return filterTabMenu(filter.dataset.filter);
   const control = ev.target.closest('[data-tab-action]');
   if (!control || control.disabled) return;
   const { tabAction, tabTarget } = control.dataset;
-  if (tabAction === 'select') {
+  const request = ++menuRequest;
+  if (tabAction === 'select' || (tabAction === 'preview' && tabTarget === previewId)) {
     tabMenu.close();
     switchSwarm(tabTarget);
     focusVisibleTab();
@@ -1731,14 +1824,29 @@ tabMenu.addEventListener('click', async ev => {
   }
   control.disabled = true;
   try {
+    if (tabAction === 'preview') {
+      // Switch in place so the Inspector keeps unsent drafts. A late response may supply
+      // only the requested room, never roll other rooms back or undo a newer choice.
+      const response = await fetch(boardUrl('/api/snapshot', tabTarget), { cache: 'no-store' });
+      if (!response.ok) throw new Error('Could not load the archived swarm.');
+      const snap = await response.json();
+      if (request !== menuRequest || !tabMenu.open) return;
+      const entry = swarmList(snap).find(sw => sw.id === tabTarget && !sw.compact);
+      if (!entry || !swarmList(latestRawSnap).some(sw => sw.id === tabTarget)) throw new Error('Unavailable');
+      tabMenu.close();
+      switchSwarm(tabTarget, entry);
+      focusVisibleTab();
+      return;
+    }
     await changeSwarmTabs(tabAction === 'show'
       ? { action: 'show', id: tabTarget } : { action: 'move', id: tabTarget, direction: tabAction });
-    if (tabAction === 'show') {
+    if (tabAction === 'show' && request === menuRequest && tabMenu.open) {
       tabMenu.close();
       switchSwarm(tabTarget);
       focusVisibleTab();
     }
   } catch (error) {
+    if (request !== menuRequest || !tabMenu.open) return;
     tabMenuStatus.textContent = error.message;
     tabMenuStatus.hidden = false;
   } finally {
@@ -1783,9 +1891,11 @@ tabToast.addEventListener('click', async ev => {
 });
 
 async function changeSwarmTabs(body) {
-  const result = await apiPost('/api/swarm-tabs', body);
+  const result = await apiPost('/api/swarm-tabs', body.action === 'show' ? { ...body, includeSwarm: true } : body);
   if (result.swarmTabs?.revision >= (latestRawSnap?.swarmTabs?.revision ?? 0)) {
-    applySnapshot({ ...latestRawSnap, swarmTabs: result.swarmTabs });
+    const swarms = swarmList(latestRawSnap).map(sw =>
+      sw.compact && sw.id === result.restored?.id ? result.restored : sw);
+    applySnapshot({ ...latestRawSnap, swarms, swarmTabs: result.swarmTabs });
   }
 }
 async function hideSwarmTab(id, label, message, extra = {}) {
@@ -1820,8 +1930,11 @@ function resetForSwarmChange() {
 /** Paint the active swarm from a raw snapshot. A swarm change re-renders from scratch with no pulse. */
 function applySnapshot(raw, { initial = false } = {}) {
   if ((latestRawSnap?.swarmTabs?.revision ?? 0) > (raw.swarmTabs?.revision ?? 0)) {
+    // An in-flight compact frame from before Restore can only supply a summary for that tab.
+    if (swarmList(raw).some(sw => sw.compact && !hiddenTabs(latestRawSnap).has(sw.id))) return;
     raw = { ...raw, swarmTabs: latestRawSnap.swarmTabs };
   }
+  if (previewId && (!hiddenTabs(raw).has(previewId) || !swarmList(raw).some(sw => sw.id === previewId))) setPreview(null);
   latestRawSnap = raw;
   const before = activeSwarmId;
   activeSwarmId = resolveSwarmId(raw, activeSwarmId);
@@ -1848,8 +1961,14 @@ function rememberActiveSwarm(id) {
     history.replaceState(history.state, '', url);
   } catch {}
 }
-function switchSwarm(id) {
-  if (!latestRawSnap || id === activeSwarmId || !openTabs(latestRawSnap).some(sw => sw.id === id)) return;
+function switchSwarm(id, preview = null) {
+  if (!latestRawSnap || id === activeSwarmId) return;
+  if (preview?.id === id && hiddenTabs(latestRawSnap).has(id)) {
+    latestRawSnap = { ...latestRawSnap, swarms: swarmList(latestRawSnap).map(sw => sw.id === id ? preview : sw) };
+    setPreview(id);
+  } else if (openTabs(latestRawSnap).some(sw => sw.id === id)) {
+    setPreview(null);
+  } else return;
   rememberActiveSwarm(id);
   clearTimeout(backgroundPulseSwarms.get(id));
   backgroundPulseSwarms.delete(id);
@@ -1917,12 +2036,15 @@ if (swarmTabsEl?.parentElement && typeof ResizeObserver === 'function') {
   new ResizeObserver(() => renderSwarmTabs()).observe(swarmTabsEl.parentElement);
 }
 
-const first = await fetch('/api/snapshot').then(r => r.json());
+const first = await fetch(boardUrl('/api/snapshot', linkedSwarm)).then(r => r.json());
 activeSwarmId = readRequestedSwarm();
 latestRawSnap = first;
 const requestedSwarm = activeSwarmId;
+if (linkedSwarm && hiddenTabs(first).has(linkedSwarm) && swarmList(first).some(sw => sw.id === linkedSwarm && !sw.compact)) {
+  previewId = linkedSwarm;
+}
 activeSwarmId = resolveSwarmId(first, activeSwarmId);
-if (hiddenTabs(first).has(requestedSwarm)) rememberActiveSwarm(activeSwarmId);
+if (!previewId && hiddenTabs(first).has(requestedSwarm)) rememberActiveSwarm(activeSwarmId);
 const firstScoped = scopedSnap(first);
 renderSwarmTabs(first);
 renderTopHud(firstScoped);
@@ -1999,11 +2121,19 @@ let lastSseAt = Date.now();
 let watchdogInFlight = false;
 let es = null;
 
+function setPreview(id) {
+  if (id === previewId) return;
+  previewId = id;
+  // Only the archived room on screen needs a full stream.
+  bindLiveStream();
+}
+
 function bindLiveStream() {
   try { es?.close?.(); } catch {}
-  const stream = new EventSource('/api/stream');
+  const stream = new EventSource(boardUrl('/api/stream'));
   es = stream;
   stream.addEventListener('snapshot', ev => {
+    if (stream !== es) return;
     lastSseAt = Date.now();
     setSse('connected');
     const snap = parseFrame(ev.data);
@@ -2016,6 +2146,7 @@ function bindLiveStream() {
   // the snapshot that follows sees newestSeq <= lastSeenLiveSeq and does not fire the pulse twice.
   // The beat never changes board/agent state itself: that still comes only from the snapshot.
   stream.addEventListener('beat', ev => {
+    if (stream !== es) return;
     lastSseAt = Date.now();
     setSse('connected');
     const beat = parseFrame(ev.data);
@@ -2059,7 +2190,7 @@ function bindLiveStream() {
     renderSpeedTooltip();
   });
   stream.onerror = () => {
-    setSse('reconnecting');
+    if (stream === es) setSse('reconnecting');
   };
 }
 
@@ -2074,11 +2205,12 @@ async function pollLiveWatchdog(force = false) {
   if (sseClosed) bindLiveStream();
   if (!force && !sseClosed && now - lastSseAt < 8000) return;
   watchdogInFlight = true;
+  const stream = es;
   try {
-    const res = await fetch('/api/snapshot', { cache: 'no-store' });
+    const res = await fetch(boardUrl('/api/snapshot'), { cache: 'no-store' });
     if (res?.ok) {
       const snap = await res.json();
-      if (snap && typeof snap === 'object') {
+      if (stream === es && snap && typeof snap === 'object') {
         lastSseAt = Date.now();
         setSse('connected');
         if (snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }

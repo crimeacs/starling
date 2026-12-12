@@ -59,7 +59,8 @@ test('R14: spawn refuses a harness whose account is out of capacity, in one line
   assert.equal(launches().length, 5, 'an hour after an error with no reset time the harness may be started again');
 
   // Claude is kept per login. This shell's login is out: refused. Another login's record does not refuse it.
-  capacity({ [`claude:${claudeLogin}`]: { ...codexOut(), harness: 'claude', account: claudeLogin, source: 'Claude Code usage limit error' }, codex: record });
+  // Reuse the asserted reset instant even when the launches above cross a minute boundary.
+  capacity({ [`claude:${claudeLogin}`]: { ...record, harness: 'claude', account: claudeLogin, source: 'Claude Code usage limit error' }, codex: record });
   assert.deepEqual(refused('spawn', 'claude', '--name', 'heron'),
     [1, `starling error: Claude Code is out of capacity ${untilText(record)}; spawn antigravity, or --force\n`], 'only the harness that is not out is offered');
   const other = 'f'.repeat(64);
