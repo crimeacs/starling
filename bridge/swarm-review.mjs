@@ -17,6 +17,7 @@
 // This module never moves a card.
 import { execFile, execFileSync } from 'node:child_process';
 import { createRequest, handleOf, judgeable } from './swarm-work.mjs';
+import { dispatchText } from '../adapter/ams.mjs';
 
 const LIVE = new Set(['active', 'listening', 'blocked', 'launching']);
 const MAX_QUOTE = 1200;
@@ -60,9 +61,9 @@ export function needsReviewer(card, { agents = new Map(), lead = '', requests = 
   if (card.proposal) return false;
   // A judge a person chose, or a bird the owner handed this delivery to that did not work on the card.
   const worked = new Set(card.contributors || []);
-  const chosen = [...(card.replay?.autoReview ? [] : card.replay?.judgeIds || []), ...(card.replay?.handedTo || []).filter(id => !worked.has(id))];
+  const chosen = [...(card.replay?.autoReview ? [] : card.replay?.judgeIds || []), ...(card.replay?.handedTo || [])];
   const able = id => { const agent = agents.get(id); return LIVE.has(agent?.state) && agent.capacity?.state !== 'exhausted'; };
-  if (chosen.some(id => id !== card.ownerId && handleOf(id) !== lead && able(id))) return false;
+  if (chosen.some(id => !worked.has(id) && id !== card.ownerId && handleOf(id) !== lead && able(id))) return false;
   // A judge item the utilization pass filed for this submission before the review queue took reviews
   // over (bridge/swarm-work.mjs, step 5: autoWork.kind "review"), not closed yet: the bird that has it,
   // or will get it, is this submission's judge (ibis #38111: a second invitation 37 s after the first).
@@ -94,19 +95,24 @@ export function reviewInvitation({ entry, card, lead = '', events = [], id = '<i
   const thread = card.thread || `${entry.id}-review`;
   const asked = eventById(events, Number(/^post-(\d+)/.exec(card.id)?.[1]));
   const said = messages(events).filter(ev => handleOf(ev.data.from) === owner && (!card.thread || ev.data.thread === card.thread));
-  const last = said.findLast(ev => ev.id === submission(card)) || (head && said.findLast(ev => ev.data.text.toLowerCase().includes(head))) || said.at(-1);
-  const artifacts = [...new Set([...(asked?.data.text || '').matchAll(/\[artifact\s*:\s*([^\]\n]+)\]/gi)].map(match => match[1].trim()))];
+  // A later message on a reused thread may describe an entirely different delivery.
+  const last = said.findLast(ev => ev.id === submission(card));
+  const artifacts = [...new Set([...dispatchText(asked?.data.text || '').matchAll(/\[artifact\s*:\s*([^\]\n]+)\]/gi)].map(match => match[1].trim()))];
   const to = [...new Set([owner, lead].filter(Boolean))].map(handle => `@${handle}`).join(' and ');
   const line = head ? ` — ${head}` : '';
   return [
     `Review request [card: ${cardKey(card)}]${head ? ` [head: ${head}]` : ''}`,
-    `Swarm ${entry.id}: "${title}" by @${owner} waits in Review and nobody has judged it. You did not work on it, so you are its judge.`,
+    `Swarm ${entry.id}: "${title}" by @${owner} needs an independent review. If you contributed to it, hand it back.`,
     `Thread: #${thread}`,
     ...(head ? [`Head: ${head} on bird/${card.headBranch || owner} (see it with: git diff main...${head})`] : []),
     ...(artifacts.length ? [`Artifact: ${artifacts.join(', ')}`] : []),
     ...(asked ? [`What was asked (message #${asked.id} from @${handleOf(asked.data.from)}):`, quote(asked.data.text, asked.id)] : []),
     ...(last ? [`@${owner}'s last reply (message #${last.id}):`, quote(last.data.text, last.id)] : [`@${owner}'s delivery is no longer in the bridge's event window: read thread #${thread}.`]),
     'Judge the work, not the report: read the diff or the artifact and run what can be run.',
+    ...(card.replay?.integratorId ? [
+      'Review the combined delivery. Check the shared interface from a real consumer and test existing behavior. A single slice or a test adapter alone cannot establish compatibility.',
+      'Name the paths and checks you covered. If you cannot verify the full scope, report the missing evidence and hand the review back.',
+    ] : []),
     `Answer as a reply to this message, on #${thread}, to ${to || 'the lead'}. Start with these two lines:`,
     // "line 1:" keeps these two from reading as a verdict or a counterfactual of Starling's own.
     `  line 1: VERDICT: <ACCEPT or REJECT>${line}`,
@@ -131,7 +137,7 @@ function reviewerOrder(owner, workers, judges, agents) {
 function stuckReason(item, card, workers, lead, entry) {
   const title = cardTitle(card);
   const eligible = workers.filter(worker => worker.handle !== item.requestedBy && !item.excluded.includes(worker.handle));
-  const ask = lead ? ` or ask @${lead} for the verdict` : '';
+  const ask = lead && lead !== item.requestedBy && !item.excluded.includes(lead) ? ` or ask @${lead} for the verdict` : '';
   if (!eligible.length) {
     return { reason: 'no-reviewer', text: `No bird in this swarm can judge "${title}": every bird here worked on it or has left.`,
       decide: `Add a bird to swarm ${entry.id}${ask}.` };
@@ -251,11 +257,13 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
       // Everyone who worked on the card is out, whenever they joined it.
       const authors = [...new Set([card.ownerId, ...(card.contributors || [])].map(handleOf).filter(Boolean))];
       for (const handle of authors) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
-      // Its judge ran out of capacity with the invitation in hand: the review returns to the queue for another bird.
-      if (item.state === 'claimed' && item.assignedTo && exhausted(workers.find(worker => worker.handle === item.assignedTo) || {})) {
+      // A later frame can identify a contributor after an invitation was reserved or sent.
+      // Release the reservation and its delivery evidence together before choosing a new judge.
+      if (holds(item) && item.assignedTo && (authors.includes(item.assignedTo)
+        || (item.state === 'claimed' && exhausted(workers.find(worker => worker.handle === item.assignedTo) || {})))) {
         if (!item.excluded.includes(item.assignedTo)) item.excluded.push(item.assignedTo);
-        Object.assign(item, { state: 'open', assignedTo: null });
-        changed = true;
+        set(item, { state: 'open', assignedTo: null, assignedTarget: undefined, assignedSessionId: undefined,
+          claimedAt: undefined, deliveryEventId: undefined, error: undefined });
       }
       if (holds(item)) { set(item.review, { stuck: undefined }); continue; }
       set(item, { prefer: reviewerOrder(item.requestedBy, workers, judges, agents) });

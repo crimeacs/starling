@@ -516,6 +516,8 @@ test('mounted work board requires a combined check, schedules scoped workers, an
   const reminder = await eventually(() => readEvents().find(event => event.data?.from === 'starling-integration'));
   assert.deepEqual(reminder.data.delivered_to, [`${swarm}-lead`]);
   assert.match(reminder.data.text, /Run the combined acceptance check/);
+  assert.match(reminder.data.text, /original callers unchanged/);
+  assert.match(reminder.data.text, /retest before closing/);
   assert.equal((await snapshot()).stage.lifecycle.awaitingIntegration, true);
   await run('work', 'integrate', '--swarm', swarm, '--as', 'lead', '--', 'Reran the combined reconnect and scoped delivery checks. No duplicate events.');
   assert.equal((await snapshot()).stage.lifecycle.complete, true);

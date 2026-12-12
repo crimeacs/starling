@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Give a builder and reviewer the same requirements and deadline with `starling dispatch --spec <file> --budget <seconds>`. Run `starling cases` on JSON dimensions to generate pairwise test inputs.
+- Dispatch shares one roster lookup across membership, capacity and sender checks. Workers can use `--local` for direct mailbox delivery. The CLI checks for a failed connection before automatic fallback to avoid sending a request twice.
+- Combined deliveries retain their integrator and exclude delegated builders from independent review. A contributor's stale review invitation can no longer close the combined card.
 - Search open and archived swarms with **⌘K** or **Ctrl+K**. Filter for work that needs attention and preview archived boards without restoring them for everyone. Direct links now open the requested board even when its tab is hidden.
 - `starling status` puts the selected swarm and its link first. `starling status --all` lists every swarm, with alerts first. `starling status --find "dark mode"` searches the directory from any folder.
 - The board streams summaries of archived rooms and loads their details on demand. The bridge shares unchanged end records within a snapshot and skips redundant cross-swarm lookups. Existing API clients keep their full snapshots.

@@ -133,6 +133,101 @@ test('R14: dispatch refuses new work for a bird whose harness is out of capacity
   assert.equal(sends().length, before + 4);
 });
 
+// Simulate the bridge connection in the CLI process. No network, sandbox permissions or real hcom needed.
+function dispatchFixture(t) {
+  const harness = fixtureOf(t);
+  const { fixture, env } = harness;
+  writeFileSync(join(fixture, 'runtime/bridge-ipc.token'), 'fixture-token');
+  writeFileSync(join(fixture, 'bridge-stub.cjs'), `
+    delete process.env.NODE_OPTIONS;
+    globalThis.fetch = async (url, options) => {
+      require('node:fs').appendFileSync('posts.jsonl', options.body + '\\n');
+      if (process.env.FAILURE) {
+        const cause = Object.assign(new Error('fixture'), JSON.parse(process.env.FAILURE));
+        throw new TypeError('fetch failed', { cause });
+      }
+      if (process.env.DENIED) return Response.json({ error: 'bridge denied' }, { status: 403 });
+      if (process.env.TRUNCATED) return new Response('{');
+      return Response.json({ ok: true, event_id: 22, via: 'bridge-fast-send' });
+    };
+  `);
+  env.NODE_OPTIONS = '--require=./bridge-stub.cjs';
+  env.STARLING_PORT = '43970';
+  const posts = () => readFileSync(join(fixture, 'posts.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  return { ...harness, posts };
+}
+
+test('dispatch --local checks every recipient, uses the sender from one roster, and records one hcom receipt', t => {
+  const { fixture, env, run, refused, calls, sends, roster, capacity } = dispatchFixture(t);
+  env.HCOM_PROCESS_ID = 'sender-pid';
+  roster([{ ...row('pipit', 'claude', 'active'), launch_context: { process_id: env.HCOM_PROCESS_ID } },
+    row('vale', 'codex', 'listening'), row('wren', 'claude', 'listening'), row('rook', 'claude', 'listening', 'other')]);
+  writeFileSync(join(fixture, 'runtime/swarms.json'), JSON.stringify({ swarms: { grove: { id: 'grove', directory: fixture } } }));
+  const dispatch = ['dispatch', '--local', '--swarm', 'grove', '@wren'];
+  const receipt = JSON.parse(run(...dispatch, '@grove-wren', '--thread', 'stage', '--wait', '--timeout', '2', '--', 'Review.'));
+  assert.equal(calls().filter(args => args[1] === 'list').length, 1);
+  assert.deepEqual(sends(), [['hcom', 'send', '--name', 'pipit', '--json', '--intent', 'request', '--thread', 'stage', '@grove-wren', '--', 'Review.']]);
+  assert.deepEqual(calls().at(-1).slice(1, 4), ['events', '--wait', '2']);
+  assert.equal(receipt.event_id, 21);
+  assert.equal(receipt.via, 'local-hcom');
+  assert.ok(receipt.sendElapsedMs >= 0);
+  const saved = JSON.parse(readFileSync(join(fixture, 'runtime/send-receipts.jsonl'), 'utf8'));
+  assert.equal(saved.sender, 'pipit');
+  assert.deepEqual(saved.receipt, receipt);
+  assert.ok(!existsSync(join(fixture, 'runtime/swarm-lead.json')), 'a worker cannot take the home lead');
+
+  capacity({ codex: codexOut() });
+  assert.match(refused(...dispatch, '@vale', '--', 'Both.')[1], /Codex is out of capacity/);
+  assert.match(refused(...dispatch, '@rook', '--force', '--', 'Both.')[1], /not a bird of swarm "grove"/);
+  writeFileSync(join(fixture, 'runtime/antigravity-sessions.json'), JSON.stringify({ tern: { conversationId: 'c1', swarm: 'grove' } }));
+  capacity({ antigravity: codexOut({ harness: 'antigravity', bird: 'tern' }) });
+  assert.match(refused(...dispatch, '@tern', '--', 'Both.')[1], /Antigravity is out of capacity/);
+  assert.equal(sends().length, 1, 'no partial delivery');
+  assert.ok(calls().every(args => ['send', 'events', 'list'].includes(args[1])), 'no launcher or hook');
+  assert.ok(!existsSync(join(fixture, 'posts.jsonl')), 'even a healthy bridge is skipped');
+});
+
+test('dispatch --local enforces bridge input checks before direct delivery', t => {
+  const { refused, sends } = dispatchFixture(t);
+  for (const [args, reason] of [
+    [['@bad/name'], /Invalid target/], [['--as', 'bad/name'], /Invalid sender/],
+    [['--thread', 'bad name'], /Invalid thread/], [['--reply-to', 'invalid'], /Invalid replyTo/],
+    [['--intent', 'mistyped'], /Invalid intent/],
+  ]) assert.match(refused('dispatch', '--local', '@vale', ...args, '--', 'Read.')[1], reason);
+  assert.deepEqual(sends(), []);
+});
+
+test('dispatch uses direct hcom only on a confirmed local connect failure, never retries an ambiguous POST', t => {
+  const { env, run, refused, sends, posts } = dispatchFixture(t);
+  const dispatch = ['dispatch', '@vale', '--intent', 'inform', '--', '--local'];
+  assert.equal(JSON.parse(run(...dispatch)).via, 'bridge-fast-send');
+  assert.equal(posts()[0].body, '--local', 'after -- the switch is literal message text');
+  assert.equal(sends().length, 0);
+  const connect = { syscall: 'connect', address: '127.0.0.1', port: Number(env.STARLING_PORT) };
+  for (const code of ['EPERM', 'EACCES', 'ECONNREFUSED']) {
+    env.FAILURE = JSON.stringify({ ...connect, code });
+    const local = JSON.parse(run(...dispatch));
+    assert.equal(local.via, 'local-hcom');
+    assert.equal(local.event_id, 21);
+  }
+  assert.equal(sends().length, 3);
+  for (const cause of [
+    {}, { code: 'EPERM' }, { ...connect, code: 'EPERM', syscall: 'write' },
+    { ...connect, code: 'EACCES', address: '192.0.2.1' }, { ...connect, code: 'EPERM', port: 1234 },
+    { code: 'ECONNRESET' }, { code: 'ETIMEDOUT' }, { code: 'ENOENT', syscall: 'open' },
+  ]) {
+    env.FAILURE = JSON.stringify(cause);
+    assert.match(refused(...dispatch)[1], /delivery unconfirmed .*Check the thread before resending/, JSON.stringify(cause));
+  }
+  delete env.FAILURE;
+  env.TRUNCATED = '1';
+  assert.match(refused(...dispatch)[1], /No dispatch receipt/);
+  delete env.TRUNCATED;
+  env.DENIED = '1';
+  assert.match(refused(...dispatch)[1], /bridge denied/);
+  assert.equal(sends().length, 3, 'no retry after an HTTP error or ambiguous failure');
+});
+
 test('R14: doctor, models and status show a harness that is out of capacity, and say so when none is', async t => {
   const { fixture, env, run, capacity } = fixtureOf(t);
   const record = codexOut();

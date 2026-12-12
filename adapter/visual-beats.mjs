@@ -1,6 +1,6 @@
 import { buildMessageThreads, optionOnlyHelp } from './project-hcom.mjs';
 import { declinesReview } from './room-brief.mjs';
-import { authoredLines, parseAmsSignal, verdictLine } from './ams.mjs';
+import { authoredLines, dispatchText, parseAmsSignal, verdictLine } from './ams.mjs';
 import { findingsForThread, findingsIn, parseFinding } from './findings.mjs';
 
 // Replay labels come exclusively from this vocabulary. Message prose never goes on screen.
@@ -163,6 +163,7 @@ const namesHead = (slot, message) => Boolean(message.ams?.verdict) && (
 // Starling's own review request (bridge/swarm-review.mjs): it names the card and the head it invites a judge for.
 const starlingReview = /^\[starling-work:[0-9a-f-]+\]\s+Review request\b[^\n]*?\[card:\s*([\w-]+)\](?:[^\n]*?\[head:\s*([0-9a-f]{7,40})\])?/i;
 function classify(message, idByHandle) {
+  if (message.intent === 'request') message.text = dispatchText(message.text);
   const prose = (message.prose ??= authoredProse(message.text)).replace(/^(?:\[phase:\s*(?:explore|prove|build|judge|backtrack)\]\s*)+/i, '');
   // A swarm lifecycle marker (`./starling end`) is bookkeeping: it never moves or creates a card.
   if (SWARM_LIFECYCLE_MARKER.test(prose)) return 'sync';
@@ -231,6 +232,10 @@ function classify(message, idByHandle) {
     message.declines = declinesWork.test(prose);
     return 'sync';
   }
+  // A new structured assignment can describe existing defects and failing tests in its spec.
+  if (message.intent === 'request' && !message.hasReplyTo && !message.hasReplyToLocal
+    && !signal?.verdict && !signal?.candidate && !signal?.objection && !signal?.counterfactual
+    && /^outcome:[^\n]+\n\s*role:[^\n]+\n\s*first:\s*\S/i.test(stripLeadAddress(prose))) return 'dispatch';
   // R4: a commit on the speaker's own branch is handed back for a verdict; its words object to nothing.
   // (Naming a commit is not handing it in: handsIn.)
   if (!signal?.verdict && !signal?.objection && !signal?.candidate && handsIn(message)) return 'handoff';
@@ -322,6 +327,8 @@ const TAKES_ORDER_FROM_NOTED = /\b(?:order\s*(?:of work|from here)|meanwhile\s+i
 function takesWork(prose, idByHandle = null) {
   const lead = stripLeadAddress(prose, idByHandle);
   const head = lead.slice(0, 400);
+  // A reply promising implementation is a start, even when it already names the file.
+  if (/^(?:i|we)(?: will|['’]ll) (?:implement|build|write|edit|patch|fix|add|update)\b/i.test(lead)) return true;
   if (TAKES_OPENING.test(lead)) return TAKES_START.test(head);
   return /^noted\b/i.test(lead) && TAKES_ORDER_FROM_NOTED.test(head);
 }
@@ -1646,6 +1653,14 @@ const RESUMING_NOTE = /\bresum(?:e|es|ed|ing)\b/i;
 function boardOutcome(slot, record, subject, ctx = {}) {
   const { message, beat } = record;
   const { card } = slot;
+  // The integrator can assign work and ask the authors to cross-check each other's slices.
+  // Those exchanges do not transfer ownership or deliver the combined work to its requester.
+  const integrator = card.replay?.integratorId;
+  if (integrator && beat.seq > slot.origin && !message.judgeRequest && !message.ams?.verdict) {
+    if (beat.fromId === integrator && (beat.beatKind === 'dispatch'
+      || (beat.toIds.length && beat.toIds.every(id => slot.contributors.has(id))))) return null;
+    if (beat.fromId !== integrator && slot.contributors.has(beat.fromId)) return null;
+  }
   // A "Resume active slice" nudge is a reminder to the card's owner: it is filed under the card and moves nothing.
   if (ctx.judgeItems?.get(beat.seq)?.kind === 'resume') return null;
   // R12 (rule 25): an acknowledgement moves nothing on the card of the lead's request to one bird, unless it
@@ -1849,7 +1864,38 @@ function citedHandIn({ message, beat, parentSeq }, linked, senders) {
   return null;
 }
 
+// An explicit combined assignment has one integrator. Assigning an implementation slice
+// makes its recipient a contributor to that assignment, not to every card on the thread.
+function assignmentText(message) {
+  const prose = message.prose ?? authoredProse(message.text);
+  return stripLeadAddress(prose) || taskTag(prose);
+}
+
+const assignmentRole = prose => /(?:^|[.!?\n])\s*Role:\s*([^\n]+)/i.exec(prose)?.[1] || '';
+const reviewerRole = role => /\b(?:non[- ]?(?:author|writer)|read[- ]only|review[- ]only|reviewer|auditor)\b/i.test(role);
+
+function trackDelegation(slots, { message, beat }, subject) {
+  if (beat.beatKind !== 'dispatch' || message.intent !== 'request' || !message.displayThread
+    || !beat.fromId || !beat.toIds.length || message.judgeRequest) return;
+  const root = unique(slots.filter(slot => slot.card.replay?.integratorId === beat.fromId
+    && slot.card.thread === message.displayThread && slot.origin < beat.seq && !slot.movedOn
+    && (['todo', 'doing'].includes(slot.card.lane) || (slot.card.lane === 'review' && slot.card.waitingOn === 'review'
+      && subject.pathKeys.some(key => slot.pathKeys.includes(key))))));
+  if (!root) return;
+  const prose = assignmentText(message);
+  const role = assignmentRole(prose);
+  const implementsWork = /(?:^|[.!?\n])\s*(?:(?:outcome|first):\s*)?(?:please\s+)?(?:implement|build|write|edit|patch|fix|add|own|update)\b/i.test(prose);
+  if (reviewOnlyRequest(prose) || (!implementsWork && !/\b(?:builder|implementer|writer|author|owns)\b/i.test(role))) return;
+  // In a group brief the same request may also address a named read-only reviewer.
+  const roles = role.startsWith('@') ? new Map([...role.matchAll(/@([\w-]+)([^@]*)/g)].map(([, name, text]) => [fold(name), text])) : null;
+  for (const id of beat.toIds) {
+    const part = roles ? roles.get(fold(id.split('/').pop())) : role.split('.', 1)[0];
+    if (!reviewerRole(part)) addContributor(root, id);
+  }
+}
+
 function matchOrPost(slots, record, subject, parent, ctx = {}) {
+  trackDelegation(slots, record, subject);
   const reviewed = reviewedSlot(slots, record, parent, ctx);
   if (reviewed !== undefined) return reviewed;
   if (ctx.cited) return ctx.cited;
@@ -1929,6 +1975,12 @@ function matchOrPost(slots, record, subject, parent, ctx = {}) {
   // The envelope names ./starling in its closing line: that is no deliverable of the task.
   // A progress report names what was touched along the way: none of it is this card's deliverable.
   const card = makeCard('post-' + beat.seq, description, backlog ? artifactPaths(backlog) : progress ? [] : subject.files, message.displayThread, null);
+  if (kind === 'dispatch' && message.intent === 'request' && !message.judgeRequest && beat.toIds.length === 1
+    && (beat.fromId === ctx.leadId || message.senderKind === 'external')) {
+    const prose = assignmentText(message);
+    if (!reviewOnlyRequest(prose) && (/\bintegrator\b/i.test(assignmentRole(prose).split('.', 1)[0])
+      || /\b(?:integrated|combined) (?:implementation|delivery|solution|patch)\b/i.test(prose))) card.replay.integratorId = beat.toIds[0];
+  }
   if (ask) card.replay.ask = { by: beat.fromId, to: beat.toIds[0], ...(taskTag(message.text) ? { tagged: true } : {}) };
   // R12 (#40528): a question is answered by its answer; anything else asked for is work (boardOutcome).
   if ((ask || kind === 'dispatch') && pureQuestion(message.text)) card.replay.question = true;
@@ -2116,6 +2168,9 @@ function settleAnsweredRequests(slots, records, linked) {
       close(slot, { seq: Math.max(card.updatedSeq, hit.seq), lane: 'cancelled', badge: null, retiredAs: 'merged', mergedInto: hit.row.card.id });
       continue;
     }
+    // An integrated hand-in stays in review until the normal verdict checks in applyBoardMove pass.
+    // A slice's ACCEPT on the same thread cannot close it, nor is the report a mere answer.
+    if (card.replay.integratorId) continue;
     // A verdict or report the replay placed on another card answers that card, not this one.
     const ours = answers.filter(record => !linked.get(record.beat.seq) || linked.get(record.beat.seq) === slot);
     // The requester's verdict on its own assignment is placed by the replay, and only once work

@@ -4,18 +4,17 @@ You are one of the real harness sessions working on the goal in the project room
 
 ## How a bird works
 
-1. Ask before you guess. `./starling who <word>` finds who knows; `./starling ask` asks the board.
+1. Ask before you guess. `./starling who <word>` finds peers. `./starling ask` asks the board.
 2. If the task leaves out the outcome, your role or what comes first, ask once, with your proposal, then start on it.
-3. Before changing a thing, see how it is used: callers, tests, `git log`.
-4. Try a second approach before settling. In an explore round, post your `CANDIDATE:` before reading a peer's.
-5. `VERDICT: REJECT` is information. Fix the cause, say what changed, send the new sha to the same judge.
-6. Leave the lesson where the next bird finds it: a test, `PROJECT_ROOM.md`, or `./starling finding`.
-7. Report your own mistake first, on the thread it went out on.
-8. If the small fix hides the cause, propose the larger one and call it a proposal.
-9. Say what you notice outside your slice, and your view of a peer's work, once, with evidence.
-10. Never end a turn silent. Whoever asked gets what is done, the sha or path, and what you did not check.
-11. End that report with `NEXT:` and what you do next, or `NEXT: free`.
-12. When free, say so and what you could take: a peer's help request first, then the oldest in `./starling work list`. With too much, say what you hold and ask what comes first. Hand over with `HANDOFF`: facts, artifact, next.
+3. Split ownership. For timed work use `./starling dispatch @peer --spec FILE --budget SECONDS`. Reserve 30% for integration. Use `--local` if the bridge is unreachable.
+4. Compare alternatives. In explore, post `CANDIDATE:` before reading peers.
+5. Review in parallel from the spec. Cross boundaries with input forms via `./starling cases` (JSON dimensions). Test unchanged callers on the integrated result.
+6. Send the smallest failure immediately. After `VERDICT: REJECT`, fix the cause and send the new sha to the same judge.
+7. Preserve a regression test or `./starling finding`. Report your own mistake on its thread first.
+8. Flag risks outside your slice once with evidence. Propose larger changes before expanding scope.
+9. Report the artifact, checks, substitutes and gaps. End with `NEXT:` or `NEXT: free`.
+10. When free, say so and what you could take: help peers first, then `./starling work list`. With too much, say what you hold and ask what comes first.
+11. Use `HANDOFF` with facts, artifact, next.
 
 Every bird Starling spawns starts with this section. The rest of this brief says how.
 
@@ -60,6 +59,10 @@ Every bird sees it on that thread's card. Without evidence it is posted as a GUE
 Build on what others found. Reply to a finding, or cite its event id (`#123`) in your message, handoff or commit message, so the team can see which discoveries traveled. Mark hypotheses as hypotheses, and recheck an assumption that several agents depend on; consensus does not replace the acceptance check. Tell affected participants about decisions without broadcasting every internal step.
 
 ## Review
+
+Start designing probes while the author builds. Check the actual request before reading the proposed solution. Name one realistic way the result could be wrong even if all examples passed. For example, a new return type might work with an updated producer and consumer while breaking an unchanged caller.
+
+For code with several interacting options, use `starling cases '{"size":[0,1,2],"input":["plain","tagged"],"mode":["old","new"]}'`. Choose dimensions from this task. Assert expected outputs and failures independently, then test important three-way interactions separately. Send a minimal failing input immediately, save it for later changes and rerun against the final artifact. Identify checks that needed substitutes or could not run.
 
 Review the actual work. Return concrete findings or an assessment you can support, and keep what you observed apart from what you inferred. When your work is reviewed, make the change or explain the resolution, then verify it.
 

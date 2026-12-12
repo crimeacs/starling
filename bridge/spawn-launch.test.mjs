@@ -328,7 +328,7 @@ const ROMI_BLOCKED = 'launch blocked: screen settled but the hcom plugin never c
     encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: tmpdir(), STARLING_PORT: '1' },
   }).stdout;
   const named = [...notes.matchAll(/`\.\/starling ([a-z-]+)(?: ([a-z-]+))?/g)].map(m => [m[1], m[2]]);
-  assert.deepEqual(named.map(n => n[0]).sort(), ['ask', 'finding', 'who', 'work']);
+  assert.deepEqual(named.map(n => n[0]).sort(), ['ask', 'cases', 'dispatch', 'finding', 'who', 'work']);
   for (const [command, action] of named) {
     const usage = help.split('\n').find(line => line.trim().startsWith(`./starling ${command} `));
     assert.ok(usage, `./starling ${command} is in --help`);

@@ -41,7 +41,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   const mainHelp = await cli('--help');
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
-  const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'dispatch', 'wait',
+  const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'cases', 'dispatch', 'wait',
     'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'new', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
@@ -51,10 +51,11 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     assert.match(help.stdout, new RegExp(`\\./starling ${command}\\b`));
     await invalid([command, '--bad-flag'], /Unknown option "--bad-flag"/);
   });
-  for (const command of ['spawn', 'dispatch', 'ask', 'escalate', 'handoff', 'finding', 'stop', 'git', 'swarm', 'work', 'end', 'retro']) {
+  for (const command of ['spawn', 'dispatch', 'cases', 'ask', 'escalate', 'handoff', 'finding', 'stop', 'git', 'swarm', 'work', 'end', 'retro']) {
     probes.push(() => invalid([command], /Missing/));
   }
   const valueCases = [
+    ['dispatch', '@bird', '--spec'], ['dispatch', '@bird', '--budget'],
     ['models', '--task'], ['spawn', 'codex', '--model'], ['demo', '--port'], ['demo', '--speed='], ['up', '--lead'], ['up', '--integrator'],
     ['status', '--swarm'], ['status', '--find'], ['ams', 'judge', '--thread'], ['dispatch', '--as'], ['wait', '--after'], ['ask', '--swarm'],
     ['escalate', '--thread'], ['handoff', '--artifact'], ['finding', '--thread'], ['who', '--swarm'], ['stop', '@bird', '--swarm'], ['stop', '@bird', '--as'],
@@ -660,7 +661,15 @@ test('(R16) a new task with no "Outcome:" line is sent as written and its lead r
 
   // `dispatch --help` names the six labels under the usage line.
   const help = spawnSync(process.execPath, [join(fixture, 'starling'), 'dispatch', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
-  assert.match(help.stdout, /^Usage: \.\/starling dispatch .*\nA task \(--task\) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: \(templates\/ASSIGNMENT\.md\)\n$/);
+  const [usage, advice, ...options] = help.stdout.split('\n');
+  assert.match(usage, /^Usage: \.\/starling dispatch /);
+  assert.equal(advice, 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)');
+  assert.deepEqual(options, [
+    '  --spec <file>     Include the full UTF-8 file in the assignment and shared journal (up to 24,000 bytes).',
+    '  --budget <sec>    Plan review at 70% and stop edits at 90%. Accepts a prior clock.deadline in UTC.',
+    '  --local           Use the local hcom mailbox directly. Check the thread before retrying an uncertain send.',
+    '',
+  ]);
   // COUNTERFACTUAL: that line belongs to dispatch; another command's help does not carry it.
   const other = spawnSync(process.execPath, [join(fixture, 'starling'), 'handoff', '--help'], { cwd: fixture, encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: join(fixture, 'home'), STARLING_PORT: '1' } });
   assert.match(other.stdout, /^Usage: \.\/starling handoff /);
