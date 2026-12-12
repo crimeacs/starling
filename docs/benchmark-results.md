@@ -223,3 +223,34 @@ python3 -B bench/verify_stage2.py --counterfactual      # recounts tokens from t
 
 `verify_stage2.py` needs the run's transcripts and the workspaces in `/private/tmp/starling-stage2-perf/`. Where the workspaces
 have been cleaned up, it falls back to pinned file hashes and their verified cycle counts.
+
+## 6. Timed Codex comparisons and a review diagnostic
+
+**Native Codex won the December 10 circuit run by one strict checkpoint.** Starling and native Codex both failed the WideSWE Actions task. The December 12 diagnostic shows which circuit mistakes another review could catch with extra time. A new matched trial is needed to measure the effect under the original limit.
+
+### Original paired runs, December 10, 2026
+
+The circuit run used SlopCodeBench `circuit_eval`, dataset `5d067d6c497180081949cb9c0dc4502c9d750b1b`, fixtures `ba1f7fec544dae4ff274d2447d9b65aebfbc5196`, and Starling `cfd6a08`. Both arms used GPT-6.2 Sol high, one lead, two workers and 240 seconds per checkpoint. Strict means every current and earlier test passed on the saved snapshot. Native passed 4/8 in 1,594 seconds of work, Starling 3/8 in 1,708 seconds. Recorded work includes early finishes. A failed dispatch before the fourth Starling checkpoint was checked for non-delivery and the team received a fresh timebox. The two arms shared a host.
+
+In the WideSWE Docker Actions pilot at release `1ed82442bfde7d7ca25d3fab69e074d318c2b783`, the same model and team sizes had 600 seconds. Starling finished in 406 seconds and native Codex in 524. Both passed 2/28 required changes and preserved 170/215 passing tests. An adapted harness had reported 46/46 checks for a Starling consumer. The unchanged callers needed their own check.
+
+### Saved submission diagnostic, December 12, 2026
+
+| Circuit checkpoint | Matched native | Matched Starling | Starling with extra review |
+|---|---:|---:|---:|
+| 1–3 | All passed | All passed | Original results retained |
+| 4 | 430/430 | 429/430 | 430/430 |
+| 5 | 456/457 | 455/457 | 457/457 |
+| 6 | 507/508 | 505/508 | 507/508 |
+| 7 | 528/529 | 526/529 | 528/529 |
+| 8 | 563/566 | 561/566 | 565/566 |
+
+The analyst had seen the failures and selected each checkpoint that introduced a new failure family (4, 5, 6, 8). Four fresh Codex reviewers received separate copies of the corresponding original submission, its public requirements through that stage and the new verification brief. They used the [pairwise input generator](guides/terminal.md#check-combinations-of-inputs) plus independently written probes. Their instructions excluded grading data, earlier answers and other runs. The separation relied on fresh contexts and instructions on a shared machine.
+
+Each reviewer then repaired its own findings on a copy without receiving grader feedback. The fixes were carried forward across refactors. The original frozen scorer reproduced 429/430 on the untouched fourth snapshot before scoring repaired copies. The result rose to 5/8 strict with additional work. One cross-format statistics mismatch remained through the last three checkpoints. The diagnostic cannot isolate the effect of the generator, briefing, model, or additional time.
+
+For the next comparison, freeze the starting revision and an unseen problem before assigning either arm. Match model, tools, concurrency, review access and time limits. Start the clock before dispatch. Count timeouts and delivery failures. Score the submitted bytes at the deadline, and keep any later repairs separate. Compare strict passes first, then regressions, time and uncached token use.
+
+The [diagnostic record](benchmark-circuit-diagnostic.json) lists the original and repaired snapshot hashes, scorer hash and results. A separate transport fixture simulated a denied loopback connection with a fake mailbox. The old CLI recorded no sends in 16 attempts. The updated CLI sent each assignment once and reduced roster reads from 80 to 16. Historical logs captured only `fetch failed`, so the underlying network error remains unknown.
+
+We also replayed 58 journal messages across two circuit threads and one WideSWE thread, using reconstructed worker availability. At the three selected incidents, the previous scheduler proposed a contributor three times. The updated scheduler proposed none and kept the original integrator on all three cards. A contributor’s verdict on one component left the combined WideSWE card open. These are regression checks on known incidents.

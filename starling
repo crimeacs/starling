@@ -6,7 +6,7 @@
  *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
  *   ./starling status [--swarm <id> | --all | --find <text>] [--refresh] [--json]
- *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
+ *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--local] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<lead escalation>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
@@ -171,11 +171,11 @@ const HARNESS_LABELS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'An
  * name; its lead and the lead inboxes pass as typed. Anyone else is refused with the swarm's own birds, and nothing is sent:
  * a lead that read a bird's colour as its name got "No active agent for @copper. Available: repo-soda".
  */
-function swarmTargets(swarmId, targets) {
+function swarmTargets(swarmId, targets, roster) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error('Invalid swarm id. Run ./starling dispatch --help for usage.');
   let sessions = {};
   try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
-  const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead() });
+  const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster, sessions, defaultLead: loadSwarmLead() });
   // A registered swarm with no bird yet has no descriptor; it is still a swarm, with nobody in it.
   const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms[swarmId] || null;
   const desc = descriptors.find(candidate => candidate.id === swarmId) || (registered ? { roster: [], sessions: {} } : null);
@@ -440,9 +440,9 @@ function detectCallerLead(explicitLead = '', roster = null) {
 const LEAD_INBOXES = ['claudelead', 'codexlead', 'bigboss'];
 
 /** The bird this process is, when hcom launched it (HCOM_PROCESS_ID bound to a roster row), else ''. */
-function processBirdHandle(env = process.env) {
+function processBirdHandle(env = process.env, roster = null) {
   if (!env.HCOM_PROCESS_ID) return '';
-  const rows = readRosterSafe();
+  const rows = roster ?? readRosterSafe();
   const hcomName = String(env.HCOM_INSTANCE_NAME || '').toLowerCase();
   const row = rows.find(r => r.launch_context?.process_id === env.HCOM_PROCESS_ID)
     || (hcomName && rows.find(r => [r.base_name, r.name].some(v => v?.toLowerCase() === hcomName)));
@@ -450,13 +450,13 @@ function processBirdHandle(env = process.env) {
   return LEAD_INBOXES.includes(handle) ? '' : handle;
 }
 
-function mayTakeHomeLead(caller) {
+function mayTakeHomeLead(caller, roster = null) {
   const handle = String(caller?.handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!handle) return false;
   const current = String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase();
   // L1b (wren #20091): a bird process claims the lead only as itself, and only if it already holds it.
   // '--as claudelead' or '--as bigboss' from a bird must not move the home lead onto an inbox.
-  const bird = processBirdHandle();
+  const bird = processBirdHandle(process.env, roster);
   if (bird) return bird === handle && current === handle;
   if (LEAD_INBOXES.includes(handle)) return true;
   if (current === handle) return true;
@@ -470,9 +470,9 @@ function mayTakeHomeLead(caller) {
   return false;
 }
 
-function resolveSenderIdentity(explicitAs = '') {
+function resolveSenderIdentity(explicitAs = '', roster = null) {
   if (explicitAs) return explicitAs.replace(/^@/, '');
-  const detected = detectCallerLead('');
+  const detected = detectCallerLead('', roster);
   if (detected.handle && detected.handle !== 'bigboss') return detected.handle;
   return null; // falls back to `-b` (CLI Operator)
 }
@@ -1434,6 +1434,9 @@ async function cmdUp(args) {
   await writeSwarmBoardProjection().catch(() => {});
   const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '', 'human');
   printHumanStatus(snap);
+  if (startedBird && !fromQueue) {
+    console.log('Give each worker a separate role. Start an independent reviewer alongside the builders. Share the original requirements and a deadline with dispatch --spec <file> --budget <seconds>.');
+  }
 }
 
 async function cmdLead(args) {
@@ -1449,6 +1452,7 @@ async function cmdLead(args) {
 
 function parseSendFlags(args) {
   const targets = [];
+  let spec = '', budget = '';
   let asHandle = '';
   let thread = '';
   let intent = 'request';
@@ -1460,6 +1464,7 @@ function parseSendFlags(args) {
   let evidence = null;
   let doubt = '';
   let wait = false;
+  let local = false;
   let force = false;
   let waitTimeoutSec = 30;
   const bodyParts = [];
@@ -1487,11 +1492,14 @@ function parseSendFlags(args) {
     else if (tok === '--reply-to') replyTo = args[++i] || '';
     else if (tok === '--task') task = args[++i] || '';
     else if (tok === '--artifact') artifact = args[++i] || '';
+    else if (tok === '--spec') spec = args[++i] || '';
+    else if (tok === '--budget') budget = args[++i] || '';
     else if (tok === '--facts') facts = args[++i] || '';
     else if (tok === '--next') next = args[++i] || '';
     else if (tok === '--evidence') evidence = args[++i] || '';
     else if (tok === '--doubt') doubt = args[++i] || '';
     else if (tok === '--wait') wait = true;
+    else if (tok === '--local') local = true;
     else if (tok === '--force') force = true;
     else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
     else bodyParts.push(tok);
@@ -1499,6 +1507,8 @@ function parseSendFlags(args) {
   return {
     target: targets[0] || '',
     targets,
+    spec,
+    budget,
     asHandle: asHandle.replace(/^@/, ''),
     thread: thread.replace(/^#/, ''),
     intent,
@@ -1510,6 +1520,7 @@ function parseSendFlags(args) {
     evidence,
     doubt,
     wait,
+    local,
     force,
     waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
     body: bodyParts.join(' ').trim(),
@@ -1521,24 +1532,39 @@ function readLocalIpcToken() {
   try { return readFileSync(IPC_TOKEN_FILE, 'utf-8').trim(); } catch { return ''; }
 }
 
-async function runFastSend({ targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '', explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000, httpTimeoutMs = 12000 }) {
-  const sender = resolveSenderIdentity(explicitAs);
+async function runFastSend({
+  targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '',
+  explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000,
+  httpTimeoutMs = 12000, dispatch = null,
+}) {
+  const sender = resolveSenderIdentity(explicitAs, dispatch?.roster);
+  if (dispatch) {
+    // Dispatch can go straight to hcom. Enforce /api/fast-send's input constraints on both routes.
+    if (sender && !/^[\w-]{1,32}$/.test(sender)) throw new Error('Invalid sender handle');
+    for (const target of targets) {
+      if (!/^[\w-]{1,32}$/.test(target)) throw new Error(`Invalid target handle: ${target}`);
+    }
+    if (thread && !/^[\w.:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
+    if (replyTo && !/^\d+(:[A-Z0-9]{4})?$/.test(replyTo)) throw new Error('Invalid replyTo token');
+    if (!['request', 'inform', 'ack'].includes(intent)) throw new Error('Invalid intent');
+  }
   // An interactive lead (claudelead/codexlead) is an hcom ad-hoc identity that lapses between
   // commands; re-claim it right before sending (bridge or direct path) or the send fails with "Instance not found".
   if (sender === 'claudelead' || sender === 'codexlead') {
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    const caller = detectCallerLead(explicitAs ? `@${explicitAs}` : '');
-    if (mayTakeHomeLead(caller)) saveSwarmLead(caller);
+    const caller = detectCallerLead(explicitAs ? `@${explicitAs}` : '', dispatch?.roster);
+    if (mayTakeHomeLead(caller, dispatch?.roster)) saveSwarmLead(caller);
   }
 
-  const ipcToken = readLocalIpcToken();
+  const ipcToken = dispatch?.local ? '' : readLocalIpcToken();
   if (ipcToken) {
     let res = null;
     try {
       res = await fetch(`${BASE_URL}/api/fast-send`, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           'x-starling-token': ipcToken,
@@ -1557,18 +1583,25 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
         signal: AbortSignal.timeout(wait ? waitTimeoutMs + 5000 : httpTimeoutMs),
       });
     } catch (err) {
-      const code = err?.cause?.code || err?.code || '';
-      // Only fall back to direct hcom when the bridge socket is genuinely unreachable —
-      // never double-send on HTTP timeouts or post-connect failures (#1277.6).
-      if (code !== 'ECONNREFUSED' && code !== 'ENOENT') {
-        throw err;
-      }
+      const cause = err?.cause ?? err;
+      const offline = cause?.code === 'ECONNREFUSED' || cause?.code === 'ENOENT';
+      if (dispatch) {
+        // A sandbox may deny the loopback connection. Only a failed connect to this socket proves
+        // the POST never left. A write failure, timeout or reset may follow delivery.
+        const connectingHere = cause?.syscall === 'connect' && cause.address === '127.0.0.1' && cause.port === PORT;
+        const denied = cause?.code === 'EPERM' || cause?.code === 'EACCES';
+        if (!connectingHere || !(offline || denied)) {
+          const detail = [cause?.syscall, cause?.code].filter(Boolean).join(' ') || err.message;
+          throw new Error(`Dispatch delivery unconfirmed (${detail}). Check the thread before resending.`, { cause: err });
+        }
+      } else if (!offline) throw err;
     }
     if (res) {
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(payload?.error || `Bridge /api/fast-send failed (HTTP ${res.status})`);
       }
+      if (dispatch && !payload) throw new Error('No dispatch receipt from the bridge. Check the thread before resending.');
       try {
         appendFileSync(
           RECEIPTS_FILE,
@@ -1579,7 +1612,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     }
   }
 
-  // Direct release binary fallback when bridge is offline
+  // The same guarded send and inbox recovery used by the bridge.
   let recipientHandles = targets;
   if (broadcast) {
     recipientHandles = readRosterSafe()
@@ -1601,8 +1634,13 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     '--',
     body,
   ];
+  const started = Date.now();
   const { stdout } = await sendWithLeadInbox(RUNTIME_DIR, hcomArgs);
   const parsed = JSON.parse(stdout);
+  if (dispatch) {
+    parsed.via = 'local-hcom';
+    parsed.sendElapsedMs = Date.now() - started;
+  }
   if (wait && !broadcast && parsed?.event_id) {
     const waitSec = String(Math.max(1, Math.ceil(waitTimeoutMs / 1000)));
     const evId = Number(parsed.event_id);
@@ -1631,14 +1669,17 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
 }
 
 async function cmdDispatch(args) {
+  const startedAt = Date.now();
   // --swarm <id>, or the folder's swarm: the handles are that swarm's birds (swarmTargets).
   const separator = args.indexOf('--');
   const swarmFlag = (separator === -1 ? args : args.slice(0, separator)).indexOf('--swarm');
   const swarm = swarmFlag >= 0 ? String(args[swarmFlag + 1] || '').trim().toLowerCase() : swarmOfCwd();
   const opts = parseSendFlags(swarmFlag >= 0 ? args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1) : args);
-  if (opts.targets.length && opts.body && swarm) opts.targets = swarmTargets(swarm, opts.targets);
+  // Share one roster for membership, capacity and sender identity, scoped to this command.
+  let roster = swarm ? readRosterSafe() : null;
+  if (opts.targets.length && opts.body && swarm) opts.targets = swarmTargets(swarm, opts.targets, roster);
   if (!opts.targets.length || !opts.body) {
-    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"');
+    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--wait] [--timeout <sec>] [--local] [--force] -- "<message>"');
   }
   const tags = [];
   if (opts.task) tags.push(`[task: ${opts.task}]`);
@@ -1646,18 +1687,27 @@ async function cmdDispatch(args) {
   // The digest tag goes after the body so a leading `CANDIDATE:` / `VERDICT:` keeps its position.
   const dispatchDigest = artifactDigestTag(opts.artifact);
   const guide = opts.task ? `\nAssignment template: ${join(ROOT, 'templates', 'ASSIGNMENT.md')}` : '';
-  const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide + (dispatchDigest ? ` ${dispatchDigest}` : '');
   const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
+  let fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide;
+  let metadata;
+  if (opts.spec || opts.budget) {
+    if (!isRootDispatch) throw new Error('--spec and --budget apply to new assignments only.');
+    const { prepareAssignment } = await import('./bridge/contract-checks.mjs');
+    ({ message: fullText, metadata } = prepareAssignment({ ...opts, body: fullText, startedAt }));
+  }
+  if (dispatchDigest) fullText += ` ${dispatchDigest}`;
   // R14: new work is not handed to a bird whose harness account is out of capacity. A reply, an ack or a note
   // (anything that is not a new request) still goes through: the bird can read it when it is back.
   if (isRootDispatch && !opts.force) {
     const { dispatchRefusal } = await import('./bridge/harness-capacity.mjs');
     let nativeSessions = {};
     try { nativeSessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch {}
-    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster: readRosterSafe(), nativeSessions });
+    roster ??= readRosterSafe();
+    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster, nativeSessions });
     if (refused) throw new Error(refused);
   }
   const out = await runFastSend({
+    dispatch: { local: opts.local, roster },
     targets: opts.targets,
     thread: opts.thread,
     intent: opts.intent,
@@ -1668,7 +1718,7 @@ async function cmdDispatch(args) {
     wait: opts.wait,
     waitTimeoutMs: opts.waitTimeoutMs,
   });
-  console.log(JSON.stringify(out));
+  console.log(JSON.stringify(metadata ? { ...out, ...metadata } : out));
   // R16: a new task that does not say its outcome is sent as written; its lead reads one line of advice
   // on stderr (stdout stays the receipt). The bird is told to ask once when the outcome is missing.
   // The task is already sent: advice that cannot be worked out is dropped, never an error.
@@ -3141,6 +3191,7 @@ async function cmdVerify(args) {
     ['bridge/launch-failed.test.mjs', join(ROOT, 'bridge', 'launch-failed.test.mjs')],
     // R16: the six labelled lines of a task, and the advice for a task with no outcome.
     ['bridge/assignment.test.mjs', join(ROOT, 'bridge', 'assignment.test.mjs')],
+    ['validation/contract-checks.test.mjs', join(ROOT, 'validation', 'contract-checks.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
@@ -4240,8 +4291,13 @@ const CLI_COMMANDS = {
   }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
-  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
-    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)' }],
+  cases: ['<dimensions-json>', { min: 1, max: 1, noun: 'JSON dimensions',
+    more: 'Generate pairwise test inputs. Example: ./starling cases \'{"size":[0,1,2],"mode":["new","old"]}\'' }],
+  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--wait] [--timeout <sec>] [--local] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force --local', values: `${SEND_VALUES} --swarm --spec --budget`, message: 'target',
+    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)\n'
+      + '  --spec <file>     Include the full UTF-8 file in the assignment and shared journal (up to 24,000 bytes).\n'
+      + '  --budget <sec>    Plan review at 70% and stop edits at 90%. Accepts a prior clock.deadline in UTC.\n'
+      + '  --local           Use the local hcom mailbox directly. Check the thread before retrying an uncertain send.' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
@@ -4462,6 +4518,13 @@ function validateInvocation([command = 'status', ...args]) {
 async function runStarling() {
   const { sub, rest, help } = validateInvocation(process.argv.slice(2));
   if (help) { console.log(help); return; }
+  if (sub === 'cases') {
+    const { pairwiseCases } = await import('./bridge/contract-checks.mjs');
+    let dimensions;
+    try { dimensions = JSON.parse(rest[0]); } catch { throw new Error('Enter dimensions as a valid JSON object.'); }
+    console.log(JSON.stringify(pairwiseCases(dimensions)));
+    return;
+  }
   // The demo and room move manage their own state. Help and argument errors never initialize runtime.
   if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move')) {
     mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });

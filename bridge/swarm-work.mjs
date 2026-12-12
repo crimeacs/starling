@@ -1059,10 +1059,15 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
         if (receipt?.rejected) sessions.delete(worker.sessionId);
       });
       const outcomes = await Promise.all((plan?.planned || []).map(async ({ item, worker, mode, handle = worker.handle, target = worker.target }) => {
+        // A review reservation can be withdrawn when new authorship evidence arrives.
+        // An old send or its delayed receipt must not touch another judge's reservation.
+        const reserved = record => record?.state === 'dispatching'
+          && (!(mode || item.type === 'review') || record.assignedTo === handle)
+          && (item.type !== 'review' || record.assignedSessionId === worker.sessionId);
         if (!canDispatch()) {
           store.mutate(all => {
             const pending = all.find(record => record.id === item.id);
-            if (pending?.state !== 'dispatching') return;
+            if (!reserved(pending)) return;
             pending.state = 'open';
             pending.assignedTo = null;
             delete pending.ask;
@@ -1080,8 +1085,8 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
           // still reserved for this bird. That another event arrived while the bridge read the roster does not
           // make it wrong: on a busy machine that is every frame, and the offer never left.
           canDispatch: () => (mode && canRun ? canRun() : canDispatch())
-            && (!(mode || item.stall || item.autoWork) || store.load().some(record => record.id === item.id && record.state === 'dispatching'
-              && (!mode || record.assignedTo === handle))),
+            && (!(mode || item.stall || item.autoWork || item.type === 'review')
+              || store.load().some(record => record.id === item.id && reserved(record))),
           // A review carries its own text (bridge/swarm-review.mjs reviewInvitation): the judge answers with a verdict, not `work done`.
           body: item.type === 'review' ? `${controlTag(item.id)} ${item.header}\n${item.body}` : mode ? askMessage(item, { mode, handle, provider: worker?.provider, busyOn }) : [
             `${controlTag(item.id)} ${item.type === 'help' ? 'Help request' : 'Backlog assignment'}`,
@@ -1093,7 +1098,7 @@ export function createSwarmScheduler({ store, send, refresh, now = Date.now }) {
         store.mutate(all => {
           const claim = all.find(record => record.id === item.id);
           // The reservation this send was for: one made for another bird meanwhile is not this send's to change.
-          if (!claim || claim.state !== 'dispatching' || (mode && claim.assignedTo !== handle)) return;
+          if (!reserved(claim)) return;
           const failure = receipt.rejected || !receipt.event_id ? receipt.error || 'Delivery is awaiting journal confirmation' : null;
           // Said once per request and reason: a refused offer leaves no other trace (the journal keeps only the last error).
           if (failure && claim.error !== failure) console.warn(`[starling-work] ${claim.id.slice(0, 8)} for @${handle} ${receipt.rejected ? 'was not sent' : 'may not have been sent'}: ${failure}`);

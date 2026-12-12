@@ -270,7 +270,7 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
     if (!target) return;
 
     const thread = `${entry.id}-integrate`;
-    const body = `The task cards are verified. Run the combined acceptance check against the room’s Finished means, then record the check and result with ./starling work integrate --swarm ${entry.id} -- "<check and result>".`;
+    const body = `The task cards are verified. Run the combined acceptance check against the room’s Finished means on the final artifacts. For interface changes, run the original callers unchanged as well as the new behavior. Identify any substitutes or checks you could not run. If a check fails, return the smallest example to its owner and retest before closing. Record the passing check and result with ./starling work integrate --swarm ${entry.id} -- "<check and result>".`;
     const marker = store.mutate(items => {
       if (items.some(item => item.type === 'integration-reminder' && item.swarm === entry.id && item.integrationKey === key)) return;
       const item = createRequest({ swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,

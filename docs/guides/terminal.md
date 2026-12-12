@@ -95,6 +95,31 @@ prints the reply as JSON. Two toy tasks came back in 66 and 35 seconds.
 
 The task becomes a card in To do, and a report moves it to Review.
 
+### Start review alongside implementation
+
+Give a builder and an independent reviewer the same source requirements. The reviewer can prepare checks while the builder works. Here both receive one request with different roles.
+
+```bash
+starling dispatch @soda @fern --thread export --spec requirements.md --budget 240 -- \
+  "Outcome: existing imports still work with the new export. Role: @soda owns the exporter. @fern is the read-only reviewer. First: @fern derive expectations from the spec and try unchanged consumers. Report the smallest failure immediately. Retest the final version."
+```
+
+- `--spec` includes the file contents in the message and its SHA-256 in the receipt. Use a shareable UTF-8 file up to 24,000 bytes. Everyone on the request and readers of its journal can see it.
+- `--budget` gives everyone the same UTC deadline. For 240 seconds, aim for a runnable build at 168 seconds and stop edits at 216 seconds. Reserve the last 24 seconds for final checks. These are coordination targets. The command never kills a worker. Use the receipt's `clock.deadline` as the budget for a later dispatch to keep the original finish time. `--timeout` still controls how long `--wait` waits for a reply.
+- `--local` uses the local hcom mailbox directly when the bridge is unreachable from a worker. It keeps the swarm membership, sender and capacity checks. A receipt confirms a send. Verify a worker's participation from its reply. After an uncertain delivery, check the thread before resending.
+
+For a combined delivery, explicitly assign one integrator using `Role: integrator`. Keep implementation requests on the same thread and name each builder with `Role: builder`. Starling excludes these contributors when selecting an independent reviewer. A cross-check of one slice still leaves the combined delivery to verify.
+
+### Check combinations of inputs
+
+```bash
+starling cases '{"count":[0,1,2],"input":["plain","tagged"],"mode":["old","new"],"json":[false,true]}'
+```
+
+The JSON result contains the full combination count and a smaller set of inputs when possible. Every pair of values from different dimensions appears in at least one row. Supply 1–12 independent dimensions with 1–16 distinct scalar values each. The generator is deterministic and runs offline. Write assertions from the specification and run them through the public entry point. Add explicit cases for interactions that require three or more values together. If some combinations are invalid, check the expected errors or split the input domains before generating cases.
+
+### Queue work
+
 To queue work for whichever bird is free:
 
 ```bash

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
+import { classifyMessageBeat, distillBoardCards, settleBoard } from '../adapter/visual-beats.mjs';
 import { parseAmsSignal } from '../adapter/ams.mjs';
 import { changeRequest, createRequest, createSwarmScheduler, createWorkStore, planAssignments, projectWork, reconcileBoardUtilization, reconcileTakeovers } from './swarm-work.mjs';
 import { createOrchestration } from './orchestration.mjs';
@@ -150,6 +150,192 @@ rule('the invitation carries title, thread, artifact, head and the owner\'s last
   }
   const signal = parseAmsSignal(text);
   assert.deepEqual([signal.verdict, signal.counterfactual, signal.candidate, signal.objection], [null, null, null, null]);
+});
+
+rule('the combined delivery needs an independent judge even when the builders cross-review their own slices', async s => {
+  const thread = 'launch';
+  const request = { thread, intent: 'request' };
+  const root = s.say('lead', 'wick', 'Outcome: Deliver an integrated implementation for both clients.\nRole: Lead and integrator of @sable and @tarn.\nUse tools/local.sh to coordinate.', { ...request, external: true });
+  s.say('wick', 'sable', 'Implement only the export client. Test it and cross-review import.', request);
+  s.say('wick', 'tarn', 'Implement only the import client. Test it and cross-review export.', request);
+  s.say('wick', 'tarn', 'Please include a read-only check of the shared format in your cross-review.', request);
+  s.say('wick', 'sable', 'Import is ready for your cross-review. My smoke tests passed.', { thread });
+  assert.equal(s.frame().reviews.length, 0, 'a request to check one slice is not a hand-in of the combined work');
+  const stale = s.say('starling-work', 'sable', `[starling-work:abc-123] Review request [card: post-${root}]`, { ...request, external: true });
+  const submitted = s.say('wick', 'lead', 'DONE: Integrated client implementation in src/index.js. The two adapters passed.', { thread, replyTo: root });
+  s.say('sable', ['tarn', 'lead'], 'VERDICT: ACCEPT\nCOUNTERFACTUAL: the import adapter rejects a missing key.', { thread, replyTo: stale });
+  const first = s.frame();
+  const card = s.card(root);
+  assert.deepEqual([card.ownerId, card.lane, card.judgedBy], [id('wick'), 'review', null]);
+  assert.deepEqual(new Set(card.contributors), new Set(['wick', 'sable', 'tarn'].map(id)));
+  assert.deepEqual(first.reviews.map(item => [item.requestedBy, item.review.key]), [['wick', `post-${root}@s${submitted}`]]);
+  const [item] = first.reviews;
+  assert.match(item.body, /combined delivery/i);
+  assert.match(item.body, /real consumer/i);
+  assert.doesNotMatch(item.body, /You did not work on it/);
+  assert.deepEqual(planAssignments(s.workers.filter(w => w.handle !== 'vire'), first.requests), []);
+  await s.dispatch();
+  assert.deepEqual(s.sent.map(m => m.target), ['vire']);
+  s.say('vire', ['wick', 'lead'], 'VERDICT: ACCEPT\nCOUNTERFACTUAL: both clients passed against the submitted library and failed against the old one.', { thread, replyTo: s.events.at(-1).id });
+  assert.equal(s.frame().reviews[0].review.acceptedBy, 'vire');
+});
+
+rule('a six-line author brief counts before a stale invitation is returned, while the non-author stays eligible', async s => {
+  const thread = 'converter';
+  const request = { thread, intent: 'request' };
+  const root = s.say('lead', 'wick', '[task: Converter] [artifact: convert.js] Outcome: Save a fully integrated solution.\nRole: integrator.', { ...request, external: true });
+  s.say('wick', 'sable', [
+    'Outcome: Save reader.js quickly.', 'Role: parser author owning only reader.js.', 'First: implement parse(source).',
+    'Ask: Return the parsed fields.', 'Report as: path and checks.', 'Not yours: validation or the CLI.',
+  ].join('\n'), request);
+  s.say('wick', 'vire', [
+    'Outcome: Independently probe the CLI.', 'Role: non-author reviewer. Own acceptance probing only.', 'First: write a test matrix.',
+    'Ask: Check the default options.', 'Report as: checks and failures.', 'Not yours: edits to the implementation.',
+  ].join('\n'), request);
+  s.say('wick', 'tarn', 'Outcome: Save options.js.\nRole: sole writer of options.js.\nFirst: read the spec.', request);
+  s.frame();
+  assert.deepEqual(new Set(s.card(root).contributors), new Set(['wick', 'sable', 'tarn'].map(id)));
+  const stale = s.say('starling-work', 'sable', `[starling-work:abc-123] Review request [card: post-${root}]`, { ...request, external: true });
+  s.say('sable', ['wick', 'lead'], 'HANDOFF: I authored reader.js, so I am returning the independent review.', { thread, replyTo: stale });
+  assert.equal(s.frame().reviews.length, 0);
+  s.say('wick', 'lead', 'DONE: Saved convert.js.', { thread, replyTo: root });
+  assert.deepEqual(planAssignments(s.workers, s.frame().requests).map(({ worker }) => worker.handle), ['vire']);
+});
+
+rule('inline and tagged role assignments preserve the integrated head and every implementation delegate', async s => {
+  for (const prefix of ['Outcome: Deliver import. ', '[task: Import] ']) {
+    const thread = prefix.startsWith('[') ? 'tagged' : 'inline';
+    const request = { thread, intent: 'request' };
+    const root = s.say('lead', 'wick', prefix + 'Role: integrator.', request);
+    s.say('wick', 'sable', prefix + 'Role: builder.', request);
+    s.say('wick', 'tarn', 'Outcome: Deliver export.\nFirst: implement export.', request);
+    s.say('wick', 'lead', 'DONE: Saved import on bird/wick 7654321.', { thread, replyTo: root });
+    s.frame();
+    const card = s.card(root);
+    assert.deepEqual([card.ownerId, card.head, card.lane], [id('wick'), '7654321', 'review']);
+    assert.deepEqual(new Set(card.contributors), new Set(['wick', 'sable', 'tarn'].map(id)));
+  }
+});
+
+rule('a structured assignment describing a failure is a dispatch, while an explicit judge request remains a handoff', async s => {
+  const request = { thread: 'reports', intent: 'request', external: true };
+  const brief = [
+    'Outcome: Save the integrated solution.', 'Role: integrator.', 'First: delegate implementation.',
+    'Ask: Tests failed on invalid input.', 'Report as: checks.', 'Not yours: external services.',
+  ].join('\n');
+  const root = s.say('lead', 'wick', brief, request);
+  s.frame();
+  assert.deepEqual([s.card(root)?.lane, s.card(root)?.ownerId], ['todo', id('wick')]);
+  s.say('lead', 'vire', '[phase: judge] ' + brief, request);
+  assert.equal(classifyMessageBeat(s.events.at(-1)).beatKind, 'handoff');
+  s.say('lead', 'wick', 'Tests failed on invalid input.', request);
+  assert.equal(classifyMessageBeat(s.events.at(-1)).beatKind, 'finding');
+});
+
+rule('a promise to implement the assignment is progress until an actual hand-in', async s => {
+  const thread = 'api';
+  const assigned = s.say('wick', 'sable', 'Outcome: implement the reader in src/reader.js.', { thread, intent: 'request' });
+  s.say('sable', 'wick', 'I will implement the reader API and import fields from src/model.js. Please expose readFields.', { thread, intent: 'ack', replyTo: assigned });
+  assert.equal(s.frame().reviews.length, 0);
+  assert.equal(s.card(assigned).lane, 'doing');
+  const submitted = s.say('sable', 'wick', 'DONE: Saved src/reader.js.', { thread, intent: 'ack', replyTo: assigned });
+  s.frame();
+  assert.deepEqual([s.card(assigned).lane, reviewKey(s.card(assigned))], ['review', `post-${assigned}@s${submitted}`]);
+});
+
+rule('a judge asked to edit the submitted artifact loses the invitation, a disjoint edit leaves it in place', async s => {
+  const thread = 'import';
+  const request = { thread, intent: 'request' };
+  const root = s.say('lead', 'wick', '[artifact: src/import.js] Outcome: Deliver an integrated solution.\nRole: integrator', request);
+  s.say('wick', 'lead', 'DONE: Saved src/import.js.', { thread, replyTo: root });
+  s.workers.find(worker => worker.handle === 'vire').state = 'active';
+  s.frame();
+  await s.dispatch();
+  const invitation = s.events.at(-1).id;
+  assert.equal(s.frame().reviews[0].assignedTo, 'sable');
+  s.say('wick', 'sable', 'Outcome: Fix a typo in src/other.js.\nRole: builder.', request);
+  assert.equal(s.frame().reviews[0].assignedTo, 'sable');
+  s.say('wick', 'sable', 'Outcome: Fix a typo in src/import.js.\nRole: builder.', request);
+  const item = s.frame().reviews[0];
+  assert.deepEqual([item.state, item.assignedTo, item.deliveryEventId], ['open', null, undefined]);
+  s.say('sable', 'wick', 'VERDICT: ACCEPT', { thread, replyTo: invitation });
+  const result = s.frame();
+  assert.equal(s.card(root).lane, 'review');
+  assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['tarn']);
+});
+
+for (const suffix of ['', ' First: @vire derive expectations from the spec and try unchanged consumers.',
+  ' First: @sable act on reviewer feedback.', ' Ask: @vire for an example. Report as: @sable confirm the change.',
+  ' @vire prepares the tests. @sable applies reviewer feedback.']) {
+  rule('an explicitly named reviewer stays independent on a group request' + suffix, async s => {
+    const request = { thread: 'export', intent: 'request' };
+    const root = s.say('lead', 'wick', '[task: Export] Role: integrator.', request);
+    s.say('wick', ['sable', 'vire'], 'Outcome: Build the exporter. Role: @sable owns the exporter. @vire is the read-only reviewer.' + suffix, request);
+    s.say('wick', 'lead', 'DONE: Saved export on bird/wick 7654321.', { thread: request.thread, replyTo: root });
+    const result = s.frame();
+    assert.deepEqual(new Set(s.card(root).contributors), new Set(['wick', 'sable'].map(id)));
+    assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['vire']);
+    s.say('sable', 'wick', 'VERDICT: ACCEPT — 7654321', { thread: request.thread, replyTo: root });
+    s.frame();
+    assert.equal(s.card(root).lane, 'review', 'the builder cannot close the combined delivery');
+  });
+}
+
+rule('tagged delegated work on a combined assignment leaves the read-only auditor eligible', async s => {
+  const thread = 'integration';
+  const request = { thread, intent: 'request' };
+  const root = s.say('lead', 'wick', '[task: Combined delivery] Build both clients and deliver one integrated patch.', request);
+  s.say('wick', 'sable', '[task: Import] [artifact: src/import.js] Implement the import client.', request);
+  s.say('wick', 'tarn', '[task: Write export] [artifact: src/export.js] Own the export client.', request);
+  s.say('wick', 'vire', '[task: Audit] Review the interface. Do not implement either client.', request);
+  s.say('wick', 'lead', 'DONE: Integrated changes in bird/wick 216edd9.', { thread, replyTo: root });
+  const result = s.frame();
+  assert.deepEqual(new Set(s.card(root).contributors), new Set(['wick', 'sable', 'tarn'].map(id)));
+  assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['vire']);
+});
+
+rule('an implementer can still review an independent sibling delivery on the same thread', async s => {
+  for (const worker of s.workers) if (!['wick', 'vire'].includes(worker.handle)) worker.state = 'active';
+  const request = { thread: 'clients', intent: 'request' };
+  const a = s.say('lead', 'wick', '[task: Write import] [artifact: src/import.js] Implement the import client.', request);
+  const b = s.say('lead', 'vire', '[task: Write export] [artifact: src/export.js] Implement the export client.', request);
+  s.say('wick', 'lead', 'DONE: bird/wick 31abc05.', { thread: request.thread, replyTo: a });
+  s.say('vire', 'lead', 'DONE: bird/vire 22dc987.', { thread: request.thread, replyTo: b });
+  s.frame();
+  await s.dispatch();
+  assert.deepEqual(s.sent.map(m => m.target).sort(), ['vire', 'wick']);
+});
+
+rule('a stale invitation cannot bind a later unrelated message on the same thread', async s => {
+  const { asked, delivered } = deliver(s);
+  s.frame();
+  s.say('wick', 'lead', 'A different job on this thread, see src/other.js.', { thread: 'edit-E' });
+  const body = reviewInvitation({ entry: s.entry, card: s.card(asked), events: s.events.filter(e => e.id !== delivered) });
+  assert.doesNotMatch(body, /different job/);
+  assert.match(body, /no longer in the bridge/);
+});
+
+rule('a reviewer later identified as a contributor loses the reservation before a delayed send can settle it', async s => {
+  const { asked } = deliver(s);
+  s.frame();
+  let finish, valid;
+  const schedule = createSwarmScheduler({ store: s.store, refresh: () => {}, send: message => new Promise(resolve => {
+    valid = message.canDispatch;
+    finish = () => resolve({ event_id: 111, delivered_to: [message.target] });
+  }) });
+  const running = schedule({ entry: s.entry, workers: s.workers, events: s.events, canDispatch: () => true });
+  assert.equal(valid(), true);
+  const card = s.card(asked);
+  card.contributors.push(id('vire'));
+  const after = reconcileReviews(s.store, s.entry, s.store.load(), { workers: s.workers, events: s.events, lead: 'lead' });
+  assert.equal(valid(), false);
+  assert.deepEqual([after[0].state, after[0].assignedTo, after[0].assignedSessionId], ['open', null, undefined]);
+  assert.equal(planAssignments(s.workers, after)[0].worker.handle, 'sable');
+  s.store.mutate(items => Object.assign(items[0], { state: 'dispatching', assignedTo: 'sable', assignedSessionId: 's-sable' }));
+  finish();
+  await running;
+  const [pending] = s.store.load();
+  assert.deepEqual([pending.state, pending.assignedTo, pending.deliveryEventId], ['dispatching', 'sable', undefined]);
 });
 
 rule('ACCEPT from the invited judge moves the card to Done and settles the item', async s => {

@@ -1,3 +1,14 @@
+// Only the author's task should move a card. Attached source can contain sample
+// commands, other people's artifact tags and even a verdict. Preserve any trailing
+// artifact digest and leave the original journal event available to the receiver.
+export function dispatchText(text) {
+  const start = text.indexOf('\n\n[starling-checks]\nVerification plan\n');
+  if (start < 0) return text;
+  const closing = '\n[/starling-checks]';
+  const end = text.lastIndexOf(closing);
+  return end > start ? text.slice(0, start) + text.slice(end + closing.length) : text;
+}
+
 // Consume quoted literals and complete routing tags together so an example
 // inside a task description or code span cannot be treated as a phase change.
 const literalOrTag = /(`+).*?\1|"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)|\[(?:phase|task|artifact|thread|next)\s*:(?:[^\[\]]|\[[^\]]*\])*(?:\]|$)/gi;
