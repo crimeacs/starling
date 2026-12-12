@@ -1,0 +1,477 @@
+{
+  "example": {
+    "instance": "X-n313-k71",
+    "seed": 17,
+    "block": 3,
+    "verifiedProposals": 32,
+    "original": 96192,
+    "bestComplete": 96068,
+    "parents": [
+      {
+        "lane": "C",
+        "proposal": 2,
+        "cost": 96777,
+        "saving": 243
+      },
+      {
+        "lane": "B",
+        "proposal": 8,
+        "cost": 96298,
+        "saving": 65
+      }
+    ],
+    "merged": 95884,
+    "beatBestBy": 184
+  },
+  "study": {
+    "primary": {
+      "candidate": "exchange",
+      "baseline": "independent",
+      "instances": 21,
+      "trials": 63,
+      "candidateGap": 1.2896385860694826,
+      "baselineGap": 1.3627466427364174,
+      "closed": 5.364757789469413,
+      "ci": [
+        -0.9577947819461186,
+        11.171450590164813
+      ],
+      "meanCostSaving": 0.0715011057621934,
+      "totalDistanceSaved": 1431,
+      "wins": 14,
+      "ties": 0,
+      "losses": 7,
+      "signTestP": 0.18924713134765625
+    },
+    "comparisons": {
+      "exchangeVsSolo": {
+        "candidate": "exchange",
+        "baseline": "solo",
+        "instances": 21,
+        "trials": 63,
+        "candidateGap": 1.2896385860694826,
+        "baselineGap": 1.1371039270257535,
+        "closed": -13.414311165269105,
+        "ci": [
+          -25.069959682880473,
+          -2.679867433032626
+        ],
+        "meanCostSaving": -0.15111469145638917,
+        "totalDistanceSaved": -2547,
+        "wins": 8,
+        "ties": 0,
+        "losses": 13,
+        "signTestP": 0.38331031799316406
+      },
+      "exchangeVsPooled": {
+        "candidate": "exchange",
+        "baseline": "pooled",
+        "instances": 21,
+        "trials": 63,
+        "candidateGap": 1.2896385860694826,
+        "baselineGap": 1.3601467526555495,
+        "closed": 5.183864641694498,
+        "ci": [
+          -1.547339689748899,
+          11.245042763920539
+        ],
+        "meanCostSaving": 0.0689415899223917,
+        "totalDistanceSaved": 1316,
+        "wins": 14,
+        "ties": 0,
+        "losses": 7,
+        "signTestP": 0.18924713134765625
+      },
+      "exchangeVsHomogeneous": {
+        "candidate": "exchange",
+        "baseline": "homogeneous",
+        "instances": 21,
+        "trials": 63,
+        "candidateGap": 1.2896385860694826,
+        "baselineGap": 1.2054500588677994,
+        "closed": -6.983991297055966,
+        "ci": [
+          -18.712971044860627,
+          3.039093322445195
+        ],
+        "meanCostSaving": -0.08379251584762412,
+        "totalDistanceSaved": -2049,
+        "wins": 9,
+        "ties": 0,
+        "losses": 12,
+        "signTestP": 0.6636238098144531
+      },
+      "pooledVsIndependent": {
+        "candidate": "pooled",
+        "baseline": "independent",
+        "instances": 21,
+        "trials": 63,
+        "candidateGap": 1.3601467526555495,
+        "baselineGap": 1.3627466427364174,
+        "closed": 0.1907830846420062,
+        "ci": [
+          -0.712537079996992,
+          1.2644702287497882
+        ],
+        "meanCostSaving": 0.002543764582810567,
+        "totalDistanceSaved": 115,
+        "wins": 5,
+        "ties": 9,
+        "losses": 7,
+        "signTestP": 0.7744140625
+      },
+      "homogeneousVsSolo": {
+        "candidate": "homogeneous",
+        "baseline": "solo",
+        "instances": 21,
+        "trials": 63,
+        "candidateGap": 1.2054500588677994,
+        "baselineGap": 1.1371039270257535,
+        "closed": -6.010543998455301,
+        "ci": [
+          -15.729976118044007,
+          3.0499671119328355
+        ],
+        "meanCostSaving": -0.06845849376519957,
+        "totalDistanceSaved": -498,
+        "wins": 8,
+        "ties": 0,
+        "losses": 13,
+        "signTestP": 0.38331031799316406
+      }
+    },
+    "arms": {
+      "solo": {
+        "meanGap": 1.1371039270257532,
+        "meanCost": 42484.42857142857,
+        "atOptimum": 1,
+        "totalCpuMs": 129047.043,
+        "totalWallMs": 322001.7950000001,
+        "totalProposals": 24192,
+        "betterThanBestProposal": 15
+      },
+      "homogeneous": {
+        "meanGap": 1.2054500588677994,
+        "meanCost": 42492.333333333336,
+        "atOptimum": 0,
+        "totalCpuMs": 136393.21899999998,
+        "totalWallMs": 369860.4689999998,
+        "totalProposals": 24192,
+        "betterThanBestProposal": 11
+      },
+      "independent": {
+        "meanGap": 1.3627466427364177,
+        "meanCost": 42547.57142857143,
+        "atOptimum": 0,
+        "totalCpuMs": 145897.122,
+        "totalWallMs": 374755.9220000001,
+        "totalProposals": 24192,
+        "betterThanBestProposal": 18
+      },
+      "pooled": {
+        "meanGap": 1.36014675265555,
+        "meanCost": 42545.74603174603,
+        "atOptimum": 0,
+        "totalCpuMs": 144856.71800000002,
+        "totalWallMs": 370999.24600000004,
+        "totalProposals": 24192,
+        "betterThanBestProposal": 14
+      },
+      "exchange": {
+        "meanGap": 1.2896385860694828,
+        "meanCost": 42524.857142857145,
+        "atOptimum": 0,
+        "totalCpuMs": 142220.55400000003,
+        "totalWallMs": 352188.69700000004,
+        "totalProposals": 24192,
+        "betterThanBestProposal": 8
+      }
+    },
+    "strongResult": false,
+    "extraPrivateControlRequired": false,
+    "sensitivity": {
+      "excluded": "X-n242-k48",
+      "candidate": "exchange",
+      "baseline": "independent",
+      "instances": 20,
+      "trials": 60,
+      "candidateGap": 1.298471641039112,
+      "baselineGap": 1.3744093300552502,
+      "closed": 5.525114487769495,
+      "ci": [
+        -1.0379150254719263,
+        11.443648617629481
+      ],
+      "meanCostSaving": 0.07426118456535628,
+      "totalDistanceSaved": 1390,
+      "wins": 13,
+      "ties": 0,
+      "losses": 7,
+      "signTestP": 0.26317596435546875
+    },
+    "secondary": {
+      "instance": "X-n242-k48",
+      "optimum": 82751,
+      "limit": 83164,
+      "results": [
+        {
+          "seed": 17,
+          "cost": 83496,
+          "gap": 0.9002912351512369,
+          "met": false
+        },
+        {
+          "seed": 43,
+          "cost": 83714,
+          "gap": 1.163732160336431,
+          "met": false
+        },
+        {
+          "seed": 97,
+          "cost": 83806,
+          "gap": 1.2749090645430268,
+          "met": false
+        }
+      ],
+      "meanGap": 1.1129774866768984,
+      "successes": 0
+    },
+    "synthesis": {
+      "strictlyBetterThanEveryProposal": 8,
+      "alsoBeatIndependent": 4,
+      "withRoutesExclusiveToEachModel": 5,
+      "meanCostSavingVsBestProposal": 0.006309352328709889,
+      "evidence": "Best proposal costs and lane origins are controller records. Broadcast copies can share origins."
+    },
+    "verified": {
+      "instances": 21,
+      "trials": 63,
+      "solutions": 315,
+      "routesChecked": 10263,
+      "matchingFirstRoundDigests": 63,
+      "matchingPooledHistories": 63,
+      "bestOfFourPrivateLanes": 63
+    },
+    "seeds": [
+      17,
+      43,
+      97
+    ],
+    "bootstrap": {
+      "draws": 25000,
+      "seed": 20261212,
+      "confidence": 0.95,
+      "method": "paired instance percentile"
+    }
+  },
+  "stress": {
+    "exchangeVsDoubled": {
+      "candidate": "exchange",
+      "baseline": "doubled",
+      "instances": 21,
+      "trials": 63,
+      "candidateGap": 1.2896385860694826,
+      "baselineGap": 1.084660961329869,
+      "closed": -18.897852144350882,
+      "ci": [
+        -35.754757008874115,
+        -6.473911623379577
+      ],
+      "meanCostSaving": -0.20337829565919743,
+      "totalDistanceSaved": -4295,
+      "wins": 6,
+      "ties": 0,
+      "losses": 15,
+      "signTestP": 0.0783538818359375
+    },
+    "doubledVsPrivate": {
+      "candidate": "doubled",
+      "baseline": "independent",
+      "instances": 21,
+      "trials": 63,
+      "candidateGap": 1.084660961329869,
+      "baselineGap": 1.3627466427364174,
+      "closed": 20.406264281682457,
+      "ci": [
+        12.65576656423067,
+        29.945698011056432
+      ],
+      "meanCostSaving": 0.2732569494718228,
+      "totalDistanceSaved": 5726,
+      "wins": 18,
+      "ties": 0,
+      "losses": 3,
+      "signTestP": 0.0014896392822265625
+    },
+    "totalCpuMs": {
+      "exchange": 142220.55400000003,
+      "independent": 145897.122,
+      "doubled": 262141.61599999998
+    }
+  },
+  "followup": {
+    "primary": {
+      "candidate": "merge",
+      "baseline": "winner",
+      "instances": 32,
+      "trials": 96,
+      "candidateGap": 0.7222755753742788,
+      "baselineGap": 0.7900749511429441,
+      "closed": 8.58138530661995,
+      "ci": [
+        2.9933712931134364,
+        14.391710254772617
+      ],
+      "meanCostSaving": 0.06694582291683453,
+      "totalDistanceSaved": 2989,
+      "wins": 24,
+      "ties": 0,
+      "losses": 8,
+      "signTestP": 0.0070003666914999485
+    },
+    "vsSerial": {
+      "candidate": "merge",
+      "baseline": "serial",
+      "instances": 32,
+      "trials": 96,
+      "candidateGap": 0.7222755753742788,
+      "baselineGap": 0.7186101024666898,
+      "closed": -0.5100781209458317,
+      "ci": [
+        -9.488123847755787,
+        7.9787053947929065
+      ],
+      "meanCostSaving": -0.0038377593157226143,
+      "totalDistanceSaved": 724,
+      "wins": 19,
+      "ties": 0,
+      "losses": 13,
+      "signTestP": 0.37708558747544885
+    },
+    "vsPrivate": {
+      "candidate": "merge",
+      "baseline": "private",
+      "instances": 32,
+      "trials": 96,
+      "candidateGap": 0.7222755753742788,
+      "baselineGap": 0.8913133391738773,
+      "closed": 18.96502120749959,
+      "ci": [
+        12.29516747658793,
+        24.6604628777809
+      ],
+      "meanCostSaving": 0.16627231604422107,
+      "totalDistanceSaved": 7485,
+      "wins": 25,
+      "ties": 0,
+      "losses": 7,
+      "signTestP": 0.0021024015732109547
+    },
+    "winnerVsPrivate": {
+      "candidate": "winner",
+      "baseline": "private",
+      "instances": 32,
+      "trials": 96,
+      "candidateGap": 0.7900749511429441,
+      "baselineGap": 0.8913133391738773,
+      "closed": 11.358338710017177,
+      "ci": [
+        3.4890920254968076,
+        17.459392368973464
+      ],
+      "meanCostSaving": 0.09911054724341073,
+      "totalDistanceSaved": 4496,
+      "wins": 22,
+      "ties": 0,
+      "losses": 10,
+      "signTestP": 0.050102459732443094
+    },
+    "winnerVsSerial": {
+      "candidate": "winner",
+      "baseline": "serial",
+      "instances": 32,
+      "trials": 96,
+      "candidateGap": 0.7900749511429441,
+      "baselineGap": 0.7186101024666898,
+      "closed": -9.944871138179833,
+      "ci": [
+        -17.694251113905644,
+        -3.1180138617973014
+      ],
+      "meanCostSaving": -0.07107151877513636,
+      "totalDistanceSaved": -2265,
+      "wins": 11,
+      "ties": 0,
+      "losses": 21,
+      "signTestP": 0.11018416518345475
+    },
+    "totals": {
+      "private": {
+        "meanGap": 0.8913133391738773,
+        "totalCpuMs": 150558.11500000002,
+        "totalProposals": 36864,
+        "exact": 1
+      },
+      "serial": {
+        "meanGap": 0.7186101024666897,
+        "totalCpuMs": 148511.08100000006,
+        "totalProposals": 36864,
+        "exact": 1
+      },
+      "winner": {
+        "meanGap": 0.7900749511429437,
+        "totalCpuMs": 151666.03500000003,
+        "totalProposals": 36864,
+        "exact": 2
+      },
+      "merge": {
+        "meanGap": 0.7222755753742788,
+        "totalCpuMs": 150017.00799999997,
+        "totalProposals": 36864,
+        "exact": 3
+      }
+    },
+    "mechanisms": {
+      "splices": {
+        "blocks": 328,
+        "trials": 88,
+        "instances": 32
+      },
+      "losingSplices": {
+        "blocks": 245,
+        "trials": 79,
+        "instances": 31
+      },
+      "mixedSplices": {
+        "blocks": 103,
+        "trials": 57,
+        "instances": 28
+      }
+    },
+    "verifiedSolutions": 384
+  },
+  "ablation": {
+    "candidate": "merge",
+    "baseline": "filtered",
+    "instances": 32,
+    "trials": 96,
+    "candidateGap": 0.7222755753742788,
+    "baselineGap": 0.7655951953444383,
+    "closed": 5.658293081459349,
+    "ci": [
+      0.01596280406384101,
+      11.784858748336651
+    ],
+    "meanCostSaving": 0.04275211540128251,
+    "totalDistanceSaved": 2316,
+    "wins": 16,
+    "ties": 2,
+    "losses": 14,
+    "signTestP": 0.855535551905632,
+    "trialWins": 49,
+    "trialTies": 21,
+    "trialLosses": 26,
+    "lostPlanWitnesses": 79,
+    "totalFilteredCpuMs": 152345.111
+  }
+}
