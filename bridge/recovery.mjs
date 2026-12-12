@@ -42,7 +42,7 @@ export function readPlan(filename) {
   const path = realpathSync(resolve(filename));
   const root = dirname(path);
   const config = JSON.parse(readFileSync(path, 'utf8'));
-  allowedKeys(config, ['files', 'spec', 'verify', 'category', 'first', 'patience', 'attempts', 'timeoutSeconds', 'verifySeconds', 'rates'], 'plan');
+  allowedKeys(config, ['files', 'spec', 'verify', 'category', 'first', 'patience', 'attempts', 'timeoutSeconds', 'verifySeconds', 'rates', 'salvageFiles', 'proposals'], 'plan');
   const { files, spec, verify, category = 'general', first = 'auto', rates = {} } = config;
   if (!Array.isArray(files) || !files.length || files.length > 32 ||
       files.some(f => typeof f !== 'string') || new Set(files.map(f => f.toLowerCase())).size !== files.length) {
@@ -59,11 +59,29 @@ export function readPlan(filename) {
     allowedKeys(rate, fields, 'model prices');
     if (fields.some(k => !Number.isFinite(rate[k]) || rate[k] < 0 || rate[k] > 1e6)) throw new Error('Set all four USD rates per million tokens');
   }
+  const { salvageFiles = false } = config;
+  if (typeof salvageFiles !== 'boolean') throw new Error('salvageFiles must be a boolean');
+  // Snapshot approved source paths before starting any subprocess. Offline mode
+  // must never fall back to sending these inputs to a model.
+  let proposals;
+  if (Object.hasOwn(config, 'proposals')) {
+    const dirs = config.proposals;
+    if (!Array.isArray(dirs) || !dirs.length || dirs.length > 10 ||
+        dirs.some(d => typeof d !== 'string' || !d) || new Set(dirs).size !== dirs.length ||
+        ['first', 'rates', 'patience', 'attempts', 'timeoutSeconds'].some(k => Object.hasOwn(config, k))) {
+      throw new Error('Use 1–10 distinct local directories in proposals without worker options');
+    }
+    proposals = dirs.map(dir => {
+      const snapshot = files.map(name => ({ name, content: localText(root, dir + '/' + name, maxSource) }));
+      checkSize(snapshot);
+      return { dir, snapshot };
+    });
+  }
   const sources = files.map(name => ({ name, content: localText(root, name, maxSource) }));
   checkSize(sources);
   return {
-    root, sources, verify, category, first, rates, spec: localText(root, spec, 32768),
-    attempts: integer(config.attempts ?? 3, 1, 10, 'attempts'),
+    root, sources, verify, category, first, rates, salvageFiles, proposals, spec: localText(root, spec, 32768),
+    attempts: proposals?.length ?? integer(config.attempts ?? 3, 1, 10, 'attempts'),
     patience: integer(config.patience ?? 1, 1, 10, 'patience'),
     timeoutMs: integer(config.timeoutSeconds ?? 180, 1, 1800, 'timeoutSeconds') * 1000,
     verifyMs: integer(config.verifySeconds ?? 60, 1, 1800, 'verifySeconds') * 1000,
@@ -164,11 +182,29 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
   const start = performance.now();
   let files = plan.sources, checks = await verify(plan, join(run, 'baseline'), files, signal);
   const verified = new Map([[digest(files), checks]]);
+  // Both whole and partial submissions use identical checks and one evidence cache.
+  async function evaluate(proposal, label, record) {
+    checkSize(proposal);
+    record.candidate = digest(proposal);
+    let after = verified.get(record.candidate);
+    if (after) {
+      record.reused = true;
+    } else {
+      after = await verify(plan, join(run, label), proposal, signal);
+      writeFileSync(join(run, label + '.json'), JSON.stringify({ checks: after }), privateFile);
+      verified.set(record.candidate, after);
+    }
+    Object.assign(record, compareChecks(checks, after));
+    if (record.status === 'solved' || record.status === 'improved') {
+      files = proposal;
+      checks = after;
+    }
+  }
   const initialPassed = checks.filter(c => c.passed).length;
   const total = checks.length;
-  const ranked = rankModels(Object.values(providers), historyFor(history), plan.category);
+  const ranked = plan.proposals ? [] : rankModels(Object.values(providers), historyFor(history), plan.category);
   const selected = plan.first === 'auto' ? ranked[0] : providers[plan.first];
-  let provider = Object.keys(providers).find(p => providers[p] === selected);
+  let provider = plan.proposals ? 'local' : Object.keys(providers).find(p => providers[p] === selected);
   const attempts = [], unavailable = new Set();
   let last = null, streak = [];
   const alternate = () => Object.keys(providers).find(name => name !== provider && !unavailable.has(name));
@@ -176,14 +212,18 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
   writeFileSync(join(run, 'baseline.json'), JSON.stringify({ checks }), privateFile);
   while (!checkOnly && checks.some(c => !c.passed) && attempts.length < plan.attempts && provider) {
     if (signal?.aborted) break;
-    const model = providers[provider];
+    const model = plan.proposals ? 'local' : providers[provider];
     const index = attempts.length + 1;
     const started = performance.now();
     const entry = { index, provider, model, from: digest(files), category: plan.category, costUsd: null };
     attempts.push(entry);
-    const blocked = await capacity(provider);
     let candidate, result;
-    if (blocked) {
+    if (plan.proposals) {
+      const { dir, snapshot } = plan.proposals[index - 1];
+      candidate = snapshot;
+      entry.directory = dir;
+      entry.costUsd = 0;
+    } else if (await capacity(provider)) {
       entry.reason = 'Capacity unavailable';
       entry.costUsd = 0;
     } else {
@@ -206,22 +246,22 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
       entry.status = result ? 'invalid' : 'unavailable';
       unavailable.add(provider);
     } else {
-      entry.candidate = digest(candidate);
-      // Cache all evidence, including rejected candidates. A flaky test cannot
-      // make an old submission look better when a later worker sends it again.
       try {
-        let after = verified.get(entry.candidate);
-        if (after) {
-          entry.reused = true;
-        } else {
-          after = await verify(plan, join(run, 'attempt-' + index), candidate, signal);
-          writeFileSync(join(run, 'attempt-' + index + '.json'), JSON.stringify({ checks: after }), privateFile);
-          verified.set(entry.candidate, after);
-        }
-        Object.assign(entry, compareChecks(checks, after));
-        if (entry.status === 'solved' || entry.status === 'improved') {
-          files = candidate;
-          checks = after;
+        await evaluate(candidate, 'attempt-' + index, entry);
+        if (plan.salvageFiles && entry.status === 'regressed' && entry.gained.length) {
+          // IDs are a hint for constructing one subset. Only a fresh comparison
+          // of the entire assembled tree (including global checks) may admit it.
+          const selected = [];
+          const subset = files.map((file, i) => {
+            const local = id => id.startsWith(file.name + '/');
+            if (candidate[i].content === file.content || !entry.gained.some(local) || entry.lost.some(local)) return file;
+            selected.push(file.name);
+            return candidate[i];
+          });
+          if (selected.length && digest(subset) !== entry.candidate) {
+            entry.salvage = { files: selected };
+            await evaluate(subset, 'salvage-' + index, entry.salvage);
+          }
         }
       } catch (error) {
         entry.status = signal?.aborted ? 'interrupted' : 'verification-error';
@@ -232,7 +272,8 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
     entry.retained = digest(files);
     const { status, elapsedMs, costUsd } = entry;
     last = { model, status, regressions: entry.lost?.slice(0, 32) };
-    if (['incomparable', 'verification-error', 'interrupted'].includes(status)) break;
+    if (entry.salvage?.status === 'incomparable' || ['incomparable', 'verification-error', 'interrupted'].includes(status)) break;
+    if (plan.proposals) continue;
     if (candidate) {
       const observation = { model, category: plan.category, elapsedMs, status, ...(costUsd === null ? {} : { costUsd }) };
       appendFileSync(history, JSON.stringify(observation) + '\n', { mode: 0o600 });

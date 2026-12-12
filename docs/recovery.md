@@ -1,6 +1,6 @@
 # Recover a stalled repair
 
-Use `starling recover` when you have a failing implementation, a short specification and reproducible checks. Starling asks one worker at a time for a repair. It keeps a candidate only if it fixes at least one check and preserves every existing pass. It can hand the best verified copy to the other provider after a stall or regression.
+Use `starling recover` when you have a failing implementation, a short specification and reproducible checks. Starling can evaluate saved proposals locally or ask one worker at a time for a repair. It keeps a candidate only if it fixes at least one check and preserves every existing pass. It can hand the best verified copy to the other provider after a stall or regression.
 
 ## Try it locally
 
@@ -38,6 +38,26 @@ Put the JSON plan alongside your trusted verifier. Paths are relative to that di
 - `first` defaults to `auto`. You can start with `codex` (GPT-6.2 Sol) or `claude` (Claude Opus 5.5). Each proposal starts a fresh CLI session at high effort. Both providers may be called. A green baseline needs neither.
 - `patience` counts consecutive attempts with no new pass or with any regression, default 1. A verified gain resets it. An unavailable provider or invalid answer switches immediately and disables that provider for the run. The attempt budget includes these skips. Both limits accept 1–10. Each worker and verifier call has its own 1–1800 second timeout.
 - `category` defaults to `general`. Use a stable, non-sensitive name for similar problems. Automatic selection ranks each model by `(solved + 1) / (comparable attempts + 2)` for that category, then by mean time on solves. Codex wins a cold tie. Only verified attempts contribute. The history reflects previous routing choices, task difficulty and check quality. It is local to the Starling installation and shared across its projects.
+
+## Combine saved proposals
+
+Use `proposals` to evaluate 1–10 existing candidate directories in order with **no model calls**. Each directory must contain the same named files as the starter. All names are relative to the plan directory. Starling reads a snapshot of every candidate before invoking the verifier, never edits the inputs, and stops on the first fully passing result. This mode skips provider selection, history and billing. Omit `first`, `rates`, `patience`, `attempts` and `timeoutSeconds`. The trusted verifier still runs with your privileges.
+
+```json
+{
+  "files": ["prices.json", "taxes.json"],
+  "proposals": ["first", "second"],
+  "salvageFiles": true,
+  "spec": "requirements.txt",
+  "verify": ["node", "verify.mjs"]
+}
+```
+
+Run `./starling recover path/to/plan.json --json` or try the [six-file replay](../bench/recovery/live/README.md) with `node bench/recovery/live/replay.mjs`.
+
+**File selection is opt-in in both modes.** Set `salvageFiles` to true and prefix local check IDs with the exact submitted name and a slash, for example `prices.json/nonnegative`. Give cross-file checks separate IDs. When a whole submission regresses, Starling proposes only those changed files whose own checks gained at least one pass and lost none. It tries at most one additional combination per submission. The combined files still have to gain a pass and preserve **every** prior pass, including global checks. A file with no visible gains stays out. This greedy rule can miss cooperating changes and depends on the input order. Include meaningful integration tests.
+
+The whole submission keeps its original status for provider history and switching. The nested `attempts[].salvage` record names the selected files, their combined fingerprint and the recheck outcome. Compare the retained fingerprint to the previous one. A reused fingerprint uses the original verdict. The composed tree must also fit within the total source limit.
 
 ## Write a verifier
 

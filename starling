@@ -4540,6 +4540,7 @@ async function runStarling() {
         for (const a of report.attempts) {
           const change = a.gained ? ` (+${a.gained.length}, -${a.lost.length})` : '';
           console.log(`${a.index}. ${a.model}: ${a.status}${change} · ${a.elapsedMs}ms${a.reason ? ' · ' + a.reason : ''}`);
+          if (a.salvage) console.log(`   Rechecked ${a.salvage.files.length} selected file(s) · ${a.salvage.status ?? 'verification-error'}`);
         }
         console.log(`Retained: ${report.passed}/${report.total} · ${report.best}`);
         console.log(`Report: ${join(report.run, 'report.json')}`);

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { recover, parseProposal, readPlan } from '../bridge/recovery.mjs';
 import { parseWorkerResult, runBounded } from '../bridge/recovery-worker.mjs';
 
@@ -193,4 +193,76 @@ test('worker receipts require completion, and process bounds include output and 
   await assert.rejects(pending,/interrupted/);
   await assert.rejects(runBounded(process.execPath,['-e','setInterval(()=>{},5000)'],{timeoutMs:60}),/timed out/);
   await assert.rejects(runBounded(process.execPath,['-e','process.stdout.write("x".repeat(9000000))'],{timeoutMs:8000}),/exceeded/);
+});
+
+function splitFixture(t, options = {}) {
+  const f = fixture(t, { files: ['logic.txt','second.txt'], attempts: 2, salvageFiles: true, ...options });
+  writeFileSync(join(f.root, 'second.txt'), '1');
+  writeFileSync(join(f.root, 'verify.mjs'), `
+    import {readFileSync} from 'node:fs';
+    const [a,b] = ['logic.txt','second.txt'].map(name=>readFileSync(process.argv[2]+'/'+name,'utf8'));
+    const checks = [
+      {id:'logic.txt/new', passed:a !== '1'},
+      {id:'second.txt/old', passed:b !== 'bad'},
+      {id:'second.txt/new', passed:b === 'ok'},
+      {id:'global', passed:a !== 'dependent' || b !== '1'},
+    ];
+    if (a === 'drop' && b === '1') checks.pop();
+    console.log(JSON.stringify({checks}));
+  `);
+  return f;
+}
+const pair = (a,b) => ({ text: JSON.stringify({ replacements:[{index:0,content:a},{index:1,content:b}] }) });
+
+test('a failed submission can supply one verified file to the next provider', async t => {
+  const {plan,runtime} = splitFixture(t);
+  const r = await recover(plan,{runtime, worker:async({provider,prompt})=>{
+    if (provider==='codex') return pair('fixed','bad');
+    if (!prompt.includes('"content":"fixed"')) throw Error('wrong handoff');
+    return pair('fixed','ok');
+  }});
+  assert.equal(r.solved,true);
+  assert.equal(r.attempts[0].status,'regressed');
+  assert.equal(r.attempts[0].salvage.status,'improved');
+  assert.deepEqual(r.attempts[0].salvage.files,['logic.txt']);
+  assert.equal(r.attempts[1].from,r.attempts[0].salvage.candidate);
+  assert.equal(readFileSync(join(r.best,'second.txt'),'utf8'),'ok');
+});
+
+test('global regressions, changing IDs, duplicates and disabled salvage fail closed',async t=>{
+  for(const [a,enabled,state] of [['dependent',true,'regressed'],['drop',true,'incomparable'],['fixed',false,undefined]]){
+    const {plan,runtime} = splitFixture(t,{salvageFiles:enabled});
+    const r=await recover(plan,{runtime,worker:async()=>pair(a,'bad')});
+    assert.equal(r.retained,r.initial);
+    assert.equal(r.attempts[0].salvage?.status,state);
+    if(state==='incomparable') assert.equal(r.attempts.length,1);
+    if(state==='regressed') assert.equal(r.attempts[1].salvage.reused,true);
+  }
+  assert.throws(()=>readPlan(splitFixture(t,{salvageFiles:'yes'}).plan),/salvageFiles/);
+});
+
+test('local inputs combine two incomplete solutions without invoking capacity, history or models',async t=>{
+  const {root,runtime,plan} = splitFixture(t, {proposals:['one','two'], attempts:undefined});
+  for (const [dir, a, b] of [['one','fixed','1'],['two','1','ok']]) {
+    mkdirSync(join(root,dir));
+    for (const [file, text] of [['logic.txt',a],['second.txt',b]]) writeFileSync(join(root,dir,file), text);
+  }
+  const unexpected=()=>assert.fail('offline repair unexpectedly contacted a provider');
+  const r=await recover(plan,{runtime,worker:unexpected,capacity:unexpected});
+  assert.equal(r.solved,true);
+  assert.deepEqual(r.attempts.map(a=>a.status),['improved','regressed']);
+  assert.equal(r.attempts[1].salvage.status,'solved');
+  assert.equal(r.costUsd,0);
+  assert.deepEqual(r.ranked,[]);
+  assert.ok(!readdirSync(join(runtime,'recovery')).includes('history.jsonl'));
+  assert.equal(readFileSync(join(root,'two','logic.txt'),'utf8'),'1');
+  assert.equal(readFileSync(join(r.best,'logic.txt'),'utf8'),'fixed');
+  const config=JSON.parse(readFileSync(plan));
+  symlinkSync(join(root,'one'),join(root,'alias'));
+  for(const proposals of [[],null,false,['alias'],['.'],['../one'],['one','one'],['/tmp'],[1]]){
+    writeFileSync(plan,JSON.stringify({...config,proposals}));
+    assert.throws(()=>readPlan(plan));
+  }
+  writeFileSync(plan,JSON.stringify({...config,first:'codex'}));
+  assert.throws(()=>readPlan(plan),/proposals/);
 });
