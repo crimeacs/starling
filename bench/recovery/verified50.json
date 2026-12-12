@@ -1,0 +1,883 @@
+{
+  "agent": "mini-SWE-agent v2.0.0",
+  "benchmark": "SWE-bench Verified",
+  "cases": [
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-13406/django__django-13406.traj.json",
+      "failed_test_ids": [
+        "test_annotation_values_list (queryset_pickle.tests.PickleabilityTestCase)",
+        "test_annotation_with_callable_default (queryset_pickle.tests.PickleabilityTestCase)"
+      ],
+      "instance_id": "django__django-13406",
+      "passed_target_tests": 1,
+      "patch_bytes": 1357,
+      "patch_sha256": "059f7f01f70a8f50a530888ed5e8b960ad242019ac3fa519725f1085e5d9b552",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13406/patch.diff",
+      "preserved_tests": 32,
+      "regression_ids": [],
+      "report_sha256": "766bf5347ed3cc9d837036b84fea0255fdd2efcdff359525ec3bfcc7dd46234f",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13406/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/astropy__astropy-8707/astropy__astropy-8707.traj.json",
+      "failed_test_ids": [
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_card_from_bytes"
+      ],
+      "instance_id": "astropy__astropy-8707",
+      "passed_target_tests": 0,
+      "patch_bytes": 2673,
+      "patch_sha256": "ef467722d761a1f48bd368f0112918f6a92c59c6cfa2258002642b48d72ad1f0",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-8707/patch.diff",
+      "preserved_tests": 4,
+      "regression_ids": [
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_boolean_value_card",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_card_constructor_default_args",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_complex_value_card",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_floating_point_value_card",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_long_integer_value_card",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_rename_keyword",
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_string_value_card"
+      ],
+      "report_sha256": "3c5324aa668d443263d0689f460caa731353933793d505aa33690792a3761b07",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-8707/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-14976/sympy__sympy-14976.traj.json",
+      "failed_test_ids": [
+        "test_MpmathPrinter"
+      ],
+      "instance_id": "sympy__sympy-14976",
+      "passed_target_tests": 0,
+      "patch_bytes": 814,
+      "patch_sha256": "84aabb58fb78d6f6c405b1fff04adc2d1d4ef6ccaf1242f17a145ba3c75e14c0",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-14976/patch.diff",
+      "preserved_tests": 13,
+      "regression_ids": [],
+      "report_sha256": "95bcf3701fa1b9b75c70e86980a548a6e87c23e8452367084f751ee92c09cc9b",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-14976/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-13091/sympy__sympy-13091.traj.json",
+      "failed_test_ids": [
+        "test_comparisons_with_unknown_type"
+      ],
+      "instance_id": "sympy__sympy-13091",
+      "passed_target_tests": 1,
+      "patch_bytes": 782,
+      "patch_sha256": "3bc2e4fb422dd878afcd099521c0b8ecd8c7b6342a64f1cb08bfaab0d742e26f",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-13091/patch.diff",
+      "preserved_tests": 89,
+      "regression_ids": [],
+      "report_sha256": "0e1c073ab357c141830f2fe8e8ad700a7e9fe80f9487564835258b8a7bb45748",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-13091/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-17630/sympy__sympy-17630.traj.json",
+      "failed_test_ids": [
+        "test_zero_matrix_add"
+      ],
+      "instance_id": "sympy__sympy-17630",
+      "passed_target_tests": 1,
+      "patch_bytes": 2702,
+      "patch_sha256": "ebe2a6e14a6188b6a95ca09faefc1875633b50b7e776837b0772175030566b28",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-17630/patch.diff",
+      "preserved_tests": 19,
+      "regression_ids": [],
+      "report_sha256": "d5c5be8c7cc6714bc8d8fb875fc711e032db5437f91c809824ccb9c6158276dc",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-17630/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-15554/django__django-15554.traj.json",
+      "failed_test_ids": [
+        "test_multiple (filtered_relation.tests.FilteredRelationTests)"
+      ],
+      "instance_id": "django__django-15554",
+      "passed_target_tests": 0,
+      "patch_bytes": 1027,
+      "patch_sha256": "0e9f529ece35fa1fed531ac9cb94962b484b48132e292be76553f980de3b5760",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15554/patch.diff",
+      "preserved_tests": 19,
+      "regression_ids": [
+        "filtered_relation() not only improves performance but also creates",
+        "test_aggregate (filtered_relation.tests.FilteredRelationAnalyticalAggregationTests)",
+        "test_as_subquery (filtered_relation.tests.FilteredRelationTests)",
+        "test_defer (filtered_relation.tests.FilteredRelationTests)",
+        "test_difference (filtered_relation.tests.FilteredRelationTests)",
+        "test_exclude_relation_with_join (filtered_relation.tests.FilteredRelationTests)",
+        "test_extra (filtered_relation.tests.FilteredRelationTests)",
+        "test_intersection (filtered_relation.tests.FilteredRelationTests)",
+        "test_multiple_times (filtered_relation.tests.FilteredRelationTests)",
+        "test_nested_chained_relations (filtered_relation.tests.FilteredRelationTests)",
+        "test_nested_m2m_filtered (filtered_relation.tests.FilteredRelationTests)",
+        "test_select_for_update (filtered_relation.tests.FilteredRelationTests)",
+        "test_union (filtered_relation.tests.FilteredRelationTests)",
+        "test_values (filtered_relation.tests.FilteredRelationTests)",
+        "test_values_list (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_exclude (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_generic_foreign_key (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_join (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_join_and_complex_condition (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_m2m_deep (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_m2m_multijoin (filtered_relation.tests.FilteredRelationTests)",
+        "test_with_multiple_filter (filtered_relation.tests.FilteredRelationTests)"
+      ],
+      "report_sha256": "9fcca97e46dcef5444bf918b8a7cbcd868802e1205cf24eb04fd9cef3e850776",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15554/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-14725/django__django-14725.traj.json",
+      "failed_test_ids": [
+        "test_edit_only (model_formsets.tests.ModelFormsetTest)",
+        "test_edit_only_inlineformset_factory (model_formsets.tests.ModelFormsetTest)",
+        "test_edit_only_object_outside_of_queryset (model_formsets.tests.ModelFormsetTest)"
+      ],
+      "instance_id": "django__django-14725",
+      "passed_target_tests": 0,
+      "patch_bytes": 4124,
+      "patch_sha256": "f4f8b85ba4a30adc5c7a5dee5cd729c8061aafaeb46c3f57b707ec75c1fb7e91",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14725/patch.diff",
+      "preserved_tests": 64,
+      "regression_ids": [],
+      "report_sha256": "82339355fcaf65f452336640fdf5386dd0c9a139a4d27ca36980687f827f100e",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14725/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sphinx-doc__sphinx-11510/sphinx-doc__sphinx-11510.traj.json",
+      "failed_test_ids": [
+        "tests/test_directive_other.py::test_include_source_read_event"
+      ],
+      "instance_id": "sphinx-doc__sphinx-11510",
+      "passed_target_tests": 1,
+      "patch_bytes": 2743,
+      "patch_sha256": "b2494400203e34fa57f282ca7ec3420b09d4977763466cf7dd696ad055b0c8e5",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-11510/patch.diff",
+      "preserved_tests": 7,
+      "regression_ids": [],
+      "report_sha256": "b862053a922baf55fc039b61c80d3113e0ca60f479ed8c6e5c8116788baca912",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-11510/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-22080/sympy__sympy-22080.traj.json",
+      "failed_test_ids": [
+        "test_create_expand_pow_optimization"
+      ],
+      "instance_id": "sympy__sympy-22080",
+      "passed_target_tests": 2,
+      "patch_bytes": 1056,
+      "patch_sha256": "771fef7294542ce5b2e305427a9aafcc788d5100c169cdbdbc6f3780222960aa",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-22080/patch.diff",
+      "preserved_tests": 91,
+      "regression_ids": [],
+      "report_sha256": "eee37a1f244e6438110a7864744902524e67de730058c0496d6aabfb44b47986",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-22080/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-14011/django__django-14011.traj.json",
+      "failed_test_ids": [
+        "A HTTP 1.1 server is supposed to support keep-alive. Since our",
+        "Data written to the database by a view can be read.",
+        "Each LiveServerTestCase binds to a unique port or fails to start a",
+        "Fixtures are properly loaded and visible to the live server thread.",
+        "Launched server serves with HTTP 1.1.",
+        "LiveServerTestCase reports a 404 status code when HTTP client",
+        "LiveServerTestCase.port customizes the server's port.",
+        "See `test_closes_connection_without_content_length` for details. This",
+        "test_404 (servers.tests.LiveServerViews)",
+        "test_check_model_instance_from_subview (servers.tests.LiveServerThreadedTests)",
+        "test_environ (servers.tests.LiveServerViews)",
+        "test_keep_alive_connection_clears_previous_request_data (servers.tests.LiveServerViews)",
+        "test_live_server_url_is_class_property (servers.tests.LiveServerAddress)",
+        "test_media_files (servers.tests.LiveServerViews)",
+        "test_static_files (servers.tests.LiveServerViews)",
+        "test_view (servers.tests.LiveServerViews)",
+        "test_view_calls_subview (servers.tests.LiveServerThreadedTests)"
+      ],
+      "instance_id": "django__django-14011",
+      "passed_target_tests": 0,
+      "patch_bytes": 682,
+      "patch_sha256": "c474167fa4b90a37f067154f279ed2f843d64e11404d0e406689b5415e68cd9e",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14011/patch.diff",
+      "preserved_tests": 2,
+      "regression_ids": [],
+      "report_sha256": "4d3c520180727c4fcb703b604f7428eeb27ca57808c3af23488b2c53991969e3",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14011/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-15037/django__django-15037.traj.json",
+      "failed_test_ids": [
+        "test_foreign_key_to_field (inspectdb.tests.InspectDBTestCase)"
+      ],
+      "instance_id": "django__django-15037",
+      "passed_target_tests": 0,
+      "patch_bytes": 5675,
+      "patch_sha256": "93e0f4c69a395311514860a7d9ebb26801ffbc033be99455e2717430d3aaa298",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15037/patch.diff",
+      "preserved_tests": 14,
+      "regression_ids": [],
+      "report_sha256": "0be66f44342b99e50df75e6f4fd864ca882b9a9f4353d81560c231575d2593c7",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15037/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-15629/django__django-15629.traj.json",
+      "failed_test_ids": [
+        "AlterField operation of db_collation on primary keys changes any FKs"
+      ],
+      "instance_id": "django__django-15629",
+      "passed_target_tests": 1,
+      "patch_bytes": 782,
+      "patch_sha256": "00bc2bd9855f69802e66d22dd8ad09a592f8350308536c1657d369bf3c2d7faa",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15629/patch.diff",
+      "preserved_tests": 115,
+      "regression_ids": [],
+      "report_sha256": "c884a36685336664a8cd653883fd1c9210bc583d1a101b83700d3f47c01ce3f5",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15629/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-16256/django__django-16256.traj.json",
+      "failed_test_ids": [
+        "test_generic_async_acreate (generic_relations.tests.GenericRelationsTests)",
+        "test_generic_async_aget_or_create (generic_relations.tests.GenericRelationsTests)",
+        "test_generic_async_aupdate_or_create (generic_relations.tests.GenericRelationsTests)"
+      ],
+      "instance_id": "django__django-16256",
+      "passed_target_tests": 6,
+      "patch_bytes": 3648,
+      "patch_sha256": "ad1ac3e8cb2146d4e72b2cce0841aaab4a7c6db21e88a4a5ad81fd305dd4e991",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16256/patch.diff",
+      "preserved_tests": 53,
+      "regression_ids": [],
+      "report_sha256": "c0c52f9aa52c31e21c35f21daa3e279ceacabdbed0d1f84fb1730fc32c73a87b",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16256/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-10999/django__django-10999.traj.json",
+      "failed_test_ids": [
+        "test_negative (utils_tests.test_dateparse.DurationParseTests)",
+        "test_parse_postgresql_format (utils_tests.test_dateparse.DurationParseTests)"
+      ],
+      "instance_id": "django__django-10999",
+      "passed_target_tests": 0,
+      "patch_bytes": 497,
+      "patch_sha256": "ec9696668ec6524dc629dda67181e1733cfe04a759239ef16f219e28ea3c50a6",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-10999/patch.diff",
+      "preserved_tests": 10,
+      "regression_ids": [],
+      "report_sha256": "472339e3f0b4c9ca10afa7ae383cd6a7726b6ddd38b372f37f0c5051d8610b91",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-10999/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/astropy__astropy-13033/astropy__astropy-13033.traj.json",
+      "failed_test_ids": [
+        "astropy/timeseries/tests/test_sampled.py::test_required_columns"
+      ],
+      "instance_id": "astropy__astropy-13033",
+      "passed_target_tests": 0,
+      "patch_bytes": 1264,
+      "patch_sha256": "73094f5df82763f553efd640806d26fa2eb272f742dc0c08b1ad99168c0330b7",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-13033/patch.diff",
+      "preserved_tests": 20,
+      "regression_ids": [],
+      "report_sha256": "bcc64fb9e6462b682195fe2a258821bf5886792b44c87b440d631745abb20108",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-13033/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-10097/django__django-10097.traj.json",
+      "failed_test_ids": [
+        "test_PasswordChangeDoneView (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetChangeView (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetCompleteView (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetConfirmView_invalid_token (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetConfirmView_valid_token (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetDoneView (auth_tests.test_templates.AuthTemplateTests)",
+        "test_PasswordResetView (auth_tests.test_templates.AuthTemplateTests)"
+      ],
+      "instance_id": "django__django-10097",
+      "passed_target_tests": 431,
+      "patch_bytes": 602,
+      "patch_sha256": "4c1a64fca4983ce051d6a26c135871cf5012092672f06e70b58134c243e758ee",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-10097/patch.diff",
+      "preserved_tests": 1432,
+      "regression_ids": [],
+      "report_sha256": "ccea98f57e0cb101d8c098435ee4b28c503c63418c83fe604c8969b9a91672d2",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-10097/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/astropy__astropy-14598/astropy__astropy-14598.traj.json",
+      "failed_test_ids": [
+        "astropy/io/fits/tests/test_header.py::TestHeaderFunctions::test_long_string_value_with_quotes"
+      ],
+      "instance_id": "astropy__astropy-14598",
+      "passed_target_tests": 0,
+      "patch_bytes": 507,
+      "patch_sha256": "a6e0e03f6fd48188d8d76b8571c3de4a4288ace26567dbc106a6731263c9b2bb",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-14598/patch.diff",
+      "preserved_tests": 175,
+      "regression_ids": [],
+      "report_sha256": "6eef6044a11614b73574e5ce88b544858dfc31ecfdfe0a562472a93f76cac90e",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/astropy__astropy-14598/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-12273/django__django-12273.traj.json",
+      "failed_test_ids": [
+        "test_create_new_instance_with_pk_equals_none (model_inheritance_regress.tests.ModelInheritanceTest)",
+        "test_create_new_instance_with_pk_equals_none_multi_inheritance (model_inheritance_regress.tests.ModelInheritanceTest)"
+      ],
+      "instance_id": "django__django-12273",
+      "passed_target_tests": 0,
+      "patch_bytes": 2096,
+      "patch_sha256": "c1798ce083bdc9b4bcac826b9be6da0eab711d282e9aab1fb0e41438a0f0f4cd",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12273/patch.diff",
+      "preserved_tests": 27,
+      "regression_ids": [],
+      "report_sha256": "f11513b85acfbf1a14218fe86a443372402ea41c39a616362bbe6667cb84d80a",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12273/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-18211/sympy__sympy-18211.traj.json",
+      "failed_test_ids": [
+        "test_issue_18188"
+      ],
+      "instance_id": "sympy__sympy-18211",
+      "passed_target_tests": 0,
+      "patch_bytes": 687,
+      "patch_sha256": "3d87f69202b84fd23e2af552478a8f271173c0f16a892e0b4dd9ae10c1ac3a17",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18211/patch.diff",
+      "preserved_tests": 54,
+      "regression_ids": [],
+      "report_sha256": "5b1b7c082dab2ad94ab3149d584a4aa6a76820f3cc81b8048c3ecd33d9a47273",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18211/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/matplotlib__matplotlib-26291/matplotlib__matplotlib-26291.traj.json",
+      "failed_test_ids": [
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_inset_axes_tight"
+      ],
+      "instance_id": "matplotlib__matplotlib-26291",
+      "passed_target_tests": 0,
+      "patch_bytes": 651,
+      "patch_sha256": "5de553b66f32a827c98827db220d6cd256ce60964e74de75f6679d02eb1c07f4",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/matplotlib__matplotlib-26291/patch.diff",
+      "preserved_tests": 42,
+      "regression_ids": [
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_anchored_locator_base_call[png]",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_fill_facecolor[png]",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_gettightbbox",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_inset_axes[png]",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_inset_axes_complete",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_inset_locator[png]",
+        "lib/mpl_toolkits/axes_grid1/tests/test_axes_grid1.py::test_zooming_with_inverted_axes[png]"
+      ],
+      "report_sha256": "8719ae4422176ce46b5e6dde15be640c07e4fb6ce1a63cf01c4a347a51394403",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/matplotlib__matplotlib-26291/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-13794/django__django-13794.traj.json",
+      "failed_test_ids": [
+        "test_lazy_add (utils_tests.test_functional.FunctionalTests)"
+      ],
+      "instance_id": "django__django-13794",
+      "passed_target_tests": 2,
+      "patch_bytes": 1340,
+      "patch_sha256": "f5b08f960507f2629c3fde05a325697acc90e70ee5a9e81c055e67e0850e4d4c",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13794/patch.diff",
+      "preserved_tests": 24,
+      "regression_ids": [],
+      "report_sha256": "7aed67e87e59ebf4badaec1a60ecfb72923f04c5a28d489a5b36671929e2ea7e",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13794/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-13212/django__django-13212.traj.json",
+      "failed_test_ids": [
+        "test_value_placeholder_with_decimal_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)",
+        "test_value_placeholder_with_file_field (forms_tests.tests.test_validators.ValidatorCustomMessageTests)"
+      ],
+      "instance_id": "django__django-13212",
+      "passed_target_tests": 3,
+      "patch_bytes": 7608,
+      "patch_sha256": "cadf473cc066b4ab630a16a2919743f70c4c232030a8ffdf1eb117d42794670d",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13212/patch.diff",
+      "preserved_tests": 2,
+      "regression_ids": [],
+      "report_sha256": "b39e2509d69ecf59872fc3f0fb2971b2c614ab533024642173f7842cc66dc56c",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13212/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-14034/django__django-14034.traj.json",
+      "failed_test_ids": [
+        "test_render_required_attributes (forms_tests.field_tests.test_multivaluefield.MultiValueFieldTest)"
+      ],
+      "instance_id": "django__django-14034",
+      "passed_target_tests": 0,
+      "patch_bytes": 885,
+      "patch_sha256": "6000664fa6943287b124075a48954d811a3c0c8c6783a09370b5d055df7f1a97",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14034/patch.diff",
+      "preserved_tests": 12,
+      "regression_ids": [],
+      "report_sha256": "117a36075e19b32926b5d25f1bc84052066c2abe1a96bdc0c1c027ecc7f0719a",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14034/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-15875/sympy__sympy-15875.traj.json",
+      "failed_test_ids": [
+        "test_Add_is_zero"
+      ],
+      "instance_id": "sympy__sympy-15875",
+      "passed_target_tests": 0,
+      "patch_bytes": 1541,
+      "patch_sha256": "a9121c13e344c62ae2bf1ddb75e3f2dbdbd2d2b666adb0fbbfefe1c048f9e40b",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-15875/patch.diff",
+      "preserved_tests": 80,
+      "regression_ids": [],
+      "report_sha256": "4244b55e8c1338f6b0f99dc0f767ddda18257a91135b0487449cdd84339eb86a",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-15875/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-18763/sympy__sympy-18763.traj.json",
+      "failed_test_ids": [
+        "test_latex_subs"
+      ],
+      "instance_id": "sympy__sympy-18763",
+      "passed_target_tests": 0,
+      "patch_bytes": 541,
+      "patch_sha256": "ee2c9214c4174394e45400799f54eccb58fe7b36304c140ff7259272f6788bd2",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18763/patch.diff",
+      "preserved_tests": 141,
+      "regression_ids": [],
+      "report_sha256": "7a8e437a8c69eb4314e52425a109630bd686e5549ba8507f94a134668ab37a66",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18763/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-20428/sympy__sympy-20428.traj.json",
+      "failed_test_ids": [
+        "test_issue_20427"
+      ],
+      "instance_id": "sympy__sympy-20428",
+      "passed_target_tests": 0,
+      "patch_bytes": 1191,
+      "patch_sha256": "8d02b7630a8ae51834b471d02d0fab0586a9570b817ed82fdac3d7e05f9bb764",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-20428/patch.diff",
+      "preserved_tests": 154,
+      "regression_ids": [],
+      "report_sha256": "896f77427be6da6eb64cc35b7695d4d9e10b57917b916897aa53db02fad5aebe",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-20428/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-12193/django__django-12193.traj.json",
+      "failed_test_ids": [
+        "test_get_context_does_not_mutate_attrs (forms_tests.widget_tests.test_checkboxinput.CheckboxInputTest)"
+      ],
+      "instance_id": "django__django-12193",
+      "passed_target_tests": 0,
+      "patch_bytes": 874,
+      "patch_sha256": "f6492118d678cd07f994e6e8dd6ff079cf974371c2dcd475e9e321450490040e",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12193/patch.diff",
+      "preserved_tests": 11,
+      "regression_ids": [],
+      "report_sha256": "6d49b1528e20533f0db6a73249b76ff7c4be928e88fdc70d161ec41f25fad77d",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12193/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-16263/django__django-16263.traj.json",
+      "failed_test_ids": [
+        "test_unreferenced_aggregate_annotation_pruned (aggregation.tests.AggregateAnnotationPruningTests)"
+      ],
+      "instance_id": "django__django-16263",
+      "passed_target_tests": 2,
+      "patch_bytes": 4133,
+      "patch_sha256": "bd193a1a327087a77163fb4b161ea3f30d4a1aa0a2d44937c96f2ac695fb67b6",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16263/patch.diff",
+      "preserved_tests": 99,
+      "regression_ids": [
+        "Subquery annotations must be included in the GROUP BY if they use"
+      ],
+      "report_sha256": "8da228c3a1ecf9b9d858e72ca2638c48c04590ad8d141288d7629bd41d55d85c",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16263/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-16597/sympy__sympy-16597.traj.json",
+      "failed_test_ids": [
+        "test_infinity",
+        "test_neg_infinity",
+        "test_other_symbol"
+      ],
+      "instance_id": "sympy__sympy-16597",
+      "passed_target_tests": 0,
+      "patch_bytes": 390,
+      "patch_sha256": "4056168a9387c6e77f20c9dd4c4508acbc64def3baa75a726eefb617cc198f89",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-16597/patch.diff",
+      "preserved_tests": 74,
+      "regression_ids": [],
+      "report_sha256": "6338af673888bfbbd85cb949b5f41393297123675df00990ce079ef64cfeb069",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-16597/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/pydata__xarray-4687/pydata__xarray-4687.traj.json",
+      "failed_test_ids": [
+        "xarray/tests/test_computation.py::test_where_attrs"
+      ],
+      "instance_id": "pydata__xarray-4687",
+      "passed_target_tests": 0,
+      "patch_bytes": 863,
+      "patch_sha256": "71a9d82d15365f9a94dde1b379fba1f0be5436941ba81852858f2e4fb58f7a8f",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-4687/patch.diff",
+      "preserved_tests": 1717,
+      "regression_ids": [],
+      "report_sha256": "eab023dfb2a7d73640c16abab8bbf9bfb690ca93d03c7e5ec92b395b1f854efd",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-4687/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/scikit-learn__scikit-learn-14087/scikit-learn__scikit-learn-14087.traj.json",
+      "failed_test_ids": [
+        "sklearn/linear_model/tests/test_logistic.py::test_LogisticRegressionCV_no_refit[auto-l2]",
+        "sklearn/linear_model/tests/test_logistic.py::test_LogisticRegressionCV_no_refit[multinomial-l2]",
+        "sklearn/linear_model/tests/test_logistic.py::test_LogisticRegressionCV_no_refit[ovr-l2]"
+      ],
+      "instance_id": "scikit-learn__scikit-learn-14087",
+      "passed_target_tests": 0,
+      "patch_bytes": 734,
+      "patch_sha256": "003ef63c11a7175d1bf22c26a1baf6cfc0a9f2deb4d18a851fdedffff107ff44",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/scikit-learn__scikit-learn-14087/patch.diff",
+      "preserved_tests": 172,
+      "regression_ids": [],
+      "report_sha256": "9426f96c9843e04d60d976b845aca2df663f3b211660fa1cb0bf09362bc21777",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/scikit-learn__scikit-learn-14087/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-21930/sympy__sympy-21930.traj.json",
+      "failed_test_ids": [
+        "test_NO",
+        "test_Tensors",
+        "test_commutation",
+        "test_create",
+        "test_create_f",
+        "test_issue_19661"
+      ],
+      "instance_id": "sympy__sympy-21930",
+      "passed_target_tests": 0,
+      "patch_bytes": 686,
+      "patch_sha256": "3611152afabac7b3c24eebf27e5135472d275a5ec5bbcdf13b335c561608cc24",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21930/patch.diff",
+      "preserved_tests": 45,
+      "regression_ids": [],
+      "report_sha256": "58788b2664c38ec16ab7b5071380c49628023eff25a2c7f1a5200766dd017424",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21930/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/pydata__xarray-6938/pydata__xarray-6938.traj.json",
+      "failed_test_ids": [
+        "xarray/tests/test_variable.py::TestIndexVariable::test_to_index_variable_copy"
+      ],
+      "instance_id": "pydata__xarray-6938",
+      "passed_target_tests": 0,
+      "patch_bytes": 1043,
+      "patch_sha256": "86fa75754d9e7a7312fe6b01b24c637233b3d333bdfecebdf5d465860cec2996",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-6938/patch.diff",
+      "preserved_tests": 430,
+      "regression_ids": [],
+      "report_sha256": "03856b0c8cee7192671a2f2c95d7d065c90e775817f58c31e173ed6b59774123",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-6938/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-15098/django__django-15098.traj.json",
+      "failed_test_ids": [
+        "test_get_language_from_path_real (i18n.tests.MiscTests)",
+        "test_get_supported_language_variant_null (i18n.tests.MiscTests)"
+      ],
+      "instance_id": "django__django-15098",
+      "passed_target_tests": 0,
+      "patch_bytes": 1040,
+      "patch_sha256": "1678dce7931d7c4f16555f71ed298ca0ef015044c14f2990bfcacb390ef5734e",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15098/patch.diff",
+      "preserved_tests": 87,
+      "regression_ids": [
+        "test_page_with_dash (i18n.tests.UnprefixedDefaultLanguageTests)"
+      ],
+      "report_sha256": "26798ff5d31a6cf8fbdf0c3422af62decbb6a44cb4eff4d94ad6e81930d7228c",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-15098/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-14534/django__django-14534.traj.json",
+      "failed_test_ids": [
+        "test_iterable_boundfield_select (forms_tests.tests.test_forms.FormsTestCase)"
+      ],
+      "instance_id": "django__django-14534",
+      "passed_target_tests": 1,
+      "patch_bytes": 428,
+      "patch_sha256": "452a5345d753df0a467dd139a92c1876df44db3fa2bd63e897c1e88d3cf8a293",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14534/patch.diff",
+      "preserved_tests": 118,
+      "regression_ids": [],
+      "report_sha256": "afe8a3654bb7be2c2c7285ae4fd5d1f1db30d37d4d92a93cca3654a633f987ce",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-14534/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-11138/django__django-11138.traj.json",
+      "failed_test_ids": [
+        "test_query_convert_timezones (timezones.tests.NewDatabaseTests)"
+      ],
+      "instance_id": "django__django-11138",
+      "passed_target_tests": 0,
+      "patch_bytes": 6051,
+      "patch_sha256": "8eb46eeca96a7dbac7b2377353f874accadbab0fa7e40a6221cae4ea47074679",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-11138/patch.diff",
+      "preserved_tests": 69,
+      "regression_ids": [
+        "test_query_datetime_lookups (timezones.tests.NewDatabaseTests)",
+        "test_query_datetime_lookups_in_other_timezone (timezones.tests.NewDatabaseTests)",
+        "test_query_datetimes (timezones.tests.NewDatabaseTests)",
+        "test_query_datetimes_in_other_timezone (timezones.tests.NewDatabaseTests)"
+      ],
+      "report_sha256": "e4cdd3c53cb729f140f5fa25a3c99c3515689edff443e81bd453c4bc846b2304",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-11138/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-13195/django__django-13195.traj.json",
+      "failed_test_ids": [
+        "test_delete_cookie_secure_samesite_none (responses.test_cookie.DeleteCookieTests)",
+        "test_session_delete_on_end (sessions_tests.tests.SessionMiddlewareTests)",
+        "test_session_delete_on_end_with_custom_domain_and_path (sessions_tests.tests.SessionMiddlewareTests)"
+      ],
+      "instance_id": "django__django-13195",
+      "passed_target_tests": 2,
+      "patch_bytes": 3099,
+      "patch_sha256": "9cb792f9ed2489d82e1b12cab4d7e4d43f1b6bb1eaa8e06445e10063b79d5487",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13195/patch.diff",
+      "preserved_tests": 382,
+      "regression_ids": [],
+      "report_sha256": "daa644707a7234a88494f752be28195c602466a8be8f7b09d526543d3da250b2",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-13195/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-13878/sympy__sympy-13878.traj.json",
+      "failed_test_ids": [
+        "test_arcsin"
+      ],
+      "instance_id": "sympy__sympy-13878",
+      "passed_target_tests": 0,
+      "patch_bytes": 4988,
+      "patch_sha256": "9b303de5235c810eb6c585ef526ff50ba42faf4abb7b83608ec6e27a916befb8",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-13878/patch.diff",
+      "preserved_tests": 19,
+      "regression_ids": [],
+      "report_sha256": "4cd7c599cf6210f4971d1ab20b4af2bcf3c79be625095a8414e85f87d12be872",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-13878/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/pydata__xarray-6992/pydata__xarray-6992.traj.json",
+      "failed_test_ids": [
+        "xarray/tests/test_dataarray.py::TestDataArray::test_reset_index",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[arg4-False-dropped4-converted4-renamed4]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[arg5-True-dropped5-converted5-renamed5]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[arg6-False-dropped6-converted6-renamed6]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[arg7-True-dropped7-converted7-renamed7]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[foo-False-dropped0-converted0-renamed0]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[foo-True-dropped1-converted1-renamed1]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[x-False-dropped2-converted2-renamed2]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_convert[x-True-dropped3-converted3-renamed3]",
+        "xarray/tests/test_dataset.py::TestDataset::test_reset_index_drop_dims",
+        "xarray/tests/test_groupby.py::test_groupby_drops_nans"
+      ],
+      "instance_id": "pydata__xarray-6992",
+      "passed_target_tests": 0,
+      "patch_bytes": 673,
+      "patch_sha256": "8a2d5226e4dcd251a575d20b312c2dff1c9cc9107b4172d69e8938b087a64666",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-6992/patch.diff",
+      "preserved_tests": 945,
+      "regression_ids": [],
+      "report_sha256": "74aa48a079bf44f0aa47fee8c4fc24a50a38e3922c0486de185cc1ad79767989",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/pydata__xarray-6992/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-20916/sympy__sympy-20916.traj.json",
+      "failed_test_ids": [
+        "test_super_sub"
+      ],
+      "instance_id": "sympy__sympy-20916",
+      "passed_target_tests": 0,
+      "patch_bytes": 433,
+      "patch_sha256": "53c3156b94c35b490136494e8773749e2006d0233204c3575403a39d659328fe",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-20916/patch.diff",
+      "preserved_tests": 1,
+      "regression_ids": [],
+      "report_sha256": "4a926c85e3b06c0ffc7853a375c7d19f248ee9d49ca2c59fd26aecd7d2d31324",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-20916/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-16631/django__django-16631.traj.json",
+      "failed_test_ids": [
+        "test_get_user_fallback_secret (auth_tests.test_basic.TestGetUser.test_get_user_fallback_secret)"
+      ],
+      "instance_id": "django__django-16631",
+      "passed_target_tests": 0,
+      "patch_bytes": 2806,
+      "patch_sha256": "e6fa1f4f9ed69c82c03513cf5a3eb4d3656b6e584195e386669e6bc8b237d6d2",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16631/patch.diff",
+      "preserved_tests": 12,
+      "regression_ids": [],
+      "report_sha256": "040da3d7c6190e07b26f25e5f1d6b2781e9a12813534b8a51ffe7fb5e0601320",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-16631/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sphinx-doc__sphinx-8056/sphinx-doc__sphinx-8056.traj.json",
+      "failed_test_ids": [
+        "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest::test_multiple_parameters"
+      ],
+      "instance_id": "sphinx-doc__sphinx-8056",
+      "passed_target_tests": 0,
+      "patch_bytes": 589,
+      "patch_sha256": "cfa0cbc7afa4ba0206887317adaa75ecd2fe712dacce964f5991320768d18485",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-8056/patch.diff",
+      "preserved_tests": 40,
+      "regression_ids": [],
+      "report_sha256": "0c535cbd0b24c128fbf92dd80c2c1cd9bb439b4e13028af1fb7302135ddcf05f",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-8056/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sphinx-doc__sphinx-9461/sphinx-doc__sphinx-9461.traj.json",
+      "failed_test_ids": [
+        "tests/test_domain_py.py::test_pyproperty",
+        "tests/test_ext_autodoc_autoclass.py::test_properties",
+        "tests/test_ext_autodoc_autoproperty.py::test_class_properties"
+      ],
+      "instance_id": "sphinx-doc__sphinx-9461",
+      "passed_target_tests": 0,
+      "patch_bytes": 1802,
+      "patch_sha256": "2ba51a9ccc78ac087f6f9fa6a40d8e607630b24beb5748d586b51215cb065d1e",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-9461/patch.diff",
+      "preserved_tests": 59,
+      "regression_ids": [],
+      "report_sha256": "6607e4437bbb309a811e69707f3558a0f5438090e208ce95102537e786ff0a36",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-9461/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sphinx-doc__sphinx-7748/sphinx-doc__sphinx-7748.traj.json",
+      "failed_test_ids": [
+        "tests/test_ext_autodoc_configs.py::test_autoclass_content_and_docstring_signature_both",
+        "tests/test_ext_autodoc_configs.py::test_autoclass_content_and_docstring_signature_init"
+      ],
+      "instance_id": "sphinx-doc__sphinx-7748",
+      "passed_target_tests": 0,
+      "patch_bytes": 6616,
+      "patch_sha256": "b6656b94f32dddcefe864e3b92a2ca0533e727a235ceb40665acb0f3b0ca58a2",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-7748/patch.diff",
+      "preserved_tests": 12,
+      "regression_ids": [],
+      "report_sha256": "f66a4fa6876d226dc2c4dbe51e242e7c33d3a17d9f1942ae58f4dae71846c8f1",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sphinx-doc__sphinx-7748/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-18199/sympy__sympy-18199.traj.json",
+      "failed_test_ids": [
+        "test_solve_modular"
+      ],
+      "instance_id": "sympy__sympy-18199",
+      "passed_target_tests": 0,
+      "patch_bytes": 537,
+      "patch_sha256": "8c99beaffe993eda84d6a0fa06ae30aba4b8aece6f4e23079d233749910c5807",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18199/patch.diff",
+      "preserved_tests": 113,
+      "regression_ids": [],
+      "report_sha256": "df4ca3d825581466010861fc46d9cadeaa49505f0878b72704e206ac9e27fcc5",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-18199/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-12308/django__django-12308.traj.json",
+      "failed_test_ids": [
+        "test_json_display_for_field (admin_utils.tests.UtilsTests)",
+        "test_label_for_field (admin_utils.tests.UtilsTests)"
+      ],
+      "instance_id": "django__django-12308",
+      "passed_target_tests": 0,
+      "patch_bytes": 648,
+      "patch_sha256": "f98a94367f1880d73db144ac7cb6ac204d919df91d9cf575842c4a3acb84c21f",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12308/patch.diff",
+      "preserved_tests": 20,
+      "regression_ids": [],
+      "report_sha256": "455d4370cb68f88c5ecc523e456f67f37bc9a9e99b5f27ae9fc7349abaa9fc72",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-12308/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-21596/sympy__sympy-21596.traj.json",
+      "failed_test_ids": [
+        "test_imageset_intersect_real"
+      ],
+      "instance_id": "sympy__sympy-21596",
+      "passed_target_tests": 0,
+      "patch_bytes": 1943,
+      "patch_sha256": "ecfbc5470eec5b2ecb6f203c14d5090f5b1d9c8eaadcd434e47065d112ab3f31",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21596/patch.diff",
+      "preserved_tests": 46,
+      "regression_ids": [],
+      "report_sha256": "83c328e363765388169fe6a161c9fc28025bcd49382de4b2c8055ffe5900989f",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21596/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/scikit-learn__scikit-learn-25102/scikit-learn__scikit-learn-25102.traj.json",
+      "failed_test_ids": [
+        "sklearn/feature_selection/tests/test_base.py::test_output_dataframe",
+        "sklearn/feature_selection/tests/test_feature_select.py::test_dataframe_output_dtypes"
+      ],
+      "instance_id": "scikit-learn__scikit-learn-25102",
+      "passed_target_tests": 0,
+      "patch_bytes": 15004,
+      "patch_sha256": "c6911830c1fa55aca64a26454307822c2c199bcecc450238880ed1a6c7730376",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/scikit-learn__scikit-learn-25102/patch.diff",
+      "preserved_tests": 59,
+      "regression_ids": [],
+      "report_sha256": "f6046e1690b47a10c45fa4ea8b8e73d3bd5df9b7e460db29479d0c9618082cbf",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/scikit-learn__scikit-learn-25102/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/django__django-11477/django__django-11477.traj.json",
+      "failed_test_ids": [
+        "test_re_path_with_optional_parameter (urlpatterns.tests.SimplifiedURLTests)",
+        "test_two_variable_at_start_of_path_pattern (urlpatterns.tests.SimplifiedURLTests)"
+      ],
+      "instance_id": "django__django-11477",
+      "passed_target_tests": 1,
+      "patch_bytes": 780,
+      "patch_sha256": "b83a474bf8f35e516d225401bf76d007e0aa6d30c2495eb6fa866364e7fbed4d",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-11477/patch.diff",
+      "preserved_tests": 151,
+      "regression_ids": [],
+      "report_sha256": "c482f13cb90f60085641c52b5e9fddb0b2303bbf04e8c88713872d862013a679",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/django__django-11477/report.json"
+    },
+    {
+      "context_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/trajs/sympy__sympy-21612/sympy__sympy-21612.traj.json",
+      "failed_test_ids": [
+        "test_Mul"
+      ],
+      "instance_id": "sympy__sympy-21612",
+      "passed_target_tests": 0,
+      "patch_bytes": 715,
+      "patch_sha256": "a474a82103a69a1ba6e49704b5cbbb03fdfe1a497d957d2ad64f33562cd7b07a",
+      "patch_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21612/patch.diff",
+      "preserved_tests": 98,
+      "regression_ids": [],
+      "report_sha256": "2d9b525b7d7d898912bdbc90207b6c480b5c37f1575824d5298eef290d75f37b",
+      "report_url": "https://swe-bench-submissions.s3.amazonaws.com/bash-only/20260219_mini-v2.0.0_gpt-5-2-codex/logs/sympy__sympy-21612/report.json"
+    }
+  ],
+  "count": 50,
+  "eligible_before_patch_hunk_check": 118,
+  "historically_solved": 364,
+  "metadata_sha256": "2917707ed49e50c15af7e676aad60051dfa274c2882f2a43db645a01c11ace00",
+  "metadata_url": "https://raw.githubusercontent.com/SWE-bench/experiments/a3e196eff25666f7fe6364918d2553420ec77520/evaluation/verified/20260219_mini-v2.0.0_gpt-5-2-codex/metadata.yaml",
+  "model": "GPT-5.2-Codex",
+  "name": "Starling Verified 50, historical failures only",
+  "reports": 500,
+  "repository_counts": {
+    "astropy/astropy": 3,
+    "django/django": 22,
+    "matplotlib/matplotlib": 1,
+    "pydata/xarray": 3,
+    "scikit-learn/scikit-learn": 2,
+    "sphinx-doc/sphinx": 4,
+    "sympy/sympy": 15
+  },
+  "run": "20260219_mini-v2.0.0_gpt-5-2-codex",
+  "scope": "Historical upstream failures only. Trajectory links verified via S3 listing. No candidate execution, continuation or repair results.",
+  "selection": "First 50 distinct qualifying IDs by ascending SHA256 of UTF-8 \"starling-verified50-v1/\" + instance_id, ties by ID. Require explicitly unresolved, non-null present applied patch, at least one failed FAIL_TO_PASS and one successful PASS_TO_PASS, nonempty archived trajectory, and a nonempty patch with a unified diff hunk."
+}

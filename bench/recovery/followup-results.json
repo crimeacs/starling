@@ -1,0 +1,190 @@
+{
+  "codex": {
+    "category": "python-repair",
+    "specificationSha256": "ee0a4fea3c5ac89010bf81f403399e75a8305743924260a3a133f18229d07864",
+    "checkOnly": false,
+    "total": 3477,
+    "initialPassed": 3456,
+    "passed": 3477,
+    "solved": true,
+    "elapsedMs": 50477,
+    "costUsd": null,
+    "timeToVerifiedMs": 50477,
+    "costPerSolveUsd": null,
+    "initial": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312",
+    "retained": "e5f231c7b0f6ceaf96a03e55e17ff767ebb6d145495ed2bcac5f51bed2ee0922",
+    "ranked": [
+      "gpt-6.2-sol",
+      "claude-opus-5-5"
+    ],
+    "attempts": [
+      {
+        "index": 1,
+        "provider": "codex",
+        "model": "gpt-6.2-sol",
+        "from": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312",
+        "category": "python-repair",
+        "costUsd": null,
+        "tokens": {
+          "input": 16261,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 2289
+        },
+        "candidate": "e5f231c7b0f6ceaf96a03e55e17ff767ebb6d145495ed2bcac5f51bed2ee0922",
+        "status": "solved",
+        "gained": [
+          "91.py/plus_input/124",
+          "141.py/plus_input/104",
+          "141.py/plus_input/624",
+          "141.py/plus_input/721",
+          "141.py/plus_input/838",
+          "99.py/plus_input/169",
+          "99.py/plus_input/171",
+          "99.py/plus_input/243",
+          "99.py/plus_input/244",
+          "99.py/plus_input/250",
+          "99.py/plus_input/426",
+          "99.py/plus_input/427",
+          "99.py/plus_input/431",
+          "99.py/plus_input/432",
+          "99.py/plus_input/572",
+          "99.py/plus_input/597",
+          "99.py/plus_input/609",
+          "99.py/plus_input/619",
+          "99.py/plus_input/636",
+          "99.py/plus_input/657",
+          "116.py/base_input/1"
+        ],
+        "lost": [],
+        "missing": [],
+        "added": [],
+        "elapsedMs": 49788,
+        "retained": "e5f231c7b0f6ceaf96a03e55e17ff767ebb6d145495ed2bcac5f51bed2ee0922"
+      }
+    ],
+    "repairedSha256": {
+      "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+      "141.py": "a263dc72b0106ff5d29248793c61fc224a756064f66169eeddd4131153526c89",
+      "91.py": "64f298ca697f63171f274ea22bd7e416fa63f395d752db0e89959ded6b440997",
+      "99.py": "0bab6d98d84bf26f2959ec33b4a1715f961b6e4ac0f7c21c110671e6bfedb82c"
+    }
+  },
+  "claude": {
+    "category": "python-repair",
+    "specificationSha256": "ee0a4fea3c5ac89010bf81f403399e75a8305743924260a3a133f18229d07864",
+    "checkOnly": false,
+    "total": 3477,
+    "initialPassed": 3456,
+    "passed": 3477,
+    "solved": true,
+    "elapsedMs": 81645,
+    "costUsd": null,
+    "timeToVerifiedMs": 81645,
+    "costPerSolveUsd": null,
+    "initial": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312",
+    "retained": "8aa00841022ab77e554e03b1ef094c2cad78329e9c736b1aff0af7d39bdf9e39",
+    "ranked": [
+      "gpt-6.2-sol",
+      "claude-opus-5-5"
+    ],
+    "attempts": [
+      {
+        "index": 1,
+        "provider": "claude",
+        "model": "claude-opus-5-5",
+        "from": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312",
+        "category": "python-repair",
+        "costUsd": 0.30813,
+        "tokens": {
+          "input": 2,
+          "cacheRead": 2510,
+          "cacheWrite": 31235,
+          "output": 2887
+        },
+        "candidate": "9a11ed776fcd569712e4aa6266aa7ae965787ee6edd8ac26e1b1a5e58fb395af",
+        "status": "regressed",
+        "gained": [
+          "91.py/plus_input/124",
+          "141.py/plus_input/104",
+          "141.py/plus_input/624",
+          "141.py/plus_input/721",
+          "141.py/plus_input/838",
+          "99.py/plus_input/169",
+          "99.py/plus_input/171",
+          "99.py/plus_input/243",
+          "99.py/plus_input/244",
+          "99.py/plus_input/250",
+          "99.py/plus_input/426",
+          "99.py/plus_input/427",
+          "99.py/plus_input/431",
+          "99.py/plus_input/432",
+          "99.py/plus_input/572",
+          "99.py/plus_input/597",
+          "99.py/plus_input/609",
+          "99.py/plus_input/619",
+          "99.py/plus_input/636",
+          "99.py/plus_input/657",
+          "116.py/base_input/1"
+        ],
+        "lost": [
+          "91.py/plus_input/617"
+        ],
+        "missing": [],
+        "added": [],
+        "elapsedMs": 31665,
+        "retained": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312"
+      },
+      {
+        "index": 2,
+        "provider": "codex",
+        "model": "gpt-6.2-sol",
+        "from": "37ee2845ee94eeb792ff22ad0710deae671bbe5754d5a62de7f03c6c216cf312",
+        "category": "python-repair",
+        "costUsd": null,
+        "tokens": {
+          "input": 16288,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 2296
+        },
+        "candidate": "8aa00841022ab77e554e03b1ef094c2cad78329e9c736b1aff0af7d39bdf9e39",
+        "status": "solved",
+        "gained": [
+          "91.py/plus_input/124",
+          "141.py/plus_input/104",
+          "141.py/plus_input/624",
+          "141.py/plus_input/721",
+          "141.py/plus_input/838",
+          "99.py/plus_input/169",
+          "99.py/plus_input/171",
+          "99.py/plus_input/243",
+          "99.py/plus_input/244",
+          "99.py/plus_input/250",
+          "99.py/plus_input/426",
+          "99.py/plus_input/427",
+          "99.py/plus_input/431",
+          "99.py/plus_input/432",
+          "99.py/plus_input/572",
+          "99.py/plus_input/597",
+          "99.py/plus_input/609",
+          "99.py/plus_input/619",
+          "99.py/plus_input/636",
+          "99.py/plus_input/657",
+          "116.py/base_input/1"
+        ],
+        "lost": [],
+        "missing": [],
+        "added": [],
+        "elapsedMs": 49441,
+        "retained": "8aa00841022ab77e554e03b1ef094c2cad78329e9c736b1aff0af7d39bdf9e39"
+      }
+    ],
+    "repairedSha256": {
+      "116.py": "8879f90ec2879b04c8af79e93eb869b5c5c2e7216202ed8f016cee34f68893c5",
+      "141.py": "a263dc72b0106ff5d29248793c61fc224a756064f66169eeddd4131153526c89",
+      "91.py": "9b75fe4789038087ac392f70bdbff3f23cca5d053c0f888b21b2e6bd5463f148",
+      "99.py": "1483ecabaf0beb17aa83a3d7ef05bf2b2b858e9cc074d5c2e5937519b7595bc3"
+    }
+  }
+}

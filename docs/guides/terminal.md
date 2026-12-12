@@ -118,6 +118,16 @@ starling cases '{"count":[0,1,2],"input":["plain","tagged"],"mode":["old","new"]
 
 The JSON result contains the full combination count and a smaller set of inputs when possible. Every pair of values from different dimensions appears in at least one row. Supply 1–12 independent dimensions with 1–16 distinct scalar values each. The generator is deterministic and runs offline. Write assertions from the specification and run them through the public entry point. Add explicit cases for interactions that require three or more values together. If some combinations are invalid, check the expected errors or split the input domains before generating cases.
 
+### Recover a stalled repair
+
+In the Starling checkout, try the [example recovery plan](../../templates/recovery/plan.json) without calling a model.
+
+```bash
+./starling recover templates/recovery/plan.json --check
+```
+
+Remove `--check` to request repairs. Starling keeps each verified improvement and switches between Codex and Claude when progress stalls. Review the copy in `best/` before applying it. See [recovery plans and verifier safety](../recovery.md).
+
 ### Queue work
 
 To queue work for whichever bird is free:
