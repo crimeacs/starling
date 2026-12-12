@@ -1,0 +1,125 @@
+{
+  "cases": 120,
+  "seeds": [
+    11,
+    47,
+    83
+  ],
+  "trials": 360,
+  "verifiedPlans": 1800,
+  "draws": 50000,
+  "totals": {
+    "winner": {
+      "cost": 7078415,
+      "proposals": 138240,
+      "cpuMs": 98400.66,
+      "wallMs": 205144.694
+    },
+    "filtered": {
+      "cost": 7078083,
+      "proposals": 138240,
+      "cpuMs": 98424.02,
+      "wallMs": 203349.501
+    },
+    "merge": {
+      "cost": 7077085,
+      "proposals": 138240,
+      "cpuMs": 98410.976,
+      "wallMs": 194839.552
+    },
+    "serial": {
+      "cost": 7077529,
+      "proposals": 138240,
+      "cpuMs": 97549.173,
+      "wallMs": 183431.683
+    },
+    "solo": {
+      "cost": 7081126,
+      "proposals": 138240,
+      "cpuMs": 98446.528,
+      "wallMs": 197382.674
+    }
+  },
+  "mergeVs": {
+    "winner": {
+      "meanSavingPct": 0.01704925187597487,
+      "ci95Pct": [
+        -0.002008759763490107,
+        0.03546755161403628
+      ],
+      "bootstrapP": 0.07911841763164737,
+      "wins": 71,
+      "ties": 8,
+      "losses": 41,
+      "signP": 0.005890172980413253,
+      "medianCaseSavingPct": 0.006651673876519934,
+      "geometricSavingPct": 0.017306122881739158,
+      "byLayoutPct": {
+        "uniform": 0.016179751277840708,
+        "clustered": 0.018048470420224796,
+        "mixed": 0.016919533929859107
+      },
+      "tested": true,
+      "confirmed": false
+    },
+    "filtered": {
+      "meanSavingPct": 0.010390688434985215,
+      "ci95Pct": [
+        -0.01603145196479787,
+        0.03252667472589545
+      ],
+      "bootstrapP": 0.4250314993700126,
+      "wins": 64,
+      "ties": 16,
+      "losses": 40,
+      "signP": 0.02364563574976815,
+      "medianCaseSavingPct": 0.004274583890362442,
+      "geometricSavingPct": 0.010608037212198737,
+      "byLayoutPct": {
+        "uniform": 0.03741729090725873,
+        "clustered": 0.00919728317039637,
+        "mixed": -0.01544250877269946
+      },
+      "tested": false,
+      "confirmed": false
+    },
+    "serial": {
+      "meanSavingPct": -0.002826836402096296,
+      "ci95Pct": [
+        -0.038486301499037416,
+        0.029294679908163538
+      ],
+      "bootstrapP": 0.8616627667446651,
+      "wins": 66,
+      "ties": 2,
+      "losses": 52,
+      "signP": 0.23126568219748736,
+      "medianCaseSavingPct": 0.017478138751285455,
+      "geometricSavingPct": -0.0021673967504904005,
+      "byLayoutPct": {
+        "uniform": -0.014229810464161153,
+        "clustered": -0.010362439223131705,
+        "mixed": 0.016111740481003972
+      }
+    },
+    "solo": {
+      "meanSavingPct": 0.058728847044750426,
+      "ci95Pct": [
+        0.017797933985671643,
+        0.10076409054688773
+      ],
+      "bootstrapP": 0.00499990000199996,
+      "wins": 74,
+      "ties": 3,
+      "losses": 43,
+      "signP": 0.005319279348701672,
+      "medianCaseSavingPct": 0.03569122920466189,
+      "geometricSavingPct": 0.05971967113289994,
+      "byLayoutPct": {
+        "uniform": 0.07022328001956735,
+        "clustered": 0.011650535101475982,
+        "mixed": 0.09431272601320793
+      }
+    }
+  }
+}

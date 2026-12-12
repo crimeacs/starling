@@ -12,6 +12,8 @@ browser. Starling calls each agent a bird.
   <em>The scripted swarm that <code>./starling demo</code> replays, filmed with a moving camera and cut for time. The captions and harness labels were added for the film. No agents are running.</em>
 </p>
 
+**Can two failed repairs pass together?** [Replay six real files](bench/recovery/live/README.md), [combine local proposals](docs/recovery.md#combine-saved-proposals) or [audit the routing experiment](bench/route-exchange/README.md). The benchmarks include the comparisons that failed.
+
 ## See it
 
 The demo needs only Node and git, installs nothing and logs in to nothing:
