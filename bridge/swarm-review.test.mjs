@@ -264,15 +264,22 @@ rule('a judge asked to edit the submitted artifact loses the invitation, a disjo
   assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['tarn']);
 });
 
-rule('an explicitly named read-only reviewer stays independent on a group implementation request', async s => {
-  const request = { thread: 'export', intent: 'request' };
-  const root = s.say('lead', 'wick', '[task: Export] Role: integrator.', request);
-  s.say('wick', ['sable', 'vire'], 'Outcome: Build the exporter. Role: @sable owns the exporter. @vire is the read-only reviewer.', request);
-  s.say('wick', 'lead', 'DONE: Saved export on bird/wick 7654321.', { thread: request.thread, replyTo: root });
-  const result = s.frame();
-  assert.deepEqual(new Set(s.card(root).contributors), new Set(['wick', 'sable'].map(id)));
-  assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['vire']);
-});
+for (const suffix of ['', ' First: @vire derive expectations from the spec and try unchanged consumers.',
+  ' First: @sable act on reviewer feedback.', ' Ask: @vire for an example. Report as: @sable confirm the change.',
+  ' @vire prepares the tests. @sable applies reviewer feedback.']) {
+  rule('an explicitly named reviewer stays independent on a group request' + suffix, async s => {
+    const request = { thread: 'export', intent: 'request' };
+    const root = s.say('lead', 'wick', '[task: Export] Role: integrator.', request);
+    s.say('wick', ['sable', 'vire'], 'Outcome: Build the exporter. Role: @sable owns the exporter. @vire is the read-only reviewer.' + suffix, request);
+    s.say('wick', 'lead', 'DONE: Saved export on bird/wick 7654321.', { thread: request.thread, replyTo: root });
+    const result = s.frame();
+    assert.deepEqual(new Set(s.card(root).contributors), new Set(['wick', 'sable'].map(id)));
+    assert.deepEqual(planAssignments(s.workers, result.requests).map(({ worker }) => worker.handle), ['vire']);
+    s.say('sable', 'wick', 'VERDICT: ACCEPT — 7654321', { thread: request.thread, replyTo: root });
+    s.frame();
+    assert.equal(s.card(root).lane, 'review', 'the builder cannot close the combined delivery');
+  });
+}
 
 rule('tagged delegated work on a combined assignment leaves the read-only auditor eligible', async s => {
   const thread = 'integration';

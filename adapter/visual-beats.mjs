@@ -1871,7 +1871,10 @@ function assignmentText(message) {
   return stripLeadAddress(prose) || taskTag(prose);
 }
 
-const assignmentRole = prose => /(?:^|[.!?\n])\s*Role:\s*([^\n]+)/i.exec(prose)?.[1] || '';
+function assignmentRole(prose) {
+  const line = /(?:^|[.!?\n])\s*Role:\s*([^\n]+)/i.exec(prose)?.[1] || '';
+  return line.split(/\s+(?:outcome|first|priority|ask|who knows|report(?: as)?|not yours)\s*:/i, 1)[0];
+}
 const reviewerRole = role => /\b(?:non[- ]?(?:author|writer)|read[- ]only|review[- ]only|reviewer|auditor)\b/i.test(role);
 
 function trackDelegation(slots, { message, beat }, subject) {
@@ -1887,7 +1890,14 @@ function trackDelegation(slots, { message, beat }, subject) {
   const implementsWork = /(?:^|[.!?\n])\s*(?:(?:outcome|first):\s*)?(?:please\s+)?(?:implement|build|write|edit|patch|fix|add|own|update)\b/i.test(prose);
   if (reviewOnlyRequest(prose) || (!implementsWork && !/\b(?:builder|implementer|writer|author|owns)\b/i.test(role))) return;
   // In a group brief the same request may also address a named read-only reviewer.
-  const roles = role.startsWith('@') ? new Map([...role.matchAll(/@([\w-]+)([^@]*)/g)].map(([, name, text]) => [fold(name), text])) : null;
+  // A later reference to someone's feedback or tests cannot rewrite their assignment.
+  const roles = role.startsWith('@') ? new Map() : null;
+  if (roles) {
+    for (const [, name, text] of role.matchAll(/@([\w-]+)([^@]*)/g)) {
+      const key = fold(name);
+      if (!roles.has(key)) roles.set(key, text.split(/[.!?]/, 1)[0]);
+    }
+  }
   for (const id of beat.toIds) {
     const part = roles ? roles.get(fold(id.split('/').pop())) : role.split('.', 1)[0];
     if (!reviewerRole(part)) addContributor(root, id);
