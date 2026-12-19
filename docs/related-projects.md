@@ -13,3 +13,8 @@ One of these may suit you better. Quotes are from each project's own docs, read 
   bring.
 - [sessionpipe](https://sessionpipe.org) (Apache-2.0), "an open protocol, and a client, for what your coding
   agents are doing", streams and steers sessions from many harnesses.
+- [NanoClimb](https://github.com/paradigmxyz/nanoclimb) (Apache-2.0 / MIT) by Paradigm accompanies *Swarm Scaling
+  Laws* (December 2026): a Rust runner for clean-artifact relays and asynchronous greedy swarms on scalar-metric
+  optimization problems. Starling adopts clean-artifact amnesia and Nelson tapering inside `starling recover` for
+  scalar optimization, while focusing its room, vetted findings library, and blind cross-harness panels on
+  incomplete-spec software engineering and discovery (parallel to *Agentic Group Evolution*, `arXiv:2612.00750`).

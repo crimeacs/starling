@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareChecks, parseChecks, rankModels, shouldSwitch } from './recovery-policy.mjs';
+import { compareChecks, compareScalar, computeStretchTarget, parseChecks, parsePlateauReferee, parseReport, rankModels, shouldSwitch } from './recovery-policy.mjs';
 
 const check = (id, passed) => ({ id, passed });
 const baseline = [check('preserve', true), check('fix', false), check('other', false)];
@@ -108,4 +108,43 @@ test('ties use mean time to solve and finally the original order', () => {
   const history = [result('a', 'solved', 40), result('a', 'solved', 1), result('b', 'solved', 10),
     result('b', 'solved', 30), result('c', 'solved', 20), result('c', 'solved', 20)];
   assert.deepEqual(rankModels(models, history, 'cli'), ['b', 'c', 'a']);
+});
+
+test('parseReport validates optional finite score while preserving strict check parsing', () => {
+  const ok = parseReport({ checks: [check('v', true)], score: 1200.5 }, { requireScore: true });
+  assert.equal(ok.score, 1200.5);
+  assert.equal(ok.checks.length, 1);
+  assert.equal(parseReport({ checks: [check('v', true)] }).score, null);
+  assert.throws(() => parseReport({ checks: [check('v', true)] }, { requireScore: true }), /score/i);
+  assert.throws(() => parseReport({ checks: [check('v', true)], score: NaN }, { requireScore: true }), /score/i);
+  assert.throws(() => parseReport({ checks: [check('v', true)], score: 10, extra: 1 }), /verifier/i);
+});
+
+test('compareScalar enforces hard check validity before ranking scalar scores', () => {
+  const valid = score => ({ checks: [check('a', true), check('b', true)], score });
+  const broken = score => ({ checks: [check('a', true), check('b', false)], score });
+  assert.equal(compareScalar(valid(1000), valid(900), 'minimize').status, 'improved');
+  assert.equal(compareScalar(valid(1000), valid(900), 'minimize', 920).status, 'solved');
+  assert.equal(compareScalar(valid(1000), valid(1000), 'minimize').status, 'stalled');
+  assert.equal(compareScalar(valid(1000), valid(1050), 'minimize').status, 'regressed');
+  assert.equal(compareScalar(valid(1000), broken(100), 'minimize').status, 'regressed');
+  assert.equal(compareScalar(broken(1000), valid(1500), 'minimize').status, 'improved');
+  assert.equal(compareScalar(valid(10), valid(12), 'maximize', 12).status, 'solved');
+});
+
+test('computeStretchTarget computes stateless numeric stretch targets', () => {
+  assert.equal(computeStretchTarget(1000, 'minimize', 0.05), 950);
+  assert.equal(computeStretchTarget(1000, 'maximize', 0.1), 1100);
+  assert.equal(computeStretchTarget(0, 'minimize', 0.05), -0.05);
+  assert.throws(() => computeStretchTarget(1000, 'minimize', 0), /tier/i);
+  assert.throws(() => computeStretchTarget(1000, 'minimize', 1), /tier/i);
+});
+
+test('parsePlateauReferee enforces Two-Gate qualitative reset bar (>= 80)', () => {
+  const reset = parsePlateauReferee('```json\n{"calibrated":true,"lockedIn":true,"decision":"RESET","plateauScore":85,"reason":"local sweep"}\n```');
+  assert.equal(reset.shouldReset, true);
+  assert.equal(parsePlateauReferee('{"calibrated":true,"lockedIn":true,"decision":"RESET","plateauScore":79}').shouldReset, false);
+  assert.equal(parsePlateauReferee('{"calibrated":false,"lockedIn":true,"decision":"RESET","plateauScore":95}').shouldReset, false);
+  assert.equal(parsePlateauReferee('{"calibrated":true,"lockedIn":false,"decision":"CONTINUE","plateauScore":20}').shouldReset, false);
+  assert.throws(() => parsePlateauReferee('{"decision":"RESET"}'), /referee/i);
 });

@@ -5,8 +5,8 @@
  * Commands:
  *   ./starling up [--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--ghostty] [--restart-bridge] [--force]
  *   ./starling lead [claude|codex|antigravity|cli|@handle]
- *   ./starling status [--json]
- *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--force] -- "<msg>"
+ *   ./starling status [--swarm <id> | --all | --find <text>] [--refresh] [--json]
+ *   ./starling dispatch @<agent> [--as <handle>] [--thread <t>] [--intent request|inform|ack] [--reply-to <id>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--local] [--force] -- "<msg>"
  *   ./starling ask [--as <handle>] [--thread <t>] -- "<open help request>"
  *   ./starling escalate [--swarm <id>] [--thread <t>] -- "<lead escalation>"
  *   ./starling handoff @<agent> [--as <handle>] --thread <t> [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"
@@ -14,7 +14,7 @@
  *   ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<...>'] -- '<what you found>'   (no evidence: GUESS)
  *   ./starling who [<word>] [--swarm <id>] [--json]   (whom to ask, from journal + git flight; never titles)
  *   ./starling stop @<bird> [--swarm <id>] [--dry-run]   (retire one bird: hcom stop, or unbind an Antigravity peer)
- *   ./starling verify [--smoke] [--json]   (--smoke: two checks in a few seconds, what ./install.sh runs)
+ *   ./starling verify [--quick|--smoke] [--json]   (--quick: no install, --smoke: installer checks)
  *   ./starling demo [--port <n>] [--speed <x>] [--no-open] [--once]   (recorded swarm on the real board; needs only Node)
  *   ./starling git <start|status|review|merge|drop|apply> ...   (git-native birds: git/flight.mjs)
  *   ./starling board-sync
@@ -172,11 +172,11 @@ const HARNESS_LABELS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'An
  * name; its lead and the lead inboxes pass as typed. Anyone else is refused with the swarm's own birds, and nothing is sent:
  * a lead that read a bird's colour as its name got "No active agent for @copper. Available: repo-soda".
  */
-function swarmTargets(swarmId, targets) {
+function swarmTargets(swarmId, targets, roster) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarmId)) throw new Error('Invalid swarm id. Run ./starling dispatch --help for usage.');
   let sessions = {};
   try { sessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf8')) || {}; } catch {}
-  const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster: readRosterSafe(), sessions, defaultLead: loadSwarmLead() });
+  const { descriptors } = partitionSwarmSessions({ rootDir: ROOT, runtimeDir: RUNTIME_DIR, roster, sessions, defaultLead: loadSwarmLead() });
   // A registered swarm with no bird yet has no descriptor; it is still a swarm, with nobody in it.
   const registered = loadSwarmsRegistry(RUNTIME_DIR).swarms[swarmId] || null;
   const desc = descriptors.find(candidate => candidate.id === swarmId) || (registered ? { roster: [], sessions: {} } : null);
@@ -212,6 +212,7 @@ function swarmTargets(swarmId, targets) {
 async function cmdBoard(args) {
   let swarm = '';
   let urlOnly = false;
+  let allArchived = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--swarm' && args[i + 1]) swarm = args[++i];
     else if (args[i] === '--url') urlOnly = true;
@@ -237,15 +238,17 @@ async function cmdBoard(args) {
     // home swarm, whose tab holds only the room file that ships with Starling (bridge/home-tab.mjs).
     try {
       const response = await fetch(`${BASE_URL}/api/swarm-tabs`, { signal: AbortSignal.timeout(2500) });
-      const open = response.ok ? (await response.json()).open : null;
+      const { open, swarmTabs } = response.ok ? await response.json() : {};
+      allArchived = open === null && Boolean(swarmTabs?.hidden?.length);
       if (typeof open === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(open) && open !== 'starling') {
         swarm = open;
-        console.error(`Swarm "${open}": nobody has worked in the home swarm yet, so the board opens here. Pass --swarm starling for the home swarm.`);
+        const why = swarmTabs?.hidden?.includes('starling') ? 'the home swarm is archived' : 'nobody has worked in the home swarm yet';
+        console.error(`Swarm "${open}": ${why}, so the board opens here. Pass --swarm starling for the home swarm.`);
       }
     } catch {} // No bridge: the home swarm, and the line below says that no board is running.
   }
   const url = new URL(BASE_URL);
-  url.searchParams.set('swarm', swarm || 'starling');
+  if (!allArchived) url.searchParams.set('swarm', swarm || 'starling');
   console.log(url.href);
   // A stranger whose `up` refused (no login yet) must not be sent to a page that never loads.
   let bridgeUp = false;
@@ -438,9 +441,9 @@ function detectCallerLead(explicitLead = '', roster = null) {
 const LEAD_INBOXES = ['claudelead', 'codexlead', 'bigboss'];
 
 /** The bird this process is, when hcom launched it (HCOM_PROCESS_ID bound to a roster row), else ''. */
-function processBirdHandle(env = process.env) {
+function processBirdHandle(env = process.env, roster = null) {
   if (!env.HCOM_PROCESS_ID) return '';
-  const rows = readRosterSafe();
+  const rows = roster ?? readRosterSafe();
   const hcomName = String(env.HCOM_INSTANCE_NAME || '').toLowerCase();
   const row = rows.find(r => r.launch_context?.process_id === env.HCOM_PROCESS_ID)
     || (hcomName && rows.find(r => [r.base_name, r.name].some(v => v?.toLowerCase() === hcomName)));
@@ -448,13 +451,13 @@ function processBirdHandle(env = process.env) {
   return LEAD_INBOXES.includes(handle) ? '' : handle;
 }
 
-function mayTakeHomeLead(caller) {
+function mayTakeHomeLead(caller, roster = null) {
   const handle = String(caller?.handle || '').replace(/^@/, '').trim().toLowerCase();
   if (!handle) return false;
   const current = String(loadSwarmLead()?.handle || '').replace(/^@/, '').trim().toLowerCase();
   // L1b (wren #20091): a bird process claims the lead only as itself, and only if it already holds it.
   // '--as claudelead' or '--as bigboss' from a bird must not move the home lead onto an inbox.
-  const bird = processBirdHandle();
+  const bird = processBirdHandle(process.env, roster);
   if (bird) return bird === handle && current === handle;
   if (LEAD_INBOXES.includes(handle)) return true;
   if (current === handle) return true;
@@ -468,9 +471,9 @@ function mayTakeHomeLead(caller) {
   return false;
 }
 
-function resolveSenderIdentity(explicitAs = '') {
+function resolveSenderIdentity(explicitAs = '', roster = null) {
   if (explicitAs) return explicitAs.replace(/^@/, '');
-  const detected = detectCallerLead('');
+  const detected = detectCallerLead('', roster);
   if (detected.handle && detected.handle !== 'bigboss') return detected.handle;
   return null; // falls back to `-b` (CLI Operator)
 }
@@ -666,16 +669,17 @@ async function ensureBridgeRunning({ restart = false } = {}) {
     : `Starling Live Bridge exited (${exited}) before answering on ${BASE_URL} (inspect ${BRIDGE_LOG})`);
 }
 
-async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
+async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '', display = '') {
   refreshLsEnvIfPresent();
   try {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ view: 'status' });
     if (forceRefresh) params.set('refresh', '1');
     if (swarmFilter) params.set('swarm', swarmFilter);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`${BASE_URL}/api/snapshot${qs}`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`${BASE_URL}/api/snapshot?${params}`, { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
       const snap = await res.json();
+      const directory = display ? await statusDirectory(snap) : null;
+      if (display === 'directory') return directory;
       let pid = null;
       if (existsSync(PID_FILE)) {
         try { pid = JSON.parse(readFileSync(PID_FILE, 'utf-8'))?.pid || null; } catch {}
@@ -683,6 +687,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
       return {
         ok: true,
         serverUp: true,
+        ...(directory && { directory }),
         url: `${BASE_URL}/`,
         pid,
         defaultSwarmId: snap.defaultSwarmId || 'starling',
@@ -692,7 +697,7 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
               label: s.label,
               goal: s.goal?.headline || '',
               lead: s.lead,
-              agentCount: s.model?.agents?.length || 0,
+              agentCount: s.agentCount ?? s.model?.agents?.length ?? 0,
               subagentCount: s.subagentCount || 0,
               activeCount: s.activeCount || 0,
               summary: s.stage?.summary || null,
@@ -768,6 +773,15 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
     events: acc.events,
     defaultLead: loadSwarmLead(),
   });
+  if (display === 'directory') {
+    // Room identity survives a stopped bridge. Do not guess which workers are live from a saved roster.
+    return { ok: true, serverUp: false, swarms: partitioned.descriptors.map(sw => {
+      const { provider, handle, displayName } = sw.explicitLead || {};
+      const headline = String(sw.explicitGoal || sw.inferredGoal?.headline || '').split(/[\r\n]/, 1)[0];
+      return { id: sw.id, label: sw.explicitLabel || sw.id, goal: statusText(headline).slice(0, 110),
+        lead: sw.explicitLead ? { provider, handle, displayName } : null, state: 'offline', url: null };
+    }) };
+  }
   const wantedId = swarmFilter ? swarmFilter.trim().toLowerCase() : (partitioned.defaultSwarmId || 'starling');
   const desc = partitioned.descriptors.find(d => d.id === wantedId) || (!swarmFilter ? partitioned.descriptors[0] : null);
   if (swarmFilter && !desc) throw new Error(`Unknown swarm id: ${swarmFilter}`);
@@ -898,21 +912,97 @@ async function loadStatusSnapshot(forceRefresh = false, swarmFilter = '') {
   };
 }
 
+const statusLabels = {
+  waiting: 'Waiting for you', lead: 'Waiting for lead', stalled: 'Stalled', attention: 'Needs attention',
+  integration: 'Awaiting integration', working: 'Working', quiet: 'Quiet', idle: 'Idle', live: 'Live',
+  ended: 'Ended', finished: 'Finished', offline: 'Offline',
+};
+const endedRow = row => row.state === 'ended' || row.state === 'finished';
+const statusUrl = id => `${BASE_URL}/?swarm=${encodeURIComponent(id)}`;
+const statusText = value => String(value || '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim();
+function statusLead(lead) {
+  const handle = statusText(lead?.handle || lead?.agentId).split('/').pop().replace(/^@/, '');
+  const name = statusText(lead?.displayName || lead?.provider);
+  return [handle && '@' + handle, name].filter(Boolean).join(' ');
+}
+
+// Older bridges ignore view=status and return complete snapshots. Apply the same classification locally.
+// Keep this directory separate from the established status --json contract and snapshot order.
+async function statusDirectory(snap) {
+  const swarms = Array.isArray(snap.swarms) ? snap.swarms : [{ ...snap, id: snap.defaultSwarmId || 'starling' }];
+  const hidden = new Set(snap.swarmTabs?.hidden || []);
+  const { swarmOverview } = swarms.some(sw => !sw.overview) && existsSync(join(ROOT, 'bridge/swarm-tabs.mjs'))
+    ? await import('./bridge/swarm-tabs.mjs') : {};
+  const rows = swarms.map(sw => {
+    const overview = sw.overview || swarmOverview?.(sw);
+    return {
+      id: sw.id, label: sw.label || sw.id, goal: sw.goal?.headline || '', lead: sw.lead,
+      state: overview?.state || 'live', attention: Boolean(overview?.attention), archived: hidden.has(sw.id),
+      agentCount: sw.agentCount ?? sw.model?.agents?.length ?? 0, activeCount: sw.activeCount || 0,
+      summary: sw.stage?.summary || null, lastBeatAt: sw.stage?.lastBeatAt || null,
+      endedAt: sw.stage?.lifecycle?.endedAt || null, url: statusUrl(sw.id),
+    };
+  });
+  const rank = row => endedRow(row) ? 3 : row.attention ? 0 : row.state === 'working' ? 1 : 2;
+  const time = row => Date.parse(row.endedAt || row.lastBeatAt) || 0;
+  rows.sort((a, b) => rank(a) - rank(b) || time(b) - time(a) || a.id.localeCompare(b.id));
+  return { ok: true, serverUp: true, snapshotStale: snap.snapshotStale === true, swarms: rows };
+}
+
+function statusCounts(rows) {
+  const ended = rows.filter(endedRow).length;
+  const count = rows.filter(row => row.attention).length;
+  return `${rows.length - ended} live · ${count} need${count === 1 ? 's' : ''} attention · ${ended} ended`;
+}
+
+function statusRow(row, { detail = false } = {}) {
+  const title = statusText(row.label !== row.id ? row.label : row.goal);
+  const progress = row.summary?.total ? `${row.summary.done || 0}/${row.summary.total} cards done` : '';
+  const working = !endedRow(row) && row.activeCount ? `${row.activeCount} active` : '';
+  const lead = detail && statusLead(row.lead);
+  const date = detail && endedRow(row) && statusText(row.endedAt).slice(0, 10);
+  return [`[${row.id}]`, statusLabels[row.state], date, progress, working, lead, row.archived && 'Archived',
+    title.length > 60 ? title.slice(0, 59) + '…' : title].filter(Boolean).join(' · ');
+}
+
+function printStatusDirectory(directory, search, json) {
+  const terms = statusText(search).toLowerCase().split(' ');
+  const rows = directory.swarms.filter(row => {
+    const text = [row.id, row.label, row.goal, statusLead(row.lead), row.lead?.provider, row.state, statusLabels[row.state],
+      directory.serverUp && (endedRow(row) ? 'ended' : 'live'), row.archived && 'archived',
+      row.attention && 'needs attention'].filter(Boolean).join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+  if (json) return console.log(JSON.stringify({ ...directory, swarms: rows }, null, 2));
+  if (!directory.serverUp) console.log('Bridge offline · showing locally known swarms');
+  else if (directory.snapshotStale) console.log('Showing the last known snapshot. Live updates are unavailable.');
+  if (!rows.length) return console.log(search ? `No swarms match "${statusText(search)}". Try ./starling status --all` : 'No swarms yet.');
+  if (directory.serverUp) console.log(statusCounts(rows));
+  for (const row of rows) {
+    console.log(statusRow(row, { detail: true }));
+    console.log('  ' + (row.url || `./starling status --swarm ${row.id}`));
+  }
+}
+
 function printHumanStatus(snap) {
   const provider = snap.lead?.provider || 'Auto';
   const displayName = snap.lead?.displayName;
   const leadName = provider === 'CLI' || !displayName || displayName === provider ? provider
     : displayName.startsWith(`${provider} (`) ? displayName : `${provider} (${displayName})`;
   const leadLabel = `👑 Lead: ${leadName}`;
-  console.log(`=== Starling v2 Swarm (${snap.serverUp ? `Live SSE @ ${snap.url}` : 'Bridge Offline'} · ${leadLabel}) ===`);
+  const rows = snap.directory?.swarms || [];
+  const current = rows.find(row => row.id === snap.swarmId);
+  console.log(`=== Starling ${current ? statusRow(current) : `[${snap.swarmId}]`} (${leadLabel}) ===`);
+  if (snap.directory?.snapshotStale) console.log('Showing the last known snapshot. Live updates are unavailable.');
+  console.log(snap.serverUp ? statusUrl(snap.swarmId) : 'Bridge Offline');
   if (snap.integrator?.handle) console.log(`Integrator: @${snap.integrator.handle}`);
   if (snap.integrator?.warning) console.log(snap.integrator.warning);
   if (snap.lifecycle?.awaitingIntegration) console.log(snap.lifecycle.hint);
-  if (Array.isArray(snap.swarms) && snap.swarms.length > 1) {
-    const tabs = snap.swarms
-      .map(s => `[${s.id}] ${s.label} (${s.agentCount} birds${s.summary?.total ? `, ${s.summary.done}/${s.summary.total} ✓` : ''})`)
-      .join('  ·  ');
-    console.log(`Parallel swarms:   ${tabs}`);
+  if (rows.length > 1) {
+    console.log(`Swarms: ${statusCounts(rows)} · ./starling status --all`);
+    for (const row of rows.filter(row => row !== current && !endedRow(row)).slice(0, 3)) {
+      console.log(`  ${statusRow(row)}`);
+    }
   }
   console.log(
     `Journal cursor:    #${snap.cursor} · ${snap.agents.length} outer collaborators · ${snap.subagentCount} native subagents${snap.rssMb ? ` · ${snap.rssMb} MB RSS` : ''}`,
@@ -1014,6 +1104,7 @@ async function cmdUp(args) {
   let trust = false;
   let useGhostty = false;
   let restartBridge = false;
+  let noBoard = false;
   let force = false;
   const asked = new Set();
 
@@ -1047,6 +1138,7 @@ async function cmdUp(args) {
     else if (flag === '--origin-reply-to') originReplyTo = args[++i] || '';
     else if (flag === '--ghostty') useGhostty = true;
     else if (flag === '--restart-bridge') restartBridge = true;
+    else if (flag === '--no-board' || flag === '--headless') { noBoard = true; if (wantAgy === null) wantAgy = 0; }
     else throw new Error(`Unknown flag for up: ${flag}`);
   }
 
@@ -1341,10 +1433,13 @@ async function cmdUp(args) {
   }
   for (const problem of launchProblems) console.error(problem);
   if (detectedLead.provider === 'Claude Code') await recordClaudeLeadAccount(detectedLead.handle).catch(() => {});
-  if (!fromQueue || restartBridge) await ensureBridgeRunning({ restart: restartBridge });
+  if (!noBoard && (!fromQueue || restartBridge)) await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
-  const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '');
+  const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '', 'human');
   printHumanStatus(snap);
+  if (startedBird && !fromQueue) {
+    console.log('Give each worker a separate role. Start an independent reviewer alongside the builders. Share the original requirements and a deadline with dispatch --spec <file> --budget <seconds>.');
+  }
 }
 
 async function cmdLead(args) {
@@ -1360,6 +1455,7 @@ async function cmdLead(args) {
 
 function parseSendFlags(args) {
   const targets = [];
+  let spec = '', budget = '';
   let asHandle = '';
   let thread = '';
   let intent = 'request';
@@ -1371,6 +1467,7 @@ function parseSendFlags(args) {
   let evidence = null;
   let doubt = '';
   let wait = false;
+  let local = false;
   let force = false;
   let waitTimeoutSec = 30;
   const bodyParts = [];
@@ -1398,11 +1495,14 @@ function parseSendFlags(args) {
     else if (tok === '--reply-to') replyTo = args[++i] || '';
     else if (tok === '--task') task = args[++i] || '';
     else if (tok === '--artifact') artifact = args[++i] || '';
+    else if (tok === '--spec') spec = args[++i] || '';
+    else if (tok === '--budget') budget = args[++i] || '';
     else if (tok === '--facts') facts = args[++i] || '';
     else if (tok === '--next') next = args[++i] || '';
     else if (tok === '--evidence') evidence = args[++i] || '';
     else if (tok === '--doubt') doubt = args[++i] || '';
     else if (tok === '--wait') wait = true;
+    else if (tok === '--local') local = true;
     else if (tok === '--force') force = true;
     else if (tok === '--timeout' || tok === '--wait-timeout') waitTimeoutSec = Number(args[++i] || 30);
     else bodyParts.push(tok);
@@ -1410,6 +1510,8 @@ function parseSendFlags(args) {
   return {
     target: targets[0] || '',
     targets,
+    spec,
+    budget,
     asHandle: asHandle.replace(/^@/, ''),
     thread: thread.replace(/^#/, ''),
     intent,
@@ -1421,6 +1523,7 @@ function parseSendFlags(args) {
     evidence,
     doubt,
     wait,
+    local,
     force,
     waitTimeoutMs: Math.max(100, Math.round((Number.isFinite(waitTimeoutSec) ? waitTimeoutSec : 30) * 1000)),
     body: bodyParts.join(' ').trim(),
@@ -1432,24 +1535,39 @@ function readLocalIpcToken() {
   try { return readFileSync(IPC_TOKEN_FILE, 'utf-8').trim(); } catch { return ''; }
 }
 
-async function runFastSend({ targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '', explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000, httpTimeoutMs = 12000 }) {
-  const sender = resolveSenderIdentity(explicitAs);
+async function runFastSend({
+  targets = [], broadcast = false, thread = '', intent = 'request', replyTo = '', body = '',
+  explicitAs = '', updateLeadOnRootRequest = false, wait = false, waitTimeoutMs = 30000,
+  httpTimeoutMs = 12000, dispatch = null,
+}) {
+  const sender = resolveSenderIdentity(explicitAs, dispatch?.roster);
+  if (dispatch) {
+    // Dispatch can go straight to hcom. Enforce /api/fast-send's input constraints on both routes.
+    if (sender && !/^[\w-]{1,32}$/.test(sender)) throw new Error('Invalid sender handle');
+    for (const target of targets) {
+      if (!/^[\w-]{1,32}$/.test(target)) throw new Error(`Invalid target handle: ${target}`);
+    }
+    if (thread && !/^[\w.:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
+    if (replyTo && !/^\d+(:[A-Z0-9]{4})?$/.test(replyTo)) throw new Error('Invalid replyTo token');
+    if (!['request', 'inform', 'ack'].includes(intent)) throw new Error('Invalid intent');
+  }
   // An interactive lead (claudelead/codexlead) is an hcom ad-hoc identity that lapses between
   // commands; re-claim it right before sending (bridge or direct path) or the send fails with "Instance not found".
   if (sender === 'claudelead' || sender === 'codexlead') {
     try { claimLeadInbox(RUNTIME_DIR, sender); } catch (e) { if (process.env.STARLING_DEBUG) console.error('reclaim failed:', String(e.stderr || e.message).slice(0, 400)); }
   }
   if (updateLeadOnRootRequest) {
-    const caller = detectCallerLead(explicitAs ? `@${explicitAs}` : '');
-    if (mayTakeHomeLead(caller)) saveSwarmLead(caller);
+    const caller = detectCallerLead(explicitAs ? `@${explicitAs}` : '', dispatch?.roster);
+    if (mayTakeHomeLead(caller, dispatch?.roster)) saveSwarmLead(caller);
   }
 
-  const ipcToken = readLocalIpcToken();
+  const ipcToken = dispatch?.local ? '' : readLocalIpcToken();
   if (ipcToken) {
     let res = null;
     try {
       res = await fetch(`${BASE_URL}/api/fast-send`, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           'x-starling-token': ipcToken,
@@ -1468,18 +1586,25 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
         signal: AbortSignal.timeout(wait ? waitTimeoutMs + 5000 : httpTimeoutMs),
       });
     } catch (err) {
-      const code = err?.cause?.code || err?.code || '';
-      // Only fall back to direct hcom when the bridge socket is genuinely unreachable —
-      // never double-send on HTTP timeouts or post-connect failures (#1277.6).
-      if (code !== 'ECONNREFUSED' && code !== 'ENOENT') {
-        throw err;
-      }
+      const cause = err?.cause ?? err;
+      const offline = cause?.code === 'ECONNREFUSED' || cause?.code === 'ENOENT';
+      if (dispatch) {
+        // A sandbox may deny the loopback connection. Only a failed connect to this socket proves
+        // the POST never left. A write failure, timeout or reset may follow delivery.
+        const connectingHere = cause?.syscall === 'connect' && cause.address === '127.0.0.1' && cause.port === PORT;
+        const denied = cause?.code === 'EPERM' || cause?.code === 'EACCES';
+        if (!connectingHere || !(offline || denied)) {
+          const detail = [cause?.syscall, cause?.code].filter(Boolean).join(' ') || err.message;
+          throw new Error(`Dispatch delivery unconfirmed (${detail}). Check the thread before resending.`, { cause: err });
+        }
+      } else if (!offline) throw err;
     }
     if (res) {
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(payload?.error || `Bridge /api/fast-send failed (HTTP ${res.status})`);
       }
+      if (dispatch && !payload) throw new Error('No dispatch receipt from the bridge. Check the thread before resending.');
       try {
         appendFileSync(
           RECEIPTS_FILE,
@@ -1490,7 +1615,7 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     }
   }
 
-  // Direct release binary fallback when bridge is offline
+  // The same guarded send and inbox recovery used by the bridge.
   let recipientHandles = targets;
   if (broadcast) {
     recipientHandles = readRosterSafe()
@@ -1512,8 +1637,13 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
     '--',
     body,
   ];
+  const started = Date.now();
   const { stdout } = await sendWithLeadInbox(RUNTIME_DIR, hcomArgs);
   const parsed = JSON.parse(stdout);
+  if (dispatch) {
+    parsed.via = 'local-hcom';
+    parsed.sendElapsedMs = Date.now() - started;
+  }
   if (wait && !broadcast && parsed?.event_id) {
     const waitSec = String(Math.max(1, Math.ceil(waitTimeoutMs / 1000)));
     const evId = Number(parsed.event_id);
@@ -1542,14 +1672,17 @@ async function runFastSend({ targets = [], broadcast = false, thread = '', inten
 }
 
 async function cmdDispatch(args) {
+  const startedAt = Date.now();
   // --swarm <id>, or the folder's swarm: the handles are that swarm's birds (swarmTargets).
   const separator = args.indexOf('--');
   const swarmFlag = (separator === -1 ? args : args.slice(0, separator)).indexOf('--swarm');
   const swarm = swarmFlag >= 0 ? String(args[swarmFlag + 1] || '').trim().toLowerCase() : swarmOfCwd();
   const opts = parseSendFlags(swarmFlag >= 0 ? args.filter((_value, index) => index !== swarmFlag && index !== swarmFlag + 1) : args);
-  if (opts.targets.length && opts.body && swarm) opts.targets = swarmTargets(swarm, opts.targets);
+  // Share one roster for membership, capacity and sender identity, scoped to this command.
+  let roster = swarm ? readRosterSafe() : null;
+  if (opts.targets.length && opts.body && swarm) opts.targets = swarmTargets(swarm, opts.targets, roster);
   if (!opts.targets.length || !opts.body) {
-    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"');
+    throw new Error('Usage: ./starling dispatch @<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--wait] [--timeout <sec>] [--local] [--force] -- "<message>"');
   }
   const tags = [];
   if (opts.task) tags.push(`[task: ${opts.task}]`);
@@ -1557,18 +1690,27 @@ async function cmdDispatch(args) {
   // The digest tag goes after the body so a leading `CANDIDATE:` / `VERDICT:` keeps its position.
   const dispatchDigest = artifactDigestTag(opts.artifact);
   const guide = opts.task ? `\nAssignment template: ${join(ROOT, 'templates', 'ASSIGNMENT.md')}` : '';
-  const fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide + (dispatchDigest ? ` ${dispatchDigest}` : '');
   const isRootDispatch = opts.intent === 'request' && !opts.replyTo;
+  let fullText = (tags.length ? `${tags.join(' ')} ${opts.body}` : opts.body) + guide;
+  let metadata;
+  if (opts.spec || opts.budget) {
+    if (!isRootDispatch) throw new Error('--spec and --budget apply to new assignments only.');
+    const { prepareAssignment } = await import('./bridge/contract-checks.mjs');
+    ({ message: fullText, metadata } = prepareAssignment({ ...opts, body: fullText, startedAt }));
+  }
+  if (dispatchDigest) fullText += ` ${dispatchDigest}`;
   // R14: new work is not handed to a bird whose harness account is out of capacity. A reply, an ack or a note
   // (anything that is not a new request) still goes through: the bird can read it when it is back.
   if (isRootDispatch && !opts.force) {
     const { dispatchRefusal } = await import('./bridge/harness-capacity.mjs');
     let nativeSessions = {};
     try { nativeSessions = JSON.parse(readFileSync(AGY_SESSIONS_FILE, 'utf-8')) || {}; } catch {}
-    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster: readRosterSafe(), nativeSessions });
+    roster ??= readRosterSafe();
+    const refused = dispatchRefusal(RUNTIME_DIR, opts.targets, { roster, nativeSessions });
     if (refused) throw new Error(refused);
   }
   const out = await runFastSend({
+    dispatch: { local: opts.local, roster },
     targets: opts.targets,
     thread: opts.thread,
     intent: opts.intent,
@@ -1579,7 +1721,7 @@ async function cmdDispatch(args) {
     wait: opts.wait,
     waitTimeoutMs: opts.waitTimeoutMs,
   });
-  console.log(JSON.stringify(out));
+  console.log(JSON.stringify(metadata ? { ...out, ...metadata } : out));
   // R16: a new task that does not say its outcome is sent as written; its lead reads one line of advice
   // on stderr (stdout stays the receipt). The bird is told to ask once when the outcome is missing.
   // The task is already sent: advice that cannot be worked out is dropped, never an error.
@@ -1776,10 +1918,22 @@ async function cmdHandoff(args) {
 // GUESS: share what you found, show why you believe it, leave room for another explanation.
 async function cmdFinding(args) {
   const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--dry-run] -- '<what you found>'\n"
+    + '       ./starling finding --library [--thread <t>] [--swarm <id>] [--json]\n'
     + '       Without --evidence it is posted as a GUESS. --dry-run prints the post and sends nothing.';
   const sep = args.indexOf('--');
   const flags = sep < 0 ? args : args.slice(0, sep);
   if (flags.includes('--help') || flags.includes('-h')) return console.log(usage);
+  const library = flags.includes('--library') || flags.includes('--vetted');
+  if (library) {
+    const json = flags.includes('--json');
+    const val = name => { const i = flags.indexOf(name); return i >= 0 && i + 1 < flags.length ? flags[i + 1] : ''; };
+    const thread = val('--thread').replace(/^#/, '');
+    const swarm = val('--swarm');
+    const events = await readJournalEvents(swarm);
+    const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+    const lib = vettedLibrary(events, { thread });
+    return console.log(json ? JSON.stringify(lib, null, 2) : formatVettedLibrary(lib));
+  }
   const dryRun = flags.includes('--dry-run');
   const opts = parseSendFlags(args.filter((tok, i) => !(tok === '--dry-run' && (sep < 0 || i < sep))));
   if (!opts.body || !opts.thread || opts.targets.length) throw new Error(usage);
@@ -2888,10 +3042,21 @@ async function verifySmoke(wantJson) {
   setTimeout(() => process.exit(), 2000).unref();
 }
 
+function suiteFailure(err) {
+  const output = String(err.stderr || err.stdout || err.message || err).trim();
+  if (output.length <= 400) return output;
+  // Long node:test reports often start with pages of passing checks. Prefer the
+  // final spec reporter failure block, or the first failed TAP test on older Node.
+  const summary = output.lastIndexOf('✖ failing tests:');
+  const start = summary >= 0 ? summary : output.search(/^(?:not ok \d+\b|✖ )/m);
+  return output.slice(Math.max(0, start)).slice(0, 400);
+}
+
 async function cmdVerify(args) {
   const wantJson = args.includes('--json');
   if (args.includes('--smoke')) return verifySmoke(wantJson);
-  const suites = [
+  const quick = args.includes('--quick');
+  const fullSuites = [
     ['ui/validate-ui.mjs', join(ROOT, 'ui', 'validate-ui.mjs')],
     ['ui/token-refresh.test.mjs', join(ROOT, 'ui', 'token-refresh.test.mjs')],
     ...(existsSync(join(ROOT, 'ui', 'flock-stage.test.mjs'))
@@ -3054,6 +3219,7 @@ async function cmdVerify(args) {
     ['bridge/launch-failed.test.mjs', join(ROOT, 'bridge', 'launch-failed.test.mjs')],
     // R16: the six labelled lines of a task, and the advice for a task with no outcome.
     ['bridge/assignment.test.mjs', join(ROOT, 'bridge', 'assignment.test.mjs')],
+    ['validation/contract-checks.test.mjs', join(ROOT, 'validation', 'contract-checks.test.mjs')],
     ['validation/undelivered-and-idle.test.mjs', join(ROOT, 'validation', 'undelivered-and-idle.test.mjs'), 120000],
     ...(existsSync(join(ROOT, 'adapter', 'outside-recipients.test.mjs'))
       ? [['adapter/outside-recipients.test.mjs', join(ROOT, 'adapter', 'outside-recipients.test.mjs')]]
@@ -3076,6 +3242,15 @@ async function cmdVerify(args) {
       : []),
   ];
 
+  // A fresh clone can run these without runtime/, a listening socket, hcom or a harness.
+  // Reuse the full suite's timeouts. If a guarded file is missing, still try it so the
+  // caller gets a failure naming the file instead of passing with fewer checks.
+  const suites = quick ? [
+    'ui/validate-ui.mjs', 'ui/flock-stage.test.mjs', 'adapter/acceptance.test.mjs', 'adapter/ams.test.mjs',
+    'bridge/assignment.test.mjs', 'bridge/goal-ties.test.mjs', 'bridge/recovery-policy.test.mjs',
+    'validation/docs-commands.test.mjs',
+  ].map(file => fullSuites.find(([name]) => name === file) ?? [file, join(ROOT, file)]) : fullSuites;
+
   const results = [];
   const tStart = performance.now();
   // A busy machine (a running swarm is one) can push a healthy suite past its cap. A suite that times
@@ -3095,11 +3270,12 @@ async function cmdVerify(args) {
       return {
         ok: false,
         timedOut: err.code === 'ETIMEDOUT',
-        error: String(err.stderr || err.stdout || err.message || err).trim().slice(0, 400),
+        error: suiteFailure(err),
       };
     }
   };
-  if (!wantJson) console.log(`Running ${suites.length} suites, one at a time. Each is printed as it finishes.`);
+  const label = quick ? 'quick ' : '';
+  if (!wantJson) console.log(`Running ${suites.length} ${label}suites, one at a time. Each is printed as it finishes.`);
   for (const [name, scriptPath, baseTimeout = 25000] of suites) {
     const timeout = Math.round(baseTimeout * scale);
     const t0 = performance.now();
@@ -3117,18 +3293,18 @@ async function cmdVerify(args) {
     // Printed now, not at the end: the whole run takes minutes.
     const r = results.at(-1);
     if (r.ok) console.log(`  [${r.slow ? 'SLOW' : 'PASS'}] ${r.name.padEnd(34)} (${r.ms}ms) — ${r.tail}`);
-    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}`);
+    else console.error(`  [FAIL] ${r.name.padEnd(34)} (${r.ms}ms)\n    ${r.error}\n    Rerun: node ${r.name}`);
   }
   const totalMs = Math.round(performance.now() - tStart);
   const passed = results.filter(r => r.ok).length;
   const ok = passed === results.length;
   const slowCount = results.filter(r => r.slow).length;
   const summary = ok
-    ? `PASS: All ${results.length}/${results.length} Starling verification suites passed in ${totalMs}ms${slowCount ? ` (${slowCount} slow: passed on a rerun; the machine is busy)` : ''}.`
-    : `FAIL: ${passed}/${results.length} suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
+    ? `PASS: All ${results.length}/${results.length} Starling ${label}verification suites passed in ${totalMs}ms${slowCount ? ` (${slowCount} slow: passed on a rerun; the machine is busy)` : ''}.`
+    : `FAIL: ${passed}/${results.length} ${label}suites passed (${results.filter(r => !r.ok).map(r => r.name).join(', ')} failed).`;
 
   if (wantJson) {
-    console.log(JSON.stringify({ ok, passed, total: results.length, totalMs, summary, suites: results }, null, 2));
+    console.log(JSON.stringify({ ok, ...(quick && { quick }), passed, total: results.length, totalMs, summary, suites: results }, null, 2));
   } else {
     console.log(summary);
   }
@@ -3870,6 +4046,8 @@ async function cmdAms(args) {
   let checkCmd = '';
   let forceJudge = false;
   let panelMode = false;
+  let isolatedMode = false;
+  let withLibrary = false;
   let wantJson = false;
   let swArg = '';
   let fromReview = '';
@@ -3885,6 +4063,8 @@ async function cmdAms(args) {
     else if (t === '--force') forceJudge = true;
     else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
     else if (t === '--panel') panelMode = true;
+    else if (t === '--isolated') isolatedMode = true;
+    else if (t === '--with-library') withLibrary = true;
     else if (t === '--json' && mode === 'panel') wantJson = true;
     else cleanedArgs.push(t);
   }
@@ -3999,28 +4179,37 @@ async function cmdAms(args) {
   const thread = parsed.thread || `ams-${mode}`;
 
   if (mode === 'explore') {
-    // AMS Phase 1 (March 1991 + Finding 1 Anti-Groupthink): isolated single-recipient dispatches!
+    // AMS Phase 1 (March 1991 + Zollman transient diversity): isolated single-recipient dispatches!
+    let libraryPacket = '';
+    if (withLibrary) {
+      const events = await readJournalEvents(swArg);
+      const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+      libraryPacket = formatVettedLibrary(vettedLibrary(events));
+    }
     const receipts = [];
     for (const explorer of parsed.targets) {
+      const targetThread = isolatedMode ? `${thread}--${explorer}` : thread;
       const prompt = [
-        `[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)`,
+        `[phase: explore] ${isolatedMode ? 'ISOLATED' : 'DECOUPLED'} EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)`,
+        isolatedMode ? `[isolated-explore: ${thread}]` : '',
         parsed.task ? `Task: ${parsed.task}` : '',
-        `Work independently without reading peers' in-progress drafts. Challenge your own initial assumption (Devils advocacy), then reply on #${thread} starting with:`,
+        `Work independently without reading peers' in-progress drafts. Challenge your own initial assumption (Devils advocacy), then reply on #${targetThread} starting with:`,
         `CANDIDATE: <your strongest thesis & concrete plan> (plus 1 distinct fallback alternative).`,
+        libraryPacket ? `\n${libraryPacket}` : '',
         ``,
         parsed.body,
       ].filter(Boolean).join('\n');
       const r = await runFastSend({
         targets: [explorer],
-        thread,
+        thread: targetThread,
         intent: 'request',
         body: prompt,
         explicitAs: parsed.asHandle,
         updateLeadOnRootRequest: receipts.length === 0,
       });
-      receipts.push({ explorer, ...r });
+      receipts.push({ explorer, thread: targetThread, ...r });
     }
-    console.log(JSON.stringify({ ok: true, amsPhase: 'explore', topology: 'decoupled', thread, dispatches: receipts }));
+    console.log(JSON.stringify({ ok: true, amsPhase: 'explore', topology: isolatedMode ? 'isolated' : 'decoupled', thread, isolated: isolatedMode, withLibrary, dispatches: receipts }));
     return;
   }
 
@@ -4143,17 +4332,25 @@ const CLI_COMMANDS = {
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json] [--redact]', { switches: '--json --redact' }],
   down: [''],
-  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
-    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--no-board|--headless] [--ghostty] [--restart-bridge] [--force]', {
+    switches: '--trust --no-board --headless --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
-  status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
+  status: ['[--swarm <id> | --all | --find <text>] [--refresh] [--json]', {
+    switches: `${SNAPSHOT_SWITCHES} --all -a`, values: `${ENDPOINT_OPTIONS} --find -f`,
+    more: '  --all, -a       List all swarms, including archived ones, with board links.\n  --find, -f      Search by ID, name, goal headline, lead or status.',
+  }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
   ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
   recover: ['<plan.json> [--check] [--json]', { min: 1, max: 1, noun: 'trusted recovery plan', switches: '--check --json',
     more: 'Run the plan’s trusted verifier and request repairs from local Codex and Claude CLIs. Source files stay untouched.\n  --check  Only verify the original files. No model calls.\n  See docs/recovery.md for the plan and verifier format.' }],
-  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--wait] [--timeout <sec>] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force', values: `${SEND_VALUES} --swarm`, message: 'target',
-    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)' }],
+  cases: ['<dimensions-json>', { min: 1, max: 1, noun: 'JSON dimensions',
+    more: 'Generate pairwise test inputs. Example: ./starling cases \'{"size":[0,1,2],"mode":["new","old"]}\'' }],
+  dispatch: ['@<agent> [@<agent2> ...] [--swarm <id>] [--as <handle>] [--thread <t>] [--intent <request|inform|ack>] [--reply-to <id>] [--task "..."] [--artifact "..."] [--spec <file>] [--budget <sec>] [--wait] [--timeout <sec>] [--local] [--force] -- "<message>"', { ...SEND_FLAGS, switches: '--wait --force --local', values: `${SEND_VALUES} --swarm --spec --budget`, message: 'target',
+    more: 'A task (--task) says in its message, as labelled lines: Outcome: Role: First: Ask: Report as: Not yours: (templates/ASSIGNMENT.md)\n'
+      + '  --spec <file>     Include the full UTF-8 file in the assignment and shared journal (up to 24,000 bytes).\n'
+      + '  --budget <sec>    Plan review at 70% and stop edits at 90%. Accepts a prior clock.deadline in UTC.\n'
+      + '  --local           Use the local hcom mailbox directly. Check the thread before retrying an uncertain send.' }],
   wait: ['[--after <id>] [--from a,b] [--exclude-from a,b] [--for-me|--to <handle>] [--thread <t>] [--reply-to <id>] [--intent <intent>] [--type <event-type>] [--timeout <sec>]', {
     switches: '--for-me', values: '--after --after-id --from --exclude-from --to --thread --reply-to --intent --type --timeout',
   }],
@@ -4164,8 +4361,8 @@ const CLI_COMMANDS = {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
-  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" (without evidence, posts a GUESS)', {
-    ...SEND_FLAGS, switches: '--wait --dry-run', values: `${SEND_VALUES} --evidence --doubt`, required: ['--thread'], message: 'body',
+  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
+    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`, required: ['--thread|--library|--vetted'],
   }],
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
@@ -4174,7 +4371,7 @@ const CLI_COMMANDS = {
     switches: '--dry-run', values: '--swarm --as', min: 1, max: 1, noun: '@<bird>',
   }],
   bench: ['[--json]', { switches: '--json' }],
-  verify: ['[--smoke] [--json] (the full test suite; --smoke runs two quick checks instead)', { switches: '--json --smoke' }],
+  verify: ['[--quick|--smoke] [--json] (full suite by default, --quick uses Node and Bash, --smoke checks installed hcom and the demo)', { switches: '--json --quick --smoke' }],
   git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   new: ['[--url]', { switches: '--url' }],
@@ -4198,7 +4395,7 @@ const WORK_FLAGS = { values: '--swarm --as --thread' };
 const CLI_GROUPS = {
   ams: {
     status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
-    explore: ['@<agent> [@<agent2> ...] [--thread <t>] -- "<problem>"', { ...AMS_FLAGS, message: 'target' }],
+    explore: ['@<agent> [@<agent2> ...] [--thread <t>] [--isolated] [--with-library] -- "<problem>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --isolated --with-library`, message: 'target' }],
     // Blind cross-review of the explore candidates (adapter/council-cli.mjs): start with @reviewers, then status, then decide.
     review: ['@<r1> @<r2> --thread <explore-thread> [--check "..."] [--quorum N] [--swarm <id>] [--force] | status --thread <t> [--json] | decide --thread <t> -- "CHOSEN: <id> [OVERRIDE: why]"', {
       switches: '--force --json', values: '--thread --check --quorum --swarm --seed --as --from', tail: true, max: Infinity, required: ['--thread'],
@@ -4330,7 +4527,7 @@ function validateInvocation([command = 'status', ...args]) {
     if (!arg.startsWith('-')) { positions.push(arg); continue; }
     const inline = sub === 'demo' && arg.includes('=');
     const flag = inline ? arg.slice(0, arg.indexOf('=')) : arg;
-    if (!inline && switches.includes(flag)) continue;
+    if (!inline && switches.includes(flag)) { options.set(flag, '1'); continue; }
     if (!values.includes(flag)) cliUsageError(label, `Unknown option ${JSON.stringify(arg)}.`);
     const value = inline ? arg.slice(flag.length + 1) : tokens[++i];
     if (!value?.trim() || (!inline && /^-\D/.test(value))) cliUsageError(label, `Missing value for ${flag}.`);
@@ -4345,8 +4542,14 @@ function validateInvocation([command = 'status', ...args]) {
   if (sub === 'spawn' && !['claude', 'codex', 'antigravity', 'agy'].includes((before[0] || '').toLowerCase())) {
     cliUsageError(label, 'Specify claude, codex, or antigravity before the options.');
   }
+  if (sub === 'verify' && before.includes('--quick') && before.includes('--smoke')) {
+    cliUsageError(label, 'Choose either --quick or --smoke.');
+  }
   if (sub === 'end' && !positions.length && !options.has('--swarm') && !swarmOfCwd()) {
     cliUsageError(label, 'Missing swarm id. Pass --swarm <id>, or run it from the swarm\'s folder.');
+  }
+  if (sub === 'status' && options.has('--swarm') && before.some(arg => ['--all', '-a', '--find', '-f'].includes(arg))) {
+    cliUsageError(label, 'Choose --swarm for one swarm or --all / --find for the directory.');
   }
   if (sub === 'up') for (const flag of ['--claude', '--codex', '--antigravity']) {
     if (options.has(flag) && (!/^\d+$/.test(options.get(flag)) || !Number.isSafeInteger(Number(options.get(flag))))) cliUsageError(label, `${flag} requires a non-negative integer.`);
@@ -4400,8 +4603,15 @@ async function runStarling() {
     }
     return;
   }
-  // The demo and room move manage their own state. Help and argument errors never initialize runtime.
-  if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move')) {
+  if (sub === 'cases') {
+    const { pairwiseCases } = await import('./bridge/contract-checks.mjs');
+    let dimensions;
+    try { dimensions = JSON.parse(rest[0]); } catch { throw new Error('Enter dimensions as a valid JSON object.'); }
+    console.log(JSON.stringify(pairwiseCases(dimensions)));
+    return;
+  }
+  // Quick checks need no state. The demo and room move manage their own.
+  if (sub !== 'demo' && !(sub === 'swarm' && rest[0] === 'move') && !(sub === 'verify' && rest.includes('--quick'))) {
     mkdirSync(join(RUNTIME_DIR, 'hcom-state'), { recursive: true });
   }
   if (sub === 'up') await cmdUp(rest);
@@ -4423,11 +4633,17 @@ async function runStarling() {
   else if (sub === 'lead') await cmdLead(rest);
   else if (sub === 'status') {
     let swArg = '';
+    let find = '';
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === '--swarm') swArg = rest[++i] || '';
+      if (rest[i] === '--swarm') swArg = rest[++i].trim().toLowerCase();
+      else if (rest[i] === '--find' || rest[i] === '-f') find = rest[++i];
+    }
+    if (find || rest.includes('--all') || rest.includes('-a')) {
+      const directory = await loadStatusSnapshot(rest.includes('--refresh'), '', 'directory');
+      return printStatusDirectory(directory, find, rest.includes('--json'));
     }
     swArg ||= swarmOfCwd();
-    const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg);
+    const snap = await loadStatusSnapshot(rest.includes('--refresh'), swArg, rest.includes('--json') ? '' : 'human');
     // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
     const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
     snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));

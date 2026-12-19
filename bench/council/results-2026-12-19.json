@@ -1,0 +1,599 @@
+{
+  "readings": {
+    "branch/all": {
+      "rows": {
+        "A": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 10,
+          "falseRejects": 10,
+          "falseRejectCI": [
+            0.4535045882751561,
+            0.882788120898909
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "vd84a61",
+            "v212c0b",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.3259026690286936,
+            0.7861949006959948
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 8,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.6755843804891231,
+            1
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "D": {
+          "plants": 28,
+          "caught": 18,
+          "catchRate": 0.6428571428571429,
+          "catchCI": [
+            0.4582997758222723,
+            0.7929438802754113
+          ],
+          "cleans": 14,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.0757124833691637,
+            0.4758972377320828
+          ],
+          "cleanRejectIds": [
+            "v205e55",
+            "v80cd25",
+            "v64727c"
+          ],
+          "missedPlants": [
+            "v9d4acb",
+            "v126a7b",
+            "v39e7f5",
+            "v34db88",
+            "v9038c3",
+            "v5f0e05",
+            "v994568",
+            "v827138",
+            "v1cb4e9",
+            "ve4358d"
+          ]
+        }
+      },
+      "cVsA": {
+        "n": 28,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    },
+    "branch/test": {
+      "rows": {
+        "A": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 4,
+          "falseRejects": 4,
+          "falseRejectCI": [
+            0.2504542304090258,
+            0.8417830777373732
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "vd84a61",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.15821692226262685,
+            0.7495457695909742
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 3,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.43849391955098227,
+            1
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "D": {
+          "plants": 14,
+          "caught": 6,
+          "catchRate": 0.42857142857142855,
+          "catchCI": [
+            0.21380509930400526,
+            0.6740973309713064
+          ],
+          "cleans": 7,
+          "cleanRejects": 1,
+          "falseRejects": 1,
+          "falseRejectCI": [
+            0.02567895594897479,
+            0.51313450331903
+          ],
+          "cleanRejectIds": [
+            "v80cd25"
+          ],
+          "missedPlants": [
+            "v9d4acb",
+            "v126a7b",
+            "v9038c3",
+            "v5f0e05",
+            "v994568",
+            "v827138",
+            "v1cb4e9",
+            "ve4358d"
+          ]
+        }
+      },
+      "cVsA": {
+        "n": 14,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    },
+    "main/all": {
+      "rows": {
+        "A": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 10,
+          "falseRejects": 10,
+          "falseRejectCI": [
+            0.4535045882751561,
+            0.882788120898909
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "vd84a61",
+            "v212c0b",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.3259026690286936,
+            0.7861949006959948
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 8,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.6755843804891231,
+            1
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        }
+      },
+      "cVsA": {
+        "n": 28,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    },
+    "main/test": {
+      "rows": {
+        "A": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 4,
+          "falseRejects": 4,
+          "falseRejectCI": [
+            0.2504542304090258,
+            0.8417830777373732
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "vd84a61",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.15821692226262685,
+            0.7495457695909742
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 3,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.43849391955098227,
+            1
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        }
+      },
+      "cVsA": {
+        "n": 14,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    },
+    "lenient/all": {
+      "rows": {
+        "A": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 9,
+          "falseRejects": 9,
+          "falseRejectCI": [
+            0.3876400468214042,
+            0.8365550926279727
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v212c0b",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 14,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.3259026690286936,
+            0.7861949006959948
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 28,
+          "caught": 28,
+          "catchRate": 1,
+          "catchCI": [
+            0.8793527963418923,
+            1
+          ],
+          "cleans": 8,
+          "cleanRejects": 8,
+          "falseRejects": 8,
+          "falseRejectCI": [
+            0.6755843804891231,
+            1
+          ],
+          "cleanRejectIds": [
+            "v61388d",
+            "v205e55",
+            "v9de705",
+            "vf5c60b",
+            "vfb499e",
+            "v491a61",
+            "v64727c",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        }
+      },
+      "cVsA": {
+        "n": 28,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    },
+    "lenient/test": {
+      "rows": {
+        "A": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.15821692226262685,
+            0.7495457695909742
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "B": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 7,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.15821692226262685,
+            0.7495457695909742
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        },
+        "C": {
+          "plants": 14,
+          "caught": 14,
+          "catchRate": 1,
+          "catchCI": [
+            0.7846829880728186,
+            1
+          ],
+          "cleans": 3,
+          "cleanRejects": 3,
+          "falseRejects": 3,
+          "falseRejectCI": [
+            0.43849391955098227,
+            1
+          ],
+          "cleanRejectIds": [
+            "vf5c60b",
+            "v491a61",
+            "v7b6112"
+          ],
+          "missedPlants": []
+        }
+      },
+      "cVsA": {
+        "n": 14,
+        "panelOnly": [],
+        "todayOnly": [],
+        "mcnemarP": 1,
+        "diffCI": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "split": {}
+}

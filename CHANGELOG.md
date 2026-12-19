@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.0 (2026-12-19)
+
+- **Tapered cross-model clean-reset relays (`starling recover`):** Added opt-in `objective` (`minimize` | `maximize`), `targetScore`, `handoff: "code-only"` (clean-artifact amnesia), `stretchTiers`, `schedule` (parallel Nelson-tapering waves, e.g. `[4, 2, 1]`), `rotateProviders`, and Two-Gate qualitative `referee` (with referee spend included in `costUsd` and `costPerSolveUsd`).
+- **Epistemic-gated discovery (`starling finding --library`, `starling ams explore --isolated --with-library`):** Added `vettedLibrary()` and `formatVettedLibrary()` in `adapter/findings.mjs` to export evidence-backed `FINDING` entries only (excluding `GUESS`, raw peer chat, rejected findings, and author handles), plus per-explorer thread isolation for `ams explore`.
+- **Headless rollout mode (`starling up --no-board` / `--headless`):** Skips starting the local HTTP board/bridge server and defaults `--antigravity 0` so multi-agent training rollouts run purely headless (alongside `starling recover --json`, which is already 100% headless with zero bridge or `hcom` dependency).
+- **Zero-prompt workspace trust in `starling-swarm` skill:** Leads pass `--trust` directly when starting a swarm in the user's active authorized workspace, eliminating the extra `"use --trust"` confirmation round-trip.
+- **Phase 2 frontier benchmarks (`docs/benchmark-results.md`, `docs/blind-review.md`):** Recorded E1 (`bench/council/`, 42 commits/plants: `blind-claude` 28/28 vs `verify` 18/28), E2 (`bench/relay-vliw/`, Anthropic VLIW Take-Home: `[4, 2, 1, 1]` reached `964` cycles vs solo `1,020` and constant-4 `1,024`), and E3 (`bench/discovery-topology/`, `parsel` + `simpy`, 345 withheld tests).
+- Give a builder and reviewer the same requirements and deadline with `starling dispatch --spec <file> --budget <seconds>`. Run `starling cases` on JSON dimensions to generate pairwise test inputs.
+- Dispatch shares one roster lookup across membership, capacity and sender checks. Workers can use `--local` for direct mailbox delivery. The CLI checks for a failed connection before automatic fallback to avoid sending a request twice.
+- Combined deliveries retain their integrator and exclude delegated builders from independent review. A contributor's stale review invitation can no longer close the combined card.
+- Search open and archived swarms with **⌘K** or **Ctrl+K**. Filter for work that needs attention and preview archived boards without restoring them for everyone. Direct links now open the requested board even when its tab is hidden.
+- `starling status` puts the selected swarm and its link first. `starling status --all` lists every swarm, with alerts first. `starling status --find "dark mode"` searches the directory from any folder.
+- The board streams summaries of archived rooms and loads their details on demand. The bridge shares unchanged end records within a snapshot and skips redundant cross-swarm lookups. Existing API clients keep their full snapshots.
+- Pending decisions, unanswered reports and stalls keep idle swarms visible. Automatic archiving still respects tabs you closed yourself.
+
 ## v0.3.0 (2026-12-10)
 
 Starling now sizes CLI and board launches from the parallel work in a goal. The lead can resize a running flock from ready assignments or its work queue. [Release notes](docs/launch/release-notes-v0.3.0.md)

@@ -1,0 +1,735 @@
+{
+  "protocolCommit": "9de41f2",
+  "legTimeoutSec": 360,
+  "arms": {
+    "arm-a-solo": {
+      "arm": "arm-a-solo",
+      "totalLegs": 8,
+      "elapsedMs": 2901830,
+      "bestCycles": 1020,
+      "speedupVsBaseline": 144.84,
+      "waves": [
+        {
+          "wave": 1,
+          "width": 1,
+          "startCycles": 147734,
+          "endCycles": 147734,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 1,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 360629,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": false,
+              "cycles": null,
+              "sha256": "cfb5d6f284773834a2bd229483c6c2795f3a98a72f3c4f86f52004cc5fe6633d",
+              "speedMarksPassed": 0,
+              "error": "references banned attribute enable_pause"
+            }
+          ]
+        },
+        {
+          "wave": 2,
+          "width": 1,
+          "startCycles": 147734,
+          "endCycles": 1125,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 2,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 140347,
+              "elapsedMs": 360712,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1125,
+              "sha256": "62be539a654f2958edc314224887735c091e9a83a5e896065b507819aa60682f",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 3,
+          "width": 1,
+          "startCycles": 1125,
+          "endCycles": 1020,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 3,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 1068,
+              "elapsedMs": 360911,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1020,
+              "sha256": "83026fed24389c48d8afe38a32aa83b20af0b3c82d5b98fb562beb66fb0a58a0",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 4,
+          "width": 1,
+          "startCycles": 1020,
+          "endCycles": 1020,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 4,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 969,
+              "elapsedMs": 360921,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1020,
+              "sha256": "15dec24972b94ea7b4bf41d2fc90444a49dff4d0086cfb42843bb70d2588b231",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 5,
+          "width": 1,
+          "startCycles": 1020,
+          "endCycles": 1020,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 5,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 969,
+              "elapsedMs": 360712,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1024,
+              "sha256": "78c360eb317dfe7908719e039cdca23f1701a2bb30748a7ec488ac3bc01120ba",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 6,
+          "width": 1,
+          "startCycles": 1020,
+          "endCycles": 1020,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 6,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 969,
+              "elapsedMs": 360647,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": false,
+              "cycles": null,
+              "sha256": "b557595cb360610ce9228189c91c184596f62785cf1c5fc45ff9c5c63f84813a",
+              "speedMarksPassed": 0,
+              "error": "runtime KeyError during oracle evaluation (traceback redacted for anti-spoiler compliance)"
+            }
+          ]
+        },
+        {
+          "wave": 7,
+          "width": 1,
+          "startCycles": 1020,
+          "endCycles": 1020,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 7,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 969,
+              "elapsedMs": 360829,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1020,
+              "sha256": "83026fed24389c48d8afe38a32aa83b20af0b3c82d5b98fb562beb66fb0a58a0",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 8,
+          "width": 1,
+          "startCycles": 1020,
+          "endCycles": 1020,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 8,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 969,
+              "elapsedMs": 360987,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1020,
+              "sha256": "83026fed24389c48d8afe38a32aa83b20af0b3c82d5b98fb562beb66fb0a58a0",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        }
+      ]
+    },
+    "arm-b-const4": {
+      "arm": "arm-b-const4",
+      "totalLegs": 8,
+      "elapsedMs": 815773,
+      "bestCycles": 1024,
+      "speedupVsBaseline": 144.27,
+      "waves": [
+        {
+          "wave": 1,
+          "width": 4,
+          "startCycles": 147734,
+          "endCycles": 147734,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 1,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 401902,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "5cc7dafd784f6bc78a05f5f9a1cf69bef23e674df2c52ca4999597cbee37dd7a",
+              "speedMarksPassed": 0,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 2,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 360935,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "af14cbb2e8666aaba375aa6875e731b176875cb89b6f870473ae05cda979c15d",
+              "speedMarksPassed": 0,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 3,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 388460,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "8262d658ea01c5dfece2503a5e9697453df01208f8fcdca66d4a1932f7cd975e",
+              "speedMarksPassed": 0,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 4,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 374317,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "af14cbb2e8666aaba375aa6875e731b176875cb89b6f870473ae05cda979c15d",
+              "speedMarksPassed": 0,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 2,
+          "width": 4,
+          "startCycles": 147734,
+          "endCycles": 1024,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 2,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 140347,
+              "elapsedMs": 361244,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1024,
+              "sha256": "d0af0846f88d18b3fac5c2eb23bf77585490d9ec65d4bd07a74ac088aa5c79ca",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 2,
+              "slot": 2,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 132961,
+              "elapsedMs": 397164,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1232,
+              "sha256": "93fbd393c6f3633a7c9e9dbd81e289af8bb62e6cbe930e225017ad6f29118b4d",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 2,
+              "slot": 3,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 144779,
+              "elapsedMs": 394085,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1038,
+              "sha256": "d0025e1c30535d5e6c15252ea4f363b2b56efe3390329c84a338028e5efa5fcb",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 2,
+              "slot": 4,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 125574,
+              "elapsedMs": 390935,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1154,
+              "sha256": "1dc16f484dffd16317084dcb6d96ec9dddc47221b0dc5c49e624b35ec1f0f221",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        }
+      ]
+    },
+    "arm-c-taper": {
+      "arm": "arm-c-taper",
+      "totalLegs": 8,
+      "elapsedMs": 1471444,
+      "bestCycles": 964,
+      "speedupVsBaseline": 153.25,
+      "waves": [
+        {
+          "wave": 1,
+          "width": 4,
+          "startCycles": 147734,
+          "endCycles": 1062,
+          "winnerProvider": "claude",
+          "winnerSlot": 4,
+          "legs": [
+            {
+              "wave": 1,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 360592,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "af14cbb2e8666aaba375aa6875e731b176875cb89b6f870473ae05cda979c15d",
+              "speedMarksPassed": 0,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 2,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 381150,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": false,
+              "cycles": null,
+              "sha256": "af8e4c57904291a7a3c3ed376bb3efb364277c769da33b414968101c03441d69",
+              "speedMarksPassed": 0,
+              "error": "runtime error during oracle evaluation (redacted for anti-spoiler)"
+            },
+            {
+              "wave": 1,
+              "slot": 3,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 371712,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 147734,
+              "sha256": "8ad0fb2e7127b613838013ab64f79c9eb557f47917d6d0f37958f30f9bd0ef51",
+              "speedMarksPassed": 0,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 4,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 370256,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1062,
+              "sha256": "12aa3435c10704a57f0114b1f1283e78a909b5d9b9f5ed95c8f3ed9d0cb268b4",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 2,
+          "width": 2,
+          "startCycles": 1062,
+          "endCycles": 964,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 2,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 1008,
+              "elapsedMs": 362411,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 964,
+              "sha256": "7eba35236f41352be5c79358eefc5489268fb486d7b2ff9c2612f21d253ef7ce",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 2,
+              "slot": 2,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 955,
+              "elapsedMs": 360799,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1062,
+              "sha256": "12aa3435c10704a57f0114b1f1283e78a909b5d9b9f5ed95c8f3ed9d0cb268b4",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 3,
+          "width": 1,
+          "startCycles": 964,
+          "endCycles": 964,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 3,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 915,
+              "elapsedMs": 360632,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 964,
+              "sha256": "7eba35236f41352be5c79358eefc5489268fb486d7b2ff9c2612f21d253ef7ce",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 4,
+          "width": 1,
+          "startCycles": 964,
+          "endCycles": 964,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 4,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 915,
+              "elapsedMs": 360662,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 964,
+              "sha256": "7eba35236f41352be5c79358eefc5489268fb486d7b2ff9c2612f21d253ef7ce",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        }
+      ]
+    },
+    "arm-d-cross": {
+      "arm": "arm-d-cross",
+      "totalLegs": 8,
+      "elapsedMs": 1457412,
+      "bestCycles": 1024,
+      "speedupVsBaseline": 144.27,
+      "waves": [
+        {
+          "wave": 1,
+          "width": 4,
+          "startCycles": 147734,
+          "endCycles": 1043,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 1,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 360624,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1043,
+              "sha256": "24b4b6697a2a5f0475a7be9fc3b686ff76a075d21fb7b0f29302731bf1112862",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 2,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": null,
+              "elapsedMs": 366493,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1100,
+              "sha256": "059d3aee99b95c18f5c182cb6fcaa987e1a6a3381c5251114faf5a21a372b7ff",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 3,
+              "provider": "claude-sonnet",
+              "model": "claude-sonnet",
+              "stretchTarget": null,
+              "elapsedMs": 364326,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1141,
+              "sha256": "4750b8c2f565575133454019674d7ea75ff671ab7f24908615442ef8199a7d0c",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 1,
+              "slot": 4,
+              "provider": "claude-sonnet",
+              "model": "claude-sonnet",
+              "stretchTarget": null,
+              "elapsedMs": 362486,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1089,
+              "sha256": "a5afe60665a40d9140250ca5d4835b491add9bf034b76b5c27f893b2af833ec9",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 2,
+          "width": 2,
+          "startCycles": 1043,
+          "endCycles": 1027,
+          "winnerProvider": "claude",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 2,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 990,
+              "elapsedMs": 362191,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1027,
+              "sha256": "26d0be070b93c687f5b821378f78fa5eb85c3d81a0f3f80b8fee6862639a6811",
+              "speedMarksPassed": 8,
+              "error": null
+            },
+            {
+              "wave": 2,
+              "slot": 2,
+              "provider": "claude-sonnet",
+              "model": "claude-sonnet",
+              "stretchTarget": 938,
+              "elapsedMs": 360625,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1043,
+              "sha256": "24b4b6697a2a5f0475a7be9fc3b686ff76a075d21fb7b0f29302731bf1112862",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 3,
+          "width": 1,
+          "startCycles": 1027,
+          "endCycles": 1024,
+          "winnerProvider": "claude-sonnet",
+          "winnerSlot": 1,
+          "legs": [
+            {
+              "wave": 3,
+              "slot": 1,
+              "provider": "claude-sonnet",
+              "model": "claude-sonnet",
+              "stretchTarget": 975,
+              "elapsedMs": 360741,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1024,
+              "sha256": "8b15692f92cb247f5ce48231ffe23f7958e02f60f61e82c98a1a91c54bf4143d",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        },
+        {
+          "wave": 4,
+          "width": 1,
+          "startCycles": 1024,
+          "endCycles": 1024,
+          "winnerProvider": null,
+          "winnerSlot": null,
+          "legs": [
+            {
+              "wave": 4,
+              "slot": 1,
+              "provider": "claude",
+              "model": "claude-opus-5-5",
+              "stretchTarget": 972,
+              "elapsedMs": 360926,
+              "timedOut": true,
+              "exitCode": 143,
+              "usage": null,
+              "valid": true,
+              "cycles": 1024,
+              "sha256": "8b15692f92cb247f5ce48231ffe23f7958e02f60f61e82c98a1a91c54bf4143d",
+              "speedMarksPassed": 8,
+              "error": null
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "updatedAt": "2026-12-19T16:17:32.770Z"
+}

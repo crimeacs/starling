@@ -223,3 +223,79 @@ python3 -B bench/verify_stage2.py --counterfactual      # recounts tokens from t
 
 `verify_stage2.py` needs the run's transcripts and the workspaces in `/private/tmp/starling-stage2-perf/`. Where the workspaces
 have been cleaned up, it falls back to pinned file hashes and their verified cycle counts.
+
+## 6. Timed Codex comparisons and a review diagnostic
+
+**Native Codex won the December 10 circuit run by one strict checkpoint.** Starling and native Codex both failed the WideSWE Actions task. The December 12 diagnostic shows which circuit mistakes another review could catch with extra time. A new matched trial is needed to measure the effect under the original limit.
+
+### Original paired runs, December 10, 2026
+
+The circuit run used SlopCodeBench `circuit_eval`, dataset `5d067d6c497180081949cb9c0dc4502c9d750b1b`, fixtures `ba1f7fec544dae4ff274d2447d9b65aebfbc5196`, and Starling `cfd6a08`. Both arms used GPT-6.2 Sol high, one lead, two workers and 240 seconds per checkpoint. Strict means every current and earlier test passed on the saved snapshot. Native passed 4/8 in 1,594 seconds of work, Starling 3/8 in 1,708 seconds. Recorded work includes early finishes. A failed dispatch before the fourth Starling checkpoint was checked for non-delivery and the team received a fresh timebox. The two arms shared a host.
+
+In the WideSWE Docker Actions pilot at release `1ed82442bfde7d7ca25d3fab69e074d318c2b783`, the same model and team sizes had 600 seconds. Starling finished in 406 seconds and native Codex in 524. Both passed 2/28 required changes and preserved 170/215 passing tests. An adapted harness had reported 46/46 checks for a Starling consumer. The unchanged callers needed their own check.
+
+### Saved submission diagnostic, December 12, 2026
+
+| Circuit checkpoint | Matched native | Matched Starling | Starling with extra review |
+|---|---:|---:|---:|
+| 1–3 | All passed | All passed | Original results retained |
+| 4 | 430/430 | 429/430 | 430/430 |
+| 5 | 456/457 | 455/457 | 457/457 |
+| 6 | 507/508 | 505/508 | 507/508 |
+| 7 | 528/529 | 526/529 | 528/529 |
+| 8 | 563/566 | 561/566 | 565/566 |
+
+The analyst had seen the failures and selected each checkpoint that introduced a new failure family (4, 5, 6, 8). Four fresh Codex reviewers received separate copies of the corresponding original submission, its public requirements through that stage and the new verification brief. They used the [pairwise input generator](guides/terminal.md#check-combinations-of-inputs) plus independently written probes. Their instructions excluded grading data, earlier answers and other runs. The separation relied on fresh contexts and instructions on a shared machine.
+
+Each reviewer then repaired its own findings on a copy without receiving grader feedback. The fixes were carried forward across refactors. The original frozen scorer reproduced 429/430 on the untouched fourth snapshot before scoring repaired copies. The result rose to 5/8 strict with additional work. One cross-format statistics mismatch remained through the last three checkpoints. The diagnostic cannot isolate the effect of the generator, briefing, model, or additional time.
+
+For the next comparison, freeze the starting revision and an unseen problem before assigning either arm. Match model, tools, concurrency, review access and time limits. Start the clock before dispatch. Count timeouts and delivery failures. Score the submitted bytes at the deadline, and keep any later repairs separate. Compare strict passes first, then regressions, time and uncached token use.
+
+The [diagnostic record](benchmark-circuit-diagnostic.json) lists the original and repaired snapshot hashes, scorer hash and results. A separate transport fixture simulated a denied loopback connection with a fake mailbox. The old CLI recorded no sends in 16 attempts. The updated CLI sent each assignment once and reduced roster reads from 80 to 16. Historical logs captured only `fetch failed`, so the underlying network error remains unknown.
+
+We also replayed 58 journal messages across two circuit threads and one WideSWE thread, using reconstructed worker availability. At the three selected incidents, the previous scheduler proposed a contributor three times. The updated scheduler proposed none and kept the original integrator on all three cards. A contributor’s verdict on one component left the combined WideSWE card open. These are regression checks on known incidents.
+
+## 7. Phase 2 Frontier Trials (December 19, 2026): Blind Council (E1), Nelson Tapering (E2), and Discovery Topology (E3)
+
+Three preregistered experiments tested Paradigm's *Swarm Scaling Laws* (`nanoclimb`, Nelson tapering + clean-artifact amnesia) and *Agentic Group Evolution* (`arXiv:2612.00750`) against Starling's new relay and epistemic-library primitives. Initial protocols were committed before live arms ran (`2be3e49`, `83af356`); all post-freeze operational departures (Codex weekly quota cap, E3's 240s call cap, and E3's withheld-test overlay fix in `c9e8c03`) are disclosed below.
+
+### E1 — Blind Council Benchmark (`bench/council/`, 42 Real Commits & Planted Defects)
+
+Raw receipt: [bench/council/results-2026-12-19.json](../bench/council/results-2026-12-19.json) (per-patch cost, timing, and clean-reject transcript breakdown are aggregated from the local `bench/council/runs/` transcripts, which stay outside git).
+
+| Arm | Plants caught (all 28) | Plants caught (test 14) | Shipped "clean" rejected (of 14) | Equiv cost (USD) | Mean wall-clock / patch |
+|---|---:|---:|---:|---:|---:|
+| `verify` (`./starling verify` alone) | `18 / 28` (`64%`) | `6 / 14` (`43%`) | `3 / 14` | `\$0.00` | — |
+| `named-claude` (Opus 5.5, author named) | **`28 / 28` (`100%`)** | **`14 / 14` (`100%`)** | `10 / 14` (`9` lenient) | `\$30.86` | `59.6s` |
+| **`blind-claude` (Opus 5.5, blind)** | **`28 / 28` (`100%`)** | **`14 / 14` (`100%`)** | **`8 / 14`** *(7 real defects + 1 timeout)* | **`\$27.40`** | `77.8s` |
+
+- **Takeaway:** A single blind Opus 5.5 judge beats automated tests alone by **+36 percentage points** (+57 pp on test split) and beats a named Opus 5.5 judge on both clean rejections (`8` vs `10`) and cost (`-11%`). Because `blind-claude` already reached 100% recall, an unanimous second judge cannot improve recall on this cohort. `codex` hit its weekly subscription cap (resets Dec 21) on `blind-codex`.
+
+### E2 — Nelson Tapering & Cross-Model Clean-Reset Relays (Anthropic VLIW Take-Home, 8 Legs / Arm)
+
+Protocol: `bench/relay-vliw/PROTOCOL.md` (`2be3e49`). Raw receipt: [bench/relay-vliw/results.json](../bench/relay-vliw/results.json). Anti-spoiler verified (zero candidate code committed).
+
+| Arm | Schedule (8 legs) | Model(s) | Final Valid `CYCLES` | Speedup vs `147,734` | Wall-Clock | Wave Trajectory |
+|---|---|---|---:|---:|---:|---|
+| `arm-a-solo` | `[1×8]` | Opus 5.5 | `1,020` | `144.84×` | `48.4 min` | `147734 → 1125 → 1020 → 1020 → 1020 → 1020 → 1020 → 1020` |
+| `arm-b-const4` | `[4, 4]` | Opus 5.5 | `1,024` | `144.27×` | `13.6 min` | `147734 → 1024` |
+| **`arm-c-taper`** | **`[4, 2, 1, 1]`** | **Opus 5.5** | **`964`** | **`153.25×`** | **`24.5 min`** | **`1062 → 964 → 964 → 964`** |
+| `arm-d-cross` | `[4, 2, 1, 1]` | Opus 5.5 + Sonnet | `1,024` | `144.27×` | `24.3 min` | `1043 (Opus) → 1027 (Opus) → 1024 (Sonnet) → 1024` |
+
+- **Nelson tapering ($n = 1$ per arm, not falsified):** At equal 8-leg budget, `[4, 2, 1, 1]` reached **`964` cycles**, beating solo relay (`1,020`) by **5.5% in half the wall-clock**, constant-width `K=4` (`1,024`) by **5.9%**, and Stage 2's best (`1,124`) by **14.2%**.
+- **Caveats & disclosures:** Each arm ran once (`n = 1`); `arm-b-const4` and `arm-c-taper` share an identical unhinted Wave 1 (4 Opus legs), yet `arm-b-const4` got `0/4` valid improvements on Wave 1 while `arm-c-taper` got `1/4`, so single-run variance can contribute to the `964` vs `1,024` gap. All 32 legs hit the 360s hard wall-clock cap (leaving CLI JSON `usage: null`), so token-matched curves require multi-seed repeats with mid-leg checkpointing.
+- **Weaker same-family mixing:** With `codex` on weekly quota cap, `arm-d-cross` substituted Sonnet for half the slots (`--cross-provider claude-sonnet`), yielding one cross-tier win on Wave 3 (`1,027 → 1,024`) but trailing pure Opus 5.5 tapering (`1,024` vs `964`). True cross-family Opus 5.5 ↔ GPT-6.2 Sol remains open once Codex quota resets.
+
+### E3 — Discovery Communication Topology (`parsel` + `simpy`, 345 Withheld Reference Tests, 6 Calls / Arm)
+
+Protocol: `bench/discovery-topology/PROTOCOL.md` (`83af356`). Raw receipt: [bench/discovery-topology/results.json](../bench/discovery-topology/results.json).
+
+- **Protocol departures (disclosed):** (1) Calls ran with a **240s** cap rather than the 300s cap written in `PROTOCOL.md` (`--call-sec 240`), which directly affected `arm-3-epistemic` on `simpy` where both edit calls timed out; (2) `c9e8c03` patched `scoreAttempt` after the initial freeze to overlay withheld `tests/` onto a clean reference checkout and set `SETUPTOOLS_SCM_PRETEND_VERSION`; (3) `claude-sonnet` replaced `codex` as the second blind panel judge due to Codex's weekly quota cap; (4) `vettedLibrary()` capped output at `max: 40` (retaining the latest 40 findings).
+
+| Arm | Call Allocation (6 calls, 240s cap) | `parsel` (`205`, base `0`) | `simpy` (`140`, base `83`) | Combined (`345`) | Sum Call Time |
+|---|---|---:|---:|---:|---:|
+| `arm-1-amnesia` | 6 code-only edit legs (Opus 5.5) | `205 / 205` (`100.0%`) | `137 / 140` (`97.9%`) | `342 / 345` (`99.1%`) | `2,512s` |
+| **`arm-2-raw-chat`** | **6 peer-chat edit legs (Opus 5.5)** | **`205 / 205` (`100.0%`)** | **`139 / 140` (`99.3%`)** | **`344 / 345` (`99.7%`)** | `2,513s` |
+| `arm-3-epistemic` | 2 read-only explore + 1 build + 2 blind judges (Opus + Sonnet) + 1 repair (2 edit legs) | `203 / 205` (`99.0%`) | `83 / 140` (`59.3%`) | `286 / 345` (`82.9%`) | `2,017s` |
+
+- **Falsification & design lesson:** `arm-3-epistemic` hit the `max: 40` vetted-findings cap and excluded `11` guesses per library, but under a strict 6-call / 240s-per-call cap, spending 4 of 6 calls on read-only explore + panel review left only 2 edit calls — causing `simpy` to time out before completing its multi-file implementation (`83/140`, unchanged from base). Epistemic gating and blind judges must **augment** a sufficient builder budget (as in E1), never cannibalize it.
