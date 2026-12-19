@@ -246,10 +246,18 @@ function classify(message, idByHandle) {
   }
   if (claimLead.test(first) && !first.endsWith('?')) return 'claim';
   const request = message.intent === 'request';
-  if (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first)))) return 'dispatch';
+  const senderId = idByHandle.get(message.from) || idByHandle.get(message.from.toLowerCase());
+  const isLead = message.senderKind === 'external' || /^(?:lead|operator|bigboss)$/i.test(message.from)
+    || (senderId && senderId === idByHandle.get('lead'));
+  // A non-lead bird replying to an assignment with FINDING / CANDIDATE / NEXT: free is reporting
+  // results back (even if it used intent:"request" to ask what to do next), never dispatching a new task.
+  const birdReplyReport = !isLead && (message.hasReplyTo || message.hasReplyToLocal)
+    && /^\s*(?:FINDING\b|CANDIDATE\s*:|NEXT\s*:\s*free\b)/im.test(prose);
+  if (!birdReplyReport && (assignment.test(prose) || (request && (directive.test(prose) || /\bfile ownership\s*:/i.test(first))))) return 'dispatch';
   if (signal?.objection || signal?.verdict === 'REJECT') return 'finding';
   if (signal?.verdict === 'ACCEPT' && !signal.candidate) return 'verified';
   if (signal?.candidate) return 'candidate';
+  if (birdReplyReport) return 'finding';
   const reportsFix = fixReport.test(first) || fixedSubject.test(first) || fixedReference.test(first);
   // An author can explicitly return a fix to the judge without using a protocol marker.
   if (reportsFix && requestsRecheck.test(prose)) {
@@ -281,10 +289,7 @@ function classify(message, idByHandle) {
   const accepts = /^(?:(?:i|we)\s+)?(?:accept(?:ed)?|approv(?:e|ed))\b(?!\s+(?:if|when|once|pending|the (?:task|assignment|request)\b))/im;
   if (!unfinished && (positive.test(evidence) || accepts.test(evidence) || /^\s*PASS\s*(?:[:.!]|$)/m.test(evidence)
     || evidence.search(cleared) >= 0 || tally.test(evidence))) return 'verified';
-  const senderId = idByHandle.get(message.from) || idByHandle.get(message.from.toLowerCase());
-  const isLead = message.senderKind === 'external' || /^(?:lead|operator|bigboss)$/i.test(message.from)
-    || (senderId && senderId === idByHandle.get('lead'));
-  if (request && (isLead || !prose.endsWith('?'))) return 'dispatch';
+  if (request && !birdReplyReport && (isLead || !prose.endsWith('?'))) return 'dispatch';
   return 'sync';
 }
 

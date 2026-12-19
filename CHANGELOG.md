@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.1 (2026-12-19)
+
+- **Autonomous plateau-escape (`bridge/recovery-policy.mjs`, `SKILL.md`):** Added `detectOptimizationPlateau()` to automatically detect when recent verified milestones stall (`<0.5%` gain over the last 5 evaluations while `targetScore` is unmet) and escalate from chat-coupled polishing to a clean-reset `code-only` amnesia relay + forced architectural backtrack with tiered numeric stretch targets (`2%`, `5%`, `10%`).
+- **Eliminated ended-swarm zombie Antigravity churn (`bridge/live-starling-server.mjs`, `bridge/agy-relay.mjs`):** `refreshRoster` now skips handles in `runtime/antigravity-sessions.json` whose swarm is already ended in `loadSwarmEnds()`, preventing ended-swarm `claimInboxAsync` floods in the `hcom` journal, `hcom list` timeouts, and bridge RSS bloat. `agy-relay` now treats permanent cross-project `PermissionDenied` (`does not match target project_id`) errors as `gone` on attempt 1 instead of wasting 5 retries.
+- **Orphaned `To do` reclamation & busy-worker native subagent delegation (`bridge/swarm-work.mjs`):** `reconcileBoardUtilization` and `planAssignments` now reclaim `To do` cards whose owner left the swarm or was stopped (including stopped former members placed in `outsideTo`) and delegate waiting `To do` cards to active workers with capacity and no busy child via native subagents when no listening worker is free.
+- **Accurate live/stall board telemetry (`bridge/stalls.mjs`, `bridge/live-starling-server.mjs`, `adapter/live-state.mjs`, `adapter/visual-beats.mjs`):**
+  - Clamped `idle-work` stall age with `floorAt` (`desc.createdAt` / `epoch.startedAt` / `row.created_at`) so reused handles in a new swarm never inherit multi-day idle ages from older swarms.
+  - Counted outbound `message` events in `lastActiveInWindow` so Antigravity Leads dispatching via CLI do not trigger false `idle-work` stall banners.
+  - Included `card.sentTo` in `cardIsLive` so multi-recipient cards show live while any recipient is working instead of turning `Stale`.
+  - Classified non-lead bird replies containing `FINDING`, `CANDIDATE:`, or `NEXT: free` as reports even when sent with `intent: "request"`, preventing completed cards from staying stuck in `To do` (`Not started`).
+
 ## v0.4.0 (2026-12-19)
 
 - **Tapered cross-model clean-reset relays (`starling recover`):** Added opt-in `objective` (`minimize` | `maximize`), `targetScore`, `handoff: "code-only"` (clean-artifact amnesia), `stretchTiers`, `schedule` (parallel Nelson-tapering waves, e.g. `[4, 2, 1]`), `rotateProviders`, and Two-Gate qualitative `referee` (with referee spend included in `costUsd` and `costPerSolveUsd`).

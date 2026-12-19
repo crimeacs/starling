@@ -135,7 +135,7 @@ export function newestStatus(...sources) {
  * @returns Stall records, oldest first. Bird stalls include the open card when available.
  */
 export function findStalls({ agents = [], board = [], room = null, lastStatusAt = () => null, lastActiveAt = () => null, workingSince = () => null, now = Date.now(),
-  workDeliveryAt = () => null, declaredWaitMs = () => 0, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS, blockedAfterMs = Math.min(BLOCKED_AFTER_MS, stallAfterMs) } = {}) {
+  workDeliveryAt = () => null, declaredWaitMs = () => 0, floorAt = () => null, stallAfterMs = STALL_AFTER_MS, silentAfterMs = IDLE_CAP_MS, blockedAfterMs = Math.min(BLOCKED_AFTER_MS, stallAfterMs) } = {}) {
   const out = [];
   // The handle ("sora"), not the display name ("Codex"): several birds share a provider name.
   const name = a => String(a?.id || '').split('/').pop() || a?.name || 'a bird';
@@ -144,7 +144,10 @@ export function findStalls({ agents = [], board = [], room = null, lastStatusAt 
     if (!agent?.id) continue;
     const last = ms(lastStatusAt(agent.id));
     const quiet = Number.isFinite(last) ? now - last : NaN;
-    const worked = ms(lastActiveAt(agent.id));
+    const rawWorked = ms(lastActiveAt(agent.id));
+    const floor = ms(floorAt(agent.id));
+    // A reused handle in a new swarm must not inherit an idle-work age from an older swarm's history.
+    const worked = Number.isFinite(floor) && (!Number.isFinite(rawWorked) || rawWorked < floor) ? floor : rawWorked;
     const still = Number.isFinite(worked) ? now - worked : NaN;
     const working = agent.state === 'active' || agent.state === 'launching';
     const held = heldBy(board, agent.id);

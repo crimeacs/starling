@@ -221,6 +221,31 @@ const run = (agents, board, last, worked = last) => findStalls({ agents, board, 
     'a number cut by the clip can only read shorter: the shell command\'s ten minutes remain');
 }
 
+// 7. Reused handle in a new swarm must not inherit a multi-day idle-work age from an older swarm.
+{
+  const board = [{ id: 'c-new', lane: 'todo', ownerId: 'q/kestrel', label: 'Arch A Floor' }];
+  const fresh = findStalls({
+    agents: [bird('kestrel', 'listening')],
+    board,
+    now: NOW,
+    lastStatusAt: () => ago(12 * 24 * 60),
+    lastActiveAt: () => ago(12 * 24 * 60),
+    floorAt: () => ago(5),
+  });
+  assert.deepEqual(fresh, [], 'newly spawned bird reusing a 12d-old handle is not stalled at 5m');
+  const aged = findStalls({
+    agents: [bird('kestrel', 'listening')],
+    board,
+    now: NOW,
+    lastStatusAt: () => ago(12 * 24 * 60),
+    lastActiveAt: () => ago(12 * 24 * 60),
+    floorAt: () => ago(35),
+  });
+  assert.equal(aged.length, 1);
+  assert.equal(aged[0].reason, 'idle-work');
+  assert.equal(aged[0].text, '@kestrel holds "Arch A Floor" and has not worked on anything for 35m');
+}
+
 assert.equal(STALL_AFTER_MS, 30 * 60000, 'the Inspector calls an item stale after 30 minutes');
 assert.equal(ageText(16 * 3600000), '16h');
 assert.equal(ageText(3 * 86400000), '3d');

@@ -189,3 +189,56 @@ export function rankModels(models, history, category) {
   const mean = model => model.solved ? model.time / model.solved : Number.MAX_VALUE;
   return [...stats.values()].sort((a, b) => rate(b) - rate(a) || mean(a) - mean(b)).map(m => m.name);
 }
+
+/**
+ * Autonomous local-minima / plasticity-cliff detector for quantitative optimization swarms.
+ * When recent verified milestones stall (< minImprovementPct over `window` evaluations) while
+ * `targetScore` remains unmet, recommends an automatic switch from chat-coupled polishing to
+ * a clean-reset `code-only` amnesia relay + forced architectural backtrack (zero prose history).
+ */
+export function detectOptimizationPlateau(scores, {
+  objective = 'minimize',
+  targetScore = null,
+  window = 5,
+  minImprovementPct = 0.5,
+} = {}) {
+  if (objective !== 'minimize' && objective !== 'maximize') {
+    throw new RangeError('objective must be minimize or maximize');
+  }
+  if (!Number.isSafeInteger(window) || window < 2) {
+    throw new RangeError('window must be an integer >= 2');
+  }
+  const vals = (Array.isArray(scores) ? scores : []).filter(v => typeof v === 'number' && Number.isFinite(v));
+  if (!vals.length) {
+    return { plateau: false, best: null, targetScore, recentGainPct: 0, action: 'continue', reason: 'no scores yet', stretchTargets: [] };
+  }
+  const better = (a, b) => (objective === 'minimize' ? a < b : a > b);
+  const bestOf = arr => arr.reduce((b, v) => (better(v, b) ? v : b), arr[0]);
+  const best = bestOf(vals);
+  const targetMet = targetScore !== null && (objective === 'minimize' ? best <= targetScore : best >= targetScore);
+  if (targetMet) {
+    return { plateau: false, best, targetScore, recentGainPct: 0, action: 'done', reason: 'target score reached', stretchTargets: [] };
+  }
+  if (vals.length <= window) {
+    return { plateau: false, best, targetScore, recentGainPct: 0, action: 'continue', reason: 'insufficient history for plateau check', stretchTargets: [] };
+  }
+  const priorBest = bestOf(vals.slice(0, vals.length - window));
+  const denom = Math.max(Math.abs(priorBest), 1e-9);
+  const improvement = objective === 'minimize' ? (priorBest - best) : (best - priorBest);
+  const recentGainPct = (improvement / denom) * 100;
+  const plateau = recentGainPct < minImprovementPct;
+  const stretchTargets = plateau
+    ? [0.02, 0.05, 0.10].map(tier => computeStretchTarget(best, objective, tier))
+    : [];
+  return {
+    plateau,
+    best,
+    targetScore,
+    recentGainPct: Number(recentGainPct.toFixed(3)),
+    action: plateau ? 'clean-reset-amnesia' : 'continue',
+    reason: plateau
+      ? `Recent ${window}-step gain (${recentGainPct.toFixed(2)}%) < ${minImprovementPct}% while target ${targetScore ?? 'unbounded'} is unmet; escalate to clean-reset code-only amnesia relay + backtrack.`
+      : `Climbing (${recentGainPct.toFixed(2)}% over last ${window} steps).`,
+    stretchTargets,
+  };
+}

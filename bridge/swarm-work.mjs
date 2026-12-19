@@ -712,10 +712,26 @@ export function reconcileBoardUtilization(store, entry, requests, {
   const openReqs = Array.isArray(entry.model?.room?.openRequests) ? entry.model.room.openRequests : [];
   const agentsById = new Map((entry.stage?.agents || []).filter(a => a?.id).map(a => [a.id, a]));
   const busyClaims = new Set(requests.filter(item => current(item, entry) && holdsWorker(item)).map(item => item.assignedTo));
+  const subagentClaims = new Set(requests.filter(item => current(item, entry) && item.autoWork?.subagent && item.state !== 'done' && item.autoWork?.targetHandle).map(item => item.autoWork.targetHandle));
   const idleWorkers = workers.filter(worker => worker.sessionId && worker.state === 'listening'
     && !busyClaims.has(worker.handle) && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted');
+  const subagentWorkers = workers.filter(worker => worker.sessionId && worker.state === 'active'
+    && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted' && !subagentClaims.has(worker.handle));
   const hasOpenAuto = requests.some(item => current(item, entry) && item.autoWork && !item.autoWork.endedAt && item.state === 'open');
-  if (!idleWorkers.length && !hasOpenAuto) return requests;
+  if (!idleWorkers.length && !subagentWorkers.length && !hasOpenAuto) return requests;
+
+  const stoppedHandles = new Set();
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (ev?.type === 'life' && ev.data?.action === 'stopped' && ev.instance) stoppedHandles.add(handleOf(ev.instance));
+  }
+  const isTodoClaimable = card => {
+    if (!card || card.workType || card.lane !== 'todo' || card.sentTo?.length) return false;
+    const activeOutside = (card.outsideTo || []).filter(name => !stoppedHandles.has(handleOf(name)));
+    if (activeOutside.length) return false;
+    if (!card.ownerId) return true;
+    const owner = agentsById.get(card.ownerId);
+    return !owner || owner.state === 'disconnected' || owner.state === 'error';
+  };
 
   const cardsById = new Map(board.filter(c => c?.id && !c.workType).map(c => [c.id, c]));
   const openReqByKey = new Map(
@@ -744,7 +760,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
       const { kind, key, cardId, targetHandle } = item.autoWork;
       const card = cardId ? cardsById.get(cardId) : null;
       const stillValid = kind === 'open-request' ? openReqByKey.has(key)
-        : kind === 'todo' ? Boolean(card && card.lane === 'todo' && !card.ownerId)
+        : kind === 'todo' ? isTodoClaimable(card)
         : kind === 'review' ? Boolean(reviews && card && card.lane === 'review' && !reviewerActive(card))
         : kind === 'resume' ? Boolean(card && (card.lane === 'doing' || (reviews && card.lane === 'review')) && idleByHandle.has(targetHandle))
         : false;
@@ -754,7 +770,7 @@ export function reconcileBoardUtilization(store, entry, requests, {
       changed = true;
     }
 
-    if (!idleWorkers.length) return changed ? all : undefined;
+    if (!idleWorkers.length && !subagentWorkers.length) return changed ? all : undefined;
 
     const seenKeys = new Set(scoped.map(item => item.autoWork?.key).filter(Boolean));
     const coveredThreads = new Set(scoped.filter(item => item.state !== 'done' && item.thread).map(item => item.thread));
@@ -800,7 +816,8 @@ export function reconcileBoardUtilization(store, entry, requests, {
     }
 
     let freeSlots = freeWorkers.length;
-    if (freeSlots <= 0) return changed ? all : undefined;
+    const subagentPool = [...subagentWorkers];
+    if (freeSlots <= 0 && !subagentPool.length) return changed ? all : undefined;
 
     // 3. Answer unclaimed room help requests (`OPEN HELP REQUEST`) after graceMs.
     for (const [key, req] of openReqByKey) {
@@ -826,32 +843,45 @@ export function reconcileBoardUtilization(store, entry, requests, {
       changed = true;
     }
 
-    // 4. Claim unowned `todo` board cards after graceMs.
+    // 4. Claim unowned or orphaned (stopped-owner) `todo` board cards after graceMs.
+    //    Prefer a free listening worker; if none is free, ask an active worker with capacity
+    //    and no busy child to delegate the waiting To do card to a native subagent.
     for (const card of board) {
-      if (freeSlots <= 0) break;
+      if (freeSlots <= 0 && !subagentPool.length) break;
       // R12: a note the lead sent to several named birds is with those birds, not unowned (kite #36544).
-      if (!card || card.workType || card.lane !== 'todo' || card.ownerId || card.outsideTo?.length || card.sentTo?.length) continue;
+      if (!isTodoClaimable(card)) continue;
       const lastMs = Date.parse(String(card.freshness?.lastEventAt || ''));
       if (!Number.isFinite(lastMs) || now - lastMs < graceMs) continue;
       const key = `todo:${card.id}`;
       if (seenKeys.has(key) || (card.thread && coveredThreads.has(card.thread))) continue;
       const title = card.label || card.title || card.id;
       const assignment = originalAssignment(card, '', '', events);
+      const useSubagent = freeSlots <= 0;
+      const subWorker = useSubagent ? subagentPool.shift() : null;
+      const subTool = subWorker ? (SUBAGENT_TOOL[subWorker.provider] || 'a native subagent') : '';
+      const ownerNote = card.ownerId ? ` (previous owner @${handleOf(card.ownerId)} is no longer in the swarm)` : '';
       const item = createRequest({
         swarm: entry.id, startedAt: entry.goal?.startedAt ?? null,
         requestedBy: lead || 'starling', thread: card.thread || undefined, type: 'backlog',
         body: [
-          `Auto-claim unowned To do card: "${title}"${card.thread ? ` (#${card.thread})` : ''}.`,
+          useSubagent
+            ? `Delegate waiting To do card via ${subTool}: "${title}"${card.thread ? ` (#${card.thread})` : ''}${ownerNote}. Keep your own current slice running and spawn a native subagent to take this card.`
+            : `Auto-claim unowned To do card: "${title}"${card.thread ? ` (#${card.thread})` : ''}${ownerNote}.`,
           ...(assignment ? [`Original brief from @${assignment.from} (message #${assignment.id}):`, assignment.text]
             : card.what ? [`Task: ${card.what}`] : []),
           `Post CLAIM: taking "${title}" on #${card.thread || 'thread'}, execute the slice within its file ownership, and submit CANDIDATE: <summary> when verified.`,
         ].join('\n'),
       });
-      item.autoWork = { kind: 'todo', key, cardId: card.id };
+      if (subWorker) {
+        item.onlyWorker = subWorker.handle;
+        item.autoWork = { kind: 'todo', key, cardId: card.id, subagent: true, targetHandle: subWorker.handle };
+      } else {
+        item.autoWork = { kind: 'todo', key, cardId: card.id };
+        freeSlots--;
+      }
       all.push(item);
       seenKeys.add(key);
       if (card.thread) coveredThreads.add(card.thread);
-      freeSlots--;
       changed = true;
     }
 
@@ -922,12 +952,22 @@ export function planAssignments(workers, requests, { board = [] } = {}) {
     && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted')
     .sort((a, b) => Number(doingOwners.has(a.handle)) - Number(doingOwners.has(b.handle))
       || String(a.handle).localeCompare(String(b.handle)));
+  const activeSubagentPool = workers.filter(worker => worker.sessionId && worker.state === 'active'
+    && !childBusy(worker.agent) && worker.agent.capacity?.state !== 'exhausted');
   const assignments = [];
   // Help and takeovers first (a bird is stopped until someone comes), then reviews, each oldest first:
   // an older review never takes the only free bird from a bird that asked for help.
   const queue = [...requests.filter(item => item.type !== 'review'), ...requests.filter(item => item.type === 'review')];
   for (const item of queue) {
     if (item.state !== 'open' || !dispatchable(item)) continue;
+    if (item.autoWork?.subagent && item.onlyWorker) {
+      const subIdx = activeSubagentPool.findIndex(w => w.handle === item.onlyWorker && !item.excluded.includes(w.handle));
+      if (subIdx >= 0) {
+        const [worker] = activeSubagentPool.splice(subIdx, 1);
+        assignments.push({ item, worker });
+      }
+      continue;
+    }
     const eligible = worker => {
       if (item.onlyWorker) return worker.handle === item.onlyWorker && !item.excluded.includes(worker.handle);
       if (item.autoWork && doingOwners.has(worker.handle)) return false;
