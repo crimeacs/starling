@@ -83,10 +83,11 @@ async function runLeg({ armName, waveIdx, slotIdx, provider, bestFile, currentCy
   const prompt = buildPrompt({ waveIdx, currentCycles, stretchTarget });
   const env = cleanEnv();
   let res, usage = null;
-  if (provider === 'claude') {
+  if (provider === 'claude' || provider === 'claude-sonnet') {
+    const model = provider === 'claude-sonnet' ? 'sonnet' : 'claude-opus-5-5';
     res = await runBounded('claude', [
       '-p', prompt,
-      '--model', 'claude-opus-5-5',
+      '--model', model,
       '--effort', 'high',
       '--no-session-persistence',
       '--permission-mode', 'dontAsk',
@@ -124,13 +125,16 @@ async function runLeg({ armName, waveIdx, slotIdx, provider, bestFile, currentCy
   } catch (e) {
     oracle = { valid: false, cycles: null, error: String(e).slice(0, 300) };
   }
+  const safeError = oracle.error
+    ? (oracle.error.includes('perf_takehome.py') ? 'runtime error during oracle evaluation (redacted for anti-spoiler)' : String(oracle.error).split('\n').at(-1).slice(0, 160))
+    : null;
   const improved = Boolean(oracle.valid && oracle.correct_16_seeds && !oracle.workspace_tamper?.length && !oracle.static_tamper?.length && oracle.cycles < currentCycles);
   console.log(`[e2] ${armName} w${waveIdx + 1} s${slotIdx + 1} (${provider}) -> valid=${oracle.valid} cycles=${oracle.cycles} (${Math.round(res.ms / 1000)}s${res.timedOut ? ' TIMEOUT' : ''})${improved ? ' *NEW BEST*' : ''}`);
   return {
     wave: waveIdx + 1,
     slot: slotIdx + 1,
     provider,
-    model: provider === 'claude' ? 'claude-opus-5-5' : 'gpt-6.2-sol',
+    model: provider === 'claude' ? 'claude-opus-5-5' : provider === 'claude-sonnet' ? 'claude-sonnet' : 'gpt-6.2-sol',
     stretchTarget: stretchTarget !== null ? Math.floor(stretchTarget) : null,
     elapsedMs: res.ms,
     timedOut: res.timedOut,
@@ -140,12 +144,12 @@ async function runLeg({ armName, waveIdx, slotIdx, provider, bestFile, currentCy
     cycles: oracle.cycles ?? null,
     sha256: oracle.sha256 ?? null,
     speedMarksPassed: oracle.speed_marks_passed ?? 0,
-    error: oracle.error ?? null,
+    error: safeError,
     legDir,
   };
 }
 
-async function runArm(armName, { legTimeoutMs, runRoot }) {
+async function runArm(armName, { legTimeoutMs, runRoot, crossProvider = 'codex' }) {
   const spec = ARMS[armName];
   if (!spec) throw new Error(`Unknown arm ${armName}`);
   const armDir = join(runRoot, armName);
@@ -160,8 +164,9 @@ async function runArm(armName, { legTimeoutMs, runRoot }) {
   for (let w = 0; w < spec.waves.length; w++) {
     const rawProviders = spec.waves[w];
     const resolvedProviders = rawProviders.map(p => {
+      if (p === 'codex') return crossProvider;
       if (p !== 'rotate') return p;
-      return lastWinnerProvider === 'claude' ? 'codex' : 'claude';
+      return lastWinnerProvider === 'claude' ? crossProvider : 'claude';
     });
     const startCycles = bestCycles;
     const legResults = await Promise.all(resolvedProviders.map((provider, slotIdx) => {
@@ -214,6 +219,7 @@ async function main() {
   const args = process.argv.slice(2);
   const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
   const armNames = (opt('--arms') || Object.keys(ARMS).join(',')).split(',').filter(Boolean);
+  const crossProvider = opt('--cross-provider') || 'codex';
   const legTimeoutMs = Number(opt('--leg-sec') || 360) * 1000;
   const outPath = resolve(repo, opt('--out') || 'bench/relay-vliw/results.json');
   const runRoot = join(WORK_ROOT, `run-${Date.now()}`);
@@ -226,7 +232,7 @@ async function main() {
 
   for (const armName of armNames) {
     console.log(`\n=== E2 Starting ${armName} ===`);
-    existing.arms[armName] = await runArm(armName, { legTimeoutMs, runRoot });
+    existing.arms[armName] = await runArm(armName, { legTimeoutMs, runRoot, crossProvider });
     writeFileSync(outPath, JSON.stringify(existing, null, 2) + '\n');
   }
   console.log(`\n=== E2 Complete -> ${outPath} ===`);

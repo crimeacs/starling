@@ -113,8 +113,32 @@ async function runAgent({ provider, modelOverride = null, prompt, cwd, timeoutMs
 }
 
 function scoreAttempt(lib, dir) {
-  const out = execFileSync('python3', ['-B', SCORE_COMMIT0, lib, '--dir', dir], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 600_000 });
-  return JSON.parse(out);
+  // Stage a clean reference checkout (with official withheld tests/) and overlay ONLY the attempt's source tree.
+  const inst = loadCommit0Meta(lib);
+  const srcRepo = join(COMMIT0_CACHE, 'repos', lib);
+  const scoreDir = join(dir, '..', `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  mkdirSync(scoreDir, { recursive: true, mode: 0o700 });
+  try {
+    execFileSync('sh', ['-c', `git -C "${srcRepo}" archive ${inst.reference_commit} | tar -x -C "${scoreDir}"`]);
+    for (const rel of [join('src', lib), lib]) {
+      if (existsSync(join(dir, rel))) {
+        rmSync(join(scoreDir, rel), { recursive: true, force: true });
+        cpSync(join(dir, rel), join(scoreDir, rel), {
+          recursive: true,
+          filter: p => !/(?:^|\/)(?:\.git|__pycache__|\.pytest_cache|tests?)(?:\/|$)/.test(p),
+        });
+      }
+    }
+    const env = {
+      ...process.env,
+      SETUPTOOLS_SCM_PRETEND_VERSION: '4.1.1',
+      [`SETUPTOOLS_SCM_PRETEND_VERSION_FOR_${lib.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`]: '4.1.1',
+    };
+    const out = execFileSync('python3', ['-B', SCORE_COMMIT0, lib, '--dir', scoreDir], { encoding: 'utf8', env, maxBuffer: 16 << 20, timeout: 600_000 });
+    return JSON.parse(out);
+  } finally {
+    rmSync(scoreDir, { recursive: true, force: true });
+  }
 }
 
 const BASE_TASK = lib => [
