@@ -80,3 +80,15 @@ The run contains the baseline, each distinct checked proposal, named check repor
 `timeToVerifiedMs` includes the baseline, unsuccessful attempts and verification on a solved run. `costPerSolveUsd` includes rejected attempts on a solved repair. Totals stay null if any billed attempt lacks a price. A skipped call before launch costs zero. Reported provider cost takes priority. To estimate missing costs, supply a `rates` object keyed by provider with all four USD prices per million tokens, `input`, `cacheRead`, `cacheWrite` and `output`. Use rates appropriate to the selected model. Missing usage leaves the price unknown.
 
 The [50-problem trial](../bench/recovery/README.md) shows why retaining passing checks matters. A passing suite establishes agreement with that verifier. Review mismatches with the written requirements independently.
+
+## Scalar relays and Nelson tapering
+
+For optimization tasks with an objective numeric metric (such as clock cycles, latency, or score), `plan.json` supports opt-in clean-reset relay fields inspired by Paradigm's *Swarm Scaling Laws* (`nanoclimb`) and *Scaling Discovery Requires Forgetting* (`arXiv:2610.20563`):
+
+- `objective`: `"minimize"` or `"maximize"`. The verifier prints `{"checks":[...],"score":1234}`; all named checks remain a hard validity gate before `score` is ranked.
+- `targetScore`: optional finite stopping target. Without it, the relay runs all waves/attempts and retains the best valid `score`.
+- `handoff`: `"code-only"` (default `"full"`). Strips prior prose summaries and regression logs between legs so workers inherit only the specification, `best/` files, verified score, and optional stretch target.
+- `stretchTiers`: array of 1–8 fractions in `(0, 1)` (for example `[0.02, 0.05, 0.10]`) generating stateless numeric stretch targets across parallel slots.
+- `schedule`: array of 1–32 wave widths in `1..8` (for example `[4, 2, 1]` for Nelson tapering: wide early exploration tapering to narrow polishing).
+- `rotateProviders`: boolean (default `true`; set `false` to pin a single-model control arm).
+- `referee`: boolean (default `false`). Runs a stateless Two-Gate qualitative plateau check (`calibrated`, `lockedIn`, `plateauScore >= 80`) on stalled waves to trigger provider rotation.
