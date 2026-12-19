@@ -2,9 +2,8 @@
 
 Two optional steps for `./starling ams`. In both, the reviewer is not told who wrote the work.
 
-**Status: working and tested, not measured.** Both have their own test suites, which `./starling verify` runs.
-Neither has been run through the benchmark written for it (`bench/council/`). We do not know whether they catch
-more mistakes than a single outside judge, the same number, or fewer, and we make no claim that they do.
+**Status: measured on `bench/council/` (December 19, 2026).** Both commands have unit tests in `./starling verify`.
+On the 42-patch planted-defect benchmark (`bench/council/results-2026-12-19.json`), a single blind judge (`blind-claude`, Opus 5.5) caught **28/28 (100%)** planted defects versus **18/28 (64%; 6/14 = 43% on test split)** for `./starling verify` alone, and beat `named-claude` on both clean-patch false rejections (**8/14** vs **10/14**, 7 of 8 uncovering real defects in shipped commits + 1 timeout) and cost (**\$27.40** vs **\$30.86**). Because `blind-claude` already reached 100% recall, an unanimous second judge cannot raise recall on this cohort (and `codex` hit its weekly subscription cap before completing `blind-codex`).
 
 ## Blind review: choosing among candidates
 

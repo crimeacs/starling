@@ -254,3 +254,45 @@ For the next comparison, freeze the starting revision and an unseen problem befo
 The [diagnostic record](benchmark-circuit-diagnostic.json) lists the original and repaired snapshot hashes, scorer hash and results. A separate transport fixture simulated a denied loopback connection with a fake mailbox. The old CLI recorded no sends in 16 attempts. The updated CLI sent each assignment once and reduced roster reads from 80 to 16. Historical logs captured only `fetch failed`, so the underlying network error remains unknown.
 
 We also replayed 58 journal messages across two circuit threads and one WideSWE thread, using reconstructed worker availability. At the three selected incidents, the previous scheduler proposed a contributor three times. The updated scheduler proposed none and kept the original integrator on all three cards. A contributor’s verdict on one component left the combined WideSWE card open. These are regression checks on known incidents.
+
+## 7. Phase 2 Frontier Trials (December 19, 2026): Blind Council (E1), Nelson Tapering (E2), and Discovery Topology (E3)
+
+Three preregistered experiments tested Paradigm's *Swarm Scaling Laws* (`nanoclimb`, Nelson tapering + clean-artifact amnesia) and *Agentic Group Evolution* (`arXiv:2612.00750`) against Starling's new relay and epistemic-library primitives. Protocols were frozen before live arms ran (`2be3e49`, `83af356`).
+
+### E1 — Blind Council Benchmark (`bench/council/`, 42 Real Commits & Planted Defects)
+
+Raw receipt: [bench/council/results-2026-12-19.json](../bench/council/results-2026-12-19.json).
+
+| Arm | Plants caught (all 28) | Plants caught (test 14) | Shipped "clean" rejected (of 14) | Equiv cost (USD) | Mean wall-clock / patch |
+|---|---:|---:|---:|---:|---:|
+| `verify` (`./starling verify` alone) | `18 / 28` (`64%`) | `6 / 14` (`43%`) | `3 / 14` | `\$0.00` | — |
+| `named-claude` (Opus 5.5, author named) | **`28 / 28` (`100%`)** | **`14 / 14` (`100%`)** | `10 / 14` (`9` lenient) | `\$30.86` | `59.6s` |
+| **`blind-claude` (Opus 5.5, blind)** | **`28 / 28` (`100%`)** | **`14 / 14` (`100%`)** | **`8 / 14`** *(7 real defects + 1 timeout)* | **`\$27.40`** | `77.8s` |
+
+- **Takeaway:** A single blind Opus 5.5 judge beats automated tests alone by **+36 percentage points** (+57 pp on test split) and beats a named Opus 5.5 judge on both clean rejections (`8` vs `10`) and cost (`-11%`). Because `blind-claude` already reached 100% recall, an unanimous second judge cannot improve recall on this cohort. `codex` hit its weekly subscription cap (resets Dec 21) on `blind-codex`.
+
+### E2 — Nelson Tapering & Cross-Model Clean-Reset Relays (Anthropic VLIW Take-Home, 8 Legs / Arm)
+
+Protocol: [bench/relay-vliw/PROTOCOL.md](../bench/relay-vliw/PROTOCOL.md) (`2be3e49`). Raw receipt: [bench/relay-vliw/results.json](../bench/relay-vliw/results.json). Anti-spoiler verified (zero candidate code committed).
+
+| Arm | Schedule (8 legs) | Model(s) | Final Valid `CYCLES` | Speedup vs `147,734` | Wall-Clock | Wave Trajectory |
+|---|---|---|---:|---:|---:|---|
+| `arm-a-solo` | `[1×8]` | Opus 5.5 | `1,020` | `144.84×` | `48.4 min` | `147734 → 1125 → 1020 → 1020 → 1020 → 1020 → 1020 → 1020` |
+| `arm-b-const4` | `[4, 4]` | Opus 5.5 | `1,024` | `144.27×` | `13.6 min` | `147734 → 1024` |
+| **`arm-c-taper`** | **`[4, 2, 1, 1]`** | **Opus 5.5** | **`964`** | **`153.25×`** | **`24.5 min`** | **`1062 → 964 → 964 → 964`** |
+| `arm-d-cross` | `[4, 2, 1, 1]` | Opus 5.5 + Sonnet | `1,024` | `144.27×` | `24.3 min` | `1043 (Opus) → 1027 (Opus) → 1024 (Sonnet) → 1024` |
+
+- **Nelson tapering confirmed:** At equal 8-leg budget, `[4, 2, 1, 1]` reached **`964` cycles**, beating solo relay (`1,020`) by **5.5% in half the wall-clock**, constant-width `K=4` (`1,024`) by **5.9%**, and Stage 2's best (`1,124`) by **14.2%**.
+- **Weaker same-family mixing falsified:** With `codex` on weekly quota cap, substituting half the slots with Sonnet yielded one cross-tier win on Wave 3 (`1,027 → 1,024`), but trailed pure Opus 5.5 tapering (`1,024` vs `964`). True cross-family Opus 5.5 ↔ GPT-6.2 Sol remains open once Codex quota resets.
+
+### E3 — Discovery Communication Topology (`parsel` + `simpy`, 345 Withheld Reference Tests, 6 Calls / Arm)
+
+Protocol: [bench/discovery-topology/PROTOCOL.md](../bench/discovery-topology/PROTOCOL.md) (`83af356`). Raw receipt: [bench/discovery-topology/results.json](../bench/discovery-topology/results.json).
+
+| Arm | Call Allocation (6 calls, 240s cap) | `parsel` (`205`, base `0`) | `simpy` (`140`, base `83`) | Combined (`345`) | Sum Call Time |
+|---|---|---:|---:|---:|---:|
+| `arm-1-amnesia` | 6 code-only edit legs (Opus 5.5) | `205 / 205` (`100.0%`) | `137 / 140` (`97.9%`) | `342 / 345` (`99.1%`) | `2,512s` |
+| **`arm-2-raw-chat`** | **6 peer-chat edit legs (Opus 5.5)** | **`205 / 205` (`100.0%`)** | **`139 / 140` (`99.3%`)** | **`344 / 345` (`99.7%`)** | `2,513s` |
+| `arm-3-epistemic` | 2 read-only explore + 1 build + 2 blind judges (Opus + Sonnet) + 1 repair (2 edit legs) | `203 / 205` (`99.0%`) | `83 / 140` (`59.3%`) | `286 / 345` (`82.9%`) | `2,017s` |
+
+- **Falsification & design lesson:** `arm-3-epistemic` filtered `40` vetted findings and excluded `11` guesses per library, but under a strict 6-call / 240s-per-call cap, spending 4 of 6 calls on read-only explore + panel review left only 2 edit calls — causing `simpy` to time out before completing its multi-file implementation (`83/140`, unchanged from base). Epistemic gating and blind judges must **augment** a sufficient builder budget (as in E1), never cannibalize it.

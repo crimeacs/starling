@@ -1,0 +1,490 @@
+{
+  "protocolCommit": "c9e8c03",
+  "libs": {
+    "parsel": {
+      "arm-1-amnesia": {
+        "arm": "arm-1-amnesia",
+        "calls": [
+          {
+            "leg": 1,
+            "provider": "claude",
+            "elapsedMs": 240701,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "leg": 2,
+            "provider": "claude",
+            "elapsedMs": 224955,
+            "timedOut": false,
+            "usage": {
+              "input": 2183,
+              "cacheRead": 1473570,
+              "cacheWrite": 118119,
+              "output": 28767,
+              "costUsd": 1.823738,
+              "turns": 56
+            }
+          },
+          {
+            "leg": 3,
+            "provider": "claude",
+            "elapsedMs": 128093,
+            "timedOut": false,
+            "usage": {
+              "input": 782,
+              "cacheRead": 354069,
+              "cacheWrite": 92675,
+              "output": 16167,
+              "costUsd": 1.1386818,
+              "turns": 20
+            }
+          },
+          {
+            "leg": 4,
+            "provider": "claude",
+            "elapsedMs": 240739,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "leg": 5,
+            "provider": "claude",
+            "elapsedMs": 240610,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "leg": 6,
+            "provider": "claude",
+            "elapsedMs": 240768,
+            "timedOut": true,
+            "usage": null
+          }
+        ],
+        "score": {
+          "library": "parsel",
+          "scored": "attempt",
+          "reference_passing_cases": 205,
+          "passed": 205,
+          "score": 1,
+          "pytest_tail": "1 failed, 205 passed, 2 skipped in 1.65s",
+          "error": null
+        }
+      },
+      "arm-2-raw-chat": {
+        "arm": "arm-2-raw-chat",
+        "calls": [
+          {
+            "stage": "w1-builder-a",
+            "provider": "claude",
+            "elapsedMs": 240711,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w1-builder-b",
+            "provider": "claude",
+            "elapsedMs": 240664,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w2-builder-c",
+            "provider": "claude",
+            "elapsedMs": 147134,
+            "timedOut": false,
+            "usage": {
+              "input": 1406,
+              "cacheRead": 831044,
+              "cacheWrite": 96432,
+              "output": 18689,
+              "costUsd": 1.3170688000000002,
+              "turns": 29
+            }
+          },
+          {
+            "stage": "w2-builder-d",
+            "provider": "claude",
+            "elapsedMs": 240621,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w3-integrator-1",
+            "provider": "claude",
+            "elapsedMs": 196035,
+            "timedOut": false,
+            "usage": {
+              "input": 1249,
+              "cacheRead": 702901,
+              "cacheWrite": 109954,
+              "output": 24515,
+              "costUsd": 1.5155082,
+              "turns": 26
+            }
+          },
+          {
+            "stage": "w3-integrator-2",
+            "provider": "claude",
+            "elapsedMs": 114055,
+            "timedOut": false,
+            "usage": {
+              "input": 937,
+              "cacheRead": 480988,
+              "cacheWrite": 56768,
+              "output": 13757,
+              "costUsd": 0.8292296,
+              "turns": 20
+            }
+          }
+        ],
+        "score": {
+          "library": "parsel",
+          "scored": "attempt",
+          "reference_passing_cases": 205,
+          "passed": 205,
+          "score": 1,
+          "pytest_tail": "1 failed, 205 passed, 2 skipped in 1.47s",
+          "error": null
+        }
+      },
+      "arm-3-epistemic": {
+        "arm": "arm-3-epistemic",
+        "vettedLibrary": {
+          "count": 40,
+          "excludedGuesses": 11,
+          "excludedRejected": 0
+        },
+        "panel": {
+          "accepted": false,
+          "state": "rejected"
+        },
+        "calls": [
+          {
+            "stage": "w1-explorer-1",
+            "provider": "claude",
+            "elapsedMs": 96913,
+            "timedOut": false,
+            "usage": {
+              "input": 470,
+              "cacheRead": 182666,
+              "cacheWrite": 72463,
+              "output": 11086,
+              "costUsd": 0.8398372000000001,
+              "turns": 15
+            }
+          },
+          {
+            "stage": "w1-explorer-2",
+            "provider": "claude",
+            "elapsedMs": 97997,
+            "timedOut": false,
+            "usage": {
+              "input": 314,
+              "cacheRead": 108314,
+              "cacheWrite": 71701,
+              "output": 10549,
+              "costUsd": 0.8075068000000001,
+              "turns": 6
+            }
+          },
+          {
+            "stage": "w2-builder",
+            "provider": "claude",
+            "elapsedMs": 240866,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w3-judge-2-claude-sonnet",
+            "provider": "claude-sonnet",
+            "elapsedMs": 194895,
+            "timedOut": false,
+            "usage": {
+              "input": 34,
+              "cacheRead": 1390245,
+              "cacheWrite": 105442,
+              "output": 26243,
+              "costUsd": 0.8232904999999998,
+              "turns": 41
+            }
+          },
+          {
+            "stage": "w3-judge-1-claude",
+            "provider": "claude",
+            "elapsedMs": 240660,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w4-repair",
+            "provider": "claude",
+            "elapsedMs": 240649,
+            "timedOut": true,
+            "usage": null
+          }
+        ],
+        "score": {
+          "library": "parsel",
+          "scored": "attempt",
+          "reference_passing_cases": 205,
+          "passed": 203,
+          "score": 0.9902,
+          "pytest_tail": "3 failed, 203 passed, 2 skipped in 1.10s",
+          "error": null
+        }
+      }
+    },
+    "simpy": {
+      "arm-1-amnesia": {
+        "arm": "arm-1-amnesia",
+        "calls": [
+          {
+            "leg": 1,
+            "provider": "claude",
+            "elapsedMs": 240682,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "leg": 2,
+            "provider": "claude",
+            "elapsedMs": 209658,
+            "timedOut": false,
+            "usage": {
+              "input": 1558,
+              "cacheRead": 1047873,
+              "cacheWrite": 135244,
+              "output": 25421,
+              "costUsd": 1.8061786000000004,
+              "turns": 38
+            }
+          },
+          {
+            "leg": 3,
+            "provider": "claude",
+            "elapsedMs": 176305,
+            "timedOut": false,
+            "usage": {
+              "input": 1093,
+              "cacheRead": 632842,
+              "cacheWrite": 123781,
+              "output": 23105,
+              "costUsd": 1.5832884,
+              "turns": 35
+            }
+          },
+          {
+            "leg": 4,
+            "provider": "claude",
+            "elapsedMs": 150808,
+            "timedOut": false,
+            "usage": {
+              "input": 782,
+              "cacheRead": 367689,
+              "cacheWrite": 118474,
+              "output": 18017,
+              "costUsd": 1.3847978,
+              "turns": 31
+            }
+          },
+          {
+            "leg": 5,
+            "provider": "claude",
+            "elapsedMs": 177877,
+            "timedOut": false,
+            "usage": {
+              "input": 1094,
+              "cacheRead": 654176,
+              "cacheWrite": 132363,
+              "output": 22520,
+              "costUsd": 1.6445152,
+              "turns": 39
+            }
+          },
+          {
+            "leg": 6,
+            "provider": "claude",
+            "elapsedMs": 240660,
+            "timedOut": true,
+            "usage": null
+          }
+        ],
+        "score": {
+          "library": "simpy",
+          "scored": "attempt",
+          "reference_passing_cases": 140,
+          "passed": 137,
+          "score": 0.9786,
+          "pytest_tail": "3 failed, 137 passed, 10 warnings, 10 errors in 1.97s",
+          "error": null
+        }
+      },
+      "arm-2-raw-chat": {
+        "arm": "arm-2-raw-chat",
+        "calls": [
+          {
+            "stage": "w1-builder-a",
+            "provider": "claude",
+            "elapsedMs": 240707,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w1-builder-b",
+            "provider": "claude",
+            "elapsedMs": 240714,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w2-builder-c",
+            "provider": "claude",
+            "elapsedMs": 240873,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w2-builder-d",
+            "provider": "claude",
+            "elapsedMs": 240817,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w3-integrator-1",
+            "provider": "claude",
+            "elapsedMs": 168965,
+            "timedOut": false,
+            "usage": {
+              "input": 1715,
+              "cacheRead": 1053220,
+              "cacheWrite": 107123,
+              "output": 20481,
+              "costUsd": 1.4841080000000004,
+              "turns": 41
+            }
+          },
+          {
+            "stage": "w3-integrator-2",
+            "provider": "claude",
+            "elapsedMs": 202210,
+            "timedOut": false,
+            "usage": {
+              "input": 1716,
+              "cacheRead": 1124512,
+              "cacheWrite": 116912,
+              "output": 26705,
+              "costUsd": 1.7011624,
+              "turns": 57
+            }
+          }
+        ],
+        "score": {
+          "library": "simpy",
+          "scored": "attempt",
+          "reference_passing_cases": 140,
+          "passed": 139,
+          "score": 0.9929,
+          "pytest_tail": "1 failed, 139 passed, 10 warnings, 10 errors in 1.94s",
+          "error": null
+        }
+      },
+      "arm-3-epistemic": {
+        "arm": "arm-3-epistemic",
+        "vettedLibrary": {
+          "count": 40,
+          "excludedGuesses": 11,
+          "excludedRejected": 0
+        },
+        "panel": {
+          "accepted": false,
+          "state": "rejected"
+        },
+        "calls": [
+          {
+            "stage": "w1-explorer-1",
+            "provider": "claude",
+            "elapsedMs": 114634,
+            "timedOut": false,
+            "usage": {
+              "input": 470,
+              "cacheRead": 186132,
+              "cacheWrite": 113839,
+              "output": 14985,
+              "costUsd": 1.2495184,
+              "turns": 38
+            }
+          },
+          {
+            "stage": "w1-explorer-2",
+            "provider": "claude",
+            "elapsedMs": 156612,
+            "timedOut": false,
+            "usage": {
+              "input": 469,
+              "cacheRead": 169800,
+              "cacheWrite": 121679,
+              "output": 19569,
+              "costUsd": 1.400648,
+              "turns": 39
+            }
+          },
+          {
+            "stage": "w2-builder",
+            "provider": "claude",
+            "elapsedMs": 240800,
+            "timedOut": true,
+            "usage": null
+          },
+          {
+            "stage": "w3-judge-1-claude",
+            "provider": "claude",
+            "elapsedMs": 73059,
+            "timedOut": false,
+            "usage": {
+              "input": 625,
+              "cacheRead": 233920,
+              "cacheWrite": 73128,
+              "output": 9272,
+              "costUsd": 0.8197479999999999,
+              "turns": 22
+            }
+          },
+          {
+            "stage": "w3-judge-2-claude-sonnet",
+            "provider": "claude-sonnet",
+            "elapsedMs": 79584,
+            "timedOut": false,
+            "usage": {
+              "input": 10,
+              "cacheRead": 230461,
+              "cacheWrite": 76098,
+              "output": 12727,
+              "costUsd": 0.45472809999999997,
+              "turns": 22
+            }
+          },
+          {
+            "stage": "w4-repair",
+            "provider": "claude",
+            "elapsedMs": 240732,
+            "timedOut": true,
+            "usage": null
+          }
+        ],
+        "score": {
+          "library": "simpy",
+          "scored": "attempt",
+          "reference_passing_cases": 140,
+          "passed": 83,
+          "score": 0.5929,
+          "pytest_tail": "57 failed, 83 passed, 10 warnings, 10 errors in 0.48s",
+          "error": null
+        }
+      }
+    }
+  },
+  "updatedAt": "2026-12-19T16:18:00.440Z"
+}
