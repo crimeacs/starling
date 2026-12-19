@@ -1104,6 +1104,7 @@ async function cmdUp(args) {
   let trust = false;
   let useGhostty = false;
   let restartBridge = false;
+  let noBoard = false;
   let force = false;
   const asked = new Set();
 
@@ -1137,6 +1138,7 @@ async function cmdUp(args) {
     else if (flag === '--origin-reply-to') originReplyTo = args[++i] || '';
     else if (flag === '--ghostty') useGhostty = true;
     else if (flag === '--restart-bridge') restartBridge = true;
+    else if (flag === '--no-board' || flag === '--headless') { noBoard = true; if (wantAgy === null) wantAgy = 0; }
     else throw new Error(`Unknown flag for up: ${flag}`);
   }
 
@@ -1431,7 +1433,7 @@ async function cmdUp(args) {
   }
   for (const problem of launchProblems) console.error(problem);
   if (detectedLead.provider === 'Claude Code') await recordClaudeLeadAccount(detectedLead.handle).catch(() => {});
-  if (!fromQueue || restartBridge) await ensureBridgeRunning({ restart: restartBridge });
+  if (!noBoard && (!fromQueue || restartBridge)) await ensureBridgeRunning({ restart: restartBridge });
   await writeSwarmBoardProjection().catch(() => {});
   const snap = await loadStatusSnapshot(false, isSecondarySwarm ? effectiveSwarmId : '', 'human');
   printHumanStatus(snap);
@@ -4330,8 +4332,8 @@ const CLI_COMMANDS = {
   demo: ['[--port <n>] [--speed <x>] [--no-open] [--once] [--ended]', { switches: '--no-open --once --ended', values: '--port --speed' }],
   doctor: ['[--json] [--redact]', { switches: '--json --redact' }],
   down: [''],
-  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--ghostty] [--restart-bridge] [--force]', {
-    switches: '--trust --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
+  up: ['[--lead auto|claude|codex|antigravity|cli|@handle] [--integrator @handle] [--ready N|queue] [--claude N] [--codex N] [--antigravity N] [--claude-model M] [--codex-model M] [--agy-model M] [--effort <level>] [--task "..."] [--goal "..."] [--label "..."] [--swarm <id>] [--dir <dir>] [--trust] [--no-board|--headless] [--ghostty] [--restart-bridge] [--force]', {
+    switches: '--trust --no-board --headless --ghostty --restart-bridge --force', values: '--lead --integrator --ready --claude --codex --antigravity --claude-model --codex-model --agy-model --effort --task --goal --label --swarm --dir --origin-thread --origin-reply-to',
   }],
   lead: ['[auto|claude|codex|antigravity|cli|@handle]', { max: 1 }],
   status: ['[--swarm <id> | --all | --find <text>] [--refresh] [--json]', {
