@@ -328,6 +328,23 @@ test('Nelson-tapered code-only relay runs parallel waves, strips prior prose, an
   assert.equal(readFileSync(join(r.best, 'score.txt'), 'utf8'), 'valid=1\nvalue=720\n');
 });
 
+test('referee spend is included in report.costUsd and costPerSolveUsd', async t => {
+  const { plan, runtime } = scalarFixture(t, { schedule: [1, 1], referee: true, targetScore: 800 });
+  let calls = 0;
+  const r = await recover(plan, { runtime, worker: async ({ prompt }) => {
+    if (prompt.includes('plateau referee')) {
+      return { text: JSON.stringify({ calibrated: true, lockedIn: true, decision: 'RESET', plateauScore: 90 }),
+        tokens: { input: 50, cacheRead: 0, cacheWrite: 0, output: 20 }, costUsd: 1.5 };
+    }
+    calls++;
+    return { ...answer(calls === 1 ? 'valid=1\nvalue=1000\n' : 'valid=1\nvalue=750\n'), costUsd: 0.25 };
+  }});
+  assert.equal(r.solved, true);
+  assert.equal(r.refereeChecks.length, 1);
+  assert.equal(r.costUsd, 2.0);
+  assert.equal(r.costPerSolveUsd, 2.0);
+});
+
 test('rotateProviders=false keeps single-model control arm pinned across stalled waves', async t => {
   const { plan, runtime } = scalarFixture(t, { schedule: [1, 1], rotateProviders: false, first: 'claude' });
   const seen = [];

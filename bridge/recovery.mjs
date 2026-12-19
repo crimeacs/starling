@@ -305,7 +305,7 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
       refereeChecks.push(rec);
       return rec;
     } catch {
-      const rec = { wave: waveIndex, provider, decision: 'CONTINUE', plateauScore: 0, shouldReset: false, reason: 'Referee unavailable or unparsed' };
+      const rec = { wave: waveIndex, provider, decision: 'CONTINUE', plateauScore: 0, shouldReset: false, costUsd: null, reason: 'Referee unavailable or unparsed' };
       refereeChecks.push(rec);
       return rec;
     }
@@ -492,7 +492,8 @@ export async function recover(filename, { runtime, checkOnly = false, capacity =
   }
   const passed = current.checks.filter(c => c.passed).length;
   const elapsedMs = Math.round(performance.now() - start);
-  const costUsd = attempts.some(a => a.costUsd === null) ? null : attempts.reduce((n, a) => n + a.costUsd, 0);
+  const billed = [...attempts, ...refereeChecks];
+  const costUsd = billed.some(a => a.costUsd === null) ? null : billed.reduce((n, a) => n + a.costUsd, 0);
   const best = join(run, 'best');
   writeFiles(best, files);
   const solved = plan.objective ? (plan.targetScore !== null ? isSolved(current) : passed === total) : passed === total;
