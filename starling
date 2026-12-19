@@ -1916,10 +1916,22 @@ async function cmdHandoff(args) {
 // GUESS: share what you found, show why you believe it, leave room for another explanation.
 async function cmdFinding(args) {
   const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--dry-run] -- '<what you found>'\n"
+    + '       ./starling finding --library [--thread <t>] [--swarm <id>] [--json]\n'
     + '       Without --evidence it is posted as a GUESS. --dry-run prints the post and sends nothing.';
   const sep = args.indexOf('--');
   const flags = sep < 0 ? args : args.slice(0, sep);
   if (flags.includes('--help') || flags.includes('-h')) return console.log(usage);
+  const library = flags.includes('--library') || flags.includes('--vetted');
+  if (library) {
+    const json = flags.includes('--json');
+    const val = name => { const i = flags.indexOf(name); return i >= 0 && i + 1 < flags.length ? flags[i + 1] : ''; };
+    const thread = val('--thread').replace(/^#/, '');
+    const swarm = val('--swarm');
+    const events = await readJournalEvents(swarm);
+    const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+    const lib = vettedLibrary(events, { thread });
+    return console.log(json ? JSON.stringify(lib, null, 2) : formatVettedLibrary(lib));
+  }
   const dryRun = flags.includes('--dry-run');
   const opts = parseSendFlags(args.filter((tok, i) => !(tok === '--dry-run' && (sep < 0 || i < sep))));
   if (!opts.body || !opts.thread || opts.targets.length) throw new Error(usage);
@@ -4032,6 +4044,8 @@ async function cmdAms(args) {
   let checkCmd = '';
   let forceJudge = false;
   let panelMode = false;
+  let isolatedMode = false;
+  let withLibrary = false;
   let wantJson = false;
   let swArg = '';
   let fromReview = '';
@@ -4047,6 +4061,8 @@ async function cmdAms(args) {
     else if (t === '--force') forceJudge = true;
     else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
     else if (t === '--panel') panelMode = true;
+    else if (t === '--isolated') isolatedMode = true;
+    else if (t === '--with-library') withLibrary = true;
     else if (t === '--json' && mode === 'panel') wantJson = true;
     else cleanedArgs.push(t);
   }
@@ -4161,28 +4177,37 @@ async function cmdAms(args) {
   const thread = parsed.thread || `ams-${mode}`;
 
   if (mode === 'explore') {
-    // AMS Phase 1 (March 1991 + Finding 1 Anti-Groupthink): isolated single-recipient dispatches!
+    // AMS Phase 1 (March 1991 + Zollman transient diversity): isolated single-recipient dispatches!
+    let libraryPacket = '';
+    if (withLibrary) {
+      const events = await readJournalEvents(swArg);
+      const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+      libraryPacket = formatVettedLibrary(vettedLibrary(events));
+    }
     const receipts = [];
     for (const explorer of parsed.targets) {
+      const targetThread = isolatedMode ? `${thread}--${explorer}` : thread;
       const prompt = [
-        `[phase: explore] DECOUPLED EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)`,
+        `[phase: explore] ${isolatedMode ? 'ISOLATED' : 'DECOUPLED'} EXPLORATION (AMS Anti-Groupthink + Devils Advocacy)`,
+        isolatedMode ? `[isolated-explore: ${thread}]` : '',
         parsed.task ? `Task: ${parsed.task}` : '',
-        `Work independently without reading peers' in-progress drafts. Challenge your own initial assumption (Devils advocacy), then reply on #${thread} starting with:`,
+        `Work independently without reading peers' in-progress drafts. Challenge your own initial assumption (Devils advocacy), then reply on #${targetThread} starting with:`,
         `CANDIDATE: <your strongest thesis & concrete plan> (plus 1 distinct fallback alternative).`,
+        libraryPacket ? `\n${libraryPacket}` : '',
         ``,
         parsed.body,
       ].filter(Boolean).join('\n');
       const r = await runFastSend({
         targets: [explorer],
-        thread,
+        thread: targetThread,
         intent: 'request',
         body: prompt,
         explicitAs: parsed.asHandle,
         updateLeadOnRootRequest: receipts.length === 0,
       });
-      receipts.push({ explorer, ...r });
+      receipts.push({ explorer, thread: targetThread, ...r });
     }
-    console.log(JSON.stringify({ ok: true, amsPhase: 'explore', topology: 'decoupled', thread, dispatches: receipts }));
+    console.log(JSON.stringify({ ok: true, amsPhase: 'explore', topology: isolatedMode ? 'isolated' : 'decoupled', thread, isolated: isolatedMode, withLibrary, dispatches: receipts }));
     return;
   }
 
@@ -4334,8 +4359,8 @@ const CLI_COMMANDS = {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
-  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" (without evidence, posts a GUESS)', {
-    ...SEND_FLAGS, switches: '--wait --dry-run', values: `${SEND_VALUES} --evidence --doubt`, required: ['--thread'], message: 'body',
+  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
+    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`,
   }],
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
@@ -4368,7 +4393,7 @@ const WORK_FLAGS = { values: '--swarm --as --thread' };
 const CLI_GROUPS = {
   ams: {
     status: ['[--swarm <id>] [--refresh] [--json]', { switches: SNAPSHOT_SWITCHES, values: ENDPOINT_OPTIONS }],
-    explore: ['@<agent> [@<agent2> ...] [--thread <t>] -- "<problem>"', { ...AMS_FLAGS, message: 'target' }],
+    explore: ['@<agent> [@<agent2> ...] [--thread <t>] [--isolated] [--with-library] -- "<problem>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --isolated --with-library`, message: 'target' }],
     // Blind cross-review of the explore candidates (adapter/council-cli.mjs): start with @reviewers, then status, then decide.
     review: ['@<r1> @<r2> --thread <explore-thread> [--check "..."] [--quorum N] [--swarm <id>] [--force] | status --thread <t> [--json] | decide --thread <t> -- "CHOSEN: <id> [OVERRIDE: why]"', {
       switches: '--force --json', values: '--thread --check --quorum --swarm --seed --as --from', tail: true, max: Infinity, required: ['--thread'],
