@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareChecks, compareScalar, computeStretchTarget, parseChecks, parsePlateauReferee, parseReport, rankModels, shouldSwitch } from './recovery-policy.mjs';
+import { compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, rankModels, shouldSwitch } from './recovery-policy.mjs';
 
 const check = (id, passed) => ({ id, passed });
 const baseline = [check('preserve', true), check('fix', false), check('other', false)];
@@ -147,4 +147,27 @@ test('parsePlateauReferee enforces Two-Gate qualitative reset bar (>= 80)', () =
   assert.equal(parsePlateauReferee('{"calibrated":false,"lockedIn":true,"decision":"RESET","plateauScore":95}').shouldReset, false);
   assert.equal(parsePlateauReferee('{"calibrated":true,"lockedIn":false,"decision":"CONTINUE","plateauScore":20}').shouldReset, false);
   assert.throws(() => parsePlateauReferee('{"decision":"RESET"}'), /referee/i);
+});
+
+test('detectOptimizationPlateau triggers clean-reset-amnesia on local ceiling while target unmet', () => {
+  const stalled = detectOptimizationPlateau([964, 908, 900, 888, 887, 886, 885, 885, 884, 885], {
+    objective: 'minimize', targetScore: 854, window: 5, minImprovementPct: 0.5,
+  });
+  assert.equal(stalled.plateau, true);
+  assert.equal(stalled.action, 'clean-reset-amnesia');
+  assert.equal(stalled.best, 884);
+  assert.equal(stalled.stretchTargets.length, 3);
+  assert.ok(stalled.stretchTargets[0] < 884);
+
+  const climbing = detectOptimizationPlateau([964, 938, 908, 900, 891, 885], {
+    objective: 'minimize', targetScore: 854, window: 5, minImprovementPct: 0.5,
+  });
+  assert.equal(climbing.plateau, false);
+  assert.equal(climbing.action, 'continue');
+
+  const done = detectOptimizationPlateau([964, 900, 885, 854, 854, 854, 854, 854], {
+    objective: 'minimize', targetScore: 854, window: 5,
+  });
+  assert.equal(done.plateau, false);
+  assert.equal(done.action, 'done');
 });

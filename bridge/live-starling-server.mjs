@@ -1635,11 +1635,16 @@ async function refreshRoster() {
   }
   if (Date.now() - lastAgyRejoinAt > 15000) {
     const sessions = loadAgySessions();
+    const endedSwarms = loadSwarmEnds(RUNTIME_DIR)?.swarms || {};
     const present = new Set(list.map(r => r.base_name || r.name));
-    // A parked conversation is not re-joined: re-creating its hcom row every 15 s wrote fresh
-    // `created` life events that kept a terminated swarm from ever ending.
+    // A parked conversation or a handle belonging to an already-ended swarm is not re-joined:
+    // re-creating ended-swarm rows every 15 s flooded the hcom journal with zombie life events.
     const parked = parkedAgyHandles(sessions);
-    const missing = Object.keys(sessions).filter(h => /^[a-z0-9_-]{1,32}$/i.test(h) && !present.has(h) && !parked.has(h.toLowerCase()));
+    const missing = Object.keys(sessions).filter(h => {
+      if (!/^[a-z0-9_-]{1,32}$/i.test(h) || present.has(h) || parked.has(h.toLowerCase())) return false;
+      const sw = String(sessions[h]?.swarm || 'starling').trim() || 'starling';
+      return !endedSwarms[sw]?.endedAt;
+    });
     if (missing.length && !agyRejoinRunning) {
       // Re-join in the background: awaiting up to 5 s per missing peer inside the roster fetch made
       // /api/snapshot time out. Run with the harness session variables removed, or hcom binds the
@@ -2507,6 +2512,10 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
     const workingSinceInWindow = new Map();
     const replayed = new Set();
     for (const ev of desc.events) {
+      if (ev?.type === 'message' && ev.instance) {
+        const msgAt = parseUtcMs(ev.ts || ev.timestamp);
+        if (Number.isFinite(msgAt)) lastActiveInWindow.set(ev.instance, Math.max(lastActiveInWindow.get(ev.instance) ?? -Infinity, msgAt));
+      }
       if (ev?.type !== 'status' || !ev.instance) continue;
       // Replay only statuses that the database reader has not seen. A newer Listening row
       // clears an old Working period even if the database cache is still on the prior period.
@@ -2551,6 +2560,16 @@ async function buildSingleSwarmEntry(desc, { genSnap, cursorSnap, evictedSnap, f
       lastActiveAt: id => {
         const raw = rawNameById.get(id);
         return latest(history?.lastActiveAt(raw), lastActiveInWindow.get(raw));
+      },
+      floorAt: id => {
+        const raw = rawNameById.get(id);
+        const row = liveByHandle.get(raw);
+        const rawCreated = row?.created_at;
+        const rowCreated = typeof rawCreated === 'number' && Number.isFinite(rawCreated)
+          ? (rawCreated < 1e12 ? rawCreated * 1000 : rawCreated)
+          : parseUtcMs(rawCreated);
+        const floor = latest(parseUtcMs(desc.createdAt), parseUtcMs(epoch?.startedAt), rowCreated);
+        return Number.isFinite(floor) ? floor : null;
       },
       workDeliveryAt: id => {
         const row = liveByHandle.get(rawNameById.get(id));

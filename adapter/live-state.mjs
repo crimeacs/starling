@@ -32,7 +32,7 @@ export function lastThreadByAgent(events = [], idByHandle = new Map()) {
  */
 export function cardIsLive(card, { working = new Set(), lastThread = new Map(), ended = false } = {}) {
   if (ended || !card || !['todo', 'doing', 'review'].includes(card.lane)) return { live: false, by: null };
-  const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null];
+  const holders = [card.ownerId, card.lane === 'review' ? card.reviewerId || card.awaitingId : null, ...rows(card.sentTo)];
   let by = holders.find(id => id && working.has(id)) || null;
   if (!by && card.thread) {
     const thread = String(card.thread).replace(/^#/, '');

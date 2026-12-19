@@ -84,7 +84,7 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
 ```
 - `./starling up` automatically detects the calling harness (`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`/`CODEX_SANDBOX`, `HCOM_PROCESS_ID`, or `CLI`), records you as `👑 LEAD` of that swarm without clobbering other running swarms, and renders dedicated session subtabs (`?swarm=<slug>`) on `http://127.0.0.1:4399/`.
 - Inspect all parallel swarms via `./starling status` or a specific swarm via `./starling status --swarm <slug>`.
-- On every interactive `/starling-swarm` invocation, open the selected swarm board right after `up` (see section 0). Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
+- On every interactive invocation of this skill, open the selected swarm board right after `up` (see section 0). Get its URL from `./starling board --swarm <slug> --url` (use `starling` for the home swarm). Leave the page open for the rider.
   - **Antigravity App:** Invoke the native `browser` subagent to open the board in a foreground tab. On supported personal accounts this opens the built-in side panel. Include a clickable board link when the browser subagent uses Chrome. [Antigravity browser command](https://antigravity.google/docs/commands/browser)
   - **Codex:** Open the URL in the built-in browser when available. In the terminal run `./starling board --swarm <slug>` to open the system browser. [Codex built-in browser](https://developers.openai.com/blog/build-a-game-with-retro-handheld-codex)
   - **Claude Code:** Use the connected Chrome tool when available. Otherwise run `./starling board --swarm <slug>` to open the system browser. Include a clickable URL if the shell cannot start a browser. [Claude Code with Chrome](https://code.claude.com/docs/en/chrome)
@@ -164,7 +164,10 @@ Run from your Starling checkout (the folder that holds `./starling`; clone it an
        ```bash
        ./starling ams redelegate --thread <slice> --artifact "<path>" -- "<context + remaining edge case>"
        ```
-4. **Cross-Harness Verification Gate:**
+4. **Autonomous Plateau-Escape (`detectOptimizationPlateau` → Clean-Reset `code-only` Amnesia Relay):**
+   - On quantitative optimization goals with a numeric target (e.g. latency, cycles, loss, accuracy), **never wait for human supervision when the live chat swarm converges to a local ceiling** (*Plasticity Cliff / Handoff Poisoning*).
+   - Whenever recent verified milestones gain `< 0.5%` over the last 5 evaluations while the target is still unmet (`detectOptimizationPlateau` in `bridge/recovery-policy.mjs` returns `action: 'clean-reset-amnesia'`), **autonomously** retire converged chat birds and launch a **clean-reset `code-only` amnesia relay** (passing ONLY the best verified code artifact + oracle command + tiered numeric stretch targets, zero chat history and zero "impossible" prose) alongside at least one **clean-slate architectural backtrack leg** authorized to start worse before lowering the floor.
+5. **Cross-Harness Verification Gate:**
    - Run `./starling verify` (`0` exit code across all suites) before reporting completion.
 
 ## 5. Persistent Swarm Maintainer (`@warden`) & Pre-Completion Self-Improvement

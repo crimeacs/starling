@@ -5,7 +5,7 @@
 // Run: node bridge/group-note-not-claimed.test.mjs
 import assert from 'node:assert/strict';
 import { distillBoardCards } from '../adapter/visual-beats.mjs';
-import { reconcileBoardUtilization } from './swarm-work.mjs';
+import { planAssignments, reconcileBoardUtilization } from './swarm-work.mjs';
 
 const now = Date.parse('2026-12-06T23:40:00.000Z');
 const handles = ['claudelead', 'lark', 'wren', 'kite'];
@@ -52,6 +52,41 @@ function pass(events, change = card => card) {
   assert.deepEqual([board[0].ownerId, board[0].sentTo ?? null], [idByHandle.get('lark'), null]);
   assert.equal(board[0].next, 'Not started · assigned to @lark');
   assert.deepEqual(filed.filter(item => item.autoWork.kind === 'todo'), []);
+}
+
+// Orphaned To do card (stopped owner absent from stage.agents) is reclaimed — and when all remaining
+// workers are active (none free), an active worker with capacity and no busy child is asked to delegate
+// it to a native subagent instead of leaving it stranded in To do.
+{
+  const orphanCard = {
+    id: 'orphan-1', lane: 'todo', ownerId: 'starling-release/stoppedbird', title: 'Orphaned Slice',
+    thread: 'arch-e-hash', freshness: { lastEventAt: new Date(now - 10 * 60000).toISOString(), live: false },
+  };
+  const activeOnly = workers.filter(w => w.state === 'active');
+  let items = [];
+  const store = { load: () => items, mutate(fn) { const out = fn(items); if (Array.isArray(out)) items = out; return out; } };
+  const entry = { id: 'release', goal: { startedAt: '2026-12-06T16:00:00.000Z' }, model: { room: { openRequests: [] } }, stage: { agents, board: [orphanCard] } };
+  reconcileBoardUtilization(store, entry, store.load(), { workers: activeOnly, lead: 'claudelead', now });
+  const filed = items.filter(item => item.autoWork?.kind === 'todo');
+  assert.equal(filed.length, 1, 'orphaned To do card is queued for subagent delegation when all workers are active');
+  assert.equal(filed[0].autoWork.subagent, true);
+  assert.equal(filed[0].onlyWorker, 'lark');
+  assert.match(filed[0].body, /native subagent/i);
+  const planned = planAssignments(activeOnly, items, { board: [orphanCard] });
+  assert.equal(planned.length, 1, 'planAssignments dispatches the subagent todo delegation to the active worker');
+  assert.equal(planned[0].worker.handle, 'lark');
+
+  // Stopped former member listed in outsideTo is also reclaimed (not mistaken for an active outside bird).
+  const outsideStoppedCard = {
+    id: 'orphan-outside-1', lane: 'todo', ownerId: null, outsideTo: ['goshawk'], title: 'Stopped Bird Slice',
+    thread: 'arch-e-params', freshness: { lastEventAt: new Date(now - 10 * 60000).toISOString(), live: false },
+  };
+  const stopEvents = [{ id: 1, type: 'life', instance: 'goshawk', data: { action: 'stopped' } }];
+  let items2 = [];
+  const store2 = { load: () => items2, mutate(fn) { const out = fn(items2); if (Array.isArray(out)) items2 = out; return out; } };
+  const entry2 = { id: 'release', goal: { startedAt: '2026-12-06T16:00:00.000Z' }, model: { room: { openRequests: [] } }, stage: { agents, board: [outsideStoppedCard] } };
+  reconcileBoardUtilization(store2, entry2, store2.load(), { workers: activeOnly, events: stopEvents, lead: 'claudelead', now });
+  assert.equal(items2.filter(item => item.autoWork?.kind === 'todo').length, 1, 'stopped former bird in outsideTo is reclaimed');
 }
 
 console.log('GROUP_NOTE_NOT_CLAIMED_OK');

@@ -40,7 +40,7 @@ const TAIL_CHARS = 300;
 // language server that moved, a missing token file: those are retried with the credentials read again.
 // The output is read as one line, so nothing after a colon belongs to the conversation named before it:
 // "send to conversation 53d8: sh: agentapi: command not found" is a missing command.
-const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n:]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b/i;
+const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n:]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b|\bpermission_denied\b|\bPermissionDenied\b|does not match target project_id/i;
 
 /** The end of what the command printed, on one line, without the prompt it was given. */
 export function outputTail(err, prompt = '') {
