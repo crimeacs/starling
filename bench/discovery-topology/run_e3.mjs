@@ -70,15 +70,16 @@ function copyCodeOnly(src, dest, lib) {
   }
 }
 
-async function runAgent({ provider, prompt, cwd, timeoutMs, readOnly = false }) {
+async function runAgent({ provider, modelOverride = null, prompt, cwd, timeoutMs, readOnly = false }) {
   const env = cleanEnv();
   let res, text = '', usage = null;
-  if (provider === 'claude') {
+  if (provider === 'claude' || provider === 'claude-sonnet') {
+    const model = modelOverride || (provider === 'claude-sonnet' ? 'sonnet' : 'claude-opus-5-5');
     const tools = readOnly
       ? ['Read', 'Grep', 'Glob', 'Bash(python3:*)', 'Bash(ls:*)']
       : ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash(python3:*)', 'Bash(ls:*)'];
     res = await runBounded('claude', [
-      '-p', prompt, '--model', 'claude-opus-5-5', '--effort', 'high',
+      '-p', prompt, '--model', model, '--effort', 'high',
       '--no-session-persistence', '--permission-mode', 'dontAsk',
       '--allowedTools', ...tools,
       '--output-format', 'json',
@@ -208,7 +209,7 @@ async function runArm2RawChat(lib, armDir, timeoutMs) {
   return { arm: 'arm-2-raw-chat', calls, score };
 }
 
-async function runArm3Epistemic(lib, armDir, timeoutMs) {
+async function runArm3Epistemic(lib, armDir, timeoutMs, secondJudge = 'codex') {
   const calls = [];
   // Wave 1: 2 strictly isolated explorers (zero visibility into each other)
   const explorers = await Promise.all(['explorer-1', 'explorer-2'].map(async (name, idx) => {
@@ -266,22 +267,22 @@ async function runArm3Epistemic(lib, armDir, timeoutMs) {
     'OR',
     'VERDICT: REJECT — <concrete failing probe(s) and exact file/function defects>',
   ].join('\n\n');
-  const judges = await Promise.all(['claude', 'codex'].map(async provider => {
-    const jDir = join(armDir, `judge-${provider}`);
+  const judges = await Promise.all(['claude', secondJudge].map(async (provider, idx) => {
+    const jDir = join(armDir, `judge-${idx + 1}-${provider}`);
     cpSync(buildDir, jDir, { recursive: true });
     const r = await runAgent({ provider, prompt: judgePrompt, cwd: jDir, timeoutMs, readOnly: true });
-    calls.push({ stage: `w3-judge-${provider}`, provider: r.provider, elapsedMs: r.elapsedMs, timedOut: r.timedOut, usage: r.usage });
-    console.log(`[e3] ${lib} arm-3-epistemic w3 judge-${provider} done (${Math.round(r.elapsedMs / 1000)}s)`);
-    return { provider, text: r.text };
+    calls.push({ stage: `w3-judge-${idx + 1}-${provider}`, provider: r.provider, elapsedMs: r.elapsedMs, timedOut: r.timedOut, usage: r.usage });
+    console.log(`[e3] ${lib} arm-3-epistemic w3 judge-${idx + 1} (${provider}) done (${Math.round(r.elapsedMs / 1000)}s)`);
+    return { provider, idx, text: r.text };
   }));
 
   const T0 = '2026-12-19T00:00:00.000Z';
   const panelEvents = judges.map((j, i) => ({
-    id: i + 1, type: 'message', instance: `judge-${j.provider}`, ts: '2026-12-19T01:00:00.000Z',
-    data: { from: `judge-${j.provider}`, thread: lib, text: j.text || '' },
+    id: i + 1, type: 'message', instance: `judge-${i + 1}`, ts: '2026-12-19T01:00:00.000Z',
+    data: { from: `judge-${i + 1}`, thread: lib, text: j.text || '' },
   }));
   const panel = panelVerdict({
-    panel: { thread: lib, ts: T0, judges: [{ handle: 'judge-claude', harness: 'claude' }, { handle: 'judge-codex', harness: 'codex' }] },
+    panel: { thread: lib, ts: T0, judges: [{ handle: 'judge-1', harness: 'claude' }, { handle: 'judge-2', harness: secondJudge }] },
     events: panelEvents,
   });
 
@@ -314,6 +315,7 @@ async function main() {
   const libs = (opt('--libs') || 'simpy,parsel').split(',').filter(Boolean);
   const arms = (opt('--arms') || 'arm-1-amnesia,arm-2-raw-chat,arm-3-epistemic').split(',').filter(Boolean);
   const timeoutMs = Number(opt('--call-sec') || 300) * 1000;
+  const secondJudge = opt('--panel-second') || 'codex';
   const outPath = resolve(repo, opt('--out') || 'bench/discovery-topology/results.json');
   const runRoot = join(WORK_ROOT, `run-${Date.now()}`);
   mkdirSync(runRoot, { recursive: true, mode: 0o700 });
@@ -330,7 +332,7 @@ async function main() {
       console.log(`\n=== E3 Starting ${lib} / ${arm} ===`);
       if (arm === 'arm-1-amnesia') results.libs[lib][arm] = await runArm1Amnesia(lib, armDir, timeoutMs);
       else if (arm === 'arm-2-raw-chat') results.libs[lib][arm] = await runArm2RawChat(lib, armDir, timeoutMs);
-      else if (arm === 'arm-3-epistemic') results.libs[lib][arm] = await runArm3Epistemic(lib, armDir, timeoutMs);
+      else if (arm === 'arm-3-epistemic') results.libs[lib][arm] = await runArm3Epistemic(lib, armDir, timeoutMs, secondJudge);
       writeFileSync(outPath, JSON.stringify(results, null, 2) + '\n');
     }
   }
