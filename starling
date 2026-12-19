@@ -4360,7 +4360,7 @@ const CLI_COMMANDS = {
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
   finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
-    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`,
+    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`, required: ['--thread|--library|--vetted'],
   }],
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
@@ -4525,7 +4525,7 @@ function validateInvocation([command = 'status', ...args]) {
     if (!arg.startsWith('-')) { positions.push(arg); continue; }
     const inline = sub === 'demo' && arg.includes('=');
     const flag = inline ? arg.slice(0, arg.indexOf('=')) : arg;
-    if (!inline && switches.includes(flag)) continue;
+    if (!inline && switches.includes(flag)) { options.set(flag, '1'); continue; }
     if (!values.includes(flag)) cliUsageError(label, `Unknown option ${JSON.stringify(arg)}.`);
     const value = inline ? arg.slice(flag.length + 1) : tokens[++i];
     if (!value?.trim() || (!inline && /^-\D/.test(value))) cliUsageError(label, `Missing value for ${flag}.`);

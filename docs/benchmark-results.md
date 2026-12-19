@@ -273,7 +273,7 @@ Raw receipt: [bench/council/results-2026-12-19.json](../bench/council/results-20
 
 ### E2 — Nelson Tapering & Cross-Model Clean-Reset Relays (Anthropic VLIW Take-Home, 8 Legs / Arm)
 
-Protocol: [bench/relay-vliw/PROTOCOL.md](../bench/relay-vliw/PROTOCOL.md) (`2be3e49`). Raw receipt: [bench/relay-vliw/results.json](../bench/relay-vliw/results.json). Anti-spoiler verified (zero candidate code committed).
+Protocol: `bench/relay-vliw/PROTOCOL.md` (`2be3e49`). Raw receipt: [bench/relay-vliw/results.json](../bench/relay-vliw/results.json). Anti-spoiler verified (zero candidate code committed).
 
 | Arm | Schedule (8 legs) | Model(s) | Final Valid `CYCLES` | Speedup vs `147,734` | Wall-Clock | Wave Trajectory |
 |---|---|---|---:|---:|---:|---|
@@ -287,7 +287,7 @@ Protocol: [bench/relay-vliw/PROTOCOL.md](../bench/relay-vliw/PROTOCOL.md) (`2be3
 
 ### E3 — Discovery Communication Topology (`parsel` + `simpy`, 345 Withheld Reference Tests, 6 Calls / Arm)
 
-Protocol: [bench/discovery-topology/PROTOCOL.md](../bench/discovery-topology/PROTOCOL.md) (`83af356`). Raw receipt: [bench/discovery-topology/results.json](../bench/discovery-topology/results.json).
+Protocol: `bench/discovery-topology/PROTOCOL.md` (`83af356`). Raw receipt: [bench/discovery-topology/results.json](../bench/discovery-topology/results.json).
 
 | Arm | Call Allocation (6 calls, 240s cap) | `parsel` (`205`, base `0`) | `simpy` (`140`, base `83`) | Combined (`345`) | Sum Call Time |
 |---|---|---:|---:|---:|---:|
