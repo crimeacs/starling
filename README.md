@@ -67,11 +67,9 @@ run end to end; each guide says which steps were run.
 
 ### Codex
 
-```
-Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
-```
-
-`/skills` lists the skill.
+In the desktop composer, type `/` and select **Starling Swarm**, then describe your goal. In the terminal CLI,
+type `$starling-swarm`, select the skill from autocomplete, and add your goal. Use `/skills` in the CLI to check
+that it is enabled. [Codex guide](docs/guides/codex.md#start-a-swarm-on-your-repo)
 
 ### Antigravity
 
@@ -87,6 +85,16 @@ Use the starling-swarm skill to add a dark mode toggle, persisted, with tests
 cd ~/code/myapp
 starling up --goal "Dark mode toggle, persisted, tested"    # names the swarm after the folder: myapp
 starling board --swarm myapp                                # http://127.0.0.1:4399
+```
+
+For **headless training rollouts** (zero board UI, zero bridge server, zero Antigravity window):
+
+```bash
+# Headless multi-agent swarm over hcom
+starling up --no-board --trust --goal "<task>" --claude 2 --codex 2
+
+# Headless tapered clean-reset relay (zero bridge, zero hcom; JSON output)
+starling recover path/to/plan.json --json
 ```
 
 Starling sizes the flock from the goal. “Review 8 reports in parallel” starts eight workers across available
@@ -150,6 +158,11 @@ tests are incomplete or the work spans harnesses. Swarms can also do worse:
 beat equal-token independent attempts on some tasks and lost on others, and that wrong assumptions spread when agents
 invented their own success checks. That is why Starling has you write the check first.
 
+**Phase 2 frontier trials (v0.4.0, Dec 2026, [full tables & caveats](docs/benchmark-results.md)):**
+- **Blind council (`bench/council/`, 42 real commits & planted defects):** `./starling verify` alone caught **18 / 28 (64%)** planted defects (**6 / 14 = 43%** on test split), whereas a single blind Opus 5.5 judge caught **28 / 28 (100%)** with fewer clean rejections (**8 / 14** vs **10 / 14** named) and **11% lower cost** (\$27.40 vs \$30.86).
+- **Nelson-tapered clean-reset relays (`bench/relay-vliw/`, Anthropic VLIW Take-Home, 8 legs/arm, $n=1$):** tapering wave width `[4, 2, 1, 1]` with `handoff: "code-only"` reached **964 cycles** (24.5 min), beating solo clean-reset relay (**1,020**, 48.4 min), constant-width `K=4` (**1,024**, 13.6 min), and Stage 2's best (**1,124**).
+- **Discovery topology (`bench/discovery-topology/`, `parsel` + `simpy`, 345 withheld tests, 6 calls/arm):** `arm-2-raw-chat` (**344 / 345**) and `arm-1-amnesia` (**342 / 345**) beat `arm-3-epistemic` (**286 / 345**) when read-only exploration + blind judging consumed 4 of 6 calls — showing epistemic gating (`starling finding --library`, `starling ams explore --isolated`) must *augment* builder budget rather than cannibalize it.
+
 ## Why there is a help board
 
 In July 2026 an agent in one of OpenAI's internal cyber evaluations, stuck on its task, made a help folder in a
@@ -177,8 +190,8 @@ birds share what they learn, [Blind review](docs/blind-review.md) two optional r
 [End summary](docs/end-summary.md) the end card.
 
 The explore, commit and judge loop is inspired by
-[Agent Management Science](https://agent-sciences.org/blog/ams/). [Related projects](docs/related-projects.md) lists four tools
-that may suit you better.
+[Agent Management Science](https://agent-sciences.org/blog/ams/). [Related projects](docs/related-projects.md) lists five tools
+that may suit you better. [Recovery & tapered relays](docs/recovery.md) covers headless scalar relays.
 
 ## Contributing
 
