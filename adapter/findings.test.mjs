@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatFinding, parseFinding, traveledDiscoveries, whoKnows } from './findings.mjs';
+import { formatFinding, formatVettedLibrary, parseFinding, traveledDiscoveries, vettedLibrary, whoKnows } from './findings.mjs';
 import { distillBoardCards } from './visual-beats.mjs';
 import { flightCommits } from '../git/flight.mjs';
 import { renderSwarmMarkup, normalizeModel } from '../ui/swarm-ui.mjs';
@@ -257,6 +257,29 @@ const msg = (id, from, text, { thread = 'storage', to = ['lead'], intent = 'info
   assert.match(html, /Whom to ask \(1\)/);
   assert.match(html, /@kavi<\/strong>.*committed <code>src\/store\/persist\.ts<\/code>.*found #2.*worked #storage \(1\)/);
   assert.match(html, /Never titles/);
+  n++;
+}
+
+// ---- (d) Epistemic-gated vetted findings library (excludes guesses, raw chat, rejected findings, and author handles) ----
+{
+  const f1 = msg(10, 'kavi', formatFinding({ claim: 'persist() keeps IndexedDB', evidence: 'test/storage.spec.ts passes', doubt: 'plain tabs' }), { thread: 'storage' });
+  const f2 = msg(11, 'tula', formatFinding({ claim: 'sync queue survives reload', evidence: 'test/sync.spec.ts passes' }), { thread: 'sync' });
+  const g1 = msg(12, 'remo', formatFinding({ claim: 'CRDT might be simpler' }), { thread: 'storage' });
+  const chat = msg(13, 'kavi', 'Maybe we should rewrite the whole storage engine?', { thread: 'storage' });
+  const rej = msg(14, 'sola', 'OBJECTION: #11 failed on Safari private mode', { thread: 'sync', replyTo: 11 });
+  const lib = vettedLibrary([f1, f2, g1, chat, rej]);
+  assert.equal(lib.count, 1);
+  assert.equal(lib.excludedGuesses, 1);
+  assert.equal(lib.excludedRejected, 1);
+  assert.equal(lib.items[0].id, 10);
+  assert.equal('by' in lib.items[0], false, 'author handle is stripped to avoid herding bias');
+  const formatted = formatVettedLibrary(lib);
+  assert.match(formatted, /1 evidence-backed finding/);
+  assert.match(formatted, /#10 \[thread: storage\] Claim: persist\(\) keeps IndexedDB \| Evidence: test\/storage\.spec\.ts passes \| Doubt: plain tabs/);
+  assert.doesNotMatch(formatted, /kavi|CRDT|rewrite|sync queue/);
+  const cliOut = spawnSync(process.execPath, [join(ROOT, 'starling'), 'finding', '--library', '--json'], { encoding: 'utf8', cwd: ROOT, timeout: 20000 });
+  assert.equal(cliOut.status, 0, cliOut.stderr);
+  assert.ok(Array.isArray(JSON.parse(cliOut.stdout).items));
   n++;
 }
 

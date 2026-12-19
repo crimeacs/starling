@@ -57,6 +57,25 @@ export function parseChecks(input) {
   return results;
 }
 
+export function parseReport(input, { requireScore = false } = {}) {
+  let report = input;
+  if (typeof input === 'string') {
+    checkSize(Buffer.byteLength(input));
+    try { report = JSON.parse(input); } catch { invalid('expected JSON'); }
+  }
+  if (!record(report) || !Object.hasOwn(report, 'checks') ||
+      Object.keys(report).some(k => k !== 'checks' && k !== 'score')) {
+    invalid('expected an object with checks and optional finite numeric score');
+  }
+  const hasScore = Object.hasOwn(report, 'score');
+  if (hasScore && (typeof report.score !== 'number' || !Number.isFinite(report.score))) {
+    invalid('score must be a finite number');
+  }
+  if (requireScore && !hasScore) invalid('expected a finite numeric score alongside checks');
+  const checks = parseChecks({ checks: report.checks });
+  return { checks, score: hasScore ? report.score : null };
+}
+
 export function compareChecks(before, after) {
   const index = checks => new Map(parseChecks({ checks }).map(c => [c.id, c.passed]));
   const original = index(before);
@@ -74,6 +93,68 @@ export function compareChecks(before, after) {
   else if (after.every(c => c.passed)) status = 'solved';
   else status = gained.length ? 'improved' : 'stalled';
   return { status, gained, lost, missing, added };
+}
+
+export function compareScalar(before, after, objective, targetScore = null) {
+  if (objective !== 'minimize' && objective !== 'maximize') {
+    throw new RangeError('objective must be minimize or maximize');
+  }
+  if (targetScore !== null && (typeof targetScore !== 'number' || !Number.isFinite(targetScore))) {
+    throw new RangeError('targetScore must be a finite number or null');
+  }
+  if (typeof before?.score !== 'number' || !Number.isFinite(before.score) ||
+      typeof after?.score !== 'number' || !Number.isFinite(after.score)) {
+    throw new TypeError('Both reports must include a finite numeric score');
+  }
+  const base = compareChecks(before.checks, after.checks);
+  if (base.status === 'incomparable' || base.status === 'regressed') {
+    return { ...base, scoreBefore: before.score, scoreAfter: after.score, scoreDelta: null };
+  }
+  const allBefore = before.checks.every(c => c.passed);
+  const allAfter = after.checks.every(c => c.passed);
+  if (!allAfter) {
+    return { ...base, scoreBefore: before.score, scoreAfter: after.score, scoreDelta: null };
+  }
+  const better = objective === 'minimize' ? after.score < before.score : after.score > before.score;
+  const worse = objective === 'minimize' ? after.score > before.score : after.score < before.score;
+  const hitTarget = targetScore !== null && (objective === 'minimize' ? after.score <= targetScore : after.score >= targetScore);
+  let status;
+  if (!allBefore) status = hitTarget ? 'solved' : 'improved';
+  else if (better) status = hitTarget ? 'solved' : 'improved';
+  else if (worse) status = 'regressed';
+  else status = 'stalled';
+  return { ...base, status, scoreBefore: before.score, scoreAfter: after.score, scoreDelta: after.score - before.score };
+}
+
+export function computeStretchTarget(score, objective, tier) {
+  if (typeof score !== 'number' || !Number.isFinite(score)) throw new RangeError('score must be finite');
+  if (objective !== 'minimize' && objective !== 'maximize') throw new RangeError('objective must be minimize or maximize');
+  if (typeof tier !== 'number' || !Number.isFinite(tier) || tier <= 0 || tier >= 1) {
+    throw new RangeError('stretch tier must be between 0 and 1');
+  }
+  if (score === 0) return objective === 'minimize' ? -tier : tier;
+  const raw = objective === 'minimize' ? score - Math.abs(score) * tier : score + Math.abs(score) * tier;
+  return Number(raw.toPrecision(6));
+}
+
+export function parsePlateauReferee(text) {
+  const trimmed = String(text ?? '').trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1');
+  const parsed = JSON.parse(trimmed);
+  if (!record(parsed) || typeof parsed.calibrated !== 'boolean' || typeof parsed.lockedIn !== 'boolean' ||
+      (parsed.decision !== 'CONTINUE' && parsed.decision !== 'RESET') ||
+      typeof parsed.plateauScore !== 'number' || !Number.isFinite(parsed.plateauScore) ||
+      parsed.plateauScore < 0 || parsed.plateauScore > 100) {
+    throw new TypeError('Invalid plateau referee verdict');
+  }
+  const shouldReset = parsed.decision === 'RESET' && parsed.calibrated && parsed.lockedIn && parsed.plateauScore >= 80;
+  return {
+    calibrated: parsed.calibrated,
+    lockedIn: parsed.lockedIn,
+    decision: parsed.decision,
+    plateauScore: parsed.plateauScore,
+    reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 500) : '',
+    shouldReset,
+  };
 }
 
 export function shouldSwitch(history, patience = 1) {

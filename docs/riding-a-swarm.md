@@ -134,3 +134,16 @@ the parts are integrated ([Puranam 2021](https://doi.org/10.1007/s41469-021-0009
 Did one bird's discovery change what another bird did, and did that make the result better? If you can point to
 that moment on the board, the swarm worked as a team. If every bird would have done the same thing alone, the
 swarm only cost more.
+
+## Choosing the right regime: scalar optimization vs. discovery
+
+Not every task wants a shared room:
+
+- **Scalar-oracle optimization** (kernels, routing, tuning with a fast numeric score): prose handoffs and free-form
+  peer chat amplify local-tuning lock-in (Paradigm, *Swarm Scaling Laws*, 2026; *Scaling Discovery Requires
+  Forgetting*, `arXiv:2610.20563`). Use `starling recover` with `"handoff": "code-only"`, `"objective"`, and a
+  tapered `"schedule"` (e.g. `[4, 2, 1]`).
+- **Incomplete-spec engineering and scientific discovery** (multi-file changes, hidden edge cases, non-scalar
+  progress): there is no single scalar baton, so isolate early exploration (`./starling ams explore ... --isolated`),
+  pass only evidence-backed facts via `./starling finding --library`, and gate acceptance with a blind cross-harness
+  judge panel (`./starling ams judge --panel`, parallel to *Agentic Group Evolution*, `arXiv:2612.00750`).

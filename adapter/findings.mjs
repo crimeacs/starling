@@ -199,3 +199,56 @@ export function whoLine(row, { max = 3 } = {}) {
   if (row.threads.length) parts.push(`worked ${row.threads.slice(0, max).map(t => `#${t.thread} (${t.messages})`).join(', ')}${row.threads.length > max ? ` +${row.threads.length - max}` : ''}`);
   return `@${row.handle}: ${parts.join(' · ')}`;
 }
+
+/**
+ * Epistemic-gated findings library: keeps ONLY evidence-backed FINDING entries
+ * (never GUESSes, never raw chat prose) and excludes findings rejected by a later
+ * REJECT/OBJECTION reply or citation. Author handles are stripped so downstream
+ * workers inherit verified facts without conversational herding or author bias.
+ */
+export function vettedLibrary(events, { thread = '', max = 50, excludeRejected = true } = {}) {
+  const filterThread = text(thread).replace(/^#/, '');
+  const all = findingsIn(events);
+  const later = messages(events);
+  let excludedGuesses = 0;
+  let excludedRejected = 0;
+  const items = [];
+  for (const f of all) {
+    if (filterThread && f.thread !== filterThread) continue;
+    if (f.kind !== 'finding') {
+      excludedGuesses++;
+      continue;
+    }
+    if (excludeRejected) {
+      const disputed = later.some(ev => {
+        if (idOf(ev) <= f.id || ev.data.sender_kind === 'external') return false;
+        const body = text(ev.data.text);
+        const targets = replyOf(ev) === f.id || citesId(body, f.id);
+        return targets && rejects(body);
+      });
+      if (disputed) {
+        excludedRejected++;
+        continue;
+      }
+    }
+    items.push({ id: f.id, thread: f.thread, claim: f.claim, evidence: f.evidence, doubt: f.doubt });
+  }
+  const sliced = max > 0 ? items.slice(-max) : items;
+  return { count: sliced.length, totalVetted: items.length, excludedGuesses, excludedRejected, items: sliced };
+}
+
+/** Format a vetted findings library as a compact, prose-free epistemic context packet. */
+export function formatVettedLibrary(lib) {
+  if (!lib || !Array.isArray(lib.items) || !lib.items.length) {
+    return '[vetted-findings-library: 0 evidence-backed findings; guesses and raw chat excluded]';
+  }
+  const header = `[vetted-findings-library: ${lib.items.length} evidence-backed finding${lib.items.length === 1 ? '' : 's'}; guesses and raw chat excluded]`;
+  const lines = lib.items.map(f => [
+    `- #${f.id}`,
+    f.thread ? `[thread: ${f.thread}]` : '',
+    `Claim: ${f.claim}`,
+    `| Evidence: ${f.evidence}`,
+    f.doubt ? `| Doubt: ${f.doubt}` : '',
+  ].filter(Boolean).join(' '));
+  return [header, ...lines].join('\n');
+}

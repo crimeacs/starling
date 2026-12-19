@@ -266,3 +266,92 @@ test('local inputs combine two incomplete solutions without invoking capacity, h
   writeFileSync(plan,JSON.stringify({...config,first:'codex'}));
   assert.throws(()=>readPlan(plan),/proposals/);
 });
+
+function scalarFixture(t, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'relay-test-'));
+  const runtime = join(root, 'runtime');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'task.txt'), 'Minimize the integer value in score.txt while keeping valid=1.');
+  writeFileSync(join(root, 'score.txt'), 'valid=1\nvalue=1000\n');
+  writeFileSync(join(root, 'verify.mjs'), `
+    import { readFileSync } from 'node:fs';
+    const text = readFileSync(process.argv[2] + '/score.txt', 'utf8');
+    const valid = /valid=1/.test(text);
+    const m = /value=(\\d+)/.exec(text);
+    const score = m ? Number(m[1]) : 999999;
+    console.log(JSON.stringify({ checks: [{ id: 'valid', passed: valid }], score }));
+  `);
+  const plan = join(root, 'plan.json');
+  writeFileSync(plan, JSON.stringify({
+    files: ['score.txt'], spec: 'task.txt', category: 'scalar-opt', verify: [process.execPath, 'verify.mjs'],
+    objective: 'minimize', handoff: 'code-only', stretchTiers: [0.02, 0.05, 0.10],
+    schedule: [3, 2, 1], patience: 1, first: 'claude', ...extra,
+  }));
+  return { plan, root, runtime };
+}
+
+test('Nelson-tapered code-only relay runs parallel waves, strips prior prose, and rotates providers on stall', async t => {
+  const { plan, runtime } = scalarFixture(t, { referee: true });
+  const prompts = [];
+  const providersSeen = [];
+  let call = 0;
+  const r = await recover(plan, { runtime, worker: async ({ provider, prompt }) => {
+    if (prompt.includes('plateau referee')) {
+      return { text: JSON.stringify({ calibrated: true, lockedIn: true, decision: 'RESET', plateauScore: 88, reason: 'stalled' }),
+        tokens: { input: 50, cacheRead: 0, cacheWrite: 0, output: 20 }, costUsd: 0.001 };
+    }
+    prompts.push(prompt);
+    providersSeen.push(provider);
+    call++;
+    // Wave 1 (3 slots): slot 2 wins with 850; slot 3 breaks validity with 100 (must be rejected)
+    if (call === 1) return answer('valid=1\nvalue=920\n');
+    if (call === 2) return answer('valid=1\nvalue=850\n');
+    if (call === 3) return answer('valid=0\nvalue=100\n');
+    // Wave 2 (2 slots): both stall at 850 -> triggers referee + provider switch to codex
+    if (call === 4 || call === 5) return answer('valid=1\nvalue=850\n');
+    // Wave 3 (1 slot, codex): finds breakthrough 720
+    return answer('valid=1\nvalue=720\n');
+  }});
+  assert.equal(r.initialScore, 1000);
+  assert.equal(r.score, 720);
+  assert.equal(r.handoff, 'code-only');
+  assert.deepEqual(r.schedule, [3, 2, 1]);
+  assert.deepEqual(providersSeen, ['claude', 'claude', 'claude', 'claude', 'claude', 'codex']);
+  assert.equal(r.attempts.length, 6);
+  assert.equal(r.attempts[2].status, 'regressed');
+  assert.equal(r.refereeChecks.length, 1);
+  assert.equal(r.refereeChecks[0].shouldReset, true);
+  for (const p of prompts) assert.doesNotMatch(p, /previousAttempt/);
+  assert.match(prompts[0], /"stretchTarget":980/);
+  assert.match(prompts[1], /"stretchTarget":950/);
+  assert.match(prompts[2], /"stretchTarget":900/);
+  assert.equal(readFileSync(join(r.best, 'score.txt'), 'utf8'), 'valid=1\nvalue=720\n');
+});
+
+test('referee spend is included in report.costUsd and costPerSolveUsd', async t => {
+  const { plan, runtime } = scalarFixture(t, { schedule: [1, 1], referee: true, targetScore: 800 });
+  let calls = 0;
+  const r = await recover(plan, { runtime, worker: async ({ prompt }) => {
+    if (prompt.includes('plateau referee')) {
+      return { text: JSON.stringify({ calibrated: true, lockedIn: true, decision: 'RESET', plateauScore: 90 }),
+        tokens: { input: 50, cacheRead: 0, cacheWrite: 0, output: 20 }, costUsd: 1.5 };
+    }
+    calls++;
+    return { ...answer(calls === 1 ? 'valid=1\nvalue=1000\n' : 'valid=1\nvalue=750\n'), costUsd: 0.25 };
+  }});
+  assert.equal(r.solved, true);
+  assert.equal(r.refereeChecks.length, 1);
+  assert.equal(r.costUsd, 2.0);
+  assert.equal(r.costPerSolveUsd, 2.0);
+});
+
+test('rotateProviders=false keeps single-model control arm pinned across stalled waves', async t => {
+  const { plan, runtime } = scalarFixture(t, { schedule: [1, 1], rotateProviders: false, first: 'claude' });
+  const seen = [];
+  const r = await recover(plan, { runtime, worker: async ({ provider }) => {
+    seen.push(provider);
+    return answer('valid=1\nvalue=1000\n');
+  }});
+  assert.deepEqual(seen, ['claude', 'claude']);
+  assert.equal(r.score, 1000);
+});

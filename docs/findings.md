@@ -46,3 +46,16 @@ operator, an outside sender, the swarm's lead) do not count either. Guesses are 
 
 [Riding a swarm](riding-a-swarm.md) explains why findings separate evidence from explanation, with the research on
 human teams behind it.
+
+## Epistemic-gated findings library
+
+When handing off to a fresh wave of workers on an open-ended discovery or multi-file engineering task, export only
+evidence-backed findings (excluding `GUESS` posts, raw peer chat, rejected findings, and author handles):
+
+```bash
+./starling finding --library --json
+./starling finding --library --thread storage
+```
+
+Combine this with strict exploration isolation (`./starling ams explore @mira @tobi --thread reconnect --isolated --with-library -- "<problem>"`)
+to keep workers isolated on per-explorer threads while seeding them only with verified facts.
