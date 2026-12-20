@@ -29,6 +29,82 @@ export const HCOM_STATE_DIR = join(ROOT, 'runtime', 'hcom-state');
 export const HCOM_DB_PATH = join(HCOM_STATE_DIR, 'hcom.db');
 
 const ALLOWED_PREV_FLAGS = new Set(['--name', '--as', '--tag', '--thread']);
+const TARGET_VALUE_FLAGS = new Set(['--as', '--name', '--tag', '--dir', '--instance-name']);
+
+/**
+ * hcom treats normalized `all` as a global fleet selector in `stop`/`kill`.
+ */
+export function isReservedBirdName(name) {
+  return String(name ?? '').trim().replace(/^@/, '').toLowerCase() === 'all';
+}
+
+export function assertNotGlobalSelector(name, action = 'target') {
+  if (isReservedBirdName(name)) {
+    const err = new Error(
+      `Refusing to ${action} reserved hcom global selector '${String(name).trim()}' as a single bird target.`,
+    );
+    err.status = 2;
+    err.code = 'RESERVED_GLOBAL_SELECTOR';
+    throw err;
+  }
+}
+
+/**
+ * Prevent single-target hcom commands (`stop`, `kill`, or `--instance-name`) from expanding
+ * to hcom's global `all` selector unless the caller explicitly requests bulk operation.
+ */
+export function assertSafeHcomTarget(hcomArgs = [], { allowBulk = false } = {}) {
+  const args = hcomArgs.map(raw => String(raw ?? ''));
+  let cmd = '';
+  let cmdIdx = -1;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') break;
+    if (TARGET_VALUE_FLAGS.has(arg)) {
+      const val = args[i + 1];
+      if (arg === '--instance-name' && isReservedBirdName(val)) {
+        assertNotGlobalSelector(val, 'name');
+      }
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--instance-name=')) {
+      const val = arg.slice('--instance-name='.length);
+      if (isReservedBirdName(val)) assertNotGlobalSelector(val, 'name');
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    cmd = arg.toLowerCase();
+    cmdIdx = i;
+    break;
+  }
+  if (cmd !== 'stop' && cmd !== 'kill') {
+    for (let i = Math.max(0, cmdIdx + 1); i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '--') break;
+      if (arg === '--instance-name') {
+        const val = args[i + 1];
+        if (isReservedBirdName(val)) assertNotGlobalSelector(val, 'name');
+        i++;
+      } else if (arg.startsWith('--instance-name=')) {
+        const val = arg.slice('--instance-name='.length);
+        if (isReservedBirdName(val)) assertNotGlobalSelector(val, 'name');
+      }
+    }
+    return;
+  }
+  if (allowBulk) return;
+  for (let i = cmdIdx + 1; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') continue;
+    if (TARGET_VALUE_FLAGS.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    if (isReservedBirdName(arg)) assertNotGlobalSelector(arg, cmd);
+  }
+}
 const STRIP_ENV_KEYS = [
   'ANTIGRAVITY_AGENT',
   'ANTIGRAVITY_AGENTAPI_EXE',
@@ -133,32 +209,36 @@ export function hcomEnvCall(argv = [], opts = {}, {
   hcomBin = join(root, 'runtime', 'bin', platform === 'win32' ? 'hcom.exe' : 'hcom'),
   hcomEnvSh = join(root, 'runtime', 'hcom-env.sh'),
 } = {}) {
-  if (platform !== 'win32') return [hcomEnvSh, argv, opts];
+  const { allowBulk = false, ...execOpts } = opts;
   const hcomArgs = stripLeadingHcom(argv);
+  assertSafeHcomTarget(hcomArgs, { allowBulk });
+  if (platform !== 'win32') return [hcomEnvSh, argv, execOpts];
   assertAntigravityTosSafe(hcomArgs);
   return [hcomBin, hcomArgs, {
     windowsHide: true,
-    ...opts,
-    env: buildCleanHcomEnv(opts.env || process.env, { root, platform }),
+    ...execOpts,
+    env: buildCleanHcomEnv(execOpts.env || process.env, { root, platform }),
   }];
 }
 export const hcomEnvSync = (argv, opts) => execFileSync(...hcomEnvCall(argv, opts));
 export const hcomEnvAsync = (argv, opts) => execFileAsync(...hcomEnvCall(argv, opts));
 
 function resolveFastHcomTarget(hcomArgs, opts) {
+  const { allowBulk = false, ...execOpts } = opts;
   assertAntigravityTosSafe(hcomArgs);
+  assertSafeHcomTarget(hcomArgs, { allowBulk });
   if (WINDOWS) {
     return {
       bin: HCOM_BIN,
       argv: hcomArgs,
-      callOpts: { encoding: 'utf-8', timeout: 10000, windowsHide: true, ...opts, env: buildCleanHcomEnv(opts.env || process.env) },
+      callOpts: { encoding: 'utf-8', timeout: 10000, windowsHide: true, ...execOpts, env: buildCleanHcomEnv(execOpts.env || process.env) },
     };
   }
   const bin = existsSync(HCOM_BIN) ? HCOM_BIN : HCOM_ENV_SH;
   return {
     bin,
     argv: bin === HCOM_BIN ? hcomArgs : ['hcom', ...hcomArgs],
-    callOpts: { encoding: 'utf-8', timeout: 10000, ...opts, env: buildCleanHcomEnv(opts.env || process.env) },
+    callOpts: { encoding: 'utf-8', timeout: 10000, ...execOpts, env: buildCleanHcomEnv(execOpts.env || process.env) },
   };
 }
 
@@ -173,15 +253,17 @@ export async function execHcomFastAsync(hcomArgs = [], opts = {}) {
 }
 
 export function spawnHcomFast(hcomArgs = [], opts = {}) {
+  const { allowBulk = false, ...spawnOpts } = opts;
   assertAntigravityTosSafe(hcomArgs);
+  assertSafeHcomTarget(hcomArgs, { allowBulk });
   if (WINDOWS) {
-    return spawn(HCOM_BIN, hcomArgs, { windowsHide: true, ...opts, env: buildCleanHcomEnv(opts.env || process.env) });
+    return spawn(HCOM_BIN, hcomArgs, { windowsHide: true, ...spawnOpts, env: buildCleanHcomEnv(spawnOpts.env || process.env) });
   }
   const bin = existsSync(HCOM_BIN) ? HCOM_BIN : HCOM_ENV_SH;
   const argv = bin === HCOM_BIN ? hcomArgs : ['hcom', ...hcomArgs];
   return spawn(bin, argv, {
-    ...opts,
-    env: buildCleanHcomEnv(opts.env || process.env),
+    ...spawnOpts,
+    env: buildCleanHcomEnv(spawnOpts.env || process.env),
   });
 }
 

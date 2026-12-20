@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { detectExecutorLoops, parseAmsSignal, summarizeAmsHealth } from './ams.mjs';
 import { classifyMessageBeat, distillBoardCards, distillFastBeat, distillVisualBeats } from './visual-beats.mjs';
+import { codeRuns, mapProse } from './code-runs.mjs';
 
 const roster = ['owner', 'alpha', 'beta', 'judge'].map(name => ({ name, base_name: name }));
 const agents = roster.map(({ name }) => ({ name, id: `room/${name}` }));
@@ -708,6 +709,164 @@ assert.equal(summarizeAmsHealth({ events: [ambiguousCheck], board: ambiguousBoar
     assert.deepEqual(state(frame.boardAt), state(after), 'The replay and current board agree at the verdict');
   }
   console.log('VERDICT_REPLY_CARD_OK');
+}
+
+// --- Fix Engineer 3 regressions: visual-beats integrity & code-runs blinding ---
+{
+  // 1. settleAnsweredRequests() enforces contributor-disjoint separation and seated judgeIds.
+  const r6Events = [
+    message(9101, 'owner', '[task: Edge case fix] [artifact: src/edge.mjs]', 'alpha', { thread: 'edge', intent: 'request' }),
+    message(9102, 'alpha', 'HANDOFF: Ready for review [artifact: src/edge.mjs]', 'beta', { thread: 'edge', reply_to: 9101 }),
+    message(9103, 'beta', 'Fixed the empty input edge case.', 'alpha', { thread: 'edge', reply_to: 9102 }),
+    message(9104, 'alpha', 'HANDOFF: Retest edge case [artifact: src/edge.mjs]', 'beta', { thread: 'edge', reply_to: 9103 }),
+    message(9105, 'beta', 'VERDICT: ACCEPT — LGTM', 'alpha', { thread: 'edge', reply_to: 9104 }),
+  ];
+  const [r6Card] = project(r6Events, []);
+  assert.ok(r6Card.contributors.includes('room/beta'));
+  assert.deepEqual([r6Card.lane, r6Card.judgedBy], ['review', null], 'R6: co-author cannot self-accept via settleAnsweredRequests');
+
+  const r14Events = [
+    message(9111, 'owner', '[task: Parser check] [artifact: src/check.mjs]', 'alpha', { thread: 'chk', intent: 'request' }),
+    message(9112, 'alpha', 'CANDIDATE: v1 [artifact: src/check.mjs]', 'owner', { thread: 'chk', reply_to: 9111 }),
+    message(9113, 'owner', '[phase: judge] Review v1', 'judge', { thread: 'chk', intent: 'request', reply_to: 9112 }),
+    message(9114, 'beta', 'VERDICT: ACCEPT — looks fine', 'alpha', { thread: 'chk', reply_to: 9112 }),
+  ];
+  const [r14Card] = project(r14Events, []);
+  assert.deepEqual([r14Card.lane, r14Card.reviewerId, r14Card.judgedBy], ['review', 'room/judge', null],
+    'R14: uninvited judge cannot override human-seated judgeIds via settleAnsweredRequests');
+  const [r14Accepted] = project([
+    ...r14Events,
+    message(9115, 'judge', 'VERDICT: ACCEPT — verified independently', 'alpha', { thread: 'chk', reply_to: 9113 }),
+  ], []);
+  assert.deepEqual([r14Accepted.lane, r14Accepted.judgedBy], ['done', 'room/judge']);
+}
+
+{
+  // 2. trackDelegation reviewerRole must not exempt builder clauses mentioning a reviewer.
+  const projectWithLead = events => distillBoardCards({ events, agents, idByHandle, room: { work: [] }, leadId: 'room/owner' });
+  const intRoot = message(9201, 'owner', '[task: Integrated parser] [artifact: src/int.mjs] Outcome: Deliver combined patch.\nRole: integrator.', 'alpha',
+    { thread: 'int', intent: 'request' });
+  const groupBrief = message(9202, 'alpha',
+    'Outcome: Build src/int.mjs.\nRole: @beta builder, hand off to reviewer when green; @owner not a reviewer; @judge read-only reviewer.\nFirst: update src/int.mjs.',
+    ['beta', 'owner', 'judge'], { thread: 'int', intent: 'request' });
+  const intCard = projectWithLead([intRoot, groupBrief]).find(c => c.id.startsWith('post-9201'));
+  assert.ok(intCard.contributors.includes('room/beta'), 'builder saying "hand off to reviewer" must be a contributor');
+  assert.ok(intCard.contributors.includes('room/owner'), '"not a reviewer" must be a contributor');
+  assert.ok(!intCard.contributors.includes('room/judge'), 'read-only reviewer must stay exempt');
+
+  // Single-recipient briefs with "send to auditor", "non-reviewer", and true "non-author reviewer".
+  for (const [id, to, roleText, expectContrib] of [
+    [9203, 'beta', 'Builder; hand off to reviewer when done.', true],
+    [9204, 'beta', 'Helper; send to auditor after checks.', true],
+    [9205, 'beta', 'Non-reviewer owning docs.', true],
+    [9206, 'beta', 'Non-author reviewer. Own acceptance probing only.', false],
+    [9207, 'beta', 'Implementer (not a read-only reviewer).', true],
+  ]) {
+    const brief = message(id, 'alpha', `Outcome: Build src/int.mjs.\nRole: ${roleText}\nFirst: update src/int.mjs.`, to,
+      { thread: 'int', intent: 'request' });
+    const card = projectWithLead([intRoot, brief]).find(c => c.id.startsWith('post-9201'));
+    assert.equal(card.contributors.includes('room/beta'), expectContrib, roleText);
+  }
+  const intEvents = [
+    intRoot,
+    message(9210, 'alpha', 'Outcome: Build src/int.mjs.\nRole: Builder; hand off to reviewer.\nFirst: edit src/int.mjs.', 'beta',
+      { thread: 'int', intent: 'request' }),
+    message(9211, 'alpha', 'HANDOFF: Combined delivery [artifact: src/int.mjs]', 'judge', { thread: 'int' }),
+    message(9212, 'beta', 'VERDICT: ACCEPT — LGTM', 'alpha', { thread: 'int', reply_to: 9211 }),
+  ];
+  const intAfter = projectWithLead(intEvents).find(c => c.id.startsWith('post-9201'));
+  assert.deepEqual([intAfter.lane, intAfter.judgedBy], ['review', null], 'builder mentioning reviewer cannot self-accept');
+}
+
+{
+  // 3. DONE:/HANDOFF: prefixes and fixedSubject must not swallow or poison VERDICT: messages.
+  const doneReject = message(9301, 'judge', 'DONE: finished review.\nVERDICT: REJECT — crashes on empty input', 'alpha', { reply_to: 9300 });
+  const doneAccept = message(9302, 'judge', 'DONE: reviewed everything.\nVERDICT: ACCEPT — all tests pass', 'alpha', { reply_to: 9300 });
+  const doneReading = message(9303, 'alpha', 'DONE reading. Starting now.', 'owner', { reply_to: 9300 });
+  const doneQuestion = message(9304, 'alpha', 'DONE?', 'owner');
+  assert.equal(classifyMessageBeat(doneReject, { idByHandle }).beatKind, 'finding');
+  assert.equal(classifyMessageBeat(doneAccept, { idByHandle }).beatKind, 'verified');
+  assert.equal(classifyMessageBeat(doneReading, { idByHandle }).beatKind, 'progress');
+  assert.notEqual(classifyMessageBeat(doneQuestion, { idByHandle }).beatKind, 'handoff');
+
+  const workHand = message(9310, 'alpha', 'HANDOFF: Ready for verdict', 'judge');
+  for (const [label, text, expectLane, expectJudge] of [
+    ['DONE + REJECT', 'DONE: finished review.\nVERDICT: REJECT — crashes on empty input', 'doing', null],
+    ['DONE + ACCEPT', 'DONE: finished review.\nVERDICT: ACCEPT — all tests pass', 'done', 'room/judge'],
+    ['fixedSubject + ACCEPT', 'The bug was fixed in commit 22f825d.\nVERDICT: ACCEPT — all tests pass', 'done', 'room/judge'],
+    ['All resolved + ACCEPT', 'All three issues were resolved.\nVERDICT: ACCEPT — green', 'done', 'room/judge'],
+    ['fixedSubject + REJECT', 'The bug is patched poorly.\nVERDICT: REJECT — still fails', 'doing', null],
+    ['HANDOFF none + ACCEPT', 'HANDOFF: none needed.\nVERDICT: ACCEPT — verified', 'done', 'room/judge'],
+  ]) {
+    const verdict = message(9311, 'judge', text, 'alpha', { reply_to: 9310 });
+    const [card] = project([workHand, verdict]);
+    assert.deepEqual([card.lane, card.judgedBy], [expectLane, expectJudge], label);
+    assert.ok(!card.contributors.includes('room/judge'), `${label} must not poison judge into contributors`);
+  }
+}
+
+{
+  // 4. distillFastBeat() must never mutate caller boardCards[i].replay in place.
+  const askEvent = message(9401, 'owner', 'Check the empty case in src/edge.mjs', 'alpha', { thread: 'fast-immut', intent: 'request' });
+  const beforeBoard = project([askEvent], []);
+  const beforeStamp = JSON.stringify(beforeBoard);
+  const plainReport = message(9402, 'alpha', 'Checked it; 0 failures.', 'owner', { thread: 'fast-immut', reply_to: 9401 });
+  const fast1 = distillFastBeat(plainReport, { idByHandle, boardCards: beforeBoard });
+  assert.equal(fast1?.targetLane, 'review');
+  assert.equal(JSON.stringify(beforeBoard), beforeStamp, 'distillFastBeat must not set replay.report on caller board');
+
+  const reportedBoard = project([askEvent, plainReport], []);
+  assert.equal(reportedBoard[0].replay.report, 9402);
+  const reportedStamp = JSON.stringify(reportedBoard);
+  const nextHandoff = message(9403, 'alpha', 'HANDOFF: Ready for review', 'judge', { thread: 'fast-immut', reply_to: 9401 });
+  const fast2 = distillFastBeat(nextHandoff, { idByHandle, boardCards: reportedBoard });
+  assert.equal(fast2?.targetLane, 'review');
+  assert.equal(JSON.stringify(reportedBoard), reportedStamp, 'distillFastBeat must not delete replay.report on caller board');
+
+  // A subsequent fast beat on the same board object still sees the uncorrupted cache/board.
+  const followUp = message(9404, 'alpha', 'Still waiting on review.', 'owner', { thread: 'fast-immut', reply_to: 9401 });
+  assert.doesNotThrow(() => distillFastBeat(followUp, { idByHandle, boardCards: reportedBoard }));
+  assert.equal(JSON.stringify(reportedBoard), reportedStamp);
+}
+
+{
+  // 5. adapter/code-runs.mjs: nested fences, inline triple backticks, 2-space lists, double/mismatched/multiline spans, sentinel, CRLF.
+  const redact = s => s.replace(/@alice|@bob/g, 'someone');
+
+  // R9a: nested fence info line cannot close outer fence early.
+  const nestedFence = '```md\n```js\n@alice wrote this\n```\n```';
+  assert.equal(mapProse(nestedFence, redact), nestedFence, 'R9a: nested fence stays code');
+
+  // R9b: inline triple backtick does not open a runaway fence.
+  const inlineTriple = '```foo``` and @alice did X';
+  assert.equal(mapProse(inlineTriple, redact), '```foo``` and someone did X', 'R9b: inline triple backtick is not a fence');
+
+  // R9c: 2-space markdown lists, -@handle, --flag, and -> arrow are prose.
+  const listAndTokens = '-  @alice fixed parser\n  and @bob helped\n+  @alice added test\n-@alice\n--flag\n-> note';
+  assert.equal(mapProse(listAndTokens, redact), '-  someone fixed parser\n  and someone helped\n+  someone added test\n-someone\n--flag\n-> note',
+    'R9c: markdown lists and prose dashes must not disable blinding');
+  const realBareDiff = '-const a = pick(alice);\n+const a = pick(bob);\n  return a;';
+  assert.equal(mapProse(realBareDiff, s => s.replace(/alice|bob/g, 'someone')), realBareDiff, 'bare diff stays byte-exact');
+
+  // R9d: raw sentinel bytes in input never collide with placeholder replacement.
+  const withSentinel = 'hello \u00000\u0000 `code` and \u00009\u0000 and \u0000S0\u0000';
+  assert.equal(mapProse(withSentinel, s => s), withSentinel, 'R9d: sentinel bytes round-trip untouched');
+
+  // R9e: double-backtick spans preserve inner single backticks; stray double backticks stay prose.
+  const doubleSpan = 'use ``a `b` c`` by @alice';
+  assert.equal(mapProse(doubleSpan, redact), 'use ``a `b` c`` by someone', 'R9e: double-backtick span preserved');
+  const strayDouble = 'stray `` and @alice then `code`';
+  assert.equal(mapProse(strayDouble, redact), 'stray `` and someone then `code`', 'R9e: mismatched backticks cannot hide handles');
+
+  // R9f: multiline inline span stays byte-exact while prose after it is redacted.
+  const multiSpan = 'see `foo\nbar @alice` by @bob';
+  assert.equal(mapProse(multiSpan, redact), 'see `foo\nbar @alice` by someone', 'R9f: multiline inline span preserved');
+
+  // R9g: CRLF blank line inside hunk decrements counts properly so trailing prose is redacted.
+  const crlfHunk = '@@ -1,2 +1,2 @@\r\n-old\r\n\r\n+new\r\n @alice after hunk';
+  assert.equal(mapProse(crlfHunk, redact), '@@ -1,2 +1,2 @@\r\n-old\r\n\r\n+new\r\n someone after hunk', 'R9g: CRLF hunk ends on schedule');
+  assert.equal(mapProse(crlfHunk, s => s), crlfHunk);
+  assert.equal([...codeRuns(crlfHunk)].map(r => r.text).join('\n'), crlfHunk);
 }
 
 console.log('AMS_KERNEL_OK');

@@ -1,4 +1,4 @@
-import { renderStarlingSvg, variantForProvider } from './starling.mjs';
+import { VARIANTS, renderStarlingSvg, variantForProvider } from './starling.mjs';
 
 export const STATE_LABELS = Object.freeze({ launching:'Starting',active:'Working',listening:'Listening',blocked:'Blocked',inactive:'Inactive',error:'Error',disconnected:'Disconnected',unknown:'Unknown' });
 export const INTENTS = Object.freeze(['request','inform','ack']);
@@ -8,6 +8,7 @@ const BADGE_ORDER = ['active','listening','blocked','disconnected','error','inac
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const text = value => typeof value==='string' ? value : '';
 const isRecord = value => value!==null && typeof value==='object' && !Array.isArray(value);
+const isKnownVariant = value => typeof value === 'string' && (VARIANTS.includes(value) || value === 'claude' || value === 'antigravity' || value === 'codex');
 /** A string id, or a safe integer stringified; anything else is no id. */
 const idText = value => typeof value==='string'&&value.trim() ? value : Number.isSafeInteger(value) ? String(value) : null;
 /** An incarnation as agents carry it: a finite number, a nonempty string, or null. */
@@ -358,7 +359,7 @@ export function normalizeModel(input) {
     return {
       id:a.id,incarnation:incarnationOf(a.incarnation),
       sessionId:text(a.sessionId)||null,name:text(a.name)||a.id,provider:text(a.provider)||'Unknown harness',
-      variant:a.variant || variantForProvider(text(a.provider)||text(a.name),a.id),state,rawState:text(a.rawState)||text(a.state),stateDetail:text(a.stateDetail),observedAt:text(a.observedAt),
+      variant:isKnownVariant(a.variant) ? a.variant : variantForProvider(text(a.provider)||text(a.name),a.id),state,rawState:text(a.rawState)||text(a.state),stateDetail:text(a.stateDetail),observedAt:text(a.observedAt),
       task:text(a.task),artifact:text(a.artifact),resolution:text(a.resolution),
       capacity:isRecord(a.capacity) ? a.capacity : null,
       tokens:normalizeTokens(a.tokens),

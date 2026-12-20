@@ -62,7 +62,8 @@ function reviewOnlyRequest(body) {
 
 // These are reports made by speakers. A request to verify, or a description of a test
 // case in a task assignment, does not itself establish an outcome.
-const deliveryReport = { test: prose => /^(?:item\s+\d+[a-z]?\s+done\b|done\s*:)/i.test(prose) || /^DONE\b/.test(prose) };
+const deliveryReport = { test: prose => /^(?:item\s+\d+[a-z]?\s+done\b|done\s*:)/i.test(prose)
+  || (/^DONE\b/.test(prose) && !/^DONE\s+(?:reading|reviewing|checking|inspecting)\b/i.test(prose)) };
 
 // R4 (founder, 2026-12-06: reviews are the swarm's job). A commit a bird names on its own branch
 // ("22f825d on bird/wick", "Commit 99d7ec4 on bird/sable") is the head it hands back for a verdict.
@@ -195,21 +196,27 @@ function classify(message, idByHandle) {
   }
   if (signal && (signal.phase || signal.verdict || signal.candidate || signal.counterfactual || signal.objection)) {
     // A verdict or counterfactual on another line cannot erase an authored fix.
+    // A message carrying VERDICT: without CANDIDATE: is a judgement: passive statements about
+    // someone else's fix ("The bug was fixed in 22f825d.") or "HANDOFF: none needed." must not
+    // turn an independent judge into a contributor. Explicit fix reports ("Fixed the parser.")
+    // still mark authorship so a fixer cannot self-accept.
+    const pureVerdict = Boolean(signal.verdict && !signal.candidate);
     for (const line of prose.split('\n')) {
       const assertion = line.trim();
-      if (/^handoff\s*:/i.test(assertion)) message.authoredWork = 'handoff';
-      else if (!message.authoredWork && (fixReport.test(assertion) || fixedSubject.test(assertion))) message.authoredWork = 'fix';
+      if (!pureVerdict && /^handoff\s*:/i.test(assertion)) message.authoredWork = 'handoff';
+      else if (!message.authoredWork && (fixReport.test(assertion) || (!pureVerdict && fixedSubject.test(assertion)))) message.authoredWork = 'fix';
     }
   }
   const first = prose.split(/(?<=[.!?])(?:\s+|$)|\n/, 1)[0].trim();
   if (/^(?:(?:cancelled|canceled|superseded)\s*:|\[(?:cancelled|canceled|superseded)\])/i.test(prose)) return 'cancelled';
   if (optionOnlyHelp(message.text)) return 'sync';
   if (message.isHelpRequest || /^open help request\b/i.test(prose)) return 'help';
-  if (/^handoff\s*:/i.test(prose)) return 'handoff';
+  const notVerdict = !signal?.verdict && !signal?.objection && !signal?.candidate;
+  if (notVerdict && /^handoff\s*:/i.test(prose)) return 'handoff';
   // "ITEM 23 DONE: …", "done: …" or "DONE …" opens a delivery report: the work is handed back
   // for its requester's verdict. Words inside it ("grounds the failed session", "remain unknown")
   // describe the delivery and are never an objection (lead #10308).
-  if (deliveryReport.test(prose)) return 'handoff';
+  if (notVerdict && deliveryReport.test(prose) && !first.endsWith('?') && !declinesWork.test(prose)) return 'handoff';
   // R12: "Progress: …" opens a bird's own status report: what it did and what it is on now. Its words
   // ("confirmed", "fails") are neither a verdict nor an objection on anyone's card.
   if (/^progress\s*:/i.test(prose) && !signal?.verdict && !signal?.candidate && !signal?.objection) return 'progress';
@@ -560,8 +567,19 @@ function streamContext(scope, cards, stamp, history, roster) {
   if (stream?.stamp === stamp && stream.roster === roster) return stream;
   // Invisible posts still compete for a thread or artifact. Copy the complete
   // routing state and filter to visible IDs only when emitting the beat.
-  const slots = history ? history.slots.map(slot => ({ ...slot, card: { ...slot.card }, contributors: new Set(slot.contributors) }))
-    : cards.filter(c => typeof c?.id === 'string').map(c => boardSlot(c));
+  const cloneCard = card => (card?.replay ? { ...card, replay: structuredClone(card.replay) } : { ...card });
+  const slots = history ? history.slots.map(slot => ({
+    ...slot,
+    card: cloneCard(slot.card),
+    contributors: new Set(slot.contributors),
+    ...(Array.isArray(slot.reviewClaimants) ? { reviewClaimants: [...slot.reviewClaimants] } : {}),
+    ...(Array.isArray(slot.counterfactualSeqs) ? { counterfactualSeqs: [...slot.counterfactualSeqs] } : {}),
+    ...(Array.isArray(slot.judgeIds) ? { judgeIds: [...slot.judgeIds] } : {}),
+    ...(Array.isArray(slot.handedTo) ? { handedTo: [...slot.handedTo] } : {}),
+    ...(Array.isArray(slot.submissionReviewers) ? { submissionReviewers: [...slot.submissionReviewers] } : {}),
+    ...(slot.accepts ? { accepts: new Map(slot.accepts) } : {}),
+  }))
+    : cards.filter(c => typeof c?.id === 'string').map(c => boardSlot(cloneCard(c)));
   stream = { stamp, roster, slots, rows: new Map(), origins: new Map(), devices: new Map(), claimed: new Set() };
   liveTails.set(scope, stream);
   return stream;
@@ -1402,6 +1420,9 @@ const asksForJudge = message => {
   return ASKS_JUDGE.test(text.trimStart().split('\n', 1)[0]) || ASKS_JUDGE.test(text.slice(text.lastIndexOf('\n', at) + 1, to < 0 ? text.length : to));
 };
 
+const invitedJudges = (slot, byHead, floated) =>
+  (byHead || floated) && (!slot.judgeIds || slot.autoReview || slot.citedSeat) ? null : slot.judgeIds ?? slot.submissionReviewers;
+
 function applyBoardMove(slot, record, subject) {
   const { message, beat, parentSeq, reviewOnlyClaim, parentKind } = record;
   const card = slot.card;
@@ -1446,7 +1467,7 @@ function applyBoardMove(slot, record, subject) {
   // went to its lead, nettle and maple were each asked to judge it, and neither ACCEPT counted (another swarm, #36935, #37000).
   // (R12: nor does a judge seated by a request that only cites the hand-in. On main that request is a card of its
   // own or none, so a bird another judge request asked still decided this card: the rule of #37000 above.)
-  const invited = (byHead || floated) && (!slot.judgeIds || slot.autoReview || slot.citedSeat) ? null : slot.judgeIds ?? slot.submissionReviewers;
+  const invited = invitedJudges(slot, byHead, floated);
   const restrictedVerdict = kind === 'verified' || (message.ams?.verdict === 'REJECT' && (slot.judgeIds || card.lane === 'done'));
   if (restrictedVerdict && invited && !invited.includes(beat.fromId)) {
     if (message.authoredWork) addContributor(slot, beat.fromId);
@@ -1544,6 +1565,7 @@ function applyBoardMove(slot, record, subject) {
     if (submission) {
       if (message.judgeRequest) {
         slot.autoReview = Boolean(message.reviewRequest);
+        slot.autoJudgeItem = Boolean(message.from === 'starling-work' && message.senderKind !== 'instance');
         // R12: the request sits on this card because it cites the card's hand-in (rule 16), not because a person
         // replied on the card. Its judge is seated; it is not the card's only judge (see `invited`).
         slot.citedSeat = Boolean(record.cited);
@@ -1880,7 +1902,25 @@ function assignmentRole(prose) {
   const line = /(?:^|[.!?\n])\s*Role:\s*([^\n]+)/i.exec(prose)?.[1] || '';
   return line.split(/\s+(?:outcome|first|priority|ask|who knows|report(?: as)?|not yours)\s*:/i, 1)[0];
 }
-const reviewerRole = role => /\b(?:non[- ]?(?:author|writer)|read[- ]only|review[- ]only|reviewer|auditor)\b/i.test(role);
+const BUILDER_ROLE = /\b(?:builder|implementer|writer|author|coder|developer|owner|owns|implements?|builds?|writes?|edits?|patches?|fixes?)\b/i;
+const REVIEWER_ROLE = /\b(?:non[- ]?(?:author|writer)|read[- ]only|review[- ]only|reviewer|auditor)\b/i;
+function reviewerRole(role) {
+  const text = String(role || '').trim();
+  if (!text) return false;
+  // Strip explicit negations of authoring so "non-author reviewer" or "do not edit" stays eligible.
+  const authorCheck = text
+    .replace(/\bnon[- ]?(?:author|writer|builder|implementer|owner)\b/gi, ' ')
+    .replace(/\b(?:not|never|no)\s+(?:(?:a|an|the|any)\s+)?(?:author|writer|builder|implementer|owner|edits?|writes?|patches?|fixes?|code\s+changes?)\b/gi, ' ')
+    .replace(/\bdo(?:es)?\s+not\s+(?:author|write|build|implement|edit|patch|fix|own)\b/gi, ' ');
+  if (BUILDER_ROLE.test(authorCheck)) return false;
+  // Strip negated reviewer markers ("not a reviewer", "non-reviewer", "not read-only") and handoff
+  // or counterpart mentions ("hand off to reviewer", "send to auditor", "for the reviewer").
+  const roleCheck = text
+    .replace(/\bnon[- ]?(?:reviewer|auditor)\b/gi, ' ')
+    .replace(/\b(?:not|no|never)\s+(?:(?:a|an|the)\s+)?(?:(?:read[- ]only|review[- ]only)\s+)?(?:read[- ]only|review[- ]only|reviewer|auditor)\b/gi, ' ')
+    .replace(/\b(?:hand(?:s|ed|ing)?(?:\s+off)?|pass(?:es|ed|ing)?|send(?:s|ing)?|sent|route(?:s|d|ing)?|forward(?:s|ed|ing)?|submit(?:s|ted|ting)?|deliver(?:s|ed|ing)?|escalat(?:e|es|ed|ing)|ping(?:s|ed|ing)?|report(?:s|ed|ing)?|reply(?:ing)?|ask(?:s|ed|ing)?|defer(?:s|red|ring)?|wait(?:s|ed|ing)?|paired|checked|reviewed|audited|approved|verified|for|to|by|with|from|after|before|until|once)\s+(?:(?:off|it|this|back|over|on|in|up)\s+)*(?:(?:a|an|the|your|its|our|independent|outside|external|separate|human)\s+)*(?:non[- ]?(?:author|writer)\s+)?(?:reviewer|auditor|non[- ]?(?:author|writer))s?\b/gi, ' ');
+  return REVIEWER_ROLE.test(roleCheck);
+}
 
 function trackDelegation(slots, { message, beat }, subject) {
   if (beat.beatKind !== 'dispatch' || message.intent !== 'request' || !message.displayThread
@@ -2024,7 +2064,7 @@ function initialSlot(source) {
   if (posted && Array.isArray(source.outsideTo) && source.outsideTo.length) Object.assign(card, { outsideTo: [...source.outsideTo], requestedBy: source.requestedBy || null });
   if (posted && Array.isArray(source.sentTo) && source.sentTo.length) card.sentTo = [...source.sentTo];
   card.progress = cardProgress(card);
-  if (replay) card.replay = replay;
+  if (replay) card.replay = structuredClone(replay);
   return boardSlot(card, { historical: true });
 }
 
@@ -2192,8 +2232,16 @@ function settleAnsweredRequests(slots, records, linked) {
     // came back (requesterVerdict): here it would close a card nothing was delivered on.
     const verdict = ours.filter(record => record.message.ams?.verdict && !(record.ownReviewReply && record.parentSeq === slot.origin)).at(-1);
     const judge = verdict?.beat.fromId;
+    const byHead = Boolean(judge) && !slot.contributors.has(judge) && namesHead(slot, verdict.message);
+    const floated = Boolean(verdict?.unowned && verdict.parentSeq > slot.reviewSeq);
+    const invited = invitedJudges(slot, byHead, floated);
+    const allowed = invited && slot.autoJudgeItem && slot.submissionReviewers
+      ? [...invited, ...slot.submissionReviewers]
+      : invited;
     // A review request is accepted by its reviewer; assigned work by someone other than its assignee.
-    const independent = judge && judge !== card.ownerId
+    // Neither a contributor nor an uninvited bird (when judges are seated) can self-accept or override.
+    const independent = judge && judge !== card.ownerId && !slot.contributors.has(judge)
+      && (!allowed || allowed.includes(judge))
       && (origin.message.judgeRequest || kind === 'handoff' ? recipients.has(judge) : !recipients.has(judge));
     // R4, the latest verdict decides whether or not it replies to anything: a REJECT the replay put
     // on this card after that ACCEPT stands (release #34247: the ACCEPT was a reply, the REJECT was not).

@@ -1022,3 +1022,231 @@ test('down uses the recorded bridge endpoint and keeps its PID file on identity 
   assert.equal(existsSync(pidFile), false);
   await assert.rejects(fetch(url, { signal: AbortSignal.timeout(1000) }));
 });
+
+test('goal preserves indented headings, fenced examples, CRLF bytes, single Goal section, and rejects concurrent edits', async t => {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-goal-')));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(join(fixture, 'adapter'), { recursive: true });
+  mkdirSync(join(fixture, 'bridge'), { recursive: true });
+  for (const rel of [
+    'starling',
+    'adapter/room-brief.mjs',
+    'adapter/project-hcom.mjs',
+    'bridge/hcom-fast.mjs',
+    'bridge/multi-swarm.mjs',
+    'bridge/agy-ls.mjs',
+    'bridge/runnable.mjs',
+  ]) {
+    copyFileSync(join(root, rel), join(fixture, rel));
+  }
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: '1' };
+  mkdirSync(env.HOME, { recursive: true });
+  const roomPath = join(fixture, 'PROJECT_ROOM.md');
+  const { parseProjectRoom } = await import('../adapter/room-brief.mjs');
+  const runGoal = (...args) => exec(process.execPath, ['starling', 'goal', ...args], { cwd: fixture, env, timeout: 8000 });
+  const countRealGoalHeadings = md => {
+    let fence = null;
+    let count = 0;
+    for (const line of md.split(/\r\n?|\n/)) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
+        continue;
+      }
+      if (m) { fence = m[1]; continue; }
+      const h = /^ {0,3}(#{1,2})[ \t]+(.+?)\s*$/.exec(line);
+      if (h && h[1] === '##' && h[2].replace(/\s+#+$/, '').trim().toLowerCase() === 'goal') count++;
+    }
+    return count;
+  };
+
+  // 1. Indented headings (0-3 spaces) must end ## Goal without erasing Work or Notes.
+  const indented = '## Goal\nold\n  ## Work\nKEEP\n  ## Notes\nALSO KEEP\n';
+  writeFileSync(roomPath, indented);
+  await runGoal('--', 'new');
+  const afterIndented = readFileSync(roomPath, 'utf8');
+  assert.equal(parseProjectRoom(afterIndented).goal, 'new');
+  assert.equal(countRealGoalHeadings(afterIndented), 1);
+  assert.ok(afterIndented.endsWith('  ## Work\nKEEP\n  ## Notes\nALSO KEEP\n'), `indented sections altered: ${JSON.stringify(afterIndented)}`);
+
+  // 2. Fenced ## Goal followed by closing-hash ## Goal ## and CRLF non-goal bytes stay intact.
+  const fencePrefix = '```md\r\n## Goal\r\nfake\r\n```\r\n';
+  const crlfSuffix = '  ## Work\r\n| task | owner | state | artifact |\r\n| --- | --- | --- | --- |\r\n| KEEP | @tern | active | |\r\n  ## Notes\r\nALSO KEEP\r\n';
+  writeFileSync(roomPath, `${fencePrefix}## Goal ##\r\nold\r\n${crlfSuffix}`);
+  await runGoal('--', 'new');
+  const afterCrlf = readFileSync(roomPath, 'utf8');
+  assert.ok(afterCrlf.startsWith(fencePrefix), `fenced prefix altered: ${JSON.stringify(afterCrlf)}`);
+  assert.ok(afterCrlf.endsWith(crlfSuffix), `CRLF non-goal bytes altered: ${JSON.stringify(afterCrlf)}`);
+  assert.equal(parseProjectRoom(afterCrlf).goal, 'new');
+  assert.equal(countRealGoalHeadings(afterCrlf), 1);
+
+  // 3. Duplicate real Goal sections collapse to a single Goal while preserving Work and Notes.
+  const dup = '## Goal\nold1\n  ## Work\nKEEP\n## Goal ##\nold2\n  ## Notes\nALSO KEEP\n';
+  writeFileSync(roomPath, dup);
+  await runGoal('--', 'new');
+  const afterDup = readFileSync(roomPath, 'utf8');
+  assert.equal(parseProjectRoom(afterDup).goal, 'new');
+  assert.equal(countRealGoalHeadings(afterDup), 1);
+  assert.ok(afterDup.includes('  ## Work\nKEEP\n'));
+  assert.ok(afterDup.endsWith('  ## Notes\nALSO KEEP\n'));
+
+  // 4. Reject heading injection inside newGoal without mutating the room file.
+  await assert.rejects(runGoal('--', 'bad\n## Work\ninjected'), err => /headings|fenced/i.test(err.stderr));
+  assert.equal(readFileSync(roomPath, 'utf8'), afterDup);
+
+  // 5. Concurrent write between read and atomic rename refuses overwrite and keeps the new row.
+  const preload = join(fixture, 'race-preload.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const orig = fs.readFileSync;
+    let raced = false;
+    fs.readFileSync = function (p, ...rest) {
+      const out = orig.call(this, p, ...rest);
+      if (!raced && String(p).endsWith('PROJECT_ROOM.md')) {
+        raced = true;
+        fs.appendFileSync(p, '| CONCURRENT | @owl | active | |\\n');
+      }
+      return out;
+    };
+    syncBuiltinESMExports();
+  `);
+  await assert.rejects(
+    exec(process.execPath, ['--import', preload, 'starling', 'goal', '--', 'stale'], { cwd: fixture, env, timeout: 8000 }),
+    err => /changed concurrently/i.test(err.stderr),
+  );
+  const afterRace = readFileSync(roomPath, 'utf8');
+  assert.ok(afterRace.includes('| CONCURRENT | @owl | active | |'), 'concurrent writer row must survive');
+  assert.equal(parseProjectRoom(afterRace).goal, 'new', 'stale goal must not replace committed goal');
+  const leftovers = (await import('node:fs')).readdirSync(fixture).filter(f => f.includes('.tmp.'));
+  assert.deepEqual(leftovers, [], 'atomic temp files must be cleaned up');
+});
+
+test('verify guards adapter/review-within-swarm.test.mjs independently of bridge/swarm-review.test.mjs', async t => {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-verify-guard-')));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  for (const rel of [
+    'starling',
+    'bridge/hcom-fast.mjs',
+    'bridge/model-catalog.mjs',
+    'bridge/multi-swarm.mjs',
+    'bridge/spawn-launch.mjs',
+    'bridge/doctor.mjs',
+    'bridge/agy-ls.mjs',
+    'bridge/harness-capacity.mjs',
+    'bridge/runnable.mjs',
+  ]) {
+    mkdirSync(join(fixture, dirname(rel)), { recursive: true });
+    copyFileSync(join(root, rel), join(fixture, rel));
+  }
+  mkdirSync(join(fixture, 'adapter'), { recursive: true });
+  writeFileSync(join(fixture, 'adapter/review-within-swarm.test.mjs'), "console.log('REVIEW_WITHIN_SWARM_RAN');\n");
+  // Deliberately omit bridge/swarm-review.test.mjs.
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: '1' };
+  const { stdout } = await exec(process.execPath, ['starling', 'verify', '--json'], { cwd: fixture, env, timeout: 60000 })
+    .catch(err => err);
+  const report = JSON.parse(stdout);
+  const adapterSuite = report.suites.find(s => s.name === 'adapter/review-within-swarm.test.mjs');
+  assert.ok(adapterSuite, 'adapter/review-within-swarm.test.mjs must run even when bridge/swarm-review.test.mjs is absent');
+  assert.equal(adapterSuite.ok, true);
+  assert.equal(report.suites.find(s => s.name === 'bridge/swarm-review.test.mjs'), undefined);
+});
+
+test('reserved hcom global selector "all" is blocked for single-bird names, stop, kill, and cleanup', async t => {
+  const { assertSafeHcomTarget, execHcomFastSync, hcomEnvCall, isReservedBirdName, spawnHcomFast } = await import('../bridge/hcom-fast.mjs');
+  for (const bad of ['all', 'All', 'ALL', '@all', '  @All  ']) {
+    assert.equal(isReservedBirdName(bad), true, bad);
+  }
+  for (const ok of ['allen', 'all_1', 'tern', 'allbird', '']) {
+    assert.equal(isReservedBirdName(ok), false, ok);
+  }
+  for (const argv of [
+    ['stop', 'all'],
+    ['stop', 'All'],
+    ['stop', '@all'],
+    ['stop', '--go', 'all'],
+    ['kill', 'all', '--json'],
+    ['kill', '--json', '@ALL'],
+    ['kill', '--go', '--', 'all'],
+    ['1', 'claude', '--instance-name', 'all'],
+    ['1', 'claude', '--instance-name=All'],
+  ]) {
+    assert.throws(() => assertSafeHcomTarget(argv), err => err.code === 'RESERVED_GLOBAL_SELECTOR' && err.status === 2, argv.join(' '));
+  }
+  assert.doesNotThrow(() => assertSafeHcomTarget(['kill', 'all', '--json'], { allowBulk: true }));
+  assert.doesNotThrow(() => assertSafeHcomTarget(['stop', '--as', 'all', 'tern']));
+  assert.doesNotThrow(() => assertSafeHcomTarget(['send', '@tern', '--', 'stop all']));
+  assert.doesNotThrow(() => assertSafeHcomTarget(['1', 'claude', '--', '--instance-name', 'all']));
+  assert.doesNotThrow(() => assertSafeHcomTarget(['reset', 'all']));
+  assert.doesNotThrow(() => assertSafeHcomTarget(['stop', 'allen']));
+
+  assert.throws(() => hcomEnvCall(['hcom', 'kill', 'all', '--json']), err => err.code === 'RESERVED_GLOBAL_SELECTOR');
+  const [, , bulkOpts] = hcomEnvCall(['hcom', 'kill', 'all', '--json'], { allowBulk: true });
+  assert.equal('allowBulk' in bulkOpts, false, 'allowBulk must be stripped before execFile');
+  assert.throws(() => execHcomFastSync(['stop', 'all']), err => err.code === 'RESERVED_GLOBAL_SELECTOR');
+  assert.throws(() => spawnHcomFast(['kill', 'all']), err => err.code === 'RESERVED_GLOBAL_SELECTOR');
+
+  // CLI subprocess checks with a recording hcom stub.
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'starling-selector-all-')));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  copyFileSync(join(root, 'starling'), join(fixture, 'starling'));
+  cpSync(join(root, 'bridge'), join(fixture, 'bridge'), { recursive: true });
+  cpSync(join(root, 'adapter'), join(fixture, 'adapter'), { recursive: true });
+  const runtime = join(fixture, 'runtime');
+  mkdirSync(join(runtime, 'bin'), { recursive: true });
+  mkdirSync(join(runtime, 'hcom-state'), { recursive: true });
+  const callLog = join(fixture, 'hcom-calls.log');
+  writeFileSync(join(runtime, 'swarms.json'), JSON.stringify({
+    defaultSwarmId: 'starling',
+    swarms: { swarm1: { id: 'swarm1', directory: fixture } },
+  }));
+  writeFileSync(join(runtime, 'bin/codex'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex"; else echo "Logged in"; fi\n', { mode: 0o755 });
+  const hcomBin = join(runtime, 'bin/hcom');
+  writeFileSync(hcomBin, `#!/bin/sh
+echo "$@" >> ${JSON.stringify(callLog)}
+if [ "$1" = "list" ]; then
+  echo '[{"name":"all","base_name":"tern","status":"listening"},{"name":"sibling","base_name":"sibling","status":"listening"}]'
+  exit 0
+fi
+if [ "$1" = "1" ]; then
+  echo '{"names":["all","tern"],"readiness":{"status":"blocked","blocked":1,"blockers":["Do you trust the files in this folder?"]}}'
+  exit 1
+fi
+exit 0
+`, { mode: 0o755 });
+  writeFileSync(join(runtime, 'hcom-env.sh'), `#!/bin/sh\nshift\nexec ${JSON.stringify(hcomBin)} "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${join(runtime, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(fixture, 'home'), STARLING_PORT: '1' };
+  mkdirSync(env.HOME, { recursive: true });
+  const readCalls = () => (existsSync(callLog) ? readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const cli = (...args) => exec(process.execPath, ['starling', ...args], { cwd: fixture, env, timeout: 8000 });
+
+  for (const args of [
+    ['stop', 'all'],
+    ['stop', 'All'],
+    ['stop', '@all'],
+    ['stop', '@all', '--dry-run'],
+    ['stop', 'swarm1-all', '--swarm', 'swarm1'],
+    ['spawn', 'codex', '--name', 'all'],
+    ['spawn', 'codex', '--name', 'All'],
+    ['spawn', 'codex', '--name', '@all'],
+    ['spawn', 'codex', '--swarm', 'swarm1', '--name', 'swarm1-all'],
+  ]) {
+    await assert.rejects(cli(...args), err => /reserved by hcom/i.test(err.stderr), args.join(' '));
+  }
+  assert.deepEqual(readCalls(), [], 'rejected global selector commands must not invoke hcom');
+
+  // Even if an old roster row literally carries name "all", stop @tern must refuse to pass "all" to hcom stop.
+  await assert.rejects(cli('stop', '@tern'), err => {
+    assert.equal(err.code, 1);
+    const receipt = JSON.parse(err.stdout);
+    assert.match(receipt.hcom[0].error, /reserved hcom global selector/i);
+    return true;
+  });
+  assert.equal(readCalls().some(line => /^stop\s+all\b/i.test(line)), false, 'hcom stop all must never be invoked');
+
+  // Blocked-launch trust-prompt cleanup must skip "all" while still killing its real sibling "tern".
+  await assert.rejects(cli('spawn', 'codex', '--no-wait'), err => /trust|blocked/i.test(err.stderr));
+  const afterSpawn = readCalls();
+  assert.equal(afterSpawn.some(line => /^kill\s+all\b/i.test(line)), false, 'trust-prompt cleanup must never kill all');
+  assert.equal(afterSpawn.some(line => /^kill\s+tern\b/.test(line)), true, 'trust-prompt cleanup should still kill tern');
+});

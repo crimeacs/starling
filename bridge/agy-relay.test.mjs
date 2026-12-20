@@ -136,9 +136,18 @@ test('after the last retry it is a failure on record, the sender is told once, a
   assert.ok(!JSON.stringify(f.stored()).includes(SECRET), 'the record on disk does not hold the message');
   const notices = relay.claimNotices();
   assert.deepEqual(notices.map(notice => [notice.eventId, notice.recipient, notice.from, notice.thread]), [[27039, 'neon', 'lead', 'slide-toolkit']]);
-  assert.deepEqual(relay.claimNotices(), [], 'told once');
-  // A restarted bridge reads the same record and does not tell again.
-  assert.deepEqual(f.make().claimNotices(), []);
+  assert.deepEqual(relay.claimNotices(), [], 'leased while delivery is in flight');
+  // Before ackNotice(), toldAt is NOT persisted: a restarted bridge can still notify instead of losing it.
+  assert.equal(f.stored()[0].toldAt, undefined, 'toldAt is not stamped before notify succeeds');
+  assert.deepEqual(f.make().claimNotices().map(n => n.eventId), [27039], 'unacked notice survives restart');
+  // Releasing after a failed notify makes it immediately claimable again.
+  assert.equal(relay.releaseNotice(notices[0].key), true);
+  assert.deepEqual(relay.claimNotices().map(n => n.eventId), [27039]);
+  // After ackNotice(), toldAt is stamped on disk and neither this instance nor a restart tells again.
+  assert.equal(relay.ackNotice(notices[0].key), true);
+  assert.ok(f.stored()[0].toldAt, 'toldAt persisted after ack');
+  assert.deepEqual(relay.claimNotices(), [], 'told once after ack');
+  assert.deepEqual(f.make().claimNotices(), [], 'restarted bridge skips acked notice');
   assert.equal(f.make().list()[0].state, 'failed');
 });
 
@@ -697,5 +706,67 @@ test('osprey note: a command that delivers and then exits non-zero is found befo
     assert.deepEqual(next.f.calls().map(call => call.ok), [false, true]);
     assert.equal(next.f.conversation().length, 1);
   }
+});
+
+test('permission denied and project_id mismatch are not classified as "conversation is gone"', async t => {
+  const escaped = '{ "response": {}, "error": "rpc error: code = PermissionDenied desc = permission_denied: source project_id \\"b81311ce-aaaa\\" does not match target project_id \\"79811972-bbbb\\"" }';
+  const unescaped = 'rpc error: code = PermissionDenied desc = permission_denied: source project_id "0b517d29-1111" does not match target project_id "0d25f11d-2222"';
+  for (const stderr of [escaped, unescaped]) {
+    const seen = describeFailure(Object.assign(new Error('failed'), { code: 1, stderr, stdout: '' }));
+    assert.equal(seen.gone, false, stderr);
+    assert.equal(seen.ambiguous, false, stderr);
+    assert.equal(seen.projectMismatch, true, stderr);
+    assert.match(seen.reason, /project_id routing mismatch/i);
+    assert.doesNotMatch(seen.reason, /conversation is gone/i);
+  }
+  const generic = describeFailure(Object.assign(new Error('failed'), { code: 1, stderr: 'rpc error: code = PermissionDenied desc = permission_denied', stdout: '' }));
+  assert.equal(generic.gone, false);
+  assert.equal(generic.projectMismatch, false);
+  assert.equal(generic.permissionDenied, true);
+  assert.doesNotMatch(generic.reason, /conversation is gone/i);
+
+  // Unchanged creds on project_id mismatch: stops immediately with projectMismatch (never "gone").
+  const f = fixture(t, { fail: 99, says: escaped });
+  const relay = f.make();
+  assert.equal(await relay.deliver(f.job(41, { projectId: '79811972-bbbb' })), 'failed');
+  assert.equal(f.calls().length, 1);
+  assert.equal(relay.list()[0].projectMismatch, true);
+  assert.doesNotMatch(relay.list()[0].reason, /conversation is gone/i);
+
+  // Moved creds on retry: tries the matching hub once and succeeds.
+  const g = fixture(t, { mode: 'stale' });
+  const seenProjects = [];
+  g.setCreds({ agentApi: g.agentApi, lsAddress: 'localhost:1', csrfToken: 'wrong-hub' });
+  const moving = g.make({
+    credentials: (force, projectId) => {
+      seenProjects.push([force, projectId]);
+      if (force) return { agentApi: g.agentApi, lsAddress: 'localhost:2', csrfToken: 'right-hub' };
+      return { agentApi: g.agentApi, lsAddress: 'localhost:1', csrfToken: 'wrong-hub' };
+    },
+    run: async (_file, _args, { env }) => {
+      if (env.ANTIGRAVITY_LS_ADDRESS === 'localhost:1') {
+        throw Object.assign(new Error('failed'), { code: 1, stderr: unescaped, stdout: '' });
+      }
+      return { stdout: 'sent', stderr: '' };
+    },
+  });
+  assert.equal(await moving.deliver(g.job(42, { projectId: '0d25f11d-2222' })), 'delivered');
+  assert.ok(seenProjects.some(([force, pid]) => force && pid === '0d25f11d-2222'), 'refresh passed target projectId');
+});
+
+test('claimNotices lease expires without ack so failed deliveries are retried after a timeout', async t => {
+  const f = fixture(t, { fail: 99 });
+  let clock = 1_700_000_000_000;
+  const relay = f.make({ now: () => clock, noticeLeaseMs: 1000 });
+  assert.equal(await relay.deliver(f.job(99)), 'failed');
+  const first = relay.claimNotices();
+  assert.equal(first.length, 1);
+  assert.deepEqual(relay.claimNotices(), []);
+  clock += 1001;
+  const second = relay.claimNotices();
+  assert.equal(second.length, 1, 'expired unacked lease becomes claimable again');
+  assert.equal(relay.ackNotice(second[0].key), true);
+  clock += 10_000;
+  assert.deepEqual(relay.claimNotices(), [], 'acked notice never re-claims');
 });
 

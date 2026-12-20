@@ -1,7 +1,8 @@
 // F3: `./starling stop @bird` retires one bird: hcom stop for hcom birds; an official Antigravity peer is
 // unbound (so the bridge stops re-joining it every hour), its conversation untouched.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -95,11 +96,11 @@ const rejoined = (dir, present) => Object.keys(JSON.parse(readFileSync(join(dir,
   const dir = runtime();
   try {
     const stopped = [];
-    const dry = stopBird({ runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', roster, dryRun: true, hcomStop: name => stopped.push(name) });
+    const dry = stopBird({ runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', roster, dryRun: true, env: {}, hcomStop: name => stopped.push(name) });
     assert.deepEqual([dry.dryRun, stopped, existsSync(join(dir, 'retired-birds.json'))], [true, [], false], 'a dry run changes nothing');
     // Counterfactual: while bound, the bridge re-joins it whenever hcom drops its row (the hourly cards).
     assert.deepEqual(rejoined(dir, []), ['releaseagy1', 'orion']);
-    const receipt = stopBird({ runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', by: 'claudelead', roster,
+    const receipt = stopBird({ runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', by: 'claudelead', roster, env: {},
       hcomStop: name => stopped.push(name), now: () => new Date('2026-12-06T02:00:00Z') });
     assert.deepEqual(stopped, ['releaseagy1']);
     assert.deepEqual(receipt.antigravity, { conversationId: '53d8e9c9-conv', unbound: true, conversationTouched: false });
@@ -229,4 +230,90 @@ if (process.argv[2] === 'list') console.log(${JSON.stringify(JSON.stringify(rost
     rmSync(root, { recursive: true, force: true });
   }
 }
+// Archiving on stop: skipped on dryRun, best-effort when credentials exist (hook and real HTTP path).
+{
+  const dir = runtime();
+  try {
+    const seen = [];
+    const dry = stopBird({
+      runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', roster, dryRun: true, env: {},
+      hcomStop: () => {},
+      archiveConversation: args => { seen.push(args); return { ok: true }; },
+    });
+    assert.equal(dry.dryRun, true);
+    assert.equal(seen.length, 0, 'dryRun never archives');
+
+    const ok = stopBird({
+      runtimeDir: dir, handle: 'releaseagy1', swarm: 'release', roster, env: {},
+      hcomStop: () => {},
+      archiveConversation: args => { seen.push(args); return { ok: true }; },
+    });
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].conversationId, '53d8e9c9-conv');
+    assert.deepEqual(seen[0].tags, ['starling-worker', 'swarm:release']);
+    assert.deepEqual(ok.antigravity, { conversationId: '53d8e9c9-conv', unbound: true, conversationTouched: true, archived: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Failure in archiveConversation is best-effort: still unbinds cleanly.
+  const failDir = runtime();
+  try {
+    const bad = stopBird({
+      runtimeDir: failDir, handle: 'releaseagy1', swarm: 'release', roster, env: {},
+      hcomStop: () => {},
+      archiveConversation: () => ({ ok: false, error: 'HTTP 500' }),
+    });
+    assert.deepEqual(bad.antigravity, { conversationId: '53d8e9c9-conv', unbound: true, conversationTouched: false, archived: false, archiveError: 'HTTP 500' });
+    assert.equal(Object.keys(JSON.parse(readFileSync(join(failDir, 'antigravity-sessions.json'), 'utf8'))).includes('releaseagy1'), false);
+  } finally {
+    rmSync(failDir, { recursive: true, force: true });
+  }
+
+  // End-to-end synchronous UpdateConversation POST via runtime/agy-ls-env.json against a separate-process stub LS.
+  const liveDir = runtime();
+  const fakeHome = mkdtempSync(join(tmpdir(), 'bird-stop-home-ls-'));
+  const reqLog = join(liveDir, 'reqs.jsonl');
+  const stub = execFile(process.execPath, ['-e', `
+    const { appendFileSync } = require('node:fs');
+    const { createServer } = require('node:http');
+    const s = createServer((req, res) => {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        appendFileSync(${JSON.stringify(reqLog)}, JSON.stringify({ url: req.url, token: req.headers['x-antigravity-csrf-token'], body: JSON.parse(body) }) + '\\n');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: '53d8e9c9-conv' }));
+      });
+    });
+    s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+  `]);
+  const [portChunk] = await once(stub.stdout, 'data');
+  const port = Number(String(portChunk).trim());
+  try {
+    writeFileSync(join(liveDir, 'agy-ls-env.json'), JSON.stringify({
+      lsAddress: `127.0.0.1:${port}`,
+      csrfToken: 'stop-tok',
+      projectId: 'proj-stop',
+    }));
+    const receipt = stopBird({
+      runtimeDir: liveDir, handle: 'releaseagy1', swarm: 'release', roster, env: {}, home: fakeHome,
+      hcomStop: () => {},
+    });
+    assert.deepEqual(receipt.antigravity, { conversationId: '53d8e9c9-conv', unbound: true, conversationTouched: true, archived: true });
+    const reqs = readFileSync(reqLog, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(reqs.length, 1);
+    assert.equal(reqs[0].url, '/product.v1.ConversationService/UpdateConversation');
+    assert.equal(reqs[0].token, 'stop-tok');
+    assert.deepEqual(reqs[0].body, {
+      conversationId: '53d8e9c9-conv',
+      annotations: { archived: true, tags: ['starling-worker', 'swarm:release'] },
+    });
+  } finally {
+    stub.kill('SIGKILL');
+    rmSync(liveDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
+
 console.log('BIRD_STOP_OK');
