@@ -1738,7 +1738,7 @@ async function workRequest(swarm, body) {
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(swarm)) throw new Error('Invalid swarm id');
   const token = readLocalIpcToken();
   if (!token) throw new Error('The local Starling bridge must be running');
-  const idempotent = body?.action === 'done' || body?.action === 'reopen';
+  const idempotent = body?.action === 'done';
   const maxAttempts = idempotent ? 2 : 1;
   let lastErr;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

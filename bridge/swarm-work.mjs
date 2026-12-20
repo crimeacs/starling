@@ -1460,7 +1460,7 @@ export const cardText = text => String(text || '').replace(/\[starling-[a-z-]+:[
  * Never suppresses substantive replies sent with intent="ack" (e.g. CANDIDATE:, VERDICT:, FINDING).
  */
 const ACTIONABLE_ACK_RE = /\b(CANDIDATE|VERDICT|COUNTERFACTUAL|FINDING|CLAIM|HANDOFF|OPEN HELP REQUEST|SWARM-END|SWARM-REOPEN|BLOCKED|REJECT|ACCEPT|NEXT)\s*:|\[(artifact|card|head|task|phase|starling-[a-z-]+)\s*:/i;
-const PURE_ACK_RE = /^(?:(?:ack(?:nowledged)?|got\s+it|copy(?:\s+that)?|roger|understood|noted|on\s+it|will\s+do|received|standing\s+by|ok(?:ay)?|thanks?(?:\s+you)?|sounds\s+good|makes\s+sense|lgtm|done|confirmed|sure|yep|yes)\b[\s.!,:;—-]*)+$/i;
+const PURE_ACK_RE = /^(?:(?:ack(?:nowledged)?|got\s+it|copy(?:\s+that)?|roger|understood|noted|on\s+it|will\s+do|received|standing\s+by|ok(?:ay)?|thanks?(?:\s+you)?|sounds\s+good|makes\s+sense|confirmed|sure|yep|yes)\b[\s.!,:;—-]*)+$/i;
 
 export function isBareAckMessage(ev) {
   const d = ev?.data || ev || {};
@@ -1475,22 +1475,34 @@ export function isBareAckMessage(ev) {
 const VALID_THREAD_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 
 /**
- * v0.5.3: Infer parent thread from a replyTo token ("12345" or "12345:ABCD") when --thread was omitted.
- * Accepts either a Map<number, string> or an array of journal event objects.
+ * v0.5.3: Infer parent thread from a replyTo token ("12345" or foreign "42:ABCD") when --thread was omitted.
+ * Foreign tokens ("<id>:<SHORT>") NEVER fall back to local numeric ID lookup so they cannot collide with local events.
+ * Accepts either a Map<string|number, string> or an array of journal event objects.
  */
 export function inferThreadFromReply(eventsOrMap, replyTo) {
   const token = String(replyTo || '').trim();
-  const match = /^(\d+)(?::[A-Z0-9]{4})?$/.exec(token);
+  const match = /^(\d+)(?::([A-Z0-9]{4}))?$/.exec(token);
   if (!match) return '';
   const targetId = Number(match[1]);
+  const foreignShort = match[2] || '';
   if (!Number.isSafeInteger(targetId)) return '';
   let thread = '';
   if (eventsOrMap instanceof Map) {
-    thread = String(eventsOrMap.get(targetId) || '').trim().replace(/^#/, '');
+    const raw = foreignShort
+      ? eventsOrMap.get(token)
+      : (eventsOrMap.get(token) ?? eventsOrMap.get(targetId));
+    thread = String(raw || '').trim().replace(/^#/, '');
   } else if (Array.isArray(eventsOrMap)) {
     for (let i = eventsOrMap.length - 1; i >= 0; i--) {
       const ev = eventsOrMap[i];
-      if (ev?.type === 'message' && ev.id === targetId) {
+      if (ev?.type !== 'message') continue;
+      if (foreignShort) {
+        const r = ev.data?._relay;
+        if (r && r.id === targetId && r.short === foreignShort) {
+          thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
+          break;
+        }
+      } else if (!Object.hasOwn(ev.data || {}, '_relay') && ev.id === targetId) {
         thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
         break;
       }

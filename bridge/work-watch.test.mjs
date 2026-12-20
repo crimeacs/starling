@@ -442,6 +442,8 @@ test('v0.5.3: isBareAckMessage suppresses pure ack chatter while preserving subs
   assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'Noted, standing by.' } }), true);
   assert.equal(isBareAckMessage({ data: { intent: 'ack', text: '' } }), true);
   // Substantive replies sent with intent="ack" MUST NOT be suppressed.
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'Done' } }), false);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'LGTM' } }), false);
   assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'CANDIDATE: docs/a.md, 672 words.' } }), false);
   assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'VERDICT: ACCEPT — 9c4c19c' } }), false);
   assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'FINDING: S06 returns 403' } }), false);
@@ -451,18 +453,23 @@ test('v0.5.3: isBareAckMessage suppresses pure ack chatter while preserving subs
   assert.equal(isBareAckMessage({ data: { intent: 'request', text: 'ok' } }), false);
 });
 
-test('v0.5.3: inferThreadFromReply inherits parent thread from Map or event array and rejects invalid threads', () => {
-  const map = new Map([[123854, 's06-cloudflare'], [999, '#bad thread!']]);
-  assert.equal(inferThreadFromReply(map, '123854'), 's06-cloudflare');
-  assert.equal(inferThreadFromReply(map, '123854:ABCD'), 's06-cloudflare');
+test('v0.5.3: inferThreadFromReply inherits parent thread without foreign/local ID collisions', () => {
+  const map = new Map([['42', 'local-work'], ['42:ABCD', 'remote-work'], ['999', '#bad thread!']]);
+  assert.equal(inferThreadFromReply(map, '42'), 'local-work');
+  assert.equal(inferThreadFromReply(map, '42:ABCD'), 'remote-work');
+  // Unseen foreign token must NOT collide with local #42!
+  assert.equal(inferThreadFromReply(map, '42:WXYZ'), '');
   assert.equal(inferThreadFromReply(map, '999'), '');
   assert.equal(inferThreadFromReply(map, 'not-a-token'), '');
 
   const events = [
-    { id: 500, type: 'message', data: { thread: '#phase-3' } },
+    { id: 42, type: 'message', data: { thread: 'local-work' } },
+    { id: 900, type: 'message', data: { thread: '#remote-work', _relay: { id: 42, short: 'ABCD' } } },
     { id: 501, type: 'life', data: { thread: 'ignored' } },
   ];
-  assert.equal(inferThreadFromReply(events, '500'), 'phase-3');
+  assert.equal(inferThreadFromReply(events, '42'), 'local-work');
+  assert.equal(inferThreadFromReply(events, '42:ABCD'), 'remote-work');
+  assert.equal(inferThreadFromReply(events, '42:WXYZ'), '');
   assert.equal(inferThreadFromReply(events, '501'), '');
 });
 

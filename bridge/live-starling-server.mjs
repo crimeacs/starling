@@ -734,16 +734,6 @@ const agyRelay = createAgyRelay({
 const relayResume = agyRelay.pendingAfterRestart(acc.events);
 const relayUnsure = new Set(relayResume.filter(item => item.unsure).map(item => item.key));
 const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
-for (const ev of acc.events) {
-  if (ev?.type === 'message' && typeof ev.id === 'number') {
-    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
-    for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
-      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
-    }
-  }
-}
-saveRelayedKeys();
-
 function canonicalReplyToken(ev) {
   const r = ev?.data?._relay;
   if (r && Number.isInteger(r.id) && typeof r.short === 'string' && /^[A-Z0-9]{4}$/.test(r.short)) {
@@ -757,16 +747,35 @@ function rememberEventThread(ev) {
   if (ev?.type !== 'message' || typeof ev.id !== 'number') return;
   const thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
   if (!thread) return;
-  recentThreadByEventId.set(ev.id, thread);
-  if (recentThreadByEventId.size > 4000) {
-    const oldest = recentThreadByEventId.keys().next().value;
-    if (oldest !== undefined) recentThreadByEventId.delete(oldest);
+  const keys = [];
+  const token = canonicalReplyToken(ev);
+  if (token) keys.push(token);
+  if (!Object.hasOwn(ev.data || {}, '_relay')) {
+    const localKey = String(ev.id);
+    if (!keys.includes(localKey)) keys.push(localKey);
+  }
+  for (const key of keys) {
+    recentThreadByEventId.set(key, thread);
+    if (recentThreadByEventId.size > 4000) {
+      const oldest = recentThreadByEventId.keys().next().value;
+      if (oldest !== undefined) recentThreadByEventId.delete(oldest);
+    }
   }
 }
 
+for (const ev of acc.events) {
+  if (ev?.type === 'message' && typeof ev.id === 'number') {
+    rememberEventThread(ev);
+    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
+    for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
+      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
+    }
+  }
+}
+saveRelayedKeys();
+
 async function relayToOfficialAntigravity(ev) {
   if (ev?.type !== 'message' || typeof ev.id !== 'number' || relayedKeys.has(String(ev.id))) return;
-  rememberEventThread(ev);
   const d = ev.data || {};
   // Malformed foreign provenance cannot be safely replied to
   if (Object.hasOwn(d, '_relay') && !canonicalReplyToken(ev)?.includes(':')) return;
@@ -950,6 +959,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
   const outcome = acc.ingest(rec);
   if (outcome === 'reset') {
     relayedKeys.clear();
+    recentThreadByEventId.clear();
     saveRelayedKeys();
     try { writeFileSync(JOURNAL_FILE, (rawLine || JSON.stringify(rec)) + '\n'); } catch {}
     try {
@@ -998,6 +1008,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
       commStats.recentIngestMs.push(ingestMs);
       if (commStats.recentIngestMs.length > 40) commStats.recentIngestMs.shift();
     }
+    rememberEventThread(rec);
     agyRelay.noteMessage(rec);
     void relayToOfficialAntigravity(rec);
     if (rec.type === 'life' || rec.type === 'status') cachedRosterAt = 0;
