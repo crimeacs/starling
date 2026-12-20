@@ -522,9 +522,10 @@ export function rankBreedableCandidates(candidates, globalBestScore, { objective
     if (!cand || typeof cand.score !== 'number' || !Number.isFinite(cand.score)) continue;
     if (typeof cand.opFloor !== 'number' || !Number.isFinite(cand.opFloor)) continue;
     if (!isBetterScore(cand.opFloor, globalBestScore, objective)) continue;
-    const gap = objective === 'maximize' ? Math.max(0, cand.opFloor - cand.score) : Math.max(0, cand.score - cand.opFloor);
-    const floorHeadroom = objective === 'maximize' ? cand.opFloor - globalBestScore : globalBestScore - cand.opFloor;
-    scored.push({ ...cand, gap: Number(gap.toFixed(4)), floorHeadroom: Number(floorHeadroom.toFixed(4)), nearTerm: gap <= maxGap });
+    const rawGap = objective === 'maximize' ? Math.max(0, cand.opFloor - cand.score) : Math.max(0, cand.score - cand.opFloor);
+    const gap = Number(rawGap.toFixed(4));
+    const floorHeadroom = Number((objective === 'maximize' ? cand.opFloor - globalBestScore : globalBestScore - cand.opFloor).toFixed(4));
+    scored.push({ ...cand, gap, floorHeadroom, nearTerm: gap <= maxGap });
   }
   scored.sort((a, b) => {
     if (a.nearTerm !== b.nearTerm) return a.nearTerm ? -1 : 1;
@@ -542,13 +543,16 @@ export function rankBreedableCandidates(candidates, globalBestScore, { objective
  *  - `schedule_deep_floor` (when >=3 slots and a distinct deep-floor candidate exists): attacks the deepest opFloor's scheduling gap.
  */
 export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archive = [], objective = 'minimize', maxGap = 25 } = {}) {
-  const n = Math.max(1, Number(numAgents) || 1);
+  const rawN = Number(numAgents);
+  const n = Number.isFinite(rawN) ? Math.max(1, Math.trunc(rawN)) : 1;
   const bestScore = typeof globalBest?.score === 'number' && Number.isFinite(globalBest.score) ? globalBest.score : null;
   const breedable = bestScore !== null ? rankBreedableCandidates(archive, bestScore, { objective, maxGap }) : [];
   const nearTerm = breedable[0] || null;
   const deepestFloor = breedable.length
     ? [...breedable].sort((a, b) => (isBetterScore(a.opFloor, b.opFloor, objective) ? -1 : isBetterScore(b.opFloor, a.opFloor, objective) ? 1 : a.gap - b.gap))[0]
     : null;
+  const isDistinctDeepest = Boolean(deepestFloor && (!nearTerm
+    || (deepestFloor !== nearTerm && (deepestFloor.id === undefined || nearTerm.id === undefined || deepestFloor.id !== nearTerm.id))));
 
   const wave = [];
   if (nearTerm) {
@@ -559,11 +563,17 @@ export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archi
   if (n >= 2) {
     wave.push({ slot: 2, track: 'alien_clean_slate', seed: null, allowProofs: false });
   }
-  if (n >= 3 && deepestFloor && (!nearTerm || deepestFloor.id !== nearTerm.id)) {
+  if (n >= 3 && isDistinctDeepest) {
     wave.push({ slot: 3, track: 'schedule_deep_floor', seed: deepestFloor, allowProofs: false });
   }
   while (wave.length < n) {
-    wave.push({ slot: wave.length + 1, track: wave.length % 2 === 0 ? 'alien_clean_slate' : 'breed_low_floor', seed: nearTerm, allowProofs: false });
+    const useBreed = Boolean(nearTerm) && wave.length % 2 === 1;
+    wave.push({
+      slot: wave.length + 1,
+      track: useBreed ? 'breed_low_floor' : 'alien_clean_slate',
+      seed: useBreed ? nearTerm : null,
+      allowProofs: false,
+    });
   }
   return wave;
 }
@@ -574,19 +584,22 @@ export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archi
  * verified code + (realized, opFloor, gap, sha256) telemetry on every report.
  */
 export function buildBreakthroughDispatchPrompt({ track, goal, seed = null, forbiddenMenu = '' } = {}) {
-  const cleanTrack = String(track || 'alien_clean_slate').trim();
-  const cleanGoal = String(goal || '').trim();
-  const cleanForbidden = String(forbiddenMenu || '').trim();
+  const requestedTrack = String(track ?? '').trim() || 'alien_clean_slate';
+  const effectiveTrack = ((requestedTrack === 'breed_low_floor' || requestedTrack === 'schedule_deep_floor') && !seed)
+    ? 'alien_clean_slate'
+    : requestedTrack;
+  const cleanGoal = String(goal ?? '').trim();
+  const cleanForbidden = String(forbiddenMenu ?? '').trim();
   const lines = [
-    `[phase: explore] BREAKTHROUGH WAVE (${cleanTrack.toUpperCase()})`,
+    `[phase: explore] BREAKTHROUGH WAVE (${effectiveTrack.toUpperCase()})`,
     `Goal: ${cleanGoal}`,
     'HARD RULES (ANTI-SELF-SABOTAGE):',
     '1. NO IMPOSSIBILITY OR LOWER-BOUND PROOFS. Builders ship runnable code and verified score/floor drops only — an incomplete sweep never proves a family impossible.',
     '2. Report exact telemetry on every verified candidate: realized score, opFloor, gap = |realized - opFloor|, and sha256.',
   ];
-  if (cleanTrack === 'breed_low_floor' && seed) {
+  if (effectiveTrack === 'breed_low_floor' && seed) {
     lines.push(`3. BREED SEED: Start from ${seed.artifactPath || seed.id || 'selected low-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}, gap=${seed.gap ?? 'n/a'}). Shave the remaining gap + ops to beat the current global frontier.`);
-  } else if (cleanTrack === 'schedule_deep_floor' && seed) {
+  } else if (effectiveTrack === 'schedule_deep_floor' && seed) {
     lines.push(`3. SCHEDULE DEEP FLOOR: Start from ${seed.artifactPath || seed.id || 'deepest-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}) and collapse its setup/scheduling gap.`);
   } else {
     lines.push(`3. ALIEN CLEAN-SLATE: Do NOT copy or micro-tune the baseline menu${cleanForbidden ? ` (${cleanForbidden})` : ''}. Test a genuinely different representation/algorithm.`);

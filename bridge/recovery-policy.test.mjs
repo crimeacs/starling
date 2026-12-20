@@ -319,4 +319,44 @@ test('v0.5.4: selectBreakthroughWave pairs breed_low_floor + alien_clean_slate +
   const pAlien = buildBreakthroughDispatchPrompt({ track: 'alien_clean_slate', goal: 'Break <855', forbiddenMenu: 'static {T,G,b,B}' });
   assert.match(pAlien, /ALIEN CLEAN-SLATE/);
   assert.match(pAlien, /static \{T,G,b,B\}/);
+
+  // schedule_deep_floor prompt + fallback when seed is missing or track is whitespace
+  const pDeep = buildBreakthroughDispatchPrompt({ track: 'schedule_deep_floor', goal: 'Break <855', seed: wave3[2].seed });
+  assert.match(pDeep, /BREAKTHROUGH WAVE \(SCHEDULE_DEEP_FLOOR\)/);
+  assert.match(pDeep, /\/tmp\/deep_864\.py/);
+  const pFallback = buildBreakthroughDispatchPrompt({ track: 'breed_low_floor', goal: 'Break <855', seed: null });
+  assert.match(pFallback, /BREAKTHROUGH WAVE \(ALIEN_CLEAN_SLATE\)/);
+  const pBlankTrack = buildBreakthroughDispatchPrompt({ track: '   ', goal: 'Break <855' });
+  assert.match(pBlankTrack, /BREAKTHROUGH WAVE \(ALIEN_CLEAN_SLATE\)/);
+
+  // objective: 'maximize' + rounding boundary + empty/invalid inputs
+  const maxRanked = rankBreedableCandidates([
+    { id: 'low', score: 95, opFloor: 98 },
+    { id: 'near', score: 90, opFloor: 105 },
+    { id: 'deep', score: 60, opFloor: 120 },
+    { id: 'bad', score: NaN, opFloor: 130 },
+  ], 100, { objective: 'maximize', maxGap: 25 });
+  assert.deepEqual(maxRanked.map(c => c.id), ['near', 'deep']);
+  assert.deepEqual(rankBreedableCandidates(null, 100), []);
+  assert.deepEqual(rankBreedableCandidates([{ score: 80, opFloor: 90 }], NaN), []);
+
+  // Distinct deepestFloor when id is undefined + numAgents >= 4 with and without breedable candidates
+  const noIdWave = selectBreakthroughWave({
+    numAgents: 5,
+    globalBest: { score: 877 },
+    archive: [
+      { score: 880, opFloor: 873.33, artifactPath: '/tmp/late_880.py' },
+      { score: 1030, opFloor: 864.0, artifactPath: '/tmp/deep_864.py' },
+    ],
+  });
+  assert.equal(noIdWave[2].track, 'schedule_deep_floor');
+  assert.equal(noIdWave[2].seed.artifactPath, '/tmp/deep_864.py');
+  assert.equal(noIdWave.filter(w => w.track === 'alien_clean_slate').every(w => w.seed === null), true);
+
+  const emptyWave = selectBreakthroughWave({ numAgents: 4, globalBest: { score: 877 }, archive: [] });
+  assert.equal(emptyWave.length, 4);
+  assert.equal(emptyWave.every(w => w.track === 'alien_clean_slate' && w.seed === null), true);
+
+  // Non-finite numAgents safely clamps to 1 (no infinite loop)
+  assert.equal(selectBreakthroughWave({ numAgents: Infinity, globalBest: null, archive: [] }).length, 1);
 });
