@@ -336,7 +336,7 @@ export function updateQualityDiversityArchive(
   if (nearestDist < effectiveMinDist) {
     const better = nearestIdx === 0
       ? isBetterScore(score, list[0].score, objective)
-      : isBetterScore(nicheScoreOf(entry), nicheScoreOf(list[nearestIdx]), objective);
+      : isBetterScore(score, list[0].score, objective) || isBetterScore(nicheScoreOf(entry), nicheScoreOf(list[nearestIdx]), objective);
     if (better) {
       list[nearestIdx] = entry;
     }

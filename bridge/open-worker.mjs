@@ -277,7 +277,7 @@ export async function runOpenWorker({
         }
       } else if (fn === 'evaluate_candidate' && typeof evaluate === 'function') {
         const code = typeof readCandidateCode === 'function' ? await readCandidateCode(workDir) : '';
-        const codeHash = code && code.trim() ? hashCode(code) : null;
+        const codeHash = typeof code === 'string' && code.trim() ? hashCode(code) : null;
         if (codeHash && seenCodeHashes.has(codeHash)) {
           duplicateRejections++;
           toolOut = {

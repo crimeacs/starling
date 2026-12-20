@@ -221,7 +221,11 @@ test('updateQualityDiversityArchive ranks non-global niches by opFloor and lower
   assert.equal(arch.length, 2);
   assert.equal(arch[0].id, 'seed'); // Slot 0 stays global best by raw score (882)
   assert.equal(arch[1].id, 'low-floor'); // Slot 1 keeps opFloor=840 over opFloor=890 despite 960 > 920 cycles!
+  // Polishing Niche 1 into a new global best (850 < 882) must promote to Slot 0 even if opFloor (845) > 840!
+  arch = updateQualityDiversityArchive(arch, { id: 'n1-breakthrough', score: 850, opFloor: 845, code: lowFloorMutant }, { objective: 'minimize', maxNiches: 2, largeMinDistance: 0.01 });
+  assert.equal(arch[0].id, 'n1-breakthrough');
+  assert.equal(arch[0].score, 850);
   // Identical/near-identical polish does not displace seed unless score improves
   arch = updateQualityDiversityArchive(arch, { id: 'polish', score: 890, opFloor: 876, code: polish }, { objective: 'minimize', maxNiches: 2 });
-  assert.equal(arch[0].id, 'seed');
+  assert.equal(arch[0].id, 'n1-breakthrough');
 });
