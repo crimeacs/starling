@@ -82,10 +82,16 @@ export function buildCleanHcomEnv(baseEnv = process.env, { root = ROOT, platform
     if (STRIP_ENV_SET.has(isWin ? k.toUpperCase() : k)) delete env[k];
   }
   const binDir = join(root, 'runtime', 'bin');
+  const nodeBinDir = !isWin ? dirname(process.execPath) : '';
   const sep = isWin ? ';' : ':';
   // Windows names the variable `Path`; a second `PATH` key would shadow it for the child.
   const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
-  env[pathKey] = env[pathKey] ? `${binDir}${sep}${env[pathKey]}` : binDir;
+  // On POSIX, put runtime/bin and the active real `node` directory ahead of version-manager shims
+  // (e.g. nodenv/nvm) so child hooks using `#!/usr/bin/env node` never spin in shim loops.
+  const existingParts = env[pathKey] ? String(env[pathKey]).split(sep).filter(Boolean) : [];
+  const headParts = [binDir, ...(nodeBinDir && nodeBinDir !== binDir ? [nodeBinDir] : [])];
+  const merged = [...headParts, ...existingParts.filter(p => !headParts.includes(p))];
+  env[pathKey] = merged.join(sep);
   // Claude Code on Windows does not find a hook command by bare name; with HCOM_DEV_ROOT set, hcom writes
   // its own full path into the hooks it installs for a bird.
   if (isWin) env.HCOM_DEV_ROOT = join(root, 'runtime');
