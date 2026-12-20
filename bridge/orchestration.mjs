@@ -403,9 +403,14 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
       const desc = descriptors.find(row => row.id === entry?.id);
       const lead = handleOf(registry[entry?.id]?.lead?.handle || desc?.explicitLead?.handle || entry?.lead?.agentId);
       // The lead may not be in the roster (a CLI or Antigravity lead): its own handle is still where it reads.
-      const sender = rows.find(row => [row.name, row.base_name].includes(record.from))?.name
+      const senderRow = rows.find(row => [row.name, row.base_name].includes(record.from)) || null;
+      const sender = senderRow?.name
         || (handlePattern.test(lead) && handleOf(record.from) === lead ? lead : null);
       const target = sender || (handlePattern.test(lead) ? lead : null);
+      const expectedTargets = new Set([
+        handleOf(target),
+        ...(senderRow ? [handleOf(senderRow.name), handleOf(senderRow.base_name)] : []),
+      ].filter(Boolean));
       // `uncertain`: the send got no answer and the conversation did not settle it. The bird may have the
       // message, so the sender is not told to send it again or to give the work away.
       // Starling's own notice to the lead, which the bridge also writes into the lead's conversation where it
@@ -422,13 +427,12 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
         const result = await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
           thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body });
         const deliveredList = Array.isArray(result?.delivered_to) ? result.delivered_to : null;
-        const wantedTarget = handleOf(target);
-        const matchesTarget = d => {
-          const h = handleOf(d);
-          return Boolean(h) && (h === wantedTarget || wantedTarget.endsWith(`-${h}`) || h.endsWith(`-${wantedTarget}`));
-        };
-        const targetConfirmed = !deliveredList || deliveredList.some(matchesTarget);
-        const delivered = result !== false && result?.rejected !== true && result?.ok !== false && targetConfirmed;
+        const matchesTarget = d => typeof d === 'string' && expectedTargets.has(handleOf(d));
+        const delivered = Boolean(
+          result && typeof result === 'object' &&
+          result.rejected !== true && result.ok !== false &&
+          deliveredList && deliveredList.some(matchesTarget)
+        );
         if (!delivered) {
           releaseNotice(record.key);
           console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, result?.error || (deliveredList ? `not in delivered_to (${deliveredList.join(',') || 'empty'})` : 'rejected'));
