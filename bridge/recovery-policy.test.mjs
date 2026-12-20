@@ -185,6 +185,15 @@ test('updateQualityDiversityArchive preserves distinct structural niches alongsi
   assert.equal(arch.length, 2);
   assert.equal(arch[0].id, 'b');
   assert.equal(arch[1].id, 'c');
+
+  // Counterfactual: null/"" scores are ignored; maxNiches=1 never crashes.
+  const same = updateQualityDiversityArchive(arch, { id: 'bad1', score: null, code: 'x' });
+  assert.equal(same.length, 2);
+  const same2 = updateQualityDiversityArchive(arch, { id: 'bad2', score: '', code: 'x' });
+  assert.equal(same2.length, 2);
+  const one = updateQualityDiversityArchive([{ id: 'b', score: 1771, code: gatherPolish }], { id: 'better', score: 1500, code: muxCode }, { maxNiches: 1 });
+  assert.equal(one.length, 1);
+  assert.equal(one[0].id, 'better');
 });
 
 test('selectWaveRoles splits Gen 2+ 50/50 and triggers Grave Digger + Forbidden-Assumption only on plateau', () => {

@@ -283,22 +283,31 @@ export function updateQualityDiversityArchive(
   candidate,
   { objective = 'minimize', maxNiches = 3, minDistance = 0.30 } = {},
 ) {
-  if (!candidate || !Number.isFinite(Number(candidate.score))) {
+  const cap = Math.max(1, Number(maxNiches) || 1);
+  if (!candidate || typeof candidate.score !== 'number' || !Number.isFinite(candidate.score)) {
     return Array.isArray(archive) ? [...archive] : [];
   }
-  const score = Number(candidate.score);
+  const score = candidate.score;
   const fp = candidate.fingerprint instanceof Set
     ? candidate.fingerprint
     : structuralFingerprint(candidate.code || candidate.summary || '');
   const entry = { ...candidate, score, fingerprint: fp };
-  const list = (Array.isArray(archive) ? archive : []).map(item => ({
-    ...item,
-    fingerprint: item.fingerprint instanceof Set ? item.fingerprint : structuralFingerprint(item.code || item.summary || ''),
-  }));
+  const list = (Array.isArray(archive) ? archive : [])
+    .filter(item => item && typeof item.score === 'number' && Number.isFinite(item.score))
+    .map(item => ({
+      ...item,
+      fingerprint: item.fingerprint instanceof Set ? item.fingerprint : structuralFingerprint(item.code || item.summary || ''),
+    }));
+
+  // Ensure list is sorted with global_best at index 0 before eviction logic.
+  const sortBestFirst = arr => arr.sort((a, b) => (isBetterScore(a.score, b.score, objective) ? -1 : isBetterScore(b.score, a.score, objective) ? 1 : 0));
+  sortBestFirst(list);
 
   if (!list.length) return [entry];
+  if (cap === 1) {
+    return isBetterScore(score, list[0].score, objective) ? [entry] : [list[0]];
+  }
 
-  // Check if candidate belongs to an existing niche (distance < minDistance).
   let nearestIdx = -1;
   let nearestDist = Infinity;
   for (let i = 0; i < list.length; i++) {
@@ -313,22 +322,26 @@ export function updateQualityDiversityArchive(
     if (isBetterScore(score, list[nearestIdx].score, objective)) {
       list[nearestIdx] = entry;
     }
-  } else if (list.length < maxNiches) {
+  } else if (list.length < cap) {
     list.push(entry);
   } else {
-    // Replace the worst non-global niche only if this new niche beats it.
-    let worstIdx = 1;
-    for (let i = 2; i < list.length; i++) {
-      if (isBetterScore(list[worstIdx].score, list[i].score, objective)) worstIdx = i;
-    }
-    if (isBetterScore(score, list[worstIdx].score, objective)) {
-      list[worstIdx] = entry;
+    // Replace the worst non-global niche (index >= 1) if this new niche beats it,
+    // or insert and evict worst if this candidate is the new global best.
+    if (isBetterScore(score, list[0].score, objective)) {
+      list.push(entry);
+    } else {
+      let worstIdx = 1;
+      for (let i = 2; i < list.length; i++) {
+        if (isBetterScore(list[worstIdx].score, list[i].score, objective)) worstIdx = i;
+      }
+      if (isBetterScore(score, list[worstIdx].score, objective)) {
+        list[worstIdx] = entry;
+      }
     }
   }
 
-  // Keep Slot 0 pinned to the overall global_best.
-  list.sort((a, b) => (isBetterScore(a.score, b.score, objective) ? -1 : isBetterScore(b.score, a.score, objective) ? 1 : 0));
-  return list.slice(0, maxNiches);
+  sortBestFirst(list);
+  return list.slice(0, cap);
 }
 
 /**

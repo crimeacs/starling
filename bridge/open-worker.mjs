@@ -103,8 +103,9 @@ export function piggybackBoardDelta(payload, board, lastSeenId) {
     return { payload, nextSeenId: lastSeenId };
   }
   const { items = [], maxId = lastSeenId, globalBest = null } = board.unreadVetted(lastSeenId) || {};
+  const nextSeenId = Math.max(Number(lastSeenId) || 0, Number(maxId) || 0);
   if (!items.length && !globalBest) {
-    return { payload, nextSeenId: maxId };
+    return { payload, nextSeenId };
   }
   return {
     payload: {
@@ -114,7 +115,7 @@ export function piggybackBoardDelta(payload, board, lastSeenId) {
         global_best: globalBest,
       },
     },
-    nextSeenId: Math.max(lastSeenId, maxId),
+    nextSeenId,
   };
 }
 
@@ -254,20 +255,28 @@ export async function runOpenWorker({
       } else if (fn === 'evaluate_candidate' && typeof evaluate === 'function') {
         evalCalls++;
         const code = typeof readCandidateCode === 'function' ? await readCandidateCode(workDir) : '';
-        const audit = auditOptimizationCandidate({
-          code,
-          beforeScore: bestLocal?.score ?? null,
-          afterScore: null,
-          objective,
-        });
-        if (!audit.ok) {
-          toolOut = { valid: false, anti_cheat_flags: audit.flags, error: audit.summary };
+        const preAudit = auditOptimizationCandidate({ code, objective });
+        if (!preAudit.ok) {
+          toolOut = { valid: false, anti_cheat_flags: preAudit.flags, error: preAudit.summary };
         } else {
           const ev = await evaluate(workDir, args);
-          if (ev?.valid && (bestLocal === null || (objective === 'maximize' ? ev.score > bestLocal.score : ev.score < bestLocal.score))) {
+          const hasFiniteScore = typeof ev?.score === 'number' && Number.isFinite(ev.score);
+          const postAudit = hasFiniteScore
+            ? auditOptimizationCandidate({
+                code,
+                beforeScore: bestLocal?.score ?? null,
+                afterScore: ev.score,
+                objective,
+              })
+            : { requiresCounterfactualRescore: false, jumpRatio: null };
+          if (ev?.valid && hasFiniteScore && (bestLocal === null || (objective === 'maximize' ? ev.score > bestLocal.score : ev.score < bestLocal.score))) {
             bestLocal = ev;
           }
-          toolOut = { eval: ev };
+          toolOut = {
+            eval: ev,
+            jump_anomaly: postAudit.requiresCounterfactualRescore,
+            jump_ratio: postAudit.jumpRatio,
+          };
         }
         const pig = piggybackBoardDelta(toolOut, board, lastSeenId);
         toolOut = pig.payload;
@@ -292,7 +301,8 @@ export async function runOpenWorker({
     const audit = auditOptimizationCandidate({ code, objective });
     if (audit.ok) {
       endSweep = await evaluate(workDir, { summary: 'host-end-of-wave-sweep' });
-      if (endSweep?.valid && (bestLocal === null || (objective === 'maximize' ? endSweep.score > bestLocal.score : endSweep.score < bestLocal.score))) {
+      const hasFiniteScore = typeof endSweep?.score === 'number' && Number.isFinite(endSweep.score);
+      if (endSweep?.valid && hasFiniteScore && (bestLocal === null || (objective === 'maximize' ? endSweep.score > bestLocal.score : endSweep.score < bestLocal.score))) {
         bestLocal = endSweep;
       }
     }

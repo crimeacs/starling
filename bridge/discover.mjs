@@ -78,20 +78,25 @@ export function buildDiscoveryFlock({ numAgents = 8, includeGraveDigger = true }
 export function checkLibrarianNovelty({
   conjectureId,
   externalSearchPerformed = false,
-  maxLiteratureSimilarity = 1.0,
+  maxLiteratureSimilarity = null,
   similarityThreshold = 0.70,
   hasFalsifiablePrediction = false,
 } = {}) {
   const reasons = [];
   if (!externalSearchPerformed) reasons.push('missing_external_librarian_search');
-  if (Number(maxLiteratureSimilarity) >= similarityThreshold) {
-    reasons.push(`known_literature_overlap_${Number(maxLiteratureSimilarity).toFixed(2)}`);
+  const validSim = typeof maxLiteratureSimilarity === 'number' && Number.isFinite(maxLiteratureSimilarity);
+  if (!validSim) {
+    reasons.push('missing_or_invalid_literature_similarity');
+  } else if (maxLiteratureSimilarity >= similarityThreshold) {
+    reasons.push(`known_literature_overlap_${maxLiteratureSimilarity.toFixed(2)}`);
   }
   if (!hasFalsifiablePrediction) reasons.push('missing_falsifiable_prediction');
   return {
     conjectureId: conjectureId || null,
     novel: reasons.length === 0,
-    noveltyScore: externalSearchPerformed ? Number((1 - Math.min(Math.max(Number(maxLiteratureSimilarity), 0), 1)).toFixed(3)) : 0,
+    noveltyScore: externalSearchPerformed && validSim
+      ? Number((1 - Math.min(Math.max(maxLiteratureSimilarity, 0), 1)).toFixed(3))
+      : 0,
     reasons,
   };
 }

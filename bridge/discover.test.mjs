@@ -37,4 +37,10 @@ test('checkLibrarianNovelty enforces external search and falsifiable prediction'
   });
   assert.equal(genuine.novel, true);
   assert.equal(genuine.noveltyScore, 0.82);
+
+  // Counterfactual: null/NaN similarity must fail closed.
+  const nullSim = checkLibrarianNovelty({ conjectureId: 'c-4', externalSearchPerformed: true, maxLiteratureSimilarity: null, hasFalsifiablePrediction: true });
+  assert.equal(nullSim.novel, false);
+  const nanSim = checkLibrarianNovelty({ conjectureId: 'c-5', externalSearchPerformed: true, maxLiteratureSimilarity: Number.NaN, hasFalsifiablePrediction: true });
+  assert.equal(nanSim.novel, false);
 });

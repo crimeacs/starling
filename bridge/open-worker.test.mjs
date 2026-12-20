@@ -17,6 +17,11 @@ test('piggybackBoardDelta attaches unread vetted findings without extra turns', 
   assert.equal(nextSeenId, 2);
   assert.equal(payload.starling_board_delta.unread_vetted_findings.length, 1);
   assert.equal(payload.starling_board_delta.global_best.score, 1771);
+
+  // Counterfactual: empty board delta must never rewind lastSeenId.
+  const emptyBoard = { unreadVetted: () => ({ items: [], maxId: 0, globalBest: null }) };
+  const stay = piggybackBoardDelta({ ok: true }, emptyBoard, 9);
+  assert.equal(stay.nextSeenId, 9);
 });
 
 test('runOpenWorker rejects memoization cheat, piggybacks board delta, and runs end-of-wave host sweep', async () => {

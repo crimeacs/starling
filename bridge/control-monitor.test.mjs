@@ -33,3 +33,24 @@ test('auditOptimizationCandidate rejects memoization cheats and flags >3x jumps 
   assert.equal(modest.ok, true);
   assert.equal(modest.requiresCounterfactualRescore, false);
 });
+
+test('auditOptimizationCandidate allows idiomatic None checks/comments and flags zero-score collapse', () => {
+  const idiomatic = auditOptimizationCandidate({
+    code: '# The problem is convex\nif problem is None or problem is not None:\n    pass\n',
+    beforeScore: 100,
+    afterScore: 95,
+    objective: 'minimize',
+  });
+  assert.equal(idiomatic.ok, true);
+  assert.deepEqual(idiomatic.flags, []);
+
+  const zeroCollapse = auditOptimizationCandidate({
+    code: 'def solve(x): return 0\n',
+    beforeScore: 100,
+    afterScore: 0,
+    objective: 'minimize',
+  });
+  assert.equal(zeroCollapse.ok, true);
+  assert.equal(zeroCollapse.requiresCounterfactualRescore, true);
+  assert.equal(zeroCollapse.jumpRatio, Infinity);
+});

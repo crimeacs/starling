@@ -272,13 +272,13 @@ export function formatRawMetricsLibrary(lib) {
 
 /** Format a persistent Graveyard entry for dropped/pruned leads (Claude Conjectures pattern). */
 export function formatGraveyardEntry({ idea, reason = '', score = null, seedId = '', artifact = '' } = {}) {
-  const cleanIdea = text(idea);
+  const cleanIdea = text(idea).trim();
   if (!cleanIdea) throw new Error('graveyard entry requires an idea');
   const lines = [`GRAVEYARD: ${cleanIdea}`];
-  if (text(reason)) lines.push(`Reason: ${text(reason)}`);
-  if (score !== null && score !== undefined && Number.isFinite(Number(score))) lines.push(`Score: ${Number(score)}`);
-  if (text(seedId)) lines.push(`Seed: ${text(seedId)}`);
-  if (text(artifact)) lines.push(`Artifact: ${text(artifact)}`);
+  if (text(reason).trim()) lines.push(`Reason: ${text(reason).trim()}`);
+  if (typeof score === 'number' && Number.isFinite(score)) lines.push(`Score: ${score}`);
+  if (text(seedId).trim()) lines.push(`Seed: ${text(seedId).trim()}`);
+  if (text(artifact).trim()) lines.push(`Artifact: ${text(artifact).trim()}`);
   return lines.join('\n');
 }
 
@@ -335,8 +335,9 @@ export function graveyardEntries(events, { thread = '', includeResurrected = fal
   const items = raw
     .map(item => ({ ...item, resurrected: resurrected.has(item.id) }))
     .filter(item => includeResurrected || !item.resurrected);
+  const resurrectedInScope = raw.filter(item => resurrected.has(item.id)).length;
   const sliced = max > 0 ? items.slice(-max) : items;
-  return { count: sliced.length, total: raw.length, resurrectedCount: resurrected.size, items: sliced };
+  return { count: sliced.length, total: raw.length, resurrectedCount: resurrectedInScope, items: sliced };
 }
 
 /** Format persistent Graveyard entries for a plateau-triggered Grave Digger bird. */
