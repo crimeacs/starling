@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, rankModels, shouldSwitch } from './recovery-policy.mjs';
+import { compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, rankModels, selectWaveRoles, shouldSwitch, structuralDistance, updateQualityDiversityArchive } from './recovery-policy.mjs';
 
 const check = (id, passed) => ({ id, passed });
 const baseline = [check('preserve', true), check('fix', false), check('other', false)];
@@ -170,4 +170,30 @@ test('detectOptimizationPlateau triggers clean-reset-amnesia on local ceiling wh
   });
   assert.equal(done.plateau, false);
   assert.equal(done.action, 'done');
+});
+
+test('updateQualityDiversityArchive preserves distinct structural niches alongside global best', () => {
+  const gatherCode = 'def kernel():\n  for r in range(16):\n    load_offset(addr, idx)\n    valu_hash(val)\n';
+  const gatherPolish = 'def kernel():\n  for r in range(16):\n    load_offset(addr, idx)\n    valu_hash(val)\n    pack_bundle()\n';
+  const muxCode = 'def mux_kernel():\n  binary_tree_vselect(root, left_child, right_child, parity_mask)\n  software_pipeline_interleave(stage_a, stage_b)\n';
+
+  assert.ok(structuralDistance(gatherCode, muxCode) >= 0.30);
+  let arch = updateQualityDiversityArchive([], { id: 'a', score: 1995, code: gatherCode }, { objective: 'minimize', maxNiches: 3 });
+  arch = updateQualityDiversityArchive(arch, { id: 'b', score: 1771, code: gatherPolish }, { objective: 'minimize', maxNiches: 3 });
+  // Unpolished mux tree (2100 > 1771) is structurally distinct -> protected in Niche 1!
+  arch = updateQualityDiversityArchive(arch, { id: 'c', score: 2100, code: muxCode }, { objective: 'minimize', maxNiches: 3 });
+  assert.equal(arch.length, 2);
+  assert.equal(arch[0].id, 'b');
+  assert.equal(arch[1].id, 'c');
+});
+
+test('selectWaveRoles splits Gen 2+ 50/50 and triggers Grave Digger + Forbidden-Assumption only on plateau', () => {
+  const gen1 = selectWaveRoles({ numAgents: 8, generation: 1, plateau: false, splitAmnesia: true });
+  assert.equal(gen1.some(r => r.role === 'grave_digger'), false);
+
+  const gen2Plateau = selectWaveRoles({ numAgents: 8, generation: 2, plateau: true, splitAmnesia: true });
+  assert.equal(gen2Plateau.filter(r => r.mode === 'code-only').length, 4);
+  assert.equal(gen2Plateau.filter(r => r.mode === 'board-connected').length, 4);
+  assert.equal(gen2Plateau.some(r => r.role === 'grave_digger'), true);
+  assert.equal(gen2Plateau.some(r => r.role === 'forbidden_assumption'), true);
 });

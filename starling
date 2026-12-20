@@ -3085,6 +3085,9 @@ async function cmdVerify(args) {
     ['validation/lead-identity.test.mjs', join(ROOT, 'validation', 'lead-identity.test.mjs')],
     // The CLI and installer fixtures exercise startup in fresh processes.
     ['bridge/recovery-policy.test.mjs', join(ROOT, 'bridge', 'recovery-policy.test.mjs')],
+    ['bridge/control-monitor.test.mjs', join(ROOT, 'bridge', 'control-monitor.test.mjs')],
+    ['bridge/open-worker.test.mjs', join(ROOT, 'bridge', 'open-worker.test.mjs')],
+    ['bridge/discover.test.mjs', join(ROOT, 'bridge', 'discover.test.mjs')],
     ['validation/recovery.test.mjs', join(ROOT, 'validation', 'recovery.test.mjs')],
     ['validation/cli-regressions.test.mjs', join(ROOT, 'validation', 'cli-regressions.test.mjs'), 60000],
     // R14: spawn, up and dispatch refuse a harness account that is out of capacity; doctor, models and status show it.
