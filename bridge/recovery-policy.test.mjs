@@ -206,3 +206,26 @@ test('selectWaveRoles splits Gen 2+ 50/50 and triggers Grave Digger + Forbidden-
   assert.equal(gen2Plateau.some(r => r.role === 'grave_digger'), true);
   assert.equal(gen2Plateau.some(r => r.role === 'forbidden_assumption'), true);
 });
+
+test('updateQualityDiversityArchive ranks non-global niches by opFloor and lowers distance threshold for >25KB kernels', () => {
+  const basePad = 'x = 1\n'.repeat(4500); // >25KB
+  const seed = basePad + 'def kernel_a():\n  gather_load()\n  hash_stage_old()\n';
+  const polish = basePad + 'def kernel_a():\n  gather_load()\n  hash_stage_old()\n  tweak()\n';
+  const lowFloorMutant = basePad + 'def kernel_b():\n  binary_mux_vselect()\n  algebraic_hash_fusion()\n  unroll_4x()\n';
+  const highFloorMutant = basePad + 'def kernel_c():\n  different_loop_tile()\n  prefetch_buffer()\n  scalar_fallback()\n';
+
+  let arch = updateQualityDiversityArchive([], { id: 'seed', score: 882, opFloor: 876, code: seed }, { objective: 'minimize', maxNiches: 2 });
+  // Lower raw cycles (920) but worse opFloor (890) vs higher raw cycles (960) with breakthrough opFloor (840)!
+  arch = updateQualityDiversityArchive(arch, { id: 'high-floor', score: 920, opFloor: 890, code: highFloorMutant }, { objective: 'minimize', maxNiches: 2, largeMinDistance: 0.01 });
+  arch = updateQualityDiversityArchive(arch, { id: 'low-floor', score: 960, opFloor: 840, code: lowFloorMutant }, { objective: 'minimize', maxNiches: 2, largeMinDistance: 0.01 });
+  assert.equal(arch.length, 2);
+  assert.equal(arch[0].id, 'seed'); // Slot 0 stays global best by raw score (882)
+  assert.equal(arch[1].id, 'low-floor'); // Slot 1 keeps opFloor=840 over opFloor=890 despite 960 > 920 cycles!
+  // Polishing Niche 1 into a new global best (850 < 882) must promote to Slot 0 even if opFloor (845) > 840!
+  arch = updateQualityDiversityArchive(arch, { id: 'n1-breakthrough', score: 850, opFloor: 845, code: lowFloorMutant }, { objective: 'minimize', maxNiches: 2, largeMinDistance: 0.01 });
+  assert.equal(arch[0].id, 'n1-breakthrough');
+  assert.equal(arch[0].score, 850);
+  // Identical/near-identical polish does not displace seed unless score improves
+  arch = updateQualityDiversityArchive(arch, { id: 'polish', score: 890, opFloor: 876, code: polish }, { objective: 'minimize', maxNiches: 2 });
+  assert.equal(arch[0].id, 'n1-breakthrough');
+});
