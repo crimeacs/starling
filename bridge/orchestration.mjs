@@ -42,7 +42,9 @@ export function stopReportOrigin(entry, lead, events, target) {
  * sent nothing is `{ rejected: true, error }`, which the scheduler retries on its next pass. R14 item 5: a roster
  * that could not be read used to throw, which the scheduler has to take for "may have been sent" and wait out.
  */
-export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
+export function createWorkDispatch({ getRoster, loadNativeSessions, send, rosterCacheTtlMs = 30_000, now = () => Date.now() }) {
+  let cachedRoster = null;
+  let cachedAt = 0;
   return async message => {
     const worker = message.worker;
     // R8: a help request to the lead. The lead is no managed worker: it is addressed by its handle, as every notice to it is.
@@ -54,9 +56,22 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send }) {
       }
     } else {
       let rows;
-      try { rows = await getRoster(true); }
-      // `transient`: this says nothing about the worker, so it does not count against it (ASK_UNSENT_LIMIT).
-      catch (err) { return { rejected: true, transient: true, error: `Roster could not be read before dispatch: ${String(err?.message || err)}` }; }
+      try {
+        rows = await getRoster(true);
+        if (Array.isArray(rows)) { cachedRoster = rows; cachedAt = now(); }
+      } catch (firstErr) {
+        try {
+          rows = await getRoster(true);
+          if (Array.isArray(rows)) { cachedRoster = rows; cachedAt = now(); }
+        } catch (err) {
+          if (cachedRoster && (now() - cachedAt) <= rosterCacheTtlMs) {
+            rows = cachedRoster;
+          } else {
+            // `transient`: this says nothing about the worker, so it does not count against it (ASK_UNSENT_LIMIT).
+            return { rejected: true, transient: true, error: `Roster could not be read before dispatch: ${String(err?.message || firstErr?.message || err)}` };
+          }
+        }
+      }
       if (!rows.some(row => row.name === worker.target && row.session_id === worker.sessionId && (message.kind === 'handoff'
         ? ['active', 'listening', 'blocked', 'launching'].includes(row.status)
         // R8: a busy bird is asked for a subagent while it works; the message waits in its inbox.

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 (2026-12-19)
+
+- **No-Op / Duplicate-SHA Eval Rejection & Reasoning-Truncation Recovery (`bridge/open-worker.mjs`):** `runOpenWorker` now hashes `seedCode` and evaluated candidates to reject identical no-op submissions before burning eval slots, recovers from `finish_reason: "length"` reasoning truncations instead of exiting silently, and raises default `maxTokens` to `8192`.
+- **Op-Count Floor Ranking & Adaptive Large-Kernel QD Threshold (`bridge/recovery-policy.mjs`):** `updateQualityDiversityArchive` now ranks non-global niches (`index >= 1`) by theoretical `opFloor` when provided (keeping Slot 0 strictly `global_best` by raw score) and lowers `minDistance` to `0.10` on `>=25KB` kernels so single-subsystem structural rewrites enter Niche 1 in Gen 1.
+- **Bridge Roster-Cache Fallback (`bridge/orchestration.mjs`):** `createWorkDispatch` now retries `getRoster(true)` once and falls back to a fresh (`<=30s`) cached roster snapshot during transient `hcom list --json` timeouts/parse glitches instead of dropping queued dispatches.
+
 ## v0.5.0 (2026-12-19)
 
 - **Quality-Diversity Archive & Persistent Graveyard (`adapter/findings.mjs`, `bridge/recovery-policy.mjs`):** Added `updateQualityDiversityArchive()` (protects structurally distinct runner-up niches alongside `global_best` via `structuralFingerprint`/`structuralDistance`), `formatGraveyardEntry()`/`graveyardEntries()`/`formatGraveyard()` for persistent cross-generation dropped leads, and `formatRawMetricsLibrary()` to strip stale negative prose beliefs while preserving raw measured evidence.

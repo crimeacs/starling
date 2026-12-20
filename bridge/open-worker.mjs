@@ -11,6 +11,7 @@
  */
 
 import { exec } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { auditOptimizationCandidate } from './control-monitor.mjs';
 
@@ -136,8 +137,10 @@ export async function runOpenWorker({
   reasoningEffort = 'high',
   temperature = 1.0,
   topP = 0.95,
-  maxTokens = 4096,
+  maxTokens = 8192,
   maxTurns = 24,
+  maxTruncationRecoveries = 2,
+  seedCode = null,
   deadlineMs = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
@@ -148,9 +151,17 @@ export async function runOpenWorker({
     { role: 'user', content: userPrompt || '' },
   ];
 
+  const hashCode = text => createHash('sha256').update(String(text || '').trim()).digest('hex');
+  const seenCodeHashes = new Set();
+  if (typeof seedCode === 'string' && seedCode.trim()) {
+    seenCodeHashes.add(hashCode(seedCode));
+  }
+
   let lastSeenId = 0;
   let bashCalls = 0;
   let evalCalls = 0;
+  let duplicateRejections = 0;
+  let truncationRecoveries = 0;
   let flushNudgeSent = false;
   let bestLocal = null;
   let promptTokens = 0;
@@ -193,7 +204,9 @@ export async function runOpenWorker({
     promptTokens += Number(data?.usage?.prompt_tokens || 0);
     completionTokens += Number(data?.usage?.completion_tokens || 0);
 
-    const msg = data?.choices?.[0]?.message || {};
+    const choice = data?.choices?.[0] || {};
+    const msg = choice.message || {};
+    const finishReason = choice.finish_reason || '';
     const assistantMsg = { role: 'assistant', content: msg.content || '' };
     if (msg.reasoning_content || msg.reasoning) {
       assistantMsg.reasoning_content = msg.reasoning_content || msg.reasoning;
@@ -201,7 +214,17 @@ export async function runOpenWorker({
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (toolCalls.length) assistantMsg.tool_calls = toolCalls;
     messages.push(assistantMsg);
-    if (!toolCalls.length) break;
+    if (!toolCalls.length) {
+      if (finishReason === 'length' && truncationRecoveries < maxTruncationRecoveries) {
+        truncationRecoveries++;
+        messages.push({
+          role: 'user',
+          content: '[Starling Truncation Recovery] Your previous turn hit max_tokens during reasoning before emitting a tool call. Keep reasoning brief and emit a concrete tool call (`starling_finding`, `run_bash`, or `evaluate_candidate`) now.',
+        });
+        continue;
+      }
+      break;
+    }
 
     for (const tc of toolCalls) {
       const fn = tc?.function?.name || '';
@@ -253,30 +276,41 @@ export async function runOpenWorker({
           lastSeenId = pig.nextSeenId;
         }
       } else if (fn === 'evaluate_candidate' && typeof evaluate === 'function') {
-        evalCalls++;
         const code = typeof readCandidateCode === 'function' ? await readCandidateCode(workDir) : '';
-        const preAudit = auditOptimizationCandidate({ code, objective });
-        if (!preAudit.ok) {
-          toolOut = { valid: false, anti_cheat_flags: preAudit.flags, error: preAudit.summary };
-        } else {
-          const ev = await evaluate(workDir, args);
-          const hasFiniteScore = typeof ev?.score === 'number' && Number.isFinite(ev.score);
-          const postAudit = hasFiniteScore
-            ? auditOptimizationCandidate({
-                code,
-                beforeScore: bestLocal?.score ?? null,
-                afterScore: ev.score,
-                objective,
-              })
-            : { requiresCounterfactualRescore: false, jumpRatio: null };
-          if (ev?.valid && hasFiniteScore && (bestLocal === null || (objective === 'maximize' ? ev.score > bestLocal.score : ev.score < bestLocal.score))) {
-            bestLocal = ev;
-          }
+        const codeHash = code && code.trim() ? hashCode(code) : null;
+        if (codeHash && seenCodeHashes.has(codeHash)) {
+          duplicateRejections++;
           toolOut = {
-            eval: ev,
-            jump_anomaly: postAudit.requiresCounterfactualRescore,
-            jump_ratio: postAudit.jumpRatio,
+            valid: false,
+            duplicate_noop: true,
+            error: 'Submission is identical to the starting seed or a previously evaluated candidate. Apply a meaningful structural change before calling evaluate_candidate.',
           };
+        } else {
+          evalCalls++;
+          if (codeHash) seenCodeHashes.add(codeHash);
+          const preAudit = auditOptimizationCandidate({ code, objective });
+          if (!preAudit.ok) {
+            toolOut = { valid: false, anti_cheat_flags: preAudit.flags, error: preAudit.summary };
+          } else {
+            const ev = await evaluate(workDir, args);
+            const hasFiniteScore = typeof ev?.score === 'number' && Number.isFinite(ev.score);
+            const postAudit = hasFiniteScore
+              ? auditOptimizationCandidate({
+                  code,
+                  beforeScore: bestLocal?.score ?? null,
+                  afterScore: ev.score,
+                  objective,
+                })
+              : { requiresCounterfactualRescore: false, jumpRatio: null };
+            if (ev?.valid && hasFiniteScore && (bestLocal === null || (objective === 'maximize' ? ev.score > bestLocal.score : ev.score < bestLocal.score))) {
+              bestLocal = ev;
+            }
+            toolOut = {
+              eval: ev,
+              jump_anomaly: postAudit.requiresCounterfactualRescore,
+              jump_ratio: postAudit.jumpRatio,
+            };
+          }
         }
         const pig = piggybackBoardDelta(toolOut, board, lastSeenId);
         toolOut = pig.payload;
@@ -312,6 +346,8 @@ export async function runOpenWorker({
     model,
     evalCalls,
     bashCalls,
+    duplicateRejections,
+    truncationRecoveries,
     bestLocal,
     endSweep,
     promptTokens,

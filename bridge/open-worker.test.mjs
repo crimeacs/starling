@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runOpenWorker, piggybackBoardDelta } from './open-worker.mjs';
+import { createWorkDispatch } from './orchestration.mjs';
 
 test('piggybackBoardDelta attaches unread vetted findings without extra turns', () => {
   const board = {
@@ -94,4 +95,113 @@ test('runOpenWorker rejects memoization cheat, piggybacks board delta, and runs 
   assert.ok(parsed.anti_cheat_flags.includes('problem-identity-memo'));
   assert.equal(parsed.starling_board_delta.unread_vetted_findings[0].id, 5);
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('runOpenWorker rejects duplicate/seed no-op submissions and recovers from finish_reason=length truncation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starling-open-v051-'));
+  const seed = 'def solve(x):\n    return x + 1\n';
+  let currentCode = seed;
+  let evalCount = 0;
+  let turn = 0;
+
+  const fakeFetch = async () => {
+    turn++;
+    if (turn === 1) {
+      return {
+        ok: true,
+        json: async () => ({
+          usage: { prompt_tokens: 100, completion_tokens: 4096 },
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: 'long thought...' } }],
+        }),
+      };
+    }
+    if (turn === 2) {
+      return {
+        ok: true,
+        json: async () => ({
+          usage: { prompt_tokens: 150, completion_tokens: 30 },
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{ id: 'tc_dup', type: 'function', function: { name: 'evaluate_candidate', arguments: '{}' } }],
+            },
+          }],
+        }),
+      };
+    }
+    if (turn === 3) {
+      currentCode = 'def solve(x):\n    return x * 2\n';
+      return {
+        ok: true,
+        json: async () => ({
+          usage: { prompt_tokens: 180, completion_tokens: 30 },
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{ id: 'tc_real', type: 'function', function: { name: 'evaluate_candidate', arguments: '{}' } }],
+            },
+          }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        usage: { prompt_tokens: 200, completion_tokens: 10 },
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Done.' } }],
+      }),
+    };
+  };
+
+  const result = await runOpenWorker({
+    baseUrl: 'http://127.0.0.1:9999/v1',
+    model: 'glimmer-swarm-v2',
+    workDir: tmpDir,
+    seedCode: seed,
+    readCandidateCode: async () => currentCode,
+    evaluate: async () => {
+      evalCount++;
+      return { valid: true, score: 850 };
+    },
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(result.truncationRecoveries, 1);
+  assert.equal(result.duplicateRejections, 1);
+  assert.equal(result.evalCalls, 1);
+  assert.equal(result.bestLocal.score, 850);
+  assert.equal(evalCount, 2);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('createWorkDispatch retries once and falls back to fresh cached roster on transient hcom failure', async () => {
+  let calls = 0;
+  let nowMs = 1000;
+  const sent = [];
+  const goodRoster = [{ name: 'rori', session_id: 's1', status: 'listening', unread_count: 0 }];
+  const dispatch = createWorkDispatch({
+    getRoster: async () => {
+      calls++;
+      if (calls === 1) return goodRoster;
+      throw new Error('hcom list --json failed: invalid JSON');
+    },
+    loadNativeSessions: () => ({}),
+    send: async msg => { sent.push(msg.id); return null; },
+    rosterCacheTtlMs: 30_000,
+    now: () => nowMs,
+  });
+  const msg = id => ({ id, kind: 'work', worker: { target: 'rori', sessionId: 's1', provider: 'claude' }, canDispatch: () => true });
+
+  assert.equal(await dispatch(msg('m1')), null);
+  nowMs = 11_000;
+  assert.equal(await dispatch(msg('m2')), null);
+  assert.deepEqual(sent, ['m1', 'm2']);
+  nowMs = 60_000;
+  const expired = await dispatch(msg('m3'));
+  assert.equal(expired.rejected, true);
+  assert.equal(expired.transient, true);
 });
