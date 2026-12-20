@@ -533,11 +533,37 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, e
   let shown = 0; // timeline entries already played
   let endShown = false; // --ended: the ended board has been served
   let snap = buildDemoSnapshot(compiled, 0, { gen, version });
-  const send = (res, name, payload) => {
-    if (res.writableEnded || res.destroyed || res.writableLength > 512 * 1024) { clients.delete(res); return; }
-    res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
+  const dropClient = res => {
+    clients.delete(res);
   };
-  const broadcast = (name, payload) => { for (const res of clients) send(res, name, payload); };
+  const writeRaw = (res, chunk) => {
+    if (res.writableEnded || res.destroyed) {
+      dropClient(res);
+      return false;
+    }
+    if (res.writableLength > 512 * 1024) {
+      try { res.end(); } catch {}
+      dropClient(res);
+      return false;
+    }
+    try {
+      res.write(chunk);
+      return true;
+    } catch {
+      dropClient(res);
+      try { res.destroy(); } catch {}
+      return false;
+    }
+  };
+  const send = (res, name, payload) => {
+    if (res.writableEnded || res.destroyed) { dropClient(res); return; }
+    if (res.writableLength > 512 * 1024) { try { res.end(); } catch {} dropClient(res); return; }
+    writeRaw(res, `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+  const broadcast = (name, payload) => {
+    const chunk = `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of clients) writeRaw(res, chunk);
+  };
 
   const clock = () => ((Date.now() - compiled.startMs) / 1000) * speed;
   const tick = () => {
@@ -573,7 +599,9 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, e
   };
   const timer = setInterval(tick, 100);
   timer.unref?.();
-  const ping = setInterval(() => { for (const res of clients) if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
+  const ping = setInterval(() => {
+    for (const res of clients) writeRaw(res, ': ping\n\n');
+  }, 15000);
   ping.unref?.();
 
   const server = createServer((req, res) => {
@@ -620,7 +648,11 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, e
       req.socket?.setNoDelay?.(true);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive' });
       clients.add(res);
-      req.on('close', () => clients.delete(res));
+      const onDrop = () => dropClient(res);
+      req.on('close', onDrop);
+      req.on('error', onDrop);
+      res.on('close', onDrop);
+      res.on('error', onDrop);
       return send(res, 'snapshot', snap);
     }
     return json(404, { ok: false, error: 'Not in the demo' });

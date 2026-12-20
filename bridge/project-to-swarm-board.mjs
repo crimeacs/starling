@@ -9,7 +9,7 @@ import { hcomEnvSync } from './hcom-fast.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
+import { loadJournalTail, projectHcomState } from '../adapter/project-hcom.mjs';
 import { normalizeModel } from '../ui/swarm-ui.mjs';
 import { readCodexNativeChildren } from './codex-children.mjs';
 import { homeRoomFile } from './multi-swarm.mjs';
@@ -47,13 +47,7 @@ function readLiveRoster(rosterFile) {
 
 function readJournalEvents(preloadedAcc = null) {
   if (preloadedAcc) return preloadedAcc;
-  const acc = new JournalAccumulator({ maxEvents: 2000 });
-  if (existsSync(JOURNAL_FILE)) {
-    for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) {
-      if (line.trim()) acc.ingestLine(line);
-    }
-  }
-  return acc;
+  return loadJournalTail(JOURNAL_FILE, { maxEvents: 2000 });
 }
 
 function fmtLocalBoardTime(iso) {

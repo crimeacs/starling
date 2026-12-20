@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -228,5 +229,238 @@ test('the board projection preserves the complete previous files during ENOSPC a
     syncBuiltinESMExports();
     Date.now = originalClock;
     console.warn = originalWarn;
+  }
+});
+
+test('bridge uses 4KB head read, bounded tail replay, idle board-sync skip, timing-safe CSRF, and SSE error safety', { timeout: 25000 }, async t => {
+  const { root, runtime } = fixture(t);
+  const port = await freePort();
+  const hcomDir = join(runtime, 'hcom-state');
+  mkdirSync(hcomDir, { recursive: true });
+  mkdirSync(join(runtime, 'bin'));
+  const journalFile = join(runtime, 'journal-stream.jsonl');
+  const spyLog = join(runtime, 'fs-spy.jsonl');
+  const resetTrigger = join(hcomDir, 'emit-reset');
+  const roster = join(hcomDir, 'roster.json');
+  writeFileSync(roster, JSON.stringify([{
+    name: 'pico', base_name: 'pico', tag: 'starling', tool: 'claude', status: 'listening',
+    directory: root, session_id: 'pico-s1', created_at: Math.floor(Date.now() / 1000),
+  }]));
+
+  // Write a >10 MB journal with a valid timestamp in bytes 0..400.
+  const firstTs = '2026-01-02T03:04:05.000Z';
+  const pad = 'x'.repeat(260);
+  const lines = [`{"id":1,"type":"message","ts":"${firstTs}","instance":"pico","data":{"from":"pico","text":"head"}}\n`];
+  for (let i = 2; i <= 36_000; i++) {
+    lines.push(`{"id":${i},"type":"status","pad":"${pad}"}\n`);
+  }
+  const journalBytes = Buffer.from(lines.join(''), 'utf-8');
+  assert.ok(journalBytes.length > 10 * 1024 * 1024);
+  writeFileSync(journalFile, journalBytes);
+
+  writeFileSync(join(root, 'spy-journal.mjs'), `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const target = ${JSON.stringify(journalFile)};
+const spyLog = ${JSON.stringify(spyLog)};
+const origReadFileSync = fs.readFileSync;
+const origOpenSync = fs.openSync;
+const origReadSync = fs.readSync;
+const origCloseSync = fs.closeSync;
+const fds = new Map();
+const log = obj => fs.appendFileSync(spyLog, JSON.stringify(obj) + '\\n');
+fs.readFileSync = (file, ...args) => {
+  if (String(file) === target) log({ op: 'readFileSync', file: String(file) });
+  return origReadFileSync(file, ...args);
+};
+fs.openSync = (file, ...args) => {
+  const fd = origOpenSync(file, ...args);
+  if (String(file) === target) fds.set(fd, true);
+  return fd;
+};
+fs.readSync = (fd, buf, off, len, pos) => {
+  const n = origReadSync(fd, buf, off, len, pos);
+  if (fds.has(fd)) log({ op: 'readSync', pos, reqLen: len, bytes: n });
+  return n;
+};
+fs.closeSync = fd => {
+  fds.delete(fd);
+  return origCloseSync(fd);
+};
+syncBuiltinESMExports();
+`);
+
+  writeFileSync(join(runtime, 'bin/hcom'), `#!/usr/bin/env node
+const { existsSync, readFileSync, unlinkSync } = require('node:fs');
+const { join } = require('node:path');
+const command = process.argv[2];
+if (command === 'list') {
+  console.log(readFileSync(join(process.env.HCOM_DIR, 'roster.json'), 'utf8'));
+} else if (command === 'events' && process.argv.includes('--follow')) {
+  const trigger = ${JSON.stringify(resetTrigger)};
+  const timer = setInterval(() => {
+    if (existsSync(trigger)) {
+      try { unlinkSync(trigger); } catch {}
+      process.stdout.write(JSON.stringify({ db_reset: true }) + '\\n');
+      process.stdout.write(JSON.stringify({ id: 1, type: 'message', ts: '2026-12-20T12:34:56.000Z', instance: 'pico', data: { from: 'pico', text: 'post-reset' } }) + '\\n');
+    }
+  }, 50);
+  timer.unref();
+  setInterval(() => {}, 1000);
+}
+`, { mode: 0o755 });
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTIGRAVITY_')));
+  const bridge = spawn(process.execPath, ['--import', './spy-journal.mjs', 'bridge/live-starling-server.mjs'], {
+    cwd: root, env: { ...env, STARLING_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (bridge.exitCode !== null || bridge.signalCode !== null) return;
+    const exited = once(bridge, 'exit');
+    bridge.kill('SIGTERM');
+    await exited;
+  });
+
+  let errors = '';
+  bridge.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+  const outLines = createInterface({ input: bridge.stdout });
+  let listenInfo = null;
+  for await (const line of outLines) {
+    if (line.includes('"listening":')) { listenInfo = JSON.parse(line); break; }
+  }
+  bridge.stdout.resume();
+  assert.equal(bridge.exitCode, null, errors);
+  assert.equal(listenInfo.initialCursor, 36_000);
+
+  const base = `http://127.0.0.1:${port}`;
+  const initialSnap = await fetch(`${base}/api/snapshot?refresh=1`, { signal: AbortSignal.timeout(7000) });
+  assert.equal(initialSnap.status, 200);
+  const initialBody = await initialSnap.json();
+  assert.equal(initialBody.swarms[0].goal.startedAt, firstTs);
+
+  const readSpy = () => readFileSync(spyLog, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+  const spyAfterBoot = readSpy();
+  assert.equal(spyAfterBoot.filter(e => e.op === 'readFileSync').length, 0, 'journal-stream.jsonl must never use readFileSync');
+  const headReadsBeforeReset = spyAfterBoot.filter(e => e.op === 'readSync' && e.pos === 0);
+  assert.ok(headReadsBeforeReset.length >= 1, 'resolveSwarmStartedAt must read journal head via readSync');
+  assert.ok(headReadsBeforeReset.every(e => e.reqLen <= 4096 && e.bytes <= 4096), `head read exceeded 4KB: ${JSON.stringify(headReadsBeforeReset)}`);
+  const totalTailReadBytes = spyAfterBoot.filter(e => e.op === 'readSync').reduce((sum, e) => sum + e.bytes, 0);
+  assert.ok(totalTailReadBytes < journalBytes.length, `expected bounded tail + head read < ${journalBytes.length}, got ${totalTailReadBytes}`);
+
+  // db_reset must clear cachedEarliestJournalTs and re-read the new head (<= 4KB)
+  writeFileSync(resetTrigger, '');
+  let postResetSawHead = false;
+  for (const until = Date.now() + 5000; Date.now() < until;) {
+    const r = await fetch(`${base}/api/snapshot?refresh=1`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    const headCount = readSpy().filter(e => e.op === 'readSync' && e.pos === 0).length;
+    if (body.cursor === 1 && headCount > headReadsBeforeReset.length) {
+      postResetSawHead = true;
+      break;
+    }
+    await delay(100);
+  }
+  assert.ok(postResetSawHead, 'db_reset must invalidate cached head timestamp and re-read the first 4KB');
+  assert.equal(readSpy().filter(e => e.op === 'readFileSync').length, 0);
+
+  // CSRF timing-safe check: reject missing, wrong same-length, and multi-byte same-.length token without crashing
+  const token = readFileSync(join(runtime, 'bridge-ipc.token'), 'utf8').trim();
+  const multiByteSameLen = 'é'.repeat(token.length);
+  for (const badToken of ['', '0'.repeat(token.length), multiByteSameLen]) {
+    const resp = await fetch(`${base}/api/goal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(badToken ? { 'x-starling-token': badToken } : {}) },
+      body: JSON.stringify({ goal: 'should fail' }),
+    });
+    assert.equal(resp.status, 400, `bad token length=${badToken.length} must be rejected cleanly`);
+  }
+
+  // Idle SSE client must not cause board projection files to be rewritten every 2.5s
+  const membersFile = join(runtime, 'projected-swarm-appdata', 'brain', '00000000-0000-4000-8000-000073746172', '.system_generated', 'swarm', 'members.json');
+  for (const until = Date.now() + 4000; Date.now() < until && !existsSync(membersFile);) await delay(100);
+  assert.ok(existsSync(membersFile), 'initial board projection should exist');
+  const streamAbort = new AbortController();
+  const sseRes = await fetch(`${base}/api/stream`, { signal: streamAbort.signal });
+  const reader = sseRes.body.getReader();
+  await readFrame(reader, () => true);
+  // Wait for startup/post-reset debounced board sync (1.5s) to settle before measuring the idle window.
+  let mtimeBeforeIdle = fs.statSync(membersFile).mtimeMs;
+  let settledAt = Date.now();
+  for (const until = Date.now() + 6000; Date.now() < until && Date.now() - settledAt < 2000;) {
+    await delay(200);
+    const cur = fs.statSync(membersFile).mtimeMs;
+    if (cur !== mtimeBeforeIdle) { mtimeBeforeIdle = cur; settledAt = Date.now(); }
+  }
+  await delay(4600); // span at least one 2.5s poll tick + 1.5s boardSyncTimer debounce
+  assert.equal(fs.statSync(membersFile).mtimeMs, mtimeBeforeIdle, 'idle poll ticks must not rewrite projected board files');
+  streamAbort.abort();
+
+  // Abrupt TCP RST on an SSE connection must not crash the bridge
+  await new Promise(ok => {
+    const req = httpRequest({ host: '127.0.0.1', port, path: '/api/stream' }, res => {
+      res.once('data', () => {
+        req.socket?.destroy(new Error('ECONNRESET'));
+        setTimeout(ok, 150);
+      });
+    });
+    req.on('error', () => {});
+    req.end();
+  });
+  const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).ok, true);
+  assert.equal(bridge.exitCode, null, errors);
+});
+
+test('project-to-swarm-board uses bounded tail replay without readFileSync on journal-stream.jsonl', async t => {
+  const { root, runtime } = fixture(t);
+  mkdirSync(runtime, { recursive: true });
+  const journalFile = join(runtime, 'journal-stream.jsonl');
+  const pad = 'z'.repeat(260);
+  const chunks = [];
+  for (let i = 1; i <= 36_000; i++) chunks.push(`{"id":${i},"type":"status","pad":"${pad}"}\n`);
+  chunks.push('{"id":36001,"type":"message","ts":"2026-12-20T00:00:00Z","data":{"from":"pico","text":"tail-msg"}}\n');
+  writeFileSync(journalFile, chunks.join(''));
+
+  const origReadFileSync = fs.readFileSync;
+  const origOpenSync = fs.openSync;
+  const origReadSync = fs.readSync;
+  const origCloseSync = fs.closeSync;
+  const journalFds = new Set();
+  let fullReads = 0;
+  let totalReadSync = 0;
+  try {
+    fs.readFileSync = (file, ...args) => {
+      if (String(file) === journalFile) fullReads++;
+      return origReadFileSync(file, ...args);
+    };
+    fs.openSync = (file, ...args) => {
+      const fd = origOpenSync(file, ...args);
+      if (String(file) === journalFile) journalFds.add(fd);
+      return fd;
+    };
+    fs.readSync = (fd, buf, off, len, pos) => {
+      const n = origReadSync(fd, buf, off, len, pos);
+      if (journalFds.has(fd)) totalReadSync += n;
+      return n;
+    };
+    fs.closeSync = fd => {
+      journalFds.delete(fd);
+      return origCloseSync(fd);
+    };
+    syncBuiltinESMExports();
+    const { writeSwarmBoardProjection } = await import(pathToFileURL(join(root, 'bridge/project-to-swarm-board.mjs')).href);
+    const result = await writeSwarmBoardProjection({ roster: [] });
+    assert.equal(fullReads, 0, 'project-to-swarm-board must not call readFileSync on journal-stream.jsonl');
+    assert.equal(result.journalCursor, 36_001);
+    assert.equal(result.boardPosts, 1);
+    assert.ok(totalReadSync <= 8 * 1024 * 1024, `expected bounded tail read <= 8 MiB, got ${totalReadSync}`);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    fs.openSync = origOpenSync;
+    fs.readSync = origReadSync;
+    fs.closeSync = origCloseSync;
+    syncBuiltinESMExports();
   }
 });

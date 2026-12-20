@@ -21,13 +21,16 @@
  */
 import { createServer } from 'node:http';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -41,7 +44,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
+import { loadJournalTail, projectHcomState } from '../adapter/project-hcom.mjs';
 import * as visualBeatsMod from '../adapter/visual-beats.mjs';
 import { cardIsLive, lastThreadByAgent, leadWaiting } from '../adapter/live-state.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
@@ -345,6 +348,7 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
 }
 
 let cachedEarliestJournalTs = null;
+let cachedEarliestJournalKey = '';
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
   const normIso = raw => {
     if (typeof raw !== 'string') return null;
@@ -355,20 +359,53 @@ function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
     return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
   };
   if (swarmId === 'starling') {
-    if (!cachedEarliestJournalTs && existsSync(JOURNAL_FILE)) {
+    if (existsSync(JOURNAL_FILE)) {
+      const HEAD_BYTES = 4096;
+      let fd;
       try {
-        const fdHead = readFileSync(JOURNAL_FILE, 'utf-8').slice(0, 4096).split('\n');
-        for (const l of fdHead) {
-          if (!l.trim()) continue;
-          const parsed = JSON.parse(l);
-          if (parsed?.db_reset) { cachedEarliestJournalTs = null; continue; }
-          const iso = normIso(parsed?.ts || parsed?.timestamp);
-          if (iso) {
-            cachedEarliestJournalTs = iso;
-            break;
+        const st = statSync(JOURNAL_FILE);
+        const cacheKey = st.size >= HEAD_BYTES ? `${st.ino}:full` : `${st.ino}:${st.size}:${st.mtimeMs}`;
+        if (cachedEarliestJournalKey !== cacheKey) {
+          let foundTs = null;
+          if (st.size > 0) {
+            fd = openSync(JOURNAL_FILE, 'r');
+            const buf = Buffer.allocUnsafe(Math.min(HEAD_BYTES, st.size));
+            let offset = 0;
+            while (offset < buf.length) {
+              const n = readSync(fd, buf, offset, buf.length - offset, offset);
+              if (n <= 0) break;
+              offset += n;
+            }
+            const truncated = st.size > HEAD_BYTES && offset === HEAD_BYTES;
+            const lines = buf.subarray(0, offset).toString('utf-8').split('\n');
+            // Drop the trailing line when the 4 KB cap cut mid-file.
+            if (truncated && lines.length > 1) lines.pop();
+            for (const l of lines) {
+              if (!l.trim()) continue;
+              let parsed;
+              try { parsed = JSON.parse(l); } catch { continue; }
+              if (parsed?.db_reset) { foundTs = null; continue; }
+              const iso = normIso(parsed?.ts || parsed?.timestamp);
+              if (iso) {
+                foundTs = iso;
+                break;
+              }
+            }
           }
+          cachedEarliestJournalTs = foundTs;
+          cachedEarliestJournalKey = cacheKey;
         }
-      } catch {}
+      } catch {
+        cachedEarliestJournalTs = null;
+        cachedEarliestJournalKey = '';
+      } finally {
+        if (fd !== undefined) {
+          try { closeSync(fd); } catch {}
+        }
+      }
+    } else {
+      cachedEarliestJournalTs = null;
+      cachedEarliestJournalKey = '';
     }
     if (cachedEarliestJournalTs) return cachedEarliestJournalTs;
   }
@@ -702,12 +739,7 @@ function saveRelayedKeys() {
 }
 
 // Bounded in-memory event window for M1 efficiency (full log remains on disk in JOURNAL_FILE)
-const acc = new JournalAccumulator({ maxEvents: 2000 });
-if (existsSync(JOURNAL_FILE)) {
-  for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) {
-    if (line.trim()) acc.ingestLine(line);
-  }
-}
+const acc = loadJournalTail(JOURNAL_FILE, { maxEvents: 2000 });
 // R7: delivery to Antigravity peers (retries, the undelivered records the board reads): bridge/agy-relay.mjs.
 const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
 const agyRelay = createAgyRelay({
@@ -960,6 +992,8 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
   if (outcome === 'reset') {
     relayedKeys.clear();
     recentThreadByEventId.clear();
+    cachedEarliestJournalTs = null;
+    cachedEarliestJournalKey = '';
     saveRelayedKeys();
     try { writeFileSync(JOURNAL_FILE, (rawLine || JSON.stringify(rec)) + '\n'); } catch {}
     try {
@@ -3020,18 +3054,46 @@ let boardSyncTimer = null;
 let latestSnapForBoard = null;
 let lastPushedFingerprint = '';
 
+let boardSyncRunning = false;
+let boardSyncPending = false;
+
+function dropSseClient(res) {
+  sseClients.delete(res);
+  boardPreviews.delete(res);
+}
+
+function writeSseRaw(res, chunk) {
+  if (res.writableEnded || res.destroyed) {
+    dropSseClient(res);
+    return false;
+  }
+  if (res.writableLength > 512 * 1024) {
+    try { res.end(); } catch {}
+    dropSseClient(res);
+    return false;
+  }
+  try {
+    res.write(chunk);
+    return true;
+  } catch {
+    dropSseClient(res);
+    try { res.destroy(); } catch {}
+    return false;
+  }
+}
+
 function writeSseFrame(res, eventName, payloadObj) {
   if (res.writableEnded || res.destroyed) {
-    sseClients.delete(res);
+    dropSseClient(res);
     return;
   }
   if (res.writableLength > 512 * 1024) {
     try { res.end(); } catch {}
-    sseClients.delete(res);
+    dropSseClient(res);
     return;
   }
   const json = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj);
-  res.write(`event: ${eventName}\ndata: ${json}\n\n`);
+  writeSseRaw(res, `event: ${eventName}\ndata: ${json}\n\n`);
 }
 
 function scheduleBoardSync(snap = null) {
@@ -3039,6 +3101,11 @@ function scheduleBoardSync(snap = null) {
   if (boardSyncTimer) return;
   boardSyncTimer = setTimeout(async () => {
     boardSyncTimer = null;
+    if (boardSyncRunning) {
+      boardSyncPending = true;
+      return;
+    }
+    boardSyncRunning = true;
     const s = latestSnapForBoard;
     try {
       if (s?.model && Number.isInteger(s.cursor) && Array.isArray(s.eventsSnap)) {
@@ -3052,6 +3119,12 @@ function scheduleBoardSync(snap = null) {
       }
     } catch (err) {
       warnOperation('board projection', err);
+    } finally {
+      boardSyncRunning = false;
+      if (boardSyncPending) {
+        boardSyncPending = false;
+        scheduleBoardSync(null);
+      }
     }
   }, 1500);
 }
@@ -3080,8 +3153,6 @@ async function runSerializedBroadcast() {
       } else {
         continue;
       }
-      if (!snap.snapshotStale) scheduleBoardSync(snap);
-      if (!sseClients.size) continue;
       const payload = displayPayload(snap);
       const fp = JSON.stringify({
         g: snap.gen,
@@ -3120,6 +3191,8 @@ async function runSerializedBroadcast() {
       });
       if (!doForce && fp === lastPushedFingerprint) continue;
       lastPushedFingerprint = fp;
+      if (!snap.snapshotStale) scheduleBoardSync(snap);
+      if (!sseClients.size) continue;
       const frames = new Map();
       const hidden = new Set(payload.swarmTabs.hidden);
       for (const client of sseClients) {
@@ -3211,8 +3284,7 @@ const pollInterval = setInterval(() => {
 // SSE keepalive ping every 15s
 const pingInterval = setInterval(() => {
   for (const res of sseClients) {
-    if (res.writableEnded || res.destroyed) sseClients.delete(res);
-    else res.write(': ping\n\n');
+    writeSseRaw(res, ': ping\n\n');
   }
 }, 15000);
 
@@ -3228,7 +3300,9 @@ function assertLocalSecurity(req, requireCsrf = false) {
       throw new Error('Rejected cross-origin request');
     }
     const token = String(req.headers['x-starling-token'] || '');
-    if (token !== CSRF_TOKEN) {
+    const tokenBuf = Buffer.from(token);
+    const expectedBuf = Buffer.from(CSRF_TOKEN);
+    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
       throw new Error('Missing or invalid X-Starling-Token');
     }
   }
@@ -4436,7 +4510,7 @@ const server = createServer(async (req, res) => {
         const oldest = sseClients.values().next().value;
         if (oldest) {
           try { oldest.end(); } catch {}
-          sseClients.delete(oldest);
+          dropSseClient(oldest);
         }
       }
       req.setTimeout(0);
@@ -4447,8 +4521,11 @@ const server = createServer(async (req, res) => {
         connection: 'keep-alive',
       });
       sseClients.add(res);
-      req.on('close', () => sseClients.delete(res));
-      req.on('error', () => sseClients.delete(res));
+      const onDrop = () => dropSseClient(res);
+      req.on('close', onDrop);
+      req.on('error', onDrop);
+      res.on('close', onDrop);
+      res.on('error', onDrop);
 
       const board = url.searchParams.get('view') === 'board';
       const preview = url.searchParams.get('preview') || '';

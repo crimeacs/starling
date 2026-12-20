@@ -336,4 +336,30 @@ function listing(dir) {
 await assert.rejects(startDemo({ port: 4399, livePort: 4399 }), /live bridge/);
 await assert.rejects(startDemo({ port: 4519, livePort: 4519 }), /live bridge/);
 
+// 6. SSE error safety: abrupt TCP socket destruction must not crash the demo server.
+{
+  const demo = await startDemo({ port: 0, speed: 50, loop: true });
+  try {
+    const port = demo.port;
+    const rawReq = request({ host: '127.0.0.1', port, path: '/api/stream' });
+    await new Promise(ok => {
+      rawReq.on('response', res => {
+        res.once('data', () => {
+          rawReq.socket?.destroy(new Error('ECONNRESET'));
+          setTimeout(ok, 150);
+        });
+      });
+      rawReq.on('error', () => {});
+      rawReq.end();
+    });
+    // Wait past several 100ms broadcast ticks with the dead socket gone
+    await new Promise(r => setTimeout(r, 350));
+    const health = await get(port, '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(JSON.parse(health.body).ok, true);
+  } finally {
+    await demo.close();
+  }
+}
+
 console.log('DEMO_OK');

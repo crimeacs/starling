@@ -9,6 +9,8 @@
 // - relayed rows (`data._relay`) carry ids from another database: join them only through a
 //   unique `<origin id>:<short>` token, never through coincident local ids.
 
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+
 const UI_STATES = new Set(['launching', 'active', 'listening', 'blocked', 'inactive', 'error', 'disconnected', 'unknown']);
 // `disconnected` must come from a recorded participation stop, not from a status string.
 const ROSTER_STATES = new Set(['launching', 'active', 'listening', 'blocked', 'inactive', 'error']);
@@ -34,10 +36,42 @@ export class JournalAccumulator {
 
   reset() {
     this.cursor = 0;
-    this.events = [];
+    this._statusRecs = [];
+    this._statusSeqs = [];
+    this._statusHead = 0;
+    this._otherRecs = [];
+    this._otherSeqs = [];
+    this._otherHead = 0;
+    this._seq = 0;
+    this._count = 0;
+    this._eventsCache = [];
     this.seen = new Set();
     this.recentlyEvicted = new Set();
+    this._evictedRing = [];
+    this._evictedHead = 0;
     this.evicted = 0;
+  }
+
+  get events() {
+    if (this._eventsCache !== null) return this._eventsCache;
+    const sRecs = this._statusRecs;
+    const sSeqs = this._statusSeqs;
+    const oRecs = this._otherRecs;
+    const oSeqs = this._otherSeqs;
+    let si = this._statusHead;
+    let oi = this._otherHead;
+    const sLen = sRecs.length;
+    const oLen = oRecs.length;
+    const out = new Array(this._count);
+    let k = 0;
+    while (si < sLen && oi < oLen) {
+      if (sSeqs[si] < oSeqs[oi]) out[k++] = sRecs[si++];
+      else out[k++] = oRecs[oi++];
+    }
+    while (si < sLen) out[k++] = sRecs[si++];
+    while (oi < oLen) out[k++] = oRecs[oi++];
+    this._eventsCache = out;
+    return out;
   }
 
   /** Ingest one JSONL line. Returns 'event' | 'duplicate' | 'reset' | 'ignored'. */
@@ -64,20 +98,176 @@ export class JournalAccumulator {
     if (typeof rec.id !== 'number' || !Number.isInteger(rec.id)) { this.rejected++; return 'ignored'; }
     if (this.seen.has(rec.id) || this.recentlyEvicted.has(rec.id)) return 'duplicate';
     this.seen.add(rec.id);
-    this.events.push(rec);
+    const seq = this._seq++;
+    if (rec.type === 'status') {
+      this._statusRecs.push(rec);
+      this._statusSeqs.push(seq);
+    } else {
+      this._otherRecs.push(rec);
+      this._otherSeqs.push(seq);
+    }
+    this._count++;
     if (rec.id > this.cursor) this.cursor = rec.id;
-    if (this.events.length > this.maxEvents) {
-      const statusIndex = this.events.findIndex(event => event.type === 'status');
-      const [evicted] = this.events.splice(Math.max(0, statusIndex), 1);
+    if (this._count > this.maxEvents) {
+      let evicted;
+      if (this._statusHead < this._statusRecs.length) {
+        evicted = this._statusRecs[this._statusHead];
+        this._statusRecs[this._statusHead] = null;
+        this._statusHead++;
+        if (this._statusHead === this._statusRecs.length) {
+          this._statusRecs.length = 0;
+          this._statusSeqs.length = 0;
+          this._statusHead = 0;
+        } else if (this._statusHead >= 1024 && this._statusHead * 2 >= this._statusRecs.length) {
+          this._statusRecs = this._statusRecs.slice(this._statusHead);
+          this._statusSeqs = this._statusSeqs.slice(this._statusHead);
+          this._statusHead = 0;
+        }
+      } else {
+        evicted = this._otherRecs[this._otherHead];
+        this._otherRecs[this._otherHead] = null;
+        this._otherHead++;
+        if (this._otherHead === this._otherRecs.length) {
+          this._otherRecs.length = 0;
+          this._otherSeqs.length = 0;
+          this._otherHead = 0;
+        } else if (this._otherHead >= 1024 && this._otherHead * 2 >= this._otherRecs.length) {
+          this._otherRecs = this._otherRecs.slice(this._otherHead);
+          this._otherSeqs = this._otherSeqs.slice(this._otherHead);
+          this._otherHead = 0;
+        }
+      }
+      this._count--;
       this.seen.delete(evicted.id);
       this.recentlyEvicted.add(evicted.id);
+      this._evictedRing.push(evicted.id);
       if (this.recentlyEvicted.size > this.maxEvents) {
-        this.recentlyEvicted.delete(this.recentlyEvicted.values().next().value);
+        const oldest = this._evictedRing[this._evictedHead++];
+        this.recentlyEvicted.delete(oldest);
+        if (this._evictedHead >= 1024 && this._evictedHead * 2 >= this._evictedRing.length) {
+          this._evictedRing = this._evictedRing.slice(this._evictedHead);
+          this._evictedHead = 0;
+        }
       }
       this.evicted++;
     }
+    this._eventsCache = null;
     return 'event';
   }
+}
+
+/**
+ * Load only the bounded trailing window of a JSONL journal file into a JournalAccumulator.
+ * Scans backward in raw byte chunks (preserving UTF-8 across boundaries), stops at the newest
+ * `{"db_reset":true}` marker, once `maxEvents` distinct non-status IDs are gathered, or once
+ * `maxBytes` have been read, and replays kept records chronologically.
+ */
+export function loadJournalTail(filePath, {
+  maxEvents = 2000,
+  chunkBytes = 1024 * 1024,
+  maxBytes = 8 * 1024 * 1024,
+} = {}) {
+  const acc = new JournalAccumulator({ maxEvents });
+  const effectiveMax = acc.maxEvents;
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return acc;
+    throw err;
+  }
+  const keptRecs = [];
+  const seenNonStatusIds = new Set();
+  const seenStatusIds = new Set();
+  let statusCount = 0;
+  let maxSeenId = 0;
+  let resetRec = null;
+  let rejectedCount = 0;
+  let stop = false;
+  const handleLineBuf = buf => {
+    const line = buf.toString('utf-8');
+    if (!line.trim()) return;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      rejectedCount++;
+      return;
+    }
+    if (!isRecord(rec)) {
+      rejectedCount++;
+      return;
+    }
+    if (rec.db_reset === true) {
+      resetRec = rec;
+      stop = true;
+      return;
+    }
+    if (typeof rec.id !== 'number' || !Number.isInteger(rec.id)) {
+      rejectedCount++;
+      return;
+    }
+    if (rec.id > maxSeenId) maxSeenId = rec.id;
+    if (rec.type === 'status') {
+      if (!seenStatusIds.has(rec.id)) {
+        seenStatusIds.add(rec.id);
+        if (statusCount < effectiveMax) {
+          keptRecs.push(rec);
+          statusCount++;
+        }
+      }
+      return;
+    }
+    keptRecs.push(rec);
+    seenNonStatusIds.add(rec.id);
+    if (seenNonStatusIds.size >= effectiveMax) stop = true;
+  };
+  try {
+    const size = fstatSync(fd).size;
+    if (size <= 0) return acc;
+    let pos = size;
+    let bytesRead = 0;
+    let carry = Buffer.alloc(0);
+    while (pos > 0 && bytesRead < maxBytes && !stop) {
+      const readLen = Math.min(chunkBytes, pos, maxBytes - bytesRead);
+      pos -= readLen;
+      const chunk = Buffer.allocUnsafe(readLen);
+      let filled = 0;
+      while (filled < readLen) {
+        const n = readSync(fd, chunk, filled, readLen - filled, pos + filled);
+        if (n <= 0) break;
+        filled += n;
+      }
+      if (filled <= 0) break;
+      bytesRead += filled;
+      const combined = carry.length
+        ? Buffer.concat([chunk.subarray(0, filled), carry])
+        : chunk.subarray(0, filled);
+      let lineEnd = combined.length;
+      for (let i = combined.length - 1; i >= 0; i--) {
+        if (combined[i] === 0x0a) {
+          if (i + 1 < lineEnd) {
+            handleLineBuf(combined.subarray(i + 1, lineEnd));
+            if (stop) break;
+          }
+          lineEnd = i;
+        }
+      }
+      if (stop) break;
+      if (pos === 0) {
+        if (lineEnd > 0) handleLineBuf(combined.subarray(0, lineEnd));
+      } else {
+        carry = Buffer.from(combined.subarray(0, lineEnd));
+      }
+    }
+  } finally {
+    try { closeSync(fd); } catch {}
+  }
+  if (resetRec) acc.ingest(resetRec);
+  for (let i = keptRecs.length - 1; i >= 0; i--) acc.ingest(keptRecs[i]);
+  if (maxSeenId > acc.cursor) acc.cursor = maxSeenId;
+  acc.rejected += rejectedCount;
+  return acc;
 }
 
 function messageView(ev) {
