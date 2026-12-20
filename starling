@@ -2408,21 +2408,23 @@ async function cmdEnd(args) {
   let withRetro = false;
   let waitSummarySec = 0;
   let withMaintainerFix = false;
+  let stopWorkers = false;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === '--wait-summary') waitSummarySec = Math.min(600, Math.max(0, Number(args[++i]) || 0));
     else if (tok === '--swarm') swarmId = String(args[++i] || '').trim().toLowerCase();
     else if (tok === '--reason') reason = String(args[++i] || '').trim();
-    else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').replace(/^@/, '');
+    else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').trim().replace(/^@/, '').toLowerCase();
     else if (tok === '--undo' || tok === '--reopen') undo = true;
     else if (tok === '--force') force = true;
+    else if (tok === '--stop') stopWorkers = true;
     else if (tok === '--with-retro') withRetro = true;
     else if (tok === '--maintainer-fix') { withRetro = true; withMaintainerFix = true; }
     else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
   }
   swarmId ||= swarmOfCwd();
   if (!swarmId) {
-    throw new Error('Usage: ./starling end [--swarm <id>] [--reason "..."] [--as <handle>] [--undo] (--swarm may be left out when run from the swarm\'s folder)');
+    throw new Error('Usage: ./starling end [--swarm <id>] [--reason "..."] [--as <handle>] [--stop] [--undo] (--swarm may be left out when run from the swarm\'s folder)');
   }
   if (swarmId === 'starling' && !force) {
     throw new Error('Refusing to end the default "starling" home swarm without --force');
@@ -2478,8 +2480,46 @@ async function cmdEnd(args) {
     return;
   }
 
+  const stopLiveWorkers = async () => {
+    if (!stopWorkers || !deliverTo.length) return { stoppedWorkers: undefined, stopError: undefined, remainingRunning: stillRunning };
+    const { stopBird } = await import('./bridge/bird-stop.mjs');
+    let roster = null;
+    try {
+      roster = JSON.parse(execHcomFastSync(['list', '--json']));
+    } catch (err) {
+      return { stoppedWorkers: [], stopError: `hcom list failed: ${String(err?.message || err).split('\n')[0]}`, remainingRunning: stillRunning };
+    }
+    const stoppedWorkers = [];
+    const stoppedSet = new Set();
+    for (const handle of deliverTo) {
+      if (asHandle && String(handle).toLowerCase() === asHandle) continue;
+      try {
+        const receipt = stopBird({
+          runtimeDir: RUNTIME_DIR, handle, swarm: swarmId, by: asHandle || 'operator', roster, dryRun: false,
+          hcomStop: name => execHcomFastSync(['stop', name], { timeout: 15000 }),
+        });
+        const ok = !receipt.hcom.some(r => r.error);
+        stoppedWorkers.push({ handle, stopped: ok, receipt });
+        if (ok) stoppedSet.add(handle);
+      } catch (err) {
+        stoppedWorkers.push({ handle, stopped: false, error: String(err?.message || err).slice(0, 200) });
+      }
+    }
+    return { stoppedWorkers, stopError: undefined, remainingRunning: stillRunning.filter(m => !stoppedSet.has(m.handle)) };
+  };
+
   if (applies) {
-    console.log(JSON.stringify({ ok: true, swarm: swarmId, ended: true, alreadyEnded: true, record: { ...current, board: undefined, endFacts: undefined, boardCards: Array.isArray(current.board) ? current.board.length : null }, stillRunning }, null, 2));
+    const { stoppedWorkers, stopError, remainingRunning } = await stopLiveWorkers();
+    console.log(JSON.stringify({
+      ok: !stopError,
+      swarm: swarmId,
+      ended: true,
+      alreadyEnded: true,
+      record: { ...current, board: undefined, endFacts: undefined, boardCards: Array.isArray(current.board) ? current.board.length : null },
+      ...(stoppedWorkers ? { stoppedWorkers } : {}),
+      ...(stopError ? { stopError } : {}),
+      stillRunning: remainingRunning,
+    }, null, 2));
     return;
   }
 
@@ -2549,8 +2589,10 @@ async function cmdEnd(args) {
   } else if (endSummary?.error) console.error(`End summary could not be written: ${endSummary.error}`);
   // The lead or integrator that ended the swarm is reading this output: it is asked here.
   if (askHere) console.error(`\n${askHere}`);
+  // v0.5.2: `--stop` cleanly stops all live hcom workers for this swarm (never touching Antigravity apps).
+  const { stoppedWorkers, stopError, remainingRunning } = await stopLiveWorkers();
   console.log(JSON.stringify({
-    ok: true,
+    ok: !stopError,
     swarm: swarmId,
     ended: true,
     alreadyEnded: false,
@@ -2561,8 +2603,10 @@ async function cmdEnd(args) {
     discoveries,
     ...(retrospective ? { retrospective } : {}),
     ...(maintainerFix ? { maintainerFix } : {}),
-    stillRunning,
-    note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
+    ...(stoppedWorkers ? { stoppedWorkers } : {}),
+    ...(stopError ? { stopError } : {}),
+    stillRunning: remainingRunning,
+    note: remainingRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
   }, null, 2));
 }
 
@@ -4381,8 +4425,8 @@ const CLI_COMMANDS = {
   'board-sync': [''],
   swarm: ['<list|hide|show|move> ...'],
   work: ['<list|add|done|reopen|integrate> ...'],
-  end: ['[--swarm <id>] [--reason "..."] [--as <handle>] [--undo] [--with-retro] [--maintainer-fix] [--wait-summary <sec>] [--force] (--swarm may be left out when run from the swarm\'s folder)', {
-    switches: '--undo --reopen --with-retro --maintainer-fix --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
+  end: ['[--swarm <id>] [--reason "..."] [--as <handle>] [--stop] [--undo] [--with-retro] [--maintainer-fix] [--wait-summary <sec>] [--force] (--swarm may be left out when run from the swarm\'s folder)', {
+    switches: '--stop --undo --reopen --with-retro --maintainer-fix --force', values: '--swarm --reason --as --from --wait-summary', max: 1,
   }],
   summary: ['--swarm <id> [--json] [--template] [--as <handle>] [--conclusion "..." --means "..." --why "..." --next "..." --evidence <verdict:#id|test:#id|commit:sha|card:id>] [--verdict accept|reject -- "<reason>"]', {
     switches: '--json --template', values: '--swarm --as --from --conclusion --means --why --next --evidence --verdict', required: ['--swarm'], tail: true,

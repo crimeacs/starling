@@ -1669,6 +1669,46 @@ rule('a proposal of an explore round opens no review item; the chosen one, built
   assert.equal(planAssignments(s.workers, built.requests).filter(assignment => assignment.item.review).length, 1);
 });
 
+rule('v0.5.2: reviews prefer free birds without an active doing card over preferred doing owners, and respect reservedJudges', async s => {
+  // sable (Claude) already judged once (prefer[0]), while tarn (Claude) has no doing card.
+  // Give sable an active doing card: review must route to free tarn instead of preempting sable!
+  const item = createRequest({ swarm: 'linden', requestedBy: 'wick', thread: 't1', type: 'review', body: 'Review: W1' });
+  item.review = { key: 'post-1@abc', card: 'post-1', cardId: 'post-1', head: 'abc', title: 'W1' };
+  item.prefer = ['sable', 'tarn', 'vire'];
+  const board = [{ id: 'post-99', lane: 'doing', ownerId: 'linden/sable', title: 'Moonshot' }];
+  const assigned = planAssignments(s.workers, [item], { board });
+  assert.equal(assigned.length, 1);
+  assert.equal(assigned[0].worker.handle, 'tarn', 'free non-doing bird takes review instead of preempting doing owner sable');
+
+  // If every eligible bird owns a doing card, fallback still assigns so reviews never deadlock.
+  const allDoing = [
+    { id: 'post-99', lane: 'doing', ownerId: 'linden/sable' },
+    { id: 'post-98', lane: 'doing', ownerId: 'linden/tarn' },
+    { id: 'post-97', lane: 'doing', ownerId: 'linden/vire' },
+  ];
+  const fallback = planAssignments(s.workers, [item], { board: allDoing });
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].worker.handle, 'sable', 'falls back to prefer[0] when all eligible birds are doing owners');
+
+  // reservedJudges excludes standby Phase-3 judge when unreserved reviewers exist,
+  // and releases the reserved judge if all unreserved reviewers later exhaust capacity (no deadlock).
+  const asked = s.say('lead', 'wick', '[task: Build module] [artifact: a.mjs]', { thread: 'mod', intent: 'request' });
+  s.say('wick', 'lead', 'CANDIDATE: built a.mjs, commit 1111111 on bird/wick.', { thread: 'mod', replyTo: asked, intent: 'ack' });
+  s.setMerged(new Set());
+  s.entry.reservedJudges = ['sable'];
+  const frame = s.frame();
+  assert.equal(frame.reviews.length, 1);
+  assert.ok(frame.reviews[0].excluded.includes('sable'), 'reserved standby judge is excluded when unreserved reviewers exist');
+  // Now exhaust all unreserved reviewers (tarn, vire): sable must be released from excluded so review does not deadlock.
+  for (const w of s.workers) {
+    if (w.handle === 'tarn' || w.handle === 'vire') w.agent.capacity = { state: 'exhausted' };
+  }
+  const frame2 = s.frame();
+  assert.equal(frame2.reviews.length, 1);
+  assert.ok(!frame2.reviews[0].excluded.includes('sable'), 'reserved judge is released when all unreserved reviewers are exhausted');
+  assert.equal(planAssignments(s.workers, frame2.requests).filter(a => a.item.review)[0]?.worker.handle, 'sable');
+});
+
 for (const [name, check] of rules) {
   const s = check.length ? swarm() : null;
   try { await check(s); console.log(`ok    ${name}`); }

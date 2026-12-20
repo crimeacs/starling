@@ -168,7 +168,8 @@ function outcomeOf(item, card) {
  * Never two items for one card and head; an item nobody settled (its judge ran `work done` without a
  * verdict, or left) reopens for another bird.
  */
-export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '' } = {}) {
+export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '', reservedJudges = [] } = {}) {
+  const reserved = new Set([...(entry.reservedJudges || []), ...reservedJudges].map(handleOf).filter(Boolean));
   const board = (entry.stage.board || []).filter(card => card?.id && !card.workType);
   const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
   const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead, requests })).map(card => [reviewKey(card), card]));
@@ -255,8 +256,28 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
         changed = true;
       }
       // Everyone who worked on the card is out, whenever they joined it.
+      // v0.5.2: dynamically exclude reserved standby judges only while an unreserved eligible reviewer exists;
+      // release them back into eligibility if all unreserved reviewers leave, exhaust capacity, or hand back.
       const authors = [...new Set([card.ownerId, ...(card.contributors || [])].map(handleOf).filter(Boolean))];
       for (const handle of authors) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+      const prevReserved = new Set(item.review.reservedExcluded || []);
+      const permanentExcluded = new Set(item.excluded.filter(h => !prevReserved.has(h) || authors.includes(h)));
+      const hasUnreserved = workers.some(w => w.handle !== item.requestedBy
+        && !authors.includes(w.handle)
+        && !permanentExcluded.has(w.handle)
+        && !reserved.has(w.handle)
+        && !exhausted(w));
+      if (hasUnreserved) {
+        const nextReserved = [...reserved].filter(h => h !== item.requestedBy && !permanentExcluded.has(h));
+        for (const handle of nextReserved) {
+          if (!item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+        }
+        set(item.review, { reservedExcluded: nextReserved.length ? nextReserved : undefined });
+      } else if (prevReserved.size) {
+        item.excluded = item.excluded.filter(h => !prevReserved.has(h) || permanentExcluded.has(h));
+        delete item.review.reservedExcluded;
+        changed = true;
+      }
       // A later frame can identify a contributor after an invitation was reserved or sent.
       // Release the reservation and its delivery evidence together before choosing a new judge.
       if (holds(item) && item.assignedTo && (authors.includes(item.assignedTo)
@@ -276,8 +297,11 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
         swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: owner, thread: card.thread, type: 'review',
         body: `Review: ${cardTitle(card)}`,
       });
-      item.excluded = [...new Set([owner, ...(card.contributors || []).map(handleOf)].filter(Boolean))].filter(handle => handle !== owner);
-      item.review = { key, card: cardKey(card), cardId: card.id, head: card.head || null, title: cardTitle(card) };
+      const baseExcluded = [...new Set([owner, ...(card.contributors || []).map(handleOf)].filter(Boolean))].filter(handle => handle !== owner);
+      const hasUnreserved = workers.some(w => w.handle !== owner && !baseExcluded.includes(w.handle) && !reserved.has(w.handle) && !exhausted(w));
+      const reservedExcluded = hasUnreserved ? [...reserved].filter(h => h !== owner && !baseExcluded.includes(h)) : [];
+      item.excluded = reservedExcluded.length ? [...new Set([...baseExcluded, ...reservedExcluded])] : baseExcluded;
+      item.review = { key, card: cardKey(card), cardId: card.id, head: card.head || null, title: cardTitle(card), ...(reservedExcluded.length ? { reservedExcluded } : {}) };
       item.header = `Review request [card: ${cardKey(card)}]${card.head ? ` [head: ${card.head}]` : ''}`;
       item.body = reviewInvitation({ entry, card, lead, events, id: item.id }).split('\n').slice(1).join('\n');
       item.prefer = reviewerOrder(owner, workers, judges, agents);

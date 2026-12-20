@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, rankModels, selectWaveRoles, shouldSwitch, structuralDistance, updateQualityDiversityArchive } from './recovery-policy.mjs';
+import { buildBlindFirstTurn1Prompt, buildBlindFirstTurn2Prompt, compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, promoteIsolatedNiche, rankModels, selectWaveRoles, shouldSwitch, structuralDistance, updateQualityDiversityArchive } from './recovery-policy.mjs';
 
 const check = (id, passed) => ({ id, passed });
 const baseline = [check('preserve', true), check('fix', false), check('other', false)];
@@ -228,4 +228,59 @@ test('updateQualityDiversityArchive ranks non-global niches by opFloor and lower
   // Identical/near-identical polish does not displace seed unless score improves
   arch = updateQualityDiversityArchive(arch, { id: 'polish', score: 890, opFloor: 876, code: polish }, { objective: 'minimize', maxNiches: 2 });
   assert.equal(arch[0].id, 'n1-breakthrough');
+});
+
+test('promoteIsolatedNiche blocks N0 artifact contamination and collapse while allowing one-way distinct or superior promotion', () => {
+  const n0Code = 'def kernel_n0():\n  gather_table()\n  hash_ten_ops()\n';
+  const distinctCode = 'def kernel_n2():\n  simd_lut_fusion()\n  cross_round_carry()\n';
+  const base = updateQualityDiversityArchive([], { id: 'n0', score: 882, artifactPath: '/tmp/best_882.py', code: n0Code }, { objective: 'minimize', maxNiches: 3 });
+
+  // Contamination: copying N0's artifactPath must be rejected even with same score.
+  const contam = promoteIsolatedNiche(base, { id: 'n2-copy', score: 882, artifactPath: '/tmp/best_882.py', code: n0Code }, { objective: 'minimize' });
+  assert.equal(contam.promoted, false);
+  assert.equal(contam.reason, 'n0_artifact_contamination');
+
+  // Collapse: near-identical code with worse score must be rejected.
+  const collapsed = promoteIsolatedNiche(base, { id: 'n2-tweak', score: 890, artifactPath: '/tmp/n2_tweak.py', code: n0Code + '  x = 1\n' }, { objective: 'minimize' });
+  assert.equal(collapsed.promoted, false);
+  assert.equal(collapsed.reason, 'collapsed_to_n0');
+
+  // Distinct clean-slate niche promotes into Slot 1.
+  const distinct = promoteIsolatedNiche(base, { id: 'n2-fresh', score: 1647, artifactPath: '/tmp/n2_fresh.py', code: distinctCode }, { objective: 'minimize' });
+  assert.equal(distinct.promoted, true);
+  assert.equal(distinct.archive.length, 2);
+  assert.equal(distinct.archive[1].id, 'n2-fresh');
+
+  // Strictly better score promotes to Slot 0 regardless of structural distance.
+  const win = promoteIsolatedNiche(distinct.archive, { id: 'n2-win', score: 850, artifactPath: '/tmp/n2_win.py', code: n0Code }, { objective: 'minimize' });
+  assert.equal(win.promoted, true);
+  assert.equal(win.archive[0].id, 'n2-win');
+
+  // Non-competitive tied score without summary/artifactPath must NOT report false-positive promoted: true.
+  const tiedBase = updateQualityDiversityArchive(
+    updateQualityDiversityArchive([], { id: 'a0', score: 800, code: n0Code }, { objective: 'minimize', maxNiches: 2 }),
+    { id: 'a1', score: 1000, code: distinctCode },
+    { objective: 'minimize', maxNiches: 2 },
+  );
+  const tied = promoteIsolatedNiche(tiedBase, { id: 'a2', score: 1000, code: 'def kernel_other():\n  bar_baz_qux()\n' }, { objective: 'minimize', maxNiches: 2 });
+  assert.equal(tied.promoted, false);
+  assert.equal(tied.reason, 'not_competitive');
+});
+
+test('buildBlindFirstTurn1Prompt and buildBlindFirstTurn2Prompt enforce 2-turn anti-herding separation', () => {
+  const t1 = buildBlindFirstTurn1Prompt('Find the minimum value of x^2 + 2x + 5.');
+  assert.match(t1, /TURN 1 OF 2/);
+  assert.match(t1, /Find the minimum value/);
+  assert.doesNotMatch(t1, /6561/);
+
+  const t2 = buildBlindFirstTurn2Prompt({
+    taskPrompt: 'Find the minimum value of x^2 + 2x + 5.',
+    independentAnswer: '4 at x = -1',
+    peerFindings: ['', '  ', 'Scout claims answer is 6561', ...Array(10).fill('')],
+  });
+  assert.match(t2, /TURN 2 OF 2/);
+  assert.match(t2, /4 at x = -1/);
+  assert.match(t2, /1\. Scout claims answer is 6561/);
+  assert.doesNotMatch(t2.split('Rules:')[0], /(^|\n)(2|3|10)\./);
+  assert.match(t2, /Keep your Turn 1 answer unless/);
 });

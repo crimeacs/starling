@@ -408,3 +408,31 @@ test('ibis note 1: a card with a message that may have arrived is never offered,
   assert.deepEqual([...unable.get('linden/neon').cards], ['post-20']);
 });
 
+test('v0.5.2: reconcileTakeovers suppresses transient capacity probes for active shippers and rate-limits takeover reopens', t => {
+  const { store } = tempStore(t);
+  const astra = bird('astra2', 'active', { capacity: { state: 'exhausted', resetsAt: at(-60) } });
+  const entry = swarm([astra, bird('zane')], [card('post-9', 'doing', 'astra2', { title: 'W04 audit' })]);
+  const workers = [worker(astra, 'codex'), worker(bird('zane'), 'claude')];
+  const recentMsg = [{ id: 100, type: 'message', ts: new Date(NOW - 41_000).toISOString(), data: { from: 'astra2', text: 'CANDIDATE: shipped W04' } }];
+  // Active shipper posted 41s ago: transient capacity probe must NOT trigger a takeover.
+  reconcileTakeovers(store, entry, store.load(), { workers, events: recentMsg, lead: 'lead', nowMs: NOW });
+  assert.equal(store.load().length, 0, 'no false-positive capacity takeover for active shipper');
+
+  // Permission-prompt takeover opens once, withdraws when prompt clears, and MUST NOT re-blast within 10m cooldown.
+  const hera = bird('hera', 'blocked');
+  const hEntry = swarm([hera, bird('zane')], [card('post-10', 'doing', 'hera', { title: 'Phasehunter' })]);
+  const hWorkers = [worker(hera, 'claude'), worker(bird('zane'), 'claude')];
+  const unable = new Map([[hera.id, { cause: 'approval', reason: 'Bash: cd /tmp' }]]);
+  reconcileTakeovers(store, hEntry, store.load(), { workers: hWorkers, lead: 'lead', unable, nowMs: NOW });
+  assert.equal(store.load().filter(r => r.takeover?.cardId === 'post-10' && r.state === 'open').length, 1);
+  // Flickers off at +1m -> withdrawn.
+  reconcileTakeovers(store, hEntry, store.load(), { workers: hWorkers, lead: 'lead', unable: new Map(), nowMs: NOW + 60_000 });
+  assert.equal(store.load().find(r => r.takeover?.cardId === 'post-10').state, 'done');
+  // Flickers back on at +2m (within 10m cooldown) -> MUST stay done, no duplicate blast.
+  reconcileTakeovers(store, hEntry, store.load(), { workers: hWorkers, lead: 'lead', unable, nowMs: NOW + 120_000 });
+  assert.equal(store.load().find(r => r.takeover?.cardId === 'post-10').state, 'done', 'cooldown suppresses duplicate takeover blast');
+  // After 10m cooldown (+12m) -> allowed to reopen.
+  reconcileTakeovers(store, hEntry, store.load(), { workers: hWorkers, lead: 'lead', unable, nowMs: NOW + 12 * 60_000 });
+  assert.equal(store.load().find(r => r.takeover?.cardId === 'post-10').state, 'open', 'reopens once cooldown expires');
+});
+
