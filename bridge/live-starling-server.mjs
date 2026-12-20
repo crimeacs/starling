@@ -53,7 +53,7 @@ import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orc
 import { createJournalMessages, createSwarmEndsReader, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { otherSwarmsOf } from './goal-ties.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
-import { journalBoard } from './swarm-work.mjs';
+import { inferThreadFromReply, isBareAckMessage, journalBoard } from './swarm-work.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
   getActiveMaintainerJobs,
@@ -752,14 +752,32 @@ function canonicalReplyToken(ev) {
   return typeof ev?.id === 'number' ? String(ev.id) : null;
 }
 
+const recentThreadByEventId = new Map();
+function rememberEventThread(ev) {
+  if (ev?.type !== 'message' || typeof ev.id !== 'number') return;
+  const thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
+  if (!thread) return;
+  recentThreadByEventId.set(ev.id, thread);
+  if (recentThreadByEventId.size > 4000) {
+    const oldest = recentThreadByEventId.keys().next().value;
+    if (oldest !== undefined) recentThreadByEventId.delete(oldest);
+  }
+}
+
 async function relayToOfficialAntigravity(ev) {
   if (ev?.type !== 'message' || typeof ev.id !== 'number' || relayedKeys.has(String(ev.id))) return;
+  rememberEventThread(ev);
   const d = ev.data || {};
   // Malformed foreign provenance cannot be safely replied to
   if (Object.hasOwn(d, '_relay') && !canonicalReplyToken(ev)?.includes(':')) return;
   const replyToken = canonicalReplyToken(ev);
   const delivered = Array.isArray(d.delivered_to) ? d.delivered_to : [];
   if (!delivered.length) return;
+  // v0.5.3: suppress bare low-signal `ack` wake-ups without dropping substantive ack replies.
+  if (isBareAckMessage(ev)) {
+    for (const recipient of delivered) relayedKeys.add(`${ev.id}:${recipient}`);
+    return;
+  }
   const sessions = loadAgySessions();
   for (const recipient of delivered) {
     const dedupKey = `${ev.id}:${recipient}`;
@@ -3960,11 +3978,14 @@ const server = createServer(async (req, res) => {
       if (cleanSender && !/^[a-zA-Z0-9_-]{1,32}$/.test(cleanSender)) {
         throw new Error('Invalid sender handle');
       }
-      const thread = String(rawThread || '').trim().replace(/^#/, '');
-      if (thread && !/^[a-zA-Z0-9._:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
       const intent = ['request', 'inform', 'ack'].includes(rawIntent) ? rawIntent : 'request';
       const replyTo = String(rawReplyTo || '').trim();
       if (replyTo && !/^\d+(:[A-Z0-9]{4})?$/.test(replyTo)) throw new Error('Invalid replyTo token');
+      let thread = String(rawThread || '').trim().replace(/^#/, '');
+      if (thread && !/^[a-zA-Z0-9._:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
+      if (!thread && replyTo) {
+        thread = inferThreadFromReply(recentThreadByEventId, replyTo);
+      }
 
       let recipientHandles = [];
       if (broadcast) {

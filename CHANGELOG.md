@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.3 (2026-12-20)
+
+- **Idempotent & Resilient `work reopen` (`bridge/swarm-work.mjs`, `starling`):** `changeRequest` now supports unambiguous `>=6`-char prefix IDs, returns `{ alreadyOpen: true }` idempotently when already open, allows `operator` reopens, deduplicates `excluded`, and clears stale claim fields (`assignedTarget`, `assignedSessionId`, `claimedAt`, `deliveryEventId`, `completedAt`, `error`). `workRequest` raises the bridge HTTP timeout to `25s` and retries once on transient timeout/socket resets for idempotent `done`/`reopen` calls.
+- **Bare `ack` Wake-Up Suppression (`bridge/swarm-work.mjs`, `bridge/live-starling-server.mjs`):** Added `isBareAckMessage()` so pure short acknowledgement chatter (`"ack"`, `"got it"`, `"noted"`, etc.) is recorded without waking peer LLM turns, while preserving substantive `ack` replies carrying `CANDIDATE:`, `VERDICT:`, `FINDING`, or tags.
+- **Automatic Reply Thread Inheritance (`bridge/swarm-work.mjs`, `bridge/live-starling-server.mjs`):** Added `inferThreadFromReply()` in `/api/fast-send` so replies carrying `--reply-to <id>` without an explicit `--thread` automatically inherit the parent message's thread instead of dropping off-thread.
+
 ## v0.5.2 (2026-12-20)
 
 - **Review Preemption Protection & Reserved Judges (`bridge/swarm-work.mjs`, `bridge/swarm-review.mjs`):** `planAssignments` now always routes `review` items to free birds without an active `doing` card before falling back to `doingOwners` (stopping active explorers from being repeatedly preempted by preferred-judge lock-in). `reconcileReviews` now supports `reservedJudges` (on `entry.reservedJudges` or options) to keep standby Phase-3 judges out of intermediate auto-reviews when unreserved reviewers exist.

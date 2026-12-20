@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { claimTakeoverNotices, createRequest, createWorkStore, planAssignments, reconcileTakeovers, reopenUndelivered } from './swarm-work.mjs';
+import { changeRequest, claimTakeoverNotices, createRequest, createWorkStore, inferThreadFromReply, isBareAckMessage, planAssignments, reconcileTakeovers, reopenUndelivered } from './swarm-work.mjs';
 import {
   APPROVAL_GRACE_MS, APPROVAL_NOTICE_AFTER_MS, IDLE_NUDGE_AFTER_MS, applyUndelivered, approvalBlocks, approvalNotice,
   approvalUnable, createNoticeLedger, createWatchMemory, idleCapacity, idleNotice, lastLeadDispatch,
@@ -434,5 +434,63 @@ test('v0.5.2: reconcileTakeovers suppresses transient capacity probes for active
   // After 10m cooldown (+12m) -> allowed to reopen.
   reconcileTakeovers(store, hEntry, store.load(), { workers: hWorkers, lead: 'lead', unable, nowMs: NOW + 12 * 60_000 });
   assert.equal(store.load().find(r => r.takeover?.cardId === 'post-10').state, 'open', 'reopens once cooldown expires');
+});
+
+test('v0.5.3: isBareAckMessage suppresses pure ack chatter while preserving substantive ack replies', () => {
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'ack' } }), true);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'Got it, on it!' } }), true);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'Noted, standing by.' } }), true);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: '' } }), true);
+  // Substantive replies sent with intent="ack" MUST NOT be suppressed.
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'CANDIDATE: docs/a.md, 672 words.' } }), false);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'VERDICT: ACCEPT — 9c4c19c' } }), false);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'FINDING: S06 returns 403' } }), false);
+  assert.equal(isBareAckMessage({ data: { intent: 'ack', text: 'Got it, starting the refactor of bridge/swarm-work.mjs now and will run tests.' } }), false);
+  // Non-ack intents are never suppressed.
+  assert.equal(isBareAckMessage({ data: { intent: 'inform', text: 'Got it' } }), false);
+  assert.equal(isBareAckMessage({ data: { intent: 'request', text: 'ok' } }), false);
+});
+
+test('v0.5.3: inferThreadFromReply inherits parent thread from Map or event array and rejects invalid threads', () => {
+  const map = new Map([[123854, 's06-cloudflare'], [999, '#bad thread!']]);
+  assert.equal(inferThreadFromReply(map, '123854'), 's06-cloudflare');
+  assert.equal(inferThreadFromReply(map, '123854:ABCD'), 's06-cloudflare');
+  assert.equal(inferThreadFromReply(map, '999'), '');
+  assert.equal(inferThreadFromReply(map, 'not-a-token'), '');
+
+  const events = [
+    { id: 500, type: 'message', data: { thread: '#phase-3' } },
+    { id: 501, type: 'life', data: { thread: 'ignored' } },
+  ];
+  assert.equal(inferThreadFromReply(events, '500'), 'phase-3');
+  assert.equal(inferThreadFromReply(events, '501'), '');
+});
+
+test('v0.5.3: changeRequest reopen supports prefix IDs, operator access, idempotency, and clears stale claim metadata', t => {
+  const { store } = tempStore(t);
+  const entry = swarm([bird('vire'), bird('sable')], []);
+  const item = createRequest({ swarm: 'linden', startedAt: entry.goal.startedAt, requestedBy: 'lead', thread: 't1', body: 'Review W1' });
+  Object.assign(item, {
+    state: 'claimed', assignedTo: 'vire', assignedTarget: 'linden-vire',
+    assignedSessionId: 'sess-1', claimedAt: at(1), deliveryEventId: 42, error: 'stale err',
+  });
+  store.mutate(all => { all.push(item); return all; });
+
+  // Unambiguous 8-char prefix + operator reopen clears stale claim fields and deduplicates excluded.
+  const prefix = item.id.slice(0, 8);
+  const reopened = changeRequest(store, entry, { action: 'reopen', id: prefix, sender: 'operator', lead: 'lead' });
+  assert.equal(reopened.state, 'open');
+  assert.equal(reopened.assignedTo, null);
+  assert.deepEqual(reopened.excluded, ['vire']);
+  assert.equal(reopened.assignedTarget, undefined);
+  assert.equal(reopened.assignedSessionId, undefined);
+  assert.equal(reopened.claimedAt, undefined);
+  assert.equal(reopened.deliveryEventId, undefined);
+  assert.equal(reopened.error, undefined);
+
+  // Calling reopen a second time is idempotent (alreadyOpen: true), not a throw.
+  const again = changeRequest(store, entry, { action: 'reopen', id: prefix, sender: 'vire', lead: 'lead' });
+  assert.equal(again.alreadyOpen, true);
+  assert.equal(again.state, 'open');
 });
 
