@@ -128,10 +128,16 @@ test('git actions reach Git flight and commits filters attributed history by dat
     cwd: fixture, env, encoding: 'utf8', stdio: 'pipe',
   }).trim();
   git('init', '--quiet', '--initial-branch=main');
-  git('commit', '--allow-empty', '--quiet', '--author=Fixture Bird <birdo@starling.local>', '-m', 'Fixture attribution');
+  git('commit', '--allow-empty', '--quiet', '--author=Fixture Bird <birdo@starling.local>', '-m', 'Fixture attribution', '-m', 'Body line for --with-body.');
   const sha = git('rev-parse', 'HEAD');
   const flight = (...args) => JSON.parse(run('git', ...args, '--json'));
   assert.deepEqual(flight('commits').commits.map(commit => [commit.sha, commit.by]), [[sha, 'birdo']]);
+  assert.equal('body' in flight('commits').commits[0], false);
+  assert.equal('body' in flight('commits', '--no-body').commits[0], false);
+  assert.match(flight('commits', '--with-body').commits[0].body, /Body line for --with-body\./);
+  const compactOut = run('git', 'commits', '--compact', '--json').trim();
+  assert.equal(compactOut.includes('\n'), false, '--compact emits single-line JSON');
+  assert.equal(JSON.parse(compactOut).commits[0].sha, sha);
   assert.match(run('git', 'commits', '--since', '2026-11-01'), /^@birdo\s+commit\b/);
   assert.deepEqual(flight('commits', '--since', '2026-12-02').commits, []);
 

@@ -692,10 +692,12 @@ if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
   );
 }
 
-let cachedLsCreds = null;
-let cachedLsAt = 0;
-function getLsCredentials(force = false) {
-  if (!force && cachedLsCreds && Date.now() - cachedLsAt < 10000) return cachedLsCreds;
+const cachedLsCredsByProject = new Map();
+function getLsCredentials(force = false, projectId = '') {
+  const targetProjectId = String(projectId || '').trim();
+  const cacheKey = targetProjectId || 'default';
+  const cached = cachedLsCredsByProject.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < 10000) return cached.creds;
   let creds = {
     lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
     csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
@@ -716,9 +718,13 @@ function getLsCredentials(force = false) {
     } catch {}
   }
   // The LS moves when Antigravity restarts: follow its daemon files instead of a dead cached port (#14466).
-  cachedLsCreds = refreshLsCredentials(creds, { envFile: AGY_LS_ENV_FILE });
-  cachedLsAt = Date.now();
-  return cachedLsCreds;
+  // Keep per-project refreshes from clobbering the shared default env file.
+  const refreshed = refreshLsCredentials(creds, {
+    envFile: targetProjectId ? null : AGY_LS_ENV_FILE,
+    ...(targetProjectId ? { projectId: targetProjectId } : {}),
+  });
+  cachedLsCredsByProject.set(cacheKey, { creds: refreshed, at: Date.now() });
+  return refreshed;
 }
 
 function loadAgySessions() {
@@ -744,7 +750,7 @@ const acc = loadJournalTail(JOURNAL_FILE, { maxEvents: 2000 });
 const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
 const agyRelay = createAgyRelay({
   file: join(RUNTIME_DIR, 'agy-undelivered.json'),
-  credentials: force => getLsCredentials(force),
+  credentials: (force, projectId) => getLsCredentials(force, projectId),
   binding: recipient => loadAgySessions()[recipient] || null,
   delivered: { has: key => relayedKeys.has(key), add: key => { relayedKeys.add(key); saveRelayedKeys(); } },
   // Do not ask a language server the reader is already backing off from any sooner than the reader will.
@@ -833,7 +839,7 @@ async function relayToOfficialAntigravity(ev) {
     // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
     void agyRelay.deliver({
       key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
-      conversationId: binding.conversationId, incarnation: binding.incarnation,
+      conversationId: binding.conversationId, incarnation: binding.incarnation, projectId: binding.projectId || '',
       title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt, marker: header, unsure: relayUnsure.delete(dedupKey),
     });
   }
@@ -3284,7 +3290,7 @@ const pollInterval = setInterval(() => {
 // SSE keepalive ping every 15s
 const pingInterval = setInterval(() => {
   for (const res of sseClients) {
-    writeSseRaw(res, ': ping\n\n');
+    writeSseRaw(res, 'event: ping\ndata: {}\n\n');
   }
 }, 15000);
 
@@ -3692,6 +3698,8 @@ const orchestration = createOrchestration({
   nudgeLead: nudgeLeadWhereItReads,
   deliveries: () => agyRelay.list(),
   claimDeliveryNotices: () => agyRelay.claimNotices(),
+  ackNotice: key => agyRelay.ackNotice(key),
+  releaseNotice: key => agyRelay.releaseNotice(key),
   refresh: () => scheduleBroadcast(true),
   dispatch: createWorkDispatch({ getRoster: force => getRoster(force), loadNativeSessions: () => loadAgySessions(), send: message => sendOrchestrationMessage(message) }),
   kill: async worker => {
@@ -3724,7 +3732,7 @@ const orchestration = createOrchestration({
     let native = null;
     if (binding?.conversationId) {
       try {
-        const { agentApi, lsAddress, csrfToken } = getLsCredentials();
+        const { agentApi, lsAddress, csrfToken } = getLsCredentials(false, binding?.projectId || '');
         // Same invocation as relayToOfficialAntigravity: the app may name language_server itself.
         const prefix = agentApiPrefix(agentApi);
         await execFileAsync(agentApi, [

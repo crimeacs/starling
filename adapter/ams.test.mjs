@@ -797,12 +797,18 @@ assert.equal(summarizeAmsHealth({ events: [ambiguousCheck], board: ambiguousBoar
     ['All resolved + ACCEPT', 'All three issues were resolved.\nVERDICT: ACCEPT — green', 'done', 'room/judge'],
     ['fixedSubject + REJECT', 'The bug is patched poorly.\nVERDICT: REJECT — still fails', 'doing', null],
     ['HANDOFF none + ACCEPT', 'HANDOFF: none needed.\nVERDICT: ACCEPT — verified', 'done', 'room/judge'],
+    ['HANDOFF passive + ACCEPT', 'HANDOFF: The bug was fixed in 22f825d.\nVERDICT: ACCEPT — verified', 'done', 'room/judge'],
   ]) {
     const verdict = message(9311, 'judge', text, 'alpha', { reply_to: 9310 });
     const [card] = project([workHand, verdict]);
     assert.deepEqual([card.lane, card.judgedBy], [expectLane, expectJudge], label);
     assert.ok(!card.contributors.includes('room/judge'), `${label} must not poison judge into contributors`);
   }
+  const selfFixVerdict = message(9312, 'judge', 'HANDOFF: I fixed the parser in 22f825d.\nVERDICT: ACCEPT — verified', 'alpha', { reply_to: 9310 });
+  const [blockedSelfCard] = project([workHand, selfFixVerdict]);
+  assert.equal(blockedSelfCard.judgedBy, null, 'explicit authorship inside HANDOFF must block self-acceptance');
+  assert.notEqual(blockedSelfCard.lane, 'done', 'card must not close under judge who authored a fix in HANDOFF');
+  assert.ok(blockedSelfCard.contributors.includes('room/judge'), 'judge must be marked as contributor when HANDOFF claims fix authorship');
 }
 
 {

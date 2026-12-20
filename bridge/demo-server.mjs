@@ -600,7 +600,7 @@ export async function startDemo({ port = DEFAULT_PORT, speed = 1, loop = true, e
   const timer = setInterval(tick, 100);
   timer.unref?.();
   const ping = setInterval(() => {
-    for (const res of clients) writeRaw(res, ': ping\n\n');
+    for (const res of clients) writeRaw(res, 'event: ping\ndata: {}\n\n');
   }, 15000);
   ping.unref?.();
 

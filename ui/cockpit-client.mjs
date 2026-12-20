@@ -2177,7 +2177,13 @@ function bindLiveStream() {
     lastSseAt = Date.now();
     setSse('connected');
   };
-  stream.onopen = onKeepalive;
+  stream.onopen = () => {
+    if (stream !== es) return;
+    lastSeenGen = -1;
+    lastSeenCursor = -1;
+    lastSseAt = Date.now();
+    setSse('connected');
+  };
   stream.addEventListener('ping', onKeepalive);
   stream.addEventListener('heartbeat', onKeepalive);
   stream.addEventListener('message', onKeepalive);

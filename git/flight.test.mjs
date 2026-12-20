@@ -330,6 +330,27 @@ try {
       rmSync(symOutside, { recursive: true, force: true });
       dropBird({ root, handle: 'symrec', force: true });
     }
+
+    // Pre-existing symlink at the final receipt filename must not overwrite its outside target.
+    const symfile = ensureBirdWorktree({ root, handle: 'symfile' }).path;
+    const fileOutsideDir = mkdtempSync(join(tmpdir(), 'flight-symfile-'));
+    const outsideTarget = join(fileOutsideDir, 'victim.json');
+    try {
+      mkdirSync(join(symfile, '.flight', 'requests'), { recursive: true });
+      mkdirSync(join(symfile, '.flight', 'receipts'), { recursive: true });
+      writeFileSync(outsideTarget, 'ORIGINAL\n');
+      symlinkSync(outsideTarget, join(symfile, '.flight', 'receipts', 'sf1.json'));
+      writeFileSync(join(symfile, 'f.txt'), 'f\n');
+      writeFileSync(join(symfile, '.flight', 'requests', 'sf1.json'), JSON.stringify({ id: 'sf1', handle: 'symfile', paths: ['f.txt'], message: 'item 2: f' }));
+      const sfr = applyCommitRequests({ root });
+      assert.equal(sfr.length, 1);
+      assert.equal(sfr[0].ok, false);
+      assert.match(sfr[0].error, /symbolic link/i);
+      assert.equal(readFileSync(outsideTarget, 'utf8'), 'ORIGINAL\n', 'must not overwrite symlink target');
+    } finally {
+      rmSync(fileOutsideDir, { recursive: true, force: true });
+      dropBird({ root, handle: 'symfile', force: true });
+    }
   });
 
   t('mergeBird rejects symbolic refs and malformed --sha pins, allowing 7-40 hex prefixes', () => {

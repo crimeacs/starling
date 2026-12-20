@@ -86,7 +86,7 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send, roster
 }
 
 export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getOtherSwarms = null, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
-  deliveries = () => [], claimDeliveryNotices = () => [] }) {
+  deliveries = () => [], claimDeliveryNotices = () => [], ackNotice = () => {}, releaseNotice = () => {} }) {
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
@@ -418,9 +418,19 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
           : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
           + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
       if (!target || !notify) { console.error(`[starling-work] nobody to tell: ${body}`); continue; }
-      await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
-        thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body })
-        .catch(err => console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, err.message));
+      try {
+        const result = await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
+          thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body });
+        if (result?.rejected || result?.ok === false) {
+          releaseNotice(record.key);
+          console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, result.error || 'rejected');
+        } else {
+          ackNotice(record.key);
+        }
+      } catch (err) {
+        releaseNotice(record.key);
+        console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, err.message);
+      }
     }
   }
 

@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   existsSync,
@@ -3751,6 +3752,48 @@ async function cmdDoctor(args) {
   if (outChecks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function withFileLock(filePath, fn, { timeoutMs = 5000, staleMs = 15000 } = {}) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const lockFile = `${filePath}.lock`;
+  const deadline = Date.now() + timeoutMs;
+  const pidAlive = pid => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+  };
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockFile, 'wx', 0o600);
+      writeFileSync(fd, `${process.pid}:${Date.now()}\n`);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        const text = readFileSync(lockFile, 'utf-8').trim();
+        const [pidStr, tsStr] = text.split(':');
+        const lockPid = Number(pidStr);
+        const lockTs = Number(tsStr) || statSync(lockFile).mtimeMs;
+        stale = (Number.isInteger(lockPid) && lockPid > 0 && !pidAlive(lockPid)) || (Date.now() - lockTs > staleMs);
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') continue;
+      }
+      if (stale) {
+        try { unlinkSync(lockFile); } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error(`Timed out acquiring lock for ${basename(filePath)}`);
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, Math.min(25, Math.max(5, deadline - Date.now())));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { closeSync(fd); } catch {}
+    try { unlinkSync(lockFile); } catch {}
+  }
+}
+
 function writeAtomic(filePath, content, { mode = 0o644, expectedBeforeBytes = undefined } = {}) {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
@@ -3897,15 +3940,18 @@ async function cmdGoal(args) {
   const wantJson = options.includes('--json');
   const newGoal = [...options.filter(a => a !== '--json'), ...text].join(' ').trim();
   const roomFile = homeRoomFile(ROOT, RUNTIME_DIR);
-  const beforeBytes = existsSync(roomFile) ? readFileSync(roomFile) : null;
-  let md = beforeBytes ? beforeBytes.toString('utf-8') : '';
-
+  let md = '';
   if (newGoal) {
-    const mode = beforeBytes ? (statSync(roomFile).mode & 0o777) : 0o644;
-    const baseMd = beforeBytes !== null ? md : `# Project room\n\n## Goal\n\n`;
-    const nextMd = replaceRoomGoal(baseMd, newGoal);
-    writeAtomic(roomFile, nextMd, { mode, expectedBeforeBytes: beforeBytes });
-    md = nextMd;
+    md = withFileLock(roomFile, () => {
+      const beforeBytes = existsSync(roomFile) ? readFileSync(roomFile) : null;
+      const mode = beforeBytes ? (statSync(roomFile).mode & 0o777) : 0o644;
+      const baseMd = beforeBytes !== null ? beforeBytes.toString('utf-8') : `# Project room\n\n## Goal\n\n`;
+      const nextMd = replaceRoomGoal(baseMd, newGoal);
+      writeAtomic(roomFile, nextMd, { mode, expectedBeforeBytes: beforeBytes });
+      return nextMd;
+    });
+  } else {
+    md = existsSync(roomFile) ? readFileSync(roomFile, 'utf-8') : '';
   }
 
   const rb = await import('./adapter/room-brief.mjs');
@@ -4639,7 +4685,7 @@ const CLI_GROUPS = {
       ...GIT_FLAGS, values: `${GIT_FLAGS.values} --paths -m --message --harness`, required: ['--paths', '-m|--message'],
     }],
     apply: ['[--root <dir>] [--json]', GIT_FLAGS],
-    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, values: `${GIT_FLAGS.values} --since` }],
+    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json] [--compact] [--with-body|--no-body]', { ...GIT_FLAGS, switches: `${GIT_FLAGS.switches} --compact --with-body --no-body`, values: `${GIT_FLAGS.values} --since` }],
   },
   swarm: {
     list: [''],

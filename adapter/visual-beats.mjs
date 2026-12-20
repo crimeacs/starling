@@ -203,8 +203,10 @@ function classify(message, idByHandle) {
     const pureVerdict = Boolean(signal.verdict && !signal.candidate);
     for (const line of prose.split('\n')) {
       const assertion = line.trim();
-      if (!pureVerdict && /^handoff\s*:/i.test(assertion)) message.authoredWork = 'handoff';
-      else if (!message.authoredWork && (fixReport.test(assertion) || (!pureVerdict && fixedSubject.test(assertion)))) message.authoredWork = 'fix';
+      const handoff = /^handoff\s*:\s*/i.test(assertion);
+      const content = handoff ? assertion.replace(/^handoff\s*:\s*/i, '') : assertion;
+      if (!pureVerdict && handoff) message.authoredWork = 'handoff';
+      else if (!message.authoredWork && (fixReport.test(content) || (!pureVerdict && fixedSubject.test(content)))) message.authoredWork = 'fix';
     }
   }
   const first = prose.split(/(?<=[.!?])(?:\s+|$)|\n/, 1)[0].trim();

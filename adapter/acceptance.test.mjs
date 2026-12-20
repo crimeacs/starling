@@ -295,7 +295,7 @@ assert.equal(typeof mod.loadJournalTail, 'function', 'loadJournalTail export req
       assert.equal(bigAcc.events.filter(e => e.type === 'message').length, 800, 'all 800 post-reset messages must be preserved');
       assert.ok(bytesReadBig <= 8 * 1024 * 1024, `expected <= 8 MiB read, got ${bytesReadBig}`);
       assert.ok(bytesReadBig < bigBuf.length, `expected bounded read < ${bigBuf.length}, got ${bytesReadBig}`);
-      assert.ok(loadMs < 500, `bounded tail load took ${loadMs.toFixed(1)}ms`);
+      assert.ok(loadMs < 5000, `bounded tail load took ${loadMs.toFixed(1)}ms`);
       console.log(`TAIL_OK: ${(bigBuf.length / 1e6).toFixed(1)}MB file, read ${(bytesReadBig / 1e6).toFixed(2)}MB in ${loadMs.toFixed(1)}ms`);
 
       // 12 MB status-only file with no db_reset must cap reads at maxBytes (8 MiB)

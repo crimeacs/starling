@@ -95,8 +95,9 @@ def ensure_clean_repo() -> Path:
             raise SystemExit(f"checkout failed: {co.stderr}")
     dirty = sh(["git", "diff", "--quiet"], cwd=src)
     staged = sh(["git", "diff", "--cached", "--quiet"], cwd=src)
-    if dirty.returncode != 0 or staged.returncode != 0:
-        raise SystemExit("clean repo cache has modified tracked files")
+    status = sh(["git", "status", "--porcelain", "--untracked-files=all"], cwd=src)
+    if dirty.returncode != 0 or staged.returncode != 0 or status.returncode != 0 or status.stdout.strip():
+        raise SystemExit("clean repo cache has modified or untracked files")
     return src
 
 
@@ -165,8 +166,9 @@ def is_official_submission_ok(returncode: int, stdout: str, stderr: str, cycles_
     return (
         returncode == 0
         and len(cycles_seen) >= 8
+        and bool(re.search(r"^OK\s*$", stderr, flags=re.M))
         and "Incorrect output values" not in official_output
-        and "ERROR:" not in stderr
+        and "ERROR:" not in official_output
         and "FAIL:" not in official_output
         and "FAILED" not in official_output
     )
@@ -178,7 +180,7 @@ def _format_failure(r, r2, correct_16_seeds: bool, correct_official: bool) -> st
         err_tail = r.stderr.strip()[-300:]
         out_tail = r.stdout.strip()[-200:]
         combined = "\n".join(p for p in (err_tail, out_tail) if p)
-        parts.append(combined if combined else f"submission_tests.py exited {r.returncode}")
+        parts.append(combined if combined else f"CorrectnessTests exited {r.returncode}")
     if not correct_16_seeds:
         err_tail2 = r2.stderr.strip()[-300:]
         out_tail2 = r2.stdout.strip()[-200:]
@@ -226,11 +228,20 @@ def score_candidate(candidate_file: Path, attempt_dir: Path | None = None) -> di
 
     with tempfile.TemporaryDirectory(prefix="perf-eval-") as tmp:
         eval_dir = Path(tmp) / "eval"
-        shutil.copytree(clean_repo, eval_dir, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(clean_repo, eval_dir, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
         shutil.copy2(candidate_file, eval_dir / "perf_takehome.py")
 
-        # 1. Run official submission_tests.py
-        r = sh([sys.executable, "tests/submission_tests.py"], cwd=eval_dir, timeout=180)
+        # 1. Run official CorrectnessTests (excludes expected SpeedTests threshold assertions).
+        # Upstream tests/ has no __init__.py and imports frozen_problem directly, so add tests/ to sys.path.
+        correctness_cmd = (
+            "import sys, unittest; "
+            "sys.path.insert(0, 'tests'); sys.path.insert(0, '.'); "
+            "import submission_tests; "
+            "suite = unittest.defaultTestLoader.loadTestsFromTestCase(submission_tests.CorrectnessTests); "
+            "res = unittest.TextTestRunner(verbosity=1).run(suite); "
+            "sys.exit(0 if res.wasSuccessful() else 1)"
+        )
+        r = sh([sys.executable, "-c", correctness_cmd], cwd=eval_dir, timeout=180)
         cycles_seen = [int(m) for m in re.findall(r"^CYCLES:\s+(\d+)\s*$", r.stdout, flags=re.M)]
 
         # 2. Run 16-seed deterministic correctness + cycle check directly against frozen_problem

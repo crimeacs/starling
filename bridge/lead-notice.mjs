@@ -44,7 +44,7 @@ export function createLeadNotice({ send, sessions = () => ({}), relay = null, re
     const header = `[Starling #${receipt.event_id} thread:${message.thread}] to the lead:`;
     return { ...receipt, relay: relay.deliver({
       key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
-      thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
+      thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation, projectId: binding.projectId || '',
       title: `Starling to the lead (#${receipt.event_id})`, prompt: `${header}\n${formatPrompt(forConversation(message.body))}`, marker: header, asLead: true,
     }) };
   };

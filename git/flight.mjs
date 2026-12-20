@@ -20,7 +20,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -421,7 +421,22 @@ export function applyCommitRequests({ root }) {
         if (dirname(receiptPath) !== realRdir || !receiptPath.startsWith(`${realRdir}${sep}`)) {
           throw new Error('receipt path escaped receipts directory');
         }
-        writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+        const existingReceipt = lstatOrNull(receiptPath);
+        if (existingReceipt?.isSymbolicLink()) {
+          throw new Error('receipt path is a symbolic link');
+        }
+        const tmpReceipt = resolve(realRdir, `.${safeId}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+        let wroteTmp = false;
+        try {
+          writeFileSync(tmpReceipt, `${JSON.stringify(receipt, null, 2)}\n`, { flag: 'wx' });
+          wroteTmp = true;
+          renameSync(tmpReceipt, receiptPath);
+          wroteTmp = false;
+        } finally {
+          if (wroteTmp) {
+            try { unlinkSync(tmpReceipt); } catch {}
+          }
+        }
       } catch (e) {
         receipt.ok = false;
         receipt.error = `receipt write refused: ${e.message}`;

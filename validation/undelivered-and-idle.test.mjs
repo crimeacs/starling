@@ -16,6 +16,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createAgyRelay } from '../bridge/agy-relay.mjs';
 import { createOrchestration } from '../bridge/orchestration.mjs';
 import { createRequest, createWorkStore } from '../bridge/swarm-work.mjs';
 
@@ -585,4 +586,77 @@ test('the wording of "not written into your conversation" is for Starling\'s own
     ['orion', 952, 'Starling\'s notice #952 may not have been written into your conversation: agentapi exit 1: connection refused (5 attempts in 67 s). It is in this inbox, on #pptx-anatomy.'],
     ['orion', 953, '#953 did not reach @orion: agentapi exit 1: connection refused (5 attempts in 67 s). Re-send or assign another bird. (It was sent by operator.)'],
   ]);
+});
+
+test('R7: orchestration wires ackNotice and releaseNotice to agy-relay (failure retries immediately, success persists across restart, expiry re-claims unacked)', { timeout: 30000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-r7-ack-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const relayFile = join(dir, 'agy-undelivered.json');
+  let clock = Date.parse('2026-12-20T12:00:00Z');
+  const makeRelay = () => createAgyRelay({
+    file: relayFile,
+    credentials: () => ({ agentApi: '/bin/false', lsAddress: 'localhost:1', csrfToken: 'tok' }),
+    binding: () => ({ conversationId: 'neon-session' }),
+    delivered: new Set(),
+    attempt: async () => { throw new Error('connect ECONNREFUSED'); },
+    delays: [],
+    now: () => clock,
+    log: () => {},
+  });
+  const relay = makeRelay();
+  const outcome = await relay.deliver({
+    key: '960:neon', eventId: 960, recipient: 'neon', from: 'orion', thread: 'ack-test',
+    intent: 'request', conversationId: 'neon-session', title: 't', prompt: 'p',
+  });
+  assert.equal(outcome, 'failed');
+
+  let notifyCalls = 0;
+  let shouldFail = true;
+  const acked = [];
+  const released = [];
+  const h = harness(t, {
+    deliveries: () => relay.list(),
+    claimDeliveryNotices: () => relay.claimNotices({ leaseMs: 1000 }),
+    ackNotice: key => { acked.push(key); return relay.ackNotice(key); },
+    releaseNotice: key => { released.push(key); return relay.releaseNotice(key); },
+    notify: async () => {
+      notifyCalls++;
+      if (shouldFail) throw new Error('transient hcom failure');
+      return { event_id: 961, delivered_to: ['orion'] };
+    },
+  });
+  const frame = () => ({ id: swarm, goal: { startedAt }, model: { agents: [] }, stage: {
+    agents: [agent('neon', 'listening', { provider: 'Antigravity' }), agent('orion', 'active')],
+    board: [],
+  } });
+  const desc = { id: swarm, events: [], roster: [row('orion', { status: 'active' })],
+    sessions: { neon: { conversationId: 'neon-session', swarm, relayIncoming: true, role: 'peer' } } };
+  const orch = h.make();
+
+  // Attempt 1 fails -> releaseNotice called, toldAt NOT persisted, next tick retries immediately.
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => released.length === 1, 'releaseNotice called on failed notify', 3000);
+  assert.equal(notifyCalls, 1);
+  assert.deepEqual(released, ['960:neon']);
+  assert.deepEqual(acked, []);
+  assert.equal(JSON.parse(readFileSync(relayFile, 'utf8'))[0].toldAt, undefined);
+
+  // Also verify an unacked lease becomes claimable again after lease expiry.
+  const leased = relay.claimNotices({ leaseMs: 1000 });
+  assert.equal(leased.length, 1);
+  assert.equal(relay.claimNotices({ leaseMs: 1000 }).length, 0);
+  clock += 1001;
+
+  // Attempt 2 succeeds -> ackNotice called, toldAt persisted across restart, never notifies again.
+  shouldFail = false;
+  orch.project([frame()], [desc], () => true);
+  await eventually(() => acked.length === 1, 'ackNotice called on successful notify', 3000);
+  assert.equal(notifyCalls, 2);
+  assert.deepEqual(acked, ['960:neon']);
+  assert.ok(JSON.parse(readFileSync(relayFile, 'utf8'))[0].toldAt, 'toldAt persisted on disk');
+  assert.deepEqual(makeRelay().claimNotices(), [], 'restarted relay skips acked notice');
+
+  orch.project([frame()], [desc], () => true);
+  await delay(100);
+  assert.equal(notifyCalls, 2, 'no duplicate notify after ack');
 });

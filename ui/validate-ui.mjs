@@ -3171,6 +3171,17 @@ test('cockpit-client enforces gen/cursor monotonicity and refreshes lastSseAt on
   await page.api.pollLiveWatchdog(true);
   assert.equal(fetchCount, 1);
   assert.equal(page.api.sse, 'reconnecting', 'HTTP fallback does not mask CONNECTING EventSource');
+
+  // Reconnecting after a bridge restart (onopen) resets gen/cursor so gen:0 replay is accepted.
+  page.api.es.readyState = 1;
+  page.api.es.onopen?.();
+  assert.equal(page.api.lastSeenGen, -1);
+  assert.equal(page.api.lastSeenCursor, -1);
+  assert.equal(page.api.sse, 'connected');
+  page.send('snapshot', { ...swarmSnapshot(), gen: 0, cursor: 2000, swarms: [{ ...initial.swarms[0], goal: { headline: 'RESTARTED_BRIDGE' } }] });
+  assert.equal(page.api.lastSeenGen, 0);
+  assert.equal(page.api.lastSeenCursor, 2000);
+  assert.equal(page.api.latest.goal.headline, 'RESTARTED_BRIDGE');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');
