@@ -451,11 +451,19 @@ export function promoteIsolatedNiche(
       return { archive: base, promoted: false, reason: 'collapsed_to_n0', distance: dist };
     }
   }
-  const next = updateQualityDiversityArchive(base, nicheCandidate, {
+  const marker = Symbol('isolatedNicheCandidate');
+  const tagged = { ...nicheCandidate, [marker]: true };
+  const next = updateQualityDiversityArchive(base, tagged, {
     objective, maxNiches, minDistance, largeCodeBytes, largeMinDistance,
   });
-  const promoted = next.some(item => item === nicheCandidate || (item.score === nicheCandidate.score && item.summary === nicheCandidate.summary && item.artifactPath === nicheCandidate.artifactPath));
-  return { archive: next, promoted, reason: promoted ? 'promoted' : 'not_competitive' };
+  const promoted = next.some(item => Boolean(item[marker]));
+  const cleaned = next.map(item => {
+    if (!item[marker]) return item;
+    const copy = { ...item };
+    delete copy[marker];
+    return copy;
+  });
+  return { archive: cleaned, promoted, reason: promoted ? 'promoted' : 'not_competitive' };
 }
 
 /**
@@ -478,8 +486,9 @@ export function buildBlindFirstTurn2Prompt({ taskPrompt, independentAnswer, peer
   const task = String(taskPrompt || '').trim();
   const mine = String(independentAnswer || '').trim();
   const findings = (Array.isArray(peerFindings) ? peerFindings : [])
-    .map((f, i) => `${i + 1}. ${String(f || '').trim()}`)
-    .filter(line => line.length > 3);
+    .map(f => String(f ?? '').trim())
+    .filter(Boolean)
+    .map((f, i) => `${i + 1}. ${f}`);
   return [
     'COUNTERFACTUAL AUDIT (TURN 2 OF 2 — COMPARE AGAINST YOUR BLIND DERIVATION)',
     'Your Turn 1 independent derivation:',

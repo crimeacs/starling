@@ -1690,7 +1690,8 @@ rule('v0.5.2: reviews prefer free birds without an active doing card over prefer
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].worker.handle, 'sable', 'falls back to prefer[0] when all eligible birds are doing owners');
 
-  // reservedJudges excludes standby Phase-3 judge when unreserved reviewers exist.
+  // reservedJudges excludes standby Phase-3 judge when unreserved reviewers exist,
+  // and releases the reserved judge if all unreserved reviewers later exhaust capacity (no deadlock).
   const asked = s.say('lead', 'wick', '[task: Build module] [artifact: a.mjs]', { thread: 'mod', intent: 'request' });
   s.say('wick', 'lead', 'CANDIDATE: built a.mjs, commit 1111111 on bird/wick.', { thread: 'mod', replyTo: asked, intent: 'ack' });
   s.setMerged(new Set());
@@ -1698,6 +1699,14 @@ rule('v0.5.2: reviews prefer free birds without an active doing card over prefer
   const frame = s.frame();
   assert.equal(frame.reviews.length, 1);
   assert.ok(frame.reviews[0].excluded.includes('sable'), 'reserved standby judge is excluded when unreserved reviewers exist');
+  // Now exhaust all unreserved reviewers (tarn, vire): sable must be released from excluded so review does not deadlock.
+  for (const w of s.workers) {
+    if (w.handle === 'tarn' || w.handle === 'vire') w.agent.capacity = { state: 'exhausted' };
+  }
+  const frame2 = s.frame();
+  assert.equal(frame2.reviews.length, 1);
+  assert.ok(!frame2.reviews[0].excluded.includes('sable'), 'reserved judge is released when all unreserved reviewers are exhausted');
+  assert.equal(planAssignments(s.workers, frame2.requests).filter(a => a.item.review)[0]?.worker.handle, 'sable');
 });
 
 for (const [name, check] of rules) {

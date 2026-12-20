@@ -255,6 +255,16 @@ test('promoteIsolatedNiche blocks N0 artifact contamination and collapse while a
   const win = promoteIsolatedNiche(distinct.archive, { id: 'n2-win', score: 850, artifactPath: '/tmp/n2_win.py', code: n0Code }, { objective: 'minimize' });
   assert.equal(win.promoted, true);
   assert.equal(win.archive[0].id, 'n2-win');
+
+  // Non-competitive tied score without summary/artifactPath must NOT report false-positive promoted: true.
+  const tiedBase = updateQualityDiversityArchive(
+    updateQualityDiversityArchive([], { id: 'a0', score: 800, code: n0Code }, { objective: 'minimize', maxNiches: 2 }),
+    { id: 'a1', score: 1000, code: distinctCode },
+    { objective: 'minimize', maxNiches: 2 },
+  );
+  const tied = promoteIsolatedNiche(tiedBase, { id: 'a2', score: 1000, code: 'def kernel_other():\n  bar_baz_qux()\n' }, { objective: 'minimize', maxNiches: 2 });
+  assert.equal(tied.promoted, false);
+  assert.equal(tied.reason, 'not_competitive');
 });
 
 test('buildBlindFirstTurn1Prompt and buildBlindFirstTurn2Prompt enforce 2-turn anti-herding separation', () => {
@@ -266,10 +276,11 @@ test('buildBlindFirstTurn1Prompt and buildBlindFirstTurn2Prompt enforce 2-turn a
   const t2 = buildBlindFirstTurn2Prompt({
     taskPrompt: 'Find the minimum value of x^2 + 2x + 5.',
     independentAnswer: '4 at x = -1',
-    peerFindings: ['Scout claims answer is 6561'],
+    peerFindings: ['', '  ', 'Scout claims answer is 6561', ...Array(10).fill('')],
   });
   assert.match(t2, /TURN 2 OF 2/);
   assert.match(t2, /4 at x = -1/);
-  assert.match(t2, /Scout claims answer is 6561/);
+  assert.match(t2, /1\. Scout claims answer is 6561/);
+  assert.doesNotMatch(t2.split('Rules:')[0], /(^|\n)(2|3|10)\./);
   assert.match(t2, /Keep your Turn 1 answer unless/);
 });
