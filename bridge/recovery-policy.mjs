@@ -542,9 +542,25 @@ export function rankBreedableCandidates(candidates, globalBestScore, { objective
  *  - `alien_clean_slate`: builds an out-of-family representation forbidden from copying the baseline menu or writing impossibility proofs,
  *  - `schedule_deep_floor` (when >=3 slots and a distinct deep-floor candidate exists): attacks the deepest opFloor's scheduling gap.
  */
-export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archive = [], objective = 'minimize', maxGap = 25 } = {}) {
+export function selectBreakthroughWave({
+  numAgents = 2,
+  globalBest = null,
+  archive = [],
+  objective = 'minimize',
+  maxGap = 25,
+  includeLiteratureScout = false,
+  scoutProviders = ['claude', 'codex'],
+} = {}) {
   const rawN = Number(numAgents);
   const n = Number.isFinite(rawN) ? Math.max(1, Math.trunc(rawN)) : 1;
+  const cleanProviders = (Array.isArray(scoutProviders) ? scoutProviders : [])
+    .map(p => String(p ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  const scoutCount = includeLiteratureScout
+    ? (n >= 4 ? Math.min(2, Math.max(1, cleanProviders.length)) : (n >= 2 ? 1 : 0))
+    : 0;
+  const builderSlots = Math.max(1, n - scoutCount);
+
   const bestScore = typeof globalBest?.score === 'number' && Number.isFinite(globalBest.score) ? globalBest.score : null;
   const breedable = bestScore !== null ? rankBreedableCandidates(archive, bestScore, { objective, maxGap }) : [];
   const nearTerm = breedable[0] || null;
@@ -560,13 +576,13 @@ export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archi
   } else {
     wave.push({ slot: 1, track: 'alien_clean_slate', seed: null, allowProofs: false });
   }
-  if (n >= 2) {
+  if (builderSlots >= 2) {
     wave.push({ slot: 2, track: 'alien_clean_slate', seed: null, allowProofs: false });
   }
-  if (n >= 3 && isDistinctDeepest) {
+  if (builderSlots >= 3 && isDistinctDeepest) {
     wave.push({ slot: 3, track: 'schedule_deep_floor', seed: deepestFloor, allowProofs: false });
   }
-  while (wave.length < n) {
+  while (wave.length < builderSlots) {
     const useBreed = Boolean(nearTerm) && wave.length % 2 === 1;
     wave.push({
       slot: wave.length + 1,
@@ -575,34 +591,61 @@ export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archi
       allowProofs: false,
     });
   }
+  for (let i = 0; i < scoutCount; i++) {
+    wave.push({
+      slot: wave.length + 1,
+      track: 'literature_scout',
+      seed: null,
+      allowProofs: false,
+      provider: cleanProviders.length ? cleanProviders[i % cleanProviders.length] : null,
+      tools: ['web_search', 'scibot'],
+    });
+  }
   return wave;
 }
 
 /**
- * Starling v0.5.4 No-Proof-Escape-Hatch Builder Prompt.
- * Explicitly bans premature impossibility proofs from builder/explorer agents and requires
- * verified code + (realized, opFloor, gap, sha256) telemetry on every report.
+ * Starling v0.5.4/v0.5.5 No-Proof-Escape-Hatch Builder & Literature Scout Prompt.
+ * Explicitly bans premature impossibility proofs from builder/explorer agents, requires
+ * verified code + (realized, opFloor, gap, sha256) telemetry, and equips `literature_scout`
+ * tracks with native web search + `scibot` CLI scientific-paper retrieval.
  */
-export function buildBreakthroughDispatchPrompt({ track, goal, seed = null, forbiddenMenu = '' } = {}) {
+export function buildBreakthroughDispatchPrompt({
+  track,
+  goal,
+  seed = null,
+  forbiddenMenu = '',
+  scoutProvider = '',
+  scibotBin = 'scibot',
+} = {}) {
   const requestedTrack = String(track ?? '').trim() || 'alien_clean_slate';
   const effectiveTrack = ((requestedTrack === 'breed_low_floor' || requestedTrack === 'schedule_deep_floor') && !seed)
     ? 'alien_clean_slate'
     : requestedTrack;
   const cleanGoal = String(goal ?? '').trim();
   const cleanForbidden = String(forbiddenMenu ?? '').trim();
+  const cleanProvider = String(scoutProvider ?? '').trim();
+  const cleanScibot = String(scibotBin ?? '').trim() || 'scibot';
   const lines = [
     `[phase: explore] BREAKTHROUGH WAVE (${effectiveTrack.toUpperCase()})`,
     `Goal: ${cleanGoal}`,
     'HARD RULES (ANTI-SELF-SABOTAGE):',
-    '1. NO IMPOSSIBILITY OR LOWER-BOUND PROOFS. Builders ship runnable code and verified score/floor drops only — an incomplete sweep never proves a family impossible.',
-    '2. Report exact telemetry on every verified candidate: realized score, opFloor, gap = |realized - opFloor|, and sha256.',
+    '1. NO IMPOSSIBILITY OR LOWER-BOUND PROOFS. Ship actionable mechanisms, runnable code, or verified score/floor drops only — an incomplete sweep never proves a family impossible.',
   ];
-  if (effectiveTrack === 'breed_low_floor' && seed) {
-    lines.push(`3. BREED SEED: Start from ${seed.artifactPath || seed.id || 'selected low-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}, gap=${seed.gap ?? 'n/a'}). Shave the remaining gap + ops to beat the current global frontier.`);
-  } else if (effectiveTrack === 'schedule_deep_floor' && seed) {
-    lines.push(`3. SCHEDULE DEEP FLOOR: Start from ${seed.artifactPath || seed.id || 'deepest-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}) and collapse its setup/scheduling gap.`);
+  if (effectiveTrack === 'literature_scout') {
+    lines.push(
+      `2. RESEARCH TOOLS${cleanProvider ? ` (${cleanProvider})` : ''}: Combine your harness's native web search with ${cleanScibot} CLI (${cleanScibot} search "<query>", ${cleanScibot} present <dois>, ${cleanScibot} read <doi>, ${cleanScibot} similar "<query>") to retrieve foundational papers, classical algorithms, and hardware/compiler techniques.`,
+      `3. OUTPUT CONTRACT: Post ONLY concrete, novel, actionable leads (exact mechanism + estimated gain + paper/URL citation) for the builders${cleanForbidden ? `; skip already-exhausted approaches (${cleanForbidden})` : ''}. Zero generic blog summaries.`,
+    );
   } else {
-    lines.push(`3. ALIEN CLEAN-SLATE: Do NOT copy or micro-tune the baseline menu${cleanForbidden ? ` (${cleanForbidden})` : ''}. Test a genuinely different representation/algorithm.`);
+    lines.push('2. Report exact telemetry on every verified candidate: realized score, opFloor, gap = |realized - opFloor|, and sha256.');
+    if (effectiveTrack === 'breed_low_floor' && seed) {
+      lines.push(`3. BREED SEED: Start from ${seed.artifactPath || seed.id || 'selected low-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}, gap=${seed.gap ?? 'n/a'}). Shave the remaining gap + ops to beat the current global frontier.`);
+    } else if (effectiveTrack === 'schedule_deep_floor' && seed) {
+      lines.push(`3. SCHEDULE DEEP FLOOR: Start from ${seed.artifactPath || seed.id || 'deepest-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}) and collapse its setup/scheduling gap.`);
+    } else {
+      lines.push(`3. ALIEN CLEAN-SLATE: Do NOT copy or micro-tune the baseline menu${cleanForbidden ? ` (${cleanForbidden})` : ''}. Test a genuinely different representation/algorithm.`);
+    }
   }
   return lines.join('\n');
 }

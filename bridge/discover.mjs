@@ -24,7 +24,7 @@ export const DISCOVERY_ROLES = Object.freeze({
   librarian: {
     name: 'librarian',
     phase: 'verify',
-    brief: 'Check external literature/databases (PubMed/arXiv/patents) before any conjecture earns novelty credit.',
+    brief: 'Check external literature/databases (native web search + scibot CLI + PubMed/arXiv/patents) before any conjecture earns novelty credit.',
   },
   red_team: {
     name: 'red-team',
