@@ -168,7 +168,8 @@ function outcomeOf(item, card) {
  * Never two items for one card and head; an item nobody settled (its judge ran `work done` without a
  * verdict, or left) reopens for another bird.
  */
-export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '' } = {}) {
+export function reconcileReviews(store, entry, requests, { workers = [], events = [], lead = '', reservedJudges = [] } = {}) {
+  const reserved = new Set([...(entry.reservedJudges || []), ...reservedJudges].map(handleOf).filter(Boolean));
   const board = (entry.stage.board || []).filter(card => card?.id && !card.workType);
   const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
   const waiting = new Map(board.filter(card => needsReviewer(card, { agents, lead, requests })).map(card => [reviewKey(card), card]));
@@ -255,8 +256,13 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
         changed = true;
       }
       // Everyone who worked on the card is out, whenever they joined it.
+      // v0.5.2: also exclude reserved standby judges (e.g. Phase-3 isolated judges) when another reviewer exists.
       const authors = [...new Set([card.ownerId, ...(card.contributors || [])].map(handleOf).filter(Boolean))];
+      const hasUnreserved = workers.some(w => !authors.includes(w.handle) && !reserved.has(w.handle) && !exhausted(w));
       for (const handle of authors) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+      if (hasUnreserved) {
+        for (const handle of reserved) if (handle !== item.requestedBy && !item.excluded.includes(handle)) { item.excluded.push(handle); changed = true; }
+      }
       // A later frame can identify a contributor after an invitation was reserved or sent.
       // Release the reservation and its delivery evidence together before choosing a new judge.
       if (holds(item) && item.assignedTo && (authors.includes(item.assignedTo)
@@ -276,7 +282,11 @@ export function reconcileReviews(store, entry, requests, { workers = [], events 
         swarm: entry.id, startedAt: entry.goal?.startedAt ?? null, requestedBy: owner, thread: card.thread, type: 'review',
         body: `Review: ${cardTitle(card)}`,
       });
-      item.excluded = [...new Set([owner, ...(card.contributors || []).map(handleOf)].filter(Boolean))].filter(handle => handle !== owner);
+      const baseExcluded = [...new Set([owner, ...(card.contributors || []).map(handleOf)].filter(Boolean))].filter(handle => handle !== owner);
+      const hasUnreserved = workers.some(w => w.handle !== owner && !baseExcluded.includes(w.handle) && !reserved.has(w.handle) && !exhausted(w));
+      item.excluded = hasUnreserved
+        ? [...new Set([...baseExcluded, ...[...reserved].filter(h => h !== owner)])]
+        : baseExcluded;
       item.review = { key, card: cardKey(card), cardId: card.id, head: card.head || null, title: cardTitle(card) };
       item.header = `Review request [card: ${cardKey(card)}]${card.head ? ` [head: ${card.head}]` : ''}`;
       item.body = reviewInvitation({ entry, card, lead, events, id: item.id }).split('\n').slice(1).join('\n');

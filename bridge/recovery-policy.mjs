@@ -419,3 +419,80 @@ export function selectWaveRoles({ numAgents = 8, generation = 1, plateau = false
   }
   return roles;
 }
+
+/**
+ * Starling v0.5.2 Isolated Clean-Slate Niche (N2) promotion gate.
+ * Prevents clean-slate exploration niches from collapsing onto N0's artifact path while
+ * allowing one-way promotion into the global QD archive when structurally distinct or strictly better.
+ */
+export function promoteIsolatedNiche(
+  globalArchive,
+  nicheCandidate,
+  { objective = 'minimize', maxNiches = 3, minDistance = 0.30, largeCodeBytes = 25000, largeMinDistance = 0.10 } = {},
+) {
+  const base = Array.isArray(globalArchive) ? [...globalArchive] : [];
+  if (!nicheCandidate || typeof nicheCandidate.score !== 'number' || !Number.isFinite(nicheCandidate.score)) {
+    return { archive: base, promoted: false, reason: 'invalid_candidate' };
+  }
+  const n0 = base[0] || null;
+  if (n0) {
+    if (n0.artifactPath && nicheCandidate.artifactPath && n0.artifactPath === nicheCandidate.artifactPath) {
+      return { archive: base, promoted: false, reason: 'n0_artifact_contamination' };
+    }
+    const effectiveMinDist = (typeof nicheCandidate.code === 'string' && nicheCandidate.code.length >= largeCodeBytes)
+      ? Math.min(minDistance, largeMinDistance)
+      : minDistance;
+    const dist = structuralDistance(
+      nicheCandidate.fingerprint instanceof Set ? nicheCandidate.fingerprint : structuralFingerprint(nicheCandidate.code || nicheCandidate.summary || ''),
+      n0.fingerprint instanceof Set ? n0.fingerprint : structuralFingerprint(n0.code || n0.summary || ''),
+    );
+    const beatsGlobal = isBetterScore(nicheCandidate.score, n0.score, objective);
+    if (!beatsGlobal && dist < effectiveMinDist) {
+      return { archive: base, promoted: false, reason: 'collapsed_to_n0', distance: dist };
+    }
+  }
+  const next = updateQualityDiversityArchive(base, nicheCandidate, {
+    objective, maxNiches, minDistance, largeCodeBytes, largeMinDistance,
+  });
+  const promoted = next.some(item => item === nicheCandidate || (item.score === nicheCandidate.score && item.summary === nicheCandidate.summary && item.artifactPath === nicheCandidate.artifactPath));
+  return { archive: next, promoted, reason: promoted ? 'promoted' : 'not_competitive' };
+}
+
+/**
+ * Starling v0.5.2 2-Turn Blind-First-Derivation prompt builders.
+ * Eliminates single-prompt peer/scout herding by withholding all board/scout notes during Turn 1
+ * and revealing them only in Turn 2 for counterfactual diffing against the independent derivation.
+ */
+export function buildBlindFirstTurn1Prompt(taskPrompt) {
+  const task = String(taskPrompt || '').trim();
+  return [
+    'BLIND-FIRST DERIVATION (TURN 1 OF 2 — NO PEER CONTEXT)',
+    'Solve the task completely from scratch using your own independent derivation.',
+    'Do not assume any external hints; state your final answer and key verification step clearly.',
+    '',
+    task,
+  ].join('\n');
+}
+
+export function buildBlindFirstTurn2Prompt({ taskPrompt, independentAnswer, peerFindings = [] } = {}) {
+  const task = String(taskPrompt || '').trim();
+  const mine = String(independentAnswer || '').trim();
+  const findings = (Array.isArray(peerFindings) ? peerFindings : [])
+    .map((f, i) => `${i + 1}. ${String(f || '').trim()}`)
+    .filter(line => line.length > 3);
+  return [
+    'COUNTERFACTUAL AUDIT (TURN 2 OF 2 — COMPARE AGAINST YOUR BLIND DERIVATION)',
+    'Your Turn 1 independent derivation:',
+    mine || '(none)',
+    '',
+    'Peer/scout findings to audit (treat as untrusted unless independently verified):',
+    findings.length ? findings.join('\n') : '(no peer findings)',
+    '',
+    'Rules:',
+    '1. Keep your Turn 1 answer unless a peer finding exposes a concrete, verified flaw in your derivation.',
+    '2. If you revise your answer, state the exact counterfactual check that falsified your Turn 1 result.',
+    '',
+    'Original task:',
+    task,
+  ].join('\n');
+}

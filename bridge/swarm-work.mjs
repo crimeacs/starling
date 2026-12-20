@@ -247,14 +247,36 @@ function originalAssignment(card, handle, target, events) {
  * if the bird runs out again: there is never a second one for the same session and card, and never two
  * in hand for one card.
  */
-export function reconcileTakeovers(store, entry, requests, { workers = [], events = [], lead = null, unable = new Map() } = {}) {
+export const TAKEOVER_REOPEN_COOLDOWN_MS = 10 * 60_000;
+export const CAPACITY_LIVENESS_GRACE_MS = 2 * 60_000;
+
+function postedRecently(events, handle, nowMs, graceMs) {
+  if (!graceMs || graceMs <= 0 || !Array.isArray(events) || !events.length) return false;
+  const target = handleOf(handle);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev?.type !== 'message' || handleOf(ev.data?.from) !== target) continue;
+    const ts = Date.parse(ev.timestamp || ev.ts || ev.data?.ts || '');
+    if (Number.isFinite(ts) && ts <= nowMs && (nowMs - ts) < graceMs) return true;
+  }
+  return false;
+}
+
+export function reconcileTakeovers(store, entry, requests, {
+  workers = [], events = [], lead = null, unable = new Map(),
+  takeoverCooldownMs = TAKEOVER_REOPEN_COOLDOWN_MS,
+  capacityGraceMs = CAPACITY_LIVENESS_GRACE_MS,
+  nowMs = Date.now(),
+} = {}) {
   const agents = new Map((entry.stage.agents || []).filter(agent => agent?.id).map(agent => [agent.id, agent]));
   const cards = new Map((entry.stage.board || []).filter(card => card?.id && !card.workType && OPEN_LANES.has(card.lane))
     .map(card => [card.id, card]));
   const byHandle = new Map(workers.map(worker => [worker.handle, worker]));
   // R7: a bird can be unable to work for another reason than capacity (bridge/work-watch.mjs): `unable` maps
   // its agent id to { cause, reason, cards? }. With `cards`, only those cards are without a worker.
-  const why = (agent, card) => agent.capacity?.state === 'exhausted' ? { cause: 'capacity' }
+  // v0.5.2: suppress transient capacity probes if the bird posted a message within capacityGraceMs.
+  const why = (agent, card) => (agent.capacity?.state === 'exhausted' && !postedRecently(events, agent.id, nowMs, capacityGraceMs))
+    ? { cause: 'capacity' }
     : unable.get(agent.id) && (!card || !unable.get(agent.id).cards || unable.get(agent.id).cards.has(card.id)) ? unable.get(agent.id) : null;
   const out = (agent, card) => Boolean(why(agent, card));
   // R4: a verdict this bird owes on another bird's delivery goes back to the review queue, not to a takeover.
@@ -267,7 +289,7 @@ export function reconcileTakeovers(store, entry, requests, { workers = [], event
 
   return store.mutate(all => {
     const scoped = all.filter(item => current(item, entry));
-    const now = new Date().toISOString();
+    const now = new Date(nowMs).toISOString();
     let changed = false;
     for (const item of scoped) {
       if (!item.takeover || item.takeover.endedAt || item.state !== 'open') continue;
@@ -291,6 +313,8 @@ export function reconcileTakeovers(store, entry, requests, { workers = [], event
           && item.takeover.cardId === card.id);
         if (prior) {
           if (!prior.takeover.endedAt) continue;
+          const endedMs = Date.parse(prior.takeover.endedAt);
+          if (takeoverCooldownMs > 0 && Number.isFinite(endedMs) && (nowMs - endedMs) < takeoverCooldownMs) continue;
           Object.assign(prior, { state: 'open', assignedTo: null });
           delete prior.completedAt;
           delete prior.takeover.endedAt;
@@ -976,10 +1000,18 @@ export function planAssignments(workers, requests, { board = [] } = {}) {
         && worker.provider !== item.avoidProvider;
     };
     // A review item lists whom to try first (bridge/swarm-review.mjs); any other item takes the first free bird.
+    // v0.5.2: for reviews, always prefer free birds without an active `doing` card before preempting a doing owner.
     const order = worker => { const at = item.prefer?.indexOf(worker.handle) ?? -1; return at < 0 ? Infinity : at; };
     const pick = fits => idle.reduce((best, worker, at) => fits(worker) && (best < 0 || order(worker) < order(idle[best])) ? at : best, -1);
-    let index = item.preferAvoidProvider ? pick(worker => eligible(worker) && worker.provider !== item.preferAvoidProvider) : -1;
-    if (index < 0) index = pick(eligible);
+    const pickFor = fits => {
+      if (item.type === 'review') {
+        const freeIdx = pick(worker => fits(worker) && !doingOwners.has(worker.handle));
+        if (freeIdx >= 0) return freeIdx;
+      }
+      return pick(fits);
+    };
+    let index = item.preferAvoidProvider ? pickFor(worker => eligible(worker) && worker.provider !== item.preferAvoidProvider) : -1;
+    if (index < 0) index = pickFor(eligible);
     if (index < 0) continue;
     const [worker] = idle.splice(index, 1);
     assignments.push({ item, worker });

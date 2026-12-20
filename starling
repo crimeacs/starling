@@ -2408,6 +2408,7 @@ async function cmdEnd(args) {
   let withRetro = false;
   let waitSummarySec = 0;
   let withMaintainerFix = false;
+  let stopWorkers = false;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === '--wait-summary') waitSummarySec = Math.min(600, Math.max(0, Number(args[++i]) || 0));
@@ -2416,13 +2417,14 @@ async function cmdEnd(args) {
     else if (tok === '--as' || tok === '--from') asHandle = String(args[++i] || '').replace(/^@/, '');
     else if (tok === '--undo' || tok === '--reopen') undo = true;
     else if (tok === '--force') force = true;
+    else if (tok === '--stop') stopWorkers = true;
     else if (tok === '--with-retro') withRetro = true;
     else if (tok === '--maintainer-fix') { withRetro = true; withMaintainerFix = true; }
     else if (!tok.startsWith('--') && !swarmId) swarmId = tok.trim().toLowerCase();
   }
   swarmId ||= swarmOfCwd();
   if (!swarmId) {
-    throw new Error('Usage: ./starling end [--swarm <id>] [--reason "..."] [--as <handle>] [--undo] (--swarm may be left out when run from the swarm\'s folder)');
+    throw new Error('Usage: ./starling end [--swarm <id>] [--reason "..."] [--as <handle>] [--stop] [--undo] (--swarm may be left out when run from the swarm\'s folder)');
   }
   if (swarmId === 'starling' && !force) {
     throw new Error('Refusing to end the default "starling" home swarm without --force');
@@ -2549,6 +2551,32 @@ async function cmdEnd(args) {
   } else if (endSummary?.error) console.error(`End summary could not be written: ${endSummary.error}`);
   // The lead or integrator that ended the swarm is reading this output: it is asked here.
   if (askHere) console.error(`\n${askHere}`);
+  // v0.5.2: `--stop` cleanly stops all live hcom workers for this swarm (never touching Antigravity apps).
+  let stoppedWorkers;
+  let remainingRunning = stillRunning;
+  if (stopWorkers && deliverTo.length) {
+    const { stopBird } = await import('./bridge/bird-stop.mjs');
+    let roster = null;
+    try { roster = JSON.parse(execHcomFastSync(['list', '--json'])); } catch {}
+    stoppedWorkers = [];
+    if (roster) {
+      const stoppedSet = new Set();
+      for (const handle of deliverTo) {
+        if (asHandle && handle === asHandle) continue;
+        try {
+          const receipt = stopBird({
+            runtimeDir: RUNTIME_DIR, handle, swarm: swarmId, by: asHandle || 'operator', roster, dryRun: false,
+            hcomStop: name => execHcomFastSync(['stop', name], { timeout: 15000 }),
+          });
+          stoppedWorkers.push({ handle, stopped: !receipt.hcom.some(r => r.error), receipt });
+          if (!receipt.hcom.some(r => r.error)) stoppedSet.add(handle);
+        } catch (err) {
+          stoppedWorkers.push({ handle, stopped: false, error: String(err?.message || err).slice(0, 200) });
+        }
+      }
+      remainingRunning = stillRunning.filter(m => !stoppedSet.has(m.handle));
+    }
+  }
   console.log(JSON.stringify({
     ok: true,
     swarm: swarmId,
@@ -2561,8 +2589,9 @@ async function cmdEnd(args) {
     discoveries,
     ...(retrospective ? { retrospective } : {}),
     ...(maintainerFix ? { maintainerFix } : {}),
-    stillRunning,
-    note: stillRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
+    ...(stoppedWorkers ? { stoppedWorkers } : {}),
+    stillRunning: remainingRunning,
+    note: remainingRunning.length ? 'Processes were left untouched; members listed in stillRunning are still alive.' : undefined,
   }, null, 2));
 }
 

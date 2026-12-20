@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.2 (2026-12-20)
+
+- **Review Preemption Protection & Reserved Judges (`bridge/swarm-work.mjs`, `bridge/swarm-review.mjs`):** `planAssignments` now always routes `review` items to free birds without an active `doing` card before falling back to `doingOwners` (stopping active explorers from being repeatedly preempted by preferred-judge lock-in). `reconcileReviews` now supports `reservedJudges` (on `entry.reservedJudges` or options) to keep standby Phase-3 judges out of intermediate auto-reviews when unreserved reviewers exist.
+- **Takeover Storm Cooldown & Active-Shipper Capacity Guard (`bridge/swarm-work.mjs`):** `reconcileTakeovers` now enforces a `10m` reopen cooldown (`TAKEOVER_REOPEN_COOLDOWN_MS`) on withdrawn takeovers (stopping duplicate takeover retry storms from flickering prompts/probes) and suppresses transient capacity takeovers when the bird posted a message within `2m` (`CAPACITY_LIVENESS_GRACE_MS`).
+- **Isolated Clean-Slate Niche Gate & 2-Turn Blind-First-Derivation (`bridge/recovery-policy.mjs`):** Added `promoteIsolatedNiche()` (prevents clean-slate `N2` niches from collapsing onto `N0`'s artifact path while allowing one-way promotion) and `buildBlindFirstTurn1Prompt()` / `buildBlindFirstTurn2Prompt()` (enforcing a 2-turn architectural split that eliminates single-prompt peer/scout herding).
+- **Clean Worker Shutdown on Swarm End (`starling`):** Added `--stop` to `./starling end` to cleanly retire all live hcom workers in the swarm (leaving Antigravity apps untouched) and report `stoppedWorkers` alongside updated `stillRunning`.
+
 ## v0.5.1 (2026-12-19)
 
 - **No-Op / Duplicate-SHA Eval Rejection & Reasoning-Truncation Recovery (`bridge/open-worker.mjs`):** `runOpenWorker` now hashes `seedCode` and evaluated candidates to reject identical no-op submissions before burning eval slots, recovers from `finish_reason: "length"` reasoning truncations instead of exiting silently, and raises default `maxTokens` to `8192`.
