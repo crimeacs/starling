@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.5 (2026-12-20)
+
+- **First-Class Cross-Provider Literature Scouts (`bridge/recovery-policy.mjs`, `bridge/discover.mjs`):** Added opt-in `includeLiteratureScout` + `scoutProviders` to `selectBreakthroughWave()` (allocating 1–2 cross-provider `literature_scout` slots with `tools: ['web_search', 'scibot']` without starving builder slots) and a dedicated `literature_scout` prompt in `buildBreakthroughDispatchPrompt()` combining each harness's native web search with the `scibot` CLI (`search`, `present`, `read`, `similar`). Updated `DISCOVERY_ROLES.librarian` to reference `scibot` alongside PubMed/arXiv/web search.
+
 ## v0.5.4 (2026-12-20)
 
 - **Autonomous Breakthrough Breeding & Anti-Self-Sabotage Prompts (`bridge/recovery-policy.mjs`):** Added `rankBreedableCandidates()` (prioritizes sub-frontier `opFloor` candidates with small scheduling gaps instead of discarding them when raw score loses to `globalBest`), `selectBreakthroughWave()` (pairs `breed_low_floor`, `alien_clean_slate`, and `schedule_deep_floor` tracks with `allowProofs: false`), and `buildBreakthroughDispatchPrompt()` (bans premature impossibility proofs from builders and enforces `realized / opFloor / gap / sha256` telemetry).

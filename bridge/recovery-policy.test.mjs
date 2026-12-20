@@ -360,3 +360,35 @@ test('v0.5.4: selectBreakthroughWave pairs breed_low_floor + alien_clean_slate +
   // Non-finite numAgents safely clamps to 1 (no infinite loop)
   assert.equal(selectBreakthroughWave({ numAgents: Infinity, globalBest: null, archive: [] }).length, 1);
 });
+
+test('v0.5.5: selectBreakthroughWave allocates cross-provider literature_scout tracks with web + scibot tools without starving builders', () => {
+  const archive = [
+    { id: 'late-880', score: 880, opFloor: 873.33, artifactPath: '/tmp/late_880.py' },
+    { id: 'deep-864', score: 1030, opFloor: 864.0, artifactPath: '/tmp/deep_864.py' },
+  ];
+  // n=1: never starves the sole builder slot
+  const w1 = selectBreakthroughWave({ numAgents: 1, globalBest: { score: 877 }, archive, includeLiteratureScout: true });
+  assert.deepEqual(w1.map(w => w.track), ['breed_low_floor']);
+
+  // n=4: 2 builders + 2 cross-provider literature scouts (claude + codex)
+  const w4 = selectBreakthroughWave({ numAgents: 4, globalBest: { score: 877 }, archive, includeLiteratureScout: true });
+  assert.deepEqual(w4.map(w => w.track), ['breed_low_floor', 'alien_clean_slate', 'literature_scout', 'literature_scout']);
+  assert.deepEqual(w4.slice(2).map(w => w.provider), ['claude', 'codex']);
+  assert.equal(w4.slice(2).every(w => w.seed === null && w.allowProofs === false && w.tools.includes('scibot') && w.tools.includes('web_search')), true);
+
+  // n=5: includes schedule_deep_floor + 2 cross-provider scouts
+  const w5 = selectBreakthroughWave({ numAgents: 5, globalBest: { score: 877 }, archive, includeLiteratureScout: true });
+  assert.deepEqual(w5.map(w => w.track), ['breed_low_floor', 'alien_clean_slate', 'schedule_deep_floor', 'literature_scout', 'literature_scout']);
+
+  // Literature scout prompt wires native web search + scibot CLI
+  const pScout = buildBreakthroughDispatchPrompt({
+    track: 'literature_scout',
+    goal: 'Break <855',
+    scoutProvider: 'claude',
+    forbiddenMenu: 'generic 1000-cyc blogs',
+  });
+  assert.match(pScout, /BREAKTHROUGH WAVE \(LITERATURE_SCOUT\)/);
+  assert.match(pScout, /scibot search/);
+  assert.match(pScout, /native web search/);
+  assert.match(pScout, /generic 1000-cyc blogs/);
+});
