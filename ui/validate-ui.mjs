@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { normalizeTokens, tokenMix, tokenSummary, tokenHover, swarmTokens, formatTokens } from './swarm-ui.mjs';
 import { mountSwarm, normalizeModel, renderSwarmMarkup, agentKey, STATE_LABELS, evidenceTone, filterAgents, formatAge, nextAction, handoffPending, goalWorkedLabel, STALE_AFTER_MS, activityFeed, richText } from './swarm-ui.mjs';
 import { createDemoModel } from './demo-model.mjs';
-import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
+import { starlingShapes, renderStarlingSvg, drawStarling, starlingDetail, starlingPalette, setStarlingPlumage, resolveVariant, STARLING_ART, VARIANTS, EXPRESSIONS } from './starling.mjs';
 import { renderEndSummary } from './end-summary.mjs';
 import { toRussian, translateCanvasText, WORDS } from './i18n.mjs';
 
@@ -652,10 +652,14 @@ test('kanban #1529: an unowned or threadless card releases the previous card\'s 
 // ---------------- Multi-swarm tabs (#1747): the real cockpit-client.mjs in a stub page ----------------
 /** Runs ui/cockpit-client.mjs unmodified except for its imports, with stub DOM/stage/view/timers
  * passed in as parameters (no globals touched, no timers left running). */
-async function loadCockpit({ snapshot, search = '', stored = null, elements = {}, mount = null, stage = null, win = null }) {
+async function loadCockpit({ snapshot, search = '', stored = null, elements = {}, mount = null, stage = null, win = null, fetchImpl = null, eventSourceImpl = null }) {
   const source = readFileSync(new URL('./cockpit-client.mjs', import.meta.url), 'utf8').replace(/^import .*$/gm, '')
     + `\nreturn { get active() { return activeSwarmId; }, get latest() { return latestSnap; }, get selected() { return selectedAgentId; },
       get focused() { return focusedCardId; }, get replay() { return replayMode; }, get lastSeen() { return lastSeenLiveSeq; },
+      get lastSeenGen() { return lastSeenGen; }, get lastSeenCursor() { return lastSeenCursor; },
+      get lastSseAt() { return lastSseAt; }, set lastSseAt(v) { lastSseAt = v; },
+      get sse() { return document.body.dataset.sse; }, get es() { return es; },
+      pollLiveWatchdog(force = false) { return pollLiveWatchdog(force); },
       get stallStrip() { return stallStrip; }, get helpBoard() { return helpBoardEl; }, get maintainerPanel() { return maintainerPanelEl; },
       enterReplay(i) { replaySnap = latestSnap; replayMode = true; stepReplayTo(i, false); }, exitReplay() { stopReplayAndReturnLive(); } };`;
   const mk = () => new Proxy(function () {}, { get: (t, k) => k === 'dataset' || k === 'style' ? (t[k] ||= {}) : k in t ? t[k]
@@ -665,7 +669,8 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const tabs = { hidden: true, innerHTML: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
     querySelectorAll() { return [...this.innerHTML.matchAll(/data-swarm-id="([^"]*)"/g)].map(m => ({ dataset: { swarmId: decode(m[1]) }, focus() {} })); } };
   const els = { 'swarm-tabs': tabs, ...elements };
-  const document = new Proxy({}, { get: (_, k) => k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null
+  const body = { dataset: {}, append() {} };
+  const document = new Proxy({}, { get: (_, k) => k === 'body' ? body : k === 'getElementById' ? id => (els[id] ||= mk()) : k === 'activeElement' ? null
     : k === 'createElement' ? tag => (tag === 'dialog' ? Object.assign(mk(), { open: false })
       : ['section', 'button', 'aside'].includes(tag) ? Object.assign(mk(), { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }) : mk()) : mk() }); // a dialog starts closed, as in a browser
   const store = new Map(stored ? [['starling:swarm', stored]] : []);
@@ -677,20 +682,21 @@ async function loadCockpit({ snapshot, search = '', stored = null, elements = {}
   const setTimeout = fn => { timers.set(nextTimer, fn); return nextTimer++; };
   const clearTimeout = id => timers.delete(id);
   const listeners = {};
-  class EventSource { addEventListener(type, fn) { listeners[type] = fn; } }
+  class DefaultEventSource { addEventListener(type, fn) { listeners[type] = fn; } }
+  const EventSource = eventSourceImpl ? eventSourceImpl(listeners) : DefaultEventSource;
   const stageUpdates = [], viewCalls = []; let onSelect;
   const mountFlockStage = (_canvas, callbacks) => { onSelect = callbacks.onSelect; return { update(model, opts = {}) { stageUpdates.push({ model, opts }); }, select() {}, ...stage }; };
   const mountSwarm = (_root, model) => { viewCalls.push(['mount', model]); if (mount) return mount(model); return { update(m) { viewCalls.push(['update', m]); }, select() {}, focusCard(o) { viewCalls.push(['focusCard', o]); } }; };
   const summaryUpdates = [];
   const mountEndSummary = () => ({ update(stageModel, opts = {}) { summaryUpdates.push({ stage: stageModel, opts }); }, state: () => ({}) });
   const posts = [];
-  const fetch = async (url, init) => {
+  const fetch = fetchImpl || (async (url, init) => {
     if (init?.method === 'POST') {
       posts.push([String(url), JSON.parse(init.body || '{}')]);
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
     }
     return { ok: true, status: 200, json: async () => snapshot };
-  };
+  });
   const AsyncFunction = (async () => {}).constructor;
   const names = ['mountEndSummary', 'mountSwarm', 'renderStarlingSvg', 'mountFlockStage', 'goalWorkedLabel', 'document', 'window', 'localStorage', 'sessionStorage', 'location', 'history',
     'fetch', 'EventSource', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame'];
@@ -3028,6 +3034,143 @@ test('cockpit-client SSE anti-thrash: localized DOM mutations do not rebuild swa
   assert.equal(tabs.writes, 1, 'empty reset triggers re-render on next snapshot');
   assert.equal(hbSpy.writes, 0, 'unchanged helpBoard still stays untouched');
   assert.equal(mpSpy.writes, 1, 'changed maintainerPanel updates on new data');
+});
+
+test('cockpit-client XSS guards: updatePeekCard escapes c.state and renderMaintainerPanel validates prUrl scheme', async () => {
+  const snap = swarmSnapshot();
+  snap.swarms[0].stage.agents[0].children = [
+    { name: 'sub "one"', state: '"><img src=x onerror=window.__xss=1>' },
+  ];
+  const badBranches1 = [
+    { branch: 'b-js', prState: 'open', prUrl: 'javascript:alert(1)', subject: 'js' },
+    { branch: 'b-js-cap', prState: 'open', prUrl: 'JAVASCRIPT:alert(1)', subject: 'jscap' },
+    { branch: 'b-data', prState: 'open', prUrl: 'data:text/html,<script>alert(1)</script>', subject: 'data' },
+    { branch: 'b-proto-rel', prState: 'open', prUrl: '//evil.example/pr/1', subject: 'protorel' },
+  ];
+  const badBranches2 = [
+    { branch: 'b-backslash', prState: 'open', prUrl: '/\\evil.example/pr/1', subject: 'bs' },
+    { branch: 'b-no-slashes', prState: 'open', prUrl: 'https:evil.example', subject: 'noslash' },
+  ];
+  const okBranches = [
+    { branch: 'b-https', prState: 'open', prUrl: 'https://github.com/org/repo/pull/1', subject: 'ok-https' },
+    { branch: 'b-http', prState: 'open', prUrl: 'http://localhost:8080/pr/2', subject: 'ok-http' },
+    { branch: 'b-rel', prState: 'open', prUrl: '/prs/12', subject: 'ok-rel' },
+  ];
+  const baseMaintainer = branches => ({ swarmsAudited: 1, openPrsCount: 1, queuedPrsCount: 0, hotspots: [], activeJobs: {}, branches });
+  snap.maintainer = baseMaintainer(badBranches1);
+  const page = await loadCockpit({ snapshot: snap });
+  page.select('a');
+  const subsHtml = page.els['peek-subs'].innerHTML;
+  assert.doesNotMatch(subsHtml, /<img\b/i, 'c.state cannot break out of title attribute');
+  assert.ok(subsHtml.includes('&quot;&gt;&lt;img src=x onerror=window.__xss=1&gt;'));
+  assert.ok(subsHtml.includes('sub &quot;one&quot;'));
+
+  const hrefsOf = html => [...html.matchAll(/href="([^"]*)"/g)].map(m => m[1]);
+  assert.deepEqual(hrefsOf(page.api.maintainerPanel.innerHTML), [], 'javascript/data/protocol-relative URLs render no links');
+  assert.doesNotMatch(page.api.maintainerPanel.innerHTML, /javascript:|data:text\/html|\/\/evil\.example/i);
+
+  page.send('snapshot', { ...snap, maintainer: baseMaintainer(badBranches2) });
+  assert.deepEqual(hrefsOf(page.api.maintainerPanel.innerHTML), [], 'backslash and slashless-scheme URLs render no links');
+  assert.doesNotMatch(page.api.maintainerPanel.innerHTML, /\/\\evil\.example|https:evil\.example/i);
+
+  page.send('snapshot', { ...snap, maintainer: baseMaintainer(okBranches) });
+  assert.deepEqual(hrefsOf(page.api.maintainerPanel.innerHTML), [
+    'https://github.com/org/repo/pull/1',
+    'http://localhost:8080/pr/2',
+    '/prs/12',
+  ], 'only https://, http://, and single-slash relative paths render as links');
+});
+
+test('resolveVariant ignores Object.prototype keys and normalizeModel rejects invalid variants', () => {
+  for (const key of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty', null, undefined, {}]) {
+    assert.equal(resolveVariant(key), 'copper', `resolveVariant(${String(key)}) falls back to copper`);
+    assert.deepEqual(starlingPalette(key), starlingPalette('copper'));
+    assert.match(renderStarlingSvg({ variant: key, size: 24 }), /<svg\b/);
+  }
+  assert.equal(resolveVariant('claude'), 'copper');
+  assert.equal(resolveVariant('antigravity'), 'cobalt');
+  assert.equal(resolveVariant('codex'), 'jade');
+  assert.equal(resolveVariant('jade'), 'jade');
+  const model = normalizeModel({ agents: [{ id: 'a1', provider: 'Codex', variant: '__proto__' }] });
+  assert.equal(model.agents[0].variant, 'jade', 'invalid variant falls back to variantForProvider');
+});
+
+test('cockpit-client enforces gen/cursor monotonicity and refreshes lastSseAt on ping/heartbeat', async () => {
+  const initial = { ...swarmSnapshot(), gen: 2, cursor: 50 };
+  let fetchCount = 0;
+  let nextHttpSnap = initial;
+  const page = await loadCockpit({
+    snapshot: initial,
+    fetchImpl: async () => {
+      fetchCount++;
+      return { ok: true, status: 200, json: async () => nextHttpSnap };
+    },
+    eventSourceImpl: listeners => class MockES {
+      static OPEN = 1;
+      static CLOSED = 2;
+      constructor() { this.readyState = 1; }
+      addEventListener(type, fn) { listeners[type] = fn; }
+      close() { this.readyState = 2; }
+    },
+  });
+  assert.equal(page.api.lastSeenGen, 2);
+  assert.equal(page.api.lastSeenCursor, 50);
+
+  // Older cursor within same gen is dropped.
+  page.send('snapshot', { ...swarmSnapshot(), gen: 2, cursor: 40, swarms: [{ ...initial.swarms[0], goal: { headline: 'STALE_CURSOR' } }] });
+  assert.equal(page.api.lastSeenCursor, 50);
+  assert.notEqual(page.api.latest.goal.headline, 'STALE_CURSOR');
+
+  // Older gen is dropped even with higher cursor.
+  page.send('snapshot', { ...swarmSnapshot(), gen: 1, cursor: 99, swarms: [{ ...initial.swarms[0], goal: { headline: 'STALE_GEN' } }] });
+  assert.equal(page.api.lastSeenGen, 2);
+  assert.equal(page.api.lastSeenCursor, 50);
+  assert.notEqual(page.api.latest.goal.headline, 'STALE_GEN');
+
+  // Equal cursor is accepted (e.g. room edit without cursor change).
+  page.send('snapshot', { ...swarmSnapshot(), gen: 2, cursor: 50, swarms: [{ ...initial.swarms[0], goal: { headline: 'SAME_CURSOR' } }] });
+  assert.equal(page.api.latest.goal.headline, 'SAME_CURSOR');
+
+  // Newer gen resets cursor and liveSeq.
+  const gen3 = swarmSnapshot();
+  gen3.swarms[0].stage.timeline = [{ seq: 1, fromId: 'a', beatKind: 'claim' }];
+  page.send('snapshot', { ...gen3, gen: 3, cursor: 1 });
+  assert.equal(page.api.lastSeenGen, 3);
+  assert.equal(page.api.lastSeenCursor, 1);
+  assert.equal(page.api.lastSeen, 1);
+
+  // Stale beat and foreign-swarm beat must not roll back or advance gen/liveSeq.
+  page.send('beat', { gen: 2, seq: 99, swarmId: 'starling', fromId: 'a' });
+  assert.equal(page.api.lastSeenGen, 3);
+  assert.equal(page.api.lastSeen, 1);
+  page.send('beat', { gen: 4, seq: 1, swarmId: 'orbit', fromId: 'm1' });
+  assert.equal(page.api.lastSeenGen, 3);
+  assert.equal(page.api.lastSeen, 1);
+
+  // Ping and heartbeat bump lastSseAt and keep watchdog from polling /api/snapshot.
+  fetchCount = 0;
+  page.api.lastSseAt = Date.now() - 20_000;
+  await page.api.pollLiveWatchdog(false);
+  assert.equal(fetchCount, 0, '20s quiet tab does not trigger 8s snapshot storm');
+  page.api.lastSseAt = Date.now() - 40_000;
+  page.send('ping', {});
+  assert.ok(Date.now() - page.api.lastSseAt < 1000, 'ping refreshes lastSseAt');
+  await page.api.pollLiveWatchdog(false);
+  assert.equal(fetchCount, 0, 'ping prevents watchdog snapshot fetch');
+  page.api.lastSseAt = Date.now() - 40_000;
+  page.send('heartbeat', {});
+  assert.ok(Date.now() - page.api.lastSseAt < 1000, 'heartbeat refreshes lastSseAt');
+  await page.api.pollLiveWatchdog(false);
+  assert.equal(fetchCount, 0, 'heartbeat prevents watchdog snapshot fetch');
+
+  // HTTP fallback while EventSource is CONNECTING (0) must leave data-sse as reconnecting.
+  page.api.es.readyState = 0;
+  page.api.es.onerror?.();
+  assert.equal(page.api.sse, 'reconnecting');
+  nextHttpSnap = { ...gen3, gen: 3, cursor: 1 };
+  await page.api.pollLiveWatchdog(true);
+  assert.equal(fetchCount, 1);
+  assert.equal(page.api.sse, 'reconnecting', 'HTTP fallback does not mask CONNECTING EventSource');
 });
 
 console.log('Scope: actual UI functions + explicit minimal DOM/Canvas mocks. No browser rendering, screen-reader, CSS layout or live-provider validation.');

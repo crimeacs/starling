@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { partitionSwarmSessions, rememberThreadOrigin, swarmsForMessageEvent } from '../bridge/multi-swarm.mjs';
+import { journalLifecycle, loadSwarmEnds, reopenSwarmEnd, saveSwarmEnd } from '../bridge/swarm-end.mjs';
 import { distillBoardCards, distillVisualBeats } from '../adapter/visual-beats.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
@@ -339,4 +340,72 @@ test('an accepted deliverable cannot close a different AMS slice that shares its
   const outline = current.find(card => card.id.startsWith('post-31.'));
   assert.ok(['todo', 'doing', 'review'].includes(outline?.lane), 'the outline still awaits its own evidence');
   assert.ok(current.some(card => card.lane === 'done' && card.verifiedBy === 'film/judge'), 'the independently reviewed clip still reaches Done');
+});
+
+test('swarm-end refuses to wipe corrupt swarm-ends.json, locks concurrent writes, and writes mode 0600', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'starling-swarm-end-corrupt-'));
+  const endsFile = join(dir, 'swarm-ends.json');
+  const prev = process.env.STARLING_SWARM_ENDS_FILE;
+  process.env.STARLING_SWARM_ENDS_FILE = endsFile;
+  t.after(() => {
+    if (prev === undefined) delete process.env.STARLING_SWARM_ENDS_FILE;
+    else process.env.STARLING_SWARM_ENDS_FILE = prev;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Corrupt JSON must throw on load, save, and reopen without touching the file on disk.
+  const corrupt = '{"swarms":{"keep":{"swarm":"keep","endedAt":"2026-12-01T00:00:00Z"}';
+  writeFileSync(endsFile, corrupt);
+  assert.throws(() => loadSwarmEnds(dir), SyntaxError);
+  assert.throws(() => saveSwarmEnd(dir, { swarm: 'new-one', endedAt: '2026-12-02T00:00:00Z', board: [] }), SyntaxError);
+  assert.throws(() => reopenSwarmEnd(dir, 'keep', { reason: 'undo' }), SyntaxError);
+  assert.equal(readFileSync(endsFile, 'utf8'), corrupt, 'corrupt swarm-ends.json bytes are preserved');
+
+  // Non-object JSON must also fail closed.
+  writeFileSync(endsFile, '["not-an-object"]');
+  assert.throws(() => loadSwarmEnds(dir), SyntaxError);
+  assert.throws(() => saveSwarmEnd(dir, { swarm: 'new-one', endedAt: '2026-12-02T00:00:00Z', board: [] }), SyntaxError);
+  assert.equal(readFileSync(endsFile, 'utf8'), '["not-an-object"]');
+
+  // Clean start + concurrent child writers must preserve both records under the lockfile.
+  rmSync(endsFile);
+  assert.deepEqual(loadSwarmEnds(dir), { swarms: {}, history: [] });
+  const moduleUrl = new URL('../bridge/swarm-end.mjs', import.meta.url).href;
+  const writeChild = id => exec(process.execPath, [
+    '--input-type=module', '-e',
+    `import { saveSwarmEnd } from ${JSON.stringify(moduleUrl)}; saveSwarmEnd(${JSON.stringify(dir)}, { swarm: ${JSON.stringify(id)}, endedAt: '2026-12-02T00:00:00Z', board: [] });`,
+  ], { env: { ...process.env, STARLING_SWARM_ENDS_FILE: endsFile } });
+  await Promise.all([writeChild('alpha'), writeChild('beta')]);
+  const stored = loadSwarmEnds(dir);
+  assert.deepEqual(Object.keys(stored.swarms).sort(), ['alpha', 'beta']);
+  assert.equal(statSync(endsFile).mode & 0o777, 0o600);
+});
+
+test('journalLifecycle classifies only the first non-empty line, never quoted SWARM-END or SWARM-REOPEN', () => {
+  const reopenQuotingEnd = [{
+    id: 10, type: 'message', ts: '2026-12-01T00:00:10Z',
+    data: { from: 'lead', text: 'SWARM-REOPEN: resuming work\nQuoted:\nSWARM-END: paused earlier' },
+  }];
+  assert.deepEqual(journalLifecycle(reopenQuotingEnd), {
+    kind: 'reopen', eventId: 10, from: 'lead', reason: 'resuming work', ts: '2026-12-01T00:00:10Z',
+  });
+
+  const endQuotingReopen = [{
+    id: 11, type: 'message', ts: '2026-12-01T00:00:11Z',
+    data: { from: 'lead', text: '\nSWARM-END: complete [swarm: demo]\r\nPrior:\r\nSWARM-REOPEN: old' },
+  }];
+  assert.deepEqual(journalLifecycle(endQuotingReopen), {
+    kind: 'end', eventId: 11, from: 'lead', reason: 'complete', ts: '2026-12-01T00:00:11Z',
+  });
+
+  assert.equal(journalLifecycle([{ id: 12, type: 'message', data: { from: 'lead', text: 'Note:\nSWARM-END: quoted' } }]), null);
+
+  // An id-less trailing message must not overwrite a valid eventId.
+  const trailingNoId = [
+    { id: 15, type: 'message', ts: '2026-12-01T00:00:15Z', data: { from: 'lead', text: 'SWARM-END: done' } },
+    { type: 'message', ts: '2026-12-01T00:00:16Z', data: { from: 'lead', text: 'SWARM-REOPEN: missing id' } },
+  ];
+  assert.deepEqual(journalLifecycle(trailingNoId), {
+    kind: 'end', eventId: 15, from: 'lead', reason: 'done', ts: '2026-12-01T00:00:15Z',
+  });
 });

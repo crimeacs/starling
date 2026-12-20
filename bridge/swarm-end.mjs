@@ -12,7 +12,8 @@
 // board, so a bridge restart or hcom roster cleanup shows the same Ended stage. Records are never
 // deleted: a reopen (`--undo`, a `SWARM-REOPEN:` marker, a new goal, or an auto-ended member
 // coming back) moves the record into `history`.
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
 import { idleEndReopens, outsideByThread } from './swarm-quiet.mjs';
@@ -23,21 +24,30 @@ export const SWARM_REOPEN_MARKER = /^\s*SWARM-REOPEN\s*:\s*(.*)$/im;
 
 const isRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const text = v => (typeof v === 'string' ? v.trim() : '');
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 5_000;
 
 export function swarmEndsFile(runtimeDir) {
   return process.env.STARLING_SWARM_ENDS_FILE || join(runtimeDir, 'swarm-ends.json');
 }
 
 function readSwarmEnds(file) {
+  let raw;
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf-8'));
-    return {
-      swarms: isRecord(parsed?.swarms) ? parsed.swarms : {},
-      history: Array.isArray(parsed?.history) ? parsed.history : [],
-    };
-  } catch {
-    return null;
+    raw = readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
   }
+  const parsed = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    throw new SyntaxError(`Invalid swarm-ends store in ${file}: expected JSON object`);
+  }
+  return {
+    swarms: isRecord(parsed.swarms) ? parsed.swarms : {},
+    history: Array.isArray(parsed.history) ? parsed.history : [],
+  };
 }
 
 export function loadSwarmEnds(runtimeDir) {
@@ -49,6 +59,7 @@ export function loadSwarmEnds(runtimeDir) {
 // on every lookup. Writers always use loadSwarmEnds to get their own fresh, mutable copy.
 export function createSwarmEndsReader(runtimeDir) {
   let stamp;
+  let badStamp;
   let cached;
   return () => {
     const file = swarmEndsFile(runtimeDir);
@@ -56,51 +67,110 @@ export function createSwarmEndsReader(runtimeDir) {
     try {
       const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
       if (!stat) {
+        stamp = undefined;
+        badStamp = undefined;
         cached = null;
         return { swarms: {}, history: [] };
       }
       next = [file, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
-    } catch {
+    } catch (err) {
+      stamp = undefined;
+      badStamp = undefined;
       cached = null;
-      return loadSwarmEnds(runtimeDir);
+      if (err?.code === 'ENOENT') return { swarms: {}, history: [] };
+      console.error('[swarm-end] could not stat swarm-ends store:', err?.message || err);
+      return { swarms: {}, history: [] };
     }
     if (cached && next === stamp) return cached;
-    stamp = next;
-    cached = readSwarmEnds(file);
-    return cached ?? { swarms: {}, history: [] };
+    try {
+      const parsed = readSwarmEnds(file);
+      if (!parsed) {
+        stamp = undefined;
+        badStamp = undefined;
+        cached = null;
+        return { swarms: {}, history: [] };
+      }
+      stamp = next;
+      badStamp = undefined;
+      cached = parsed;
+      return cached;
+    } catch (err) {
+      if (badStamp !== next) {
+        badStamp = next;
+        console.error('[swarm-end] unreadable swarm-ends store; keeping file untouched:', err?.message || err);
+      }
+      return cached ?? { swarms: {}, history: [] };
+    }
   };
+}
+
+function withSwarmEndsLock(file, fn) {
+  mkdirSync(dirname(file), { recursive: true });
+  const lockPath = `${file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, 'wx', 0o600);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch { /* lock released concurrently */ }
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for swarm-ends lock: ${lockPath}`);
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { closeSync(fd); } catch {}
+    try { rmSync(lockPath, { force: true }); } catch {}
+  }
 }
 
 function writeSwarmEnds(runtimeDir, data) {
   const file = swarmEndsFile(runtimeDir);
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
-  renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
 }
 
 /** Store `record` as the swarm's current end. A different earlier record moves to history. */
 export function saveSwarmEnd(runtimeDir, record) {
-  const data = loadSwarmEnds(runtimeDir);
-  const prev = data.swarms[record.swarm];
-  if (prev && prev !== record && prev.endedAt !== record.endedAt) {
-    data.history.push({ ...prev, supersededAt: new Date().toISOString() });
-  }
-  data.swarms[record.swarm] = record;
-  writeSwarmEnds(runtimeDir, data);
-  return record;
+  return withSwarmEndsLock(swarmEndsFile(runtimeDir), () => {
+    const data = loadSwarmEnds(runtimeDir);
+    const prev = data.swarms[record.swarm];
+    if (prev && prev !== record && prev.endedAt !== record.endedAt) {
+      data.history.push({ ...prev, supersededAt: new Date().toISOString() });
+    }
+    data.swarms[record.swarm] = record;
+    writeSwarmEnds(runtimeDir, data);
+    return record;
+  });
 }
 
 /** Reopen: the current record moves to history with when/why. Returns the archived record or null. */
 export function reopenSwarmEnd(runtimeDir, swarmId, { reason = '', by = null, eventId = null } = {}) {
-  const data = loadSwarmEnds(runtimeDir);
-  const prev = data.swarms[swarmId];
-  if (!prev) return null;
-  const archived = { ...prev, reopenedAt: new Date().toISOString(), reopenedBy: by, reopenReason: reason, reopenEventId: eventId };
-  data.history.push(archived);
-  delete data.swarms[swarmId];
-  writeSwarmEnds(runtimeDir, data);
-  return archived;
+  return withSwarmEndsLock(swarmEndsFile(runtimeDir), () => {
+    const data = loadSwarmEnds(runtimeDir);
+    const prev = data.swarms[swarmId];
+    if (!prev) return null;
+    const archived = { ...prev, reopenedAt: new Date().toISOString(), reopenedBy: by, reopenReason: reason, reopenEventId: eventId };
+    data.history.push(archived);
+    delete data.swarms[swarmId];
+    writeSwarmEnds(runtimeDir, data);
+    return archived;
+  });
 }
 
 /**
@@ -184,17 +254,18 @@ export function journalLifecycle(events = []) {
   for (const ev of events || []) {
     if (ev?.type !== 'message') continue;
     const body = String(ev.data?.text || '');
-    const end = SWARM_END_MARKER.exec(body);
-    const reopen = end ? null : SWARM_REOPEN_MARKER.exec(body);
+    // Only the first non-empty line decides: a quoted marker deeper in a message is not a lifecycle event.
+    const first = body.split(/\r?\n/).find(line => line.trim()) || '';
+    const end = SWARM_END_MARKER.exec(first);
+    const reopen = end ? null : SWARM_REOPEN_MARKER.exec(first);
     if (!end && !reopen) continue;
-    // Only the first line decides: a quoted marker deeper in a message is not a lifecycle event.
-    const first = body.split('\n').find(line => line.trim()) || '';
-    if (!/^\s*SWARM-(?:END|REOPEN)\s*:/i.test(first)) continue;
-    const id = Number(ev.id);
-    if (latest && Number.isFinite(id) && id < latest.eventId) continue;
+    const hasId = ev.id !== undefined && ev.id !== null && ev.id !== '';
+    const id = hasId ? Number(ev.id) : NaN;
+    const validId = Number.isFinite(id);
+    if (latest && latest.eventId !== null && (!validId || id < latest.eventId)) continue;
     latest = {
       kind: end ? 'end' : 'reopen',
-      eventId: Number.isFinite(id) ? id : null,
+      eventId: validId ? id : null,
       from: text(ev.data?.from) || text(ev.instance) || null,
       reason: text((end || reopen)[1]).replace(/\s*\[swarm:[^\]]*\]\s*$/i, ''),
       ts: ev.ts || ev.timestamp || null,

@@ -107,7 +107,21 @@ let view = null;
 let latestSnap = null;      // the snapshot scoped to the active swarm: everything below reads this
 let latestRawSnap = null;   // the full multi-swarm snapshot, for tabs and switching
 let lastSeenGen = -1;
+let lastSeenCursor = -1;
 let lastSeenLiveSeq = -1;
+
+function isStaleGenCursor(frame) {
+  const hasGen = Number.isInteger(frame?.gen);
+  const frameGen = hasGen ? frame.gen : (lastSeenGen >= 0 ? null : 0);
+  if (frameGen !== null && lastSeenGen >= 0) {
+    if (frameGen < lastSeenGen) return true;
+    if (frameGen > lastSeenGen) return false;
+  }
+  if (Number.isInteger(frame?.cursor) && lastSeenCursor >= 0 && frame.cursor < lastSeenCursor) {
+    return true;
+  }
+  return false;
+}
 let replayTimer = null;
 let replayMode = false;
 let replayIdx = 0;
@@ -622,8 +636,9 @@ function renderMaintainerPanel(snap) {
     ? `<div class="sb-mt-branches">${branches.map(b => {
         const stateBadge = b.prState === 'open' ? 'OPEN PR' : 'QUEUED PR';
         const checks = Number.isInteger(b.checksPassed) && b.checksPassed > 0 ? ` · ✓ ${b.checksPassed} checks` : '';
-        const titleEl = b.prUrl
-          ? `<a class="sb-mt-link" href="${escHtml(b.prUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(b.subject || b.branch)}</a>`
+        const prUrl = safeHttpUrl(b.prUrl);
+        const titleEl = prUrl
+          ? `<a class="sb-mt-link" href="${escHtml(prUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(b.subject || b.branch)}</a>`
           : `<span class="sb-mt-subj">${escHtml(b.subject || b.branch)}</span>`;
         return `<div class="sb-mt-branch">`
           + `<span class="sb-mt-kind" data-kind="fix">${stateBadge}</span>`
@@ -852,9 +867,9 @@ function updatePeekCard() {
   peekSubs.innerHTML = kids.length
     ? kids
         .map(c => {
-          const tip = String(c.name || 'Native subagent').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const tip = escHtml(c.name || 'Native subagent');
           return (
-            '<span title="' + tip + ' (' + String(c.state || 'active') + ')">' +
+            '<span title="' + tip + ' (' + escHtml(c.state || 'active') + ')">' +
             renderStarlingSvg({
               variant: a.variant,
               size: 24,
@@ -991,11 +1006,17 @@ flockBadges?.addEventListener?.('click', e => {
 });
 
 function syncStageLive(snap, isInitial = false) {
+  if (!isInitial && isStaleGenCursor(snap)) return false;
   latestSnap = snap;
-  const snapGen = Number.isInteger(snap?.gen) ? snap.gen : 0;
-  if (snapGen !== lastSeenGen) {
+  const hasGen = Number.isInteger(snap?.gen);
+  const snapGen = hasGen ? snap.gen : (lastSeenGen >= 0 ? lastSeenGen : 0);
+  if (snapGen > lastSeenGen) {
     lastSeenGen = snapGen;
+    lastSeenCursor = -1;
     lastSeenLiveSeq = -1;
+  }
+  if (Number.isInteger(snap?.cursor) && snap.cursor > lastSeenCursor) {
+    lastSeenCursor = snap.cursor;
   }
   const tl = snap.stage?.timeline || [];
   const newestSeq = tl.length ? tl[tl.length - 1].seq : -1;
@@ -1006,12 +1027,12 @@ function syncStageLive(snap, isInitial = false) {
     stage.update(snap.stage || snap.model, { resetEdges: true, replay: false });
     renderTimelineScrubber(snap, replayIdx);
     syncPlayButtons();
-    return;
+    return true;
   }
   // If timeline emptied (e.g. db_reset), exit any stale frozen replay cleanly
   if (replayMode && tl.length === 0) {
     stopReplayAndReturnLive();
-    return;
+    return true;
   }
   let liveEvent = null;
   if (newestSeq > lastSeenLiveSeq) {
@@ -1027,6 +1048,7 @@ function syncStageLive(snap, isInitial = false) {
     renderTimelineScrubber(snap, replayIdx);
     updatePeekCard();
   }
+  return true;
 }
 
 function stopReplayAndReturnLive() {
@@ -1540,6 +1562,21 @@ function boardUrl(path, preview = previewId) {
 }
 const backgroundPulseSwarms = new Map(); // swarmId -> expiry timer
 const escHtml = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+function safeHttpUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  if (trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') || trimmed.startsWith('/\\') ? '' : trimmed;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
 const swarmList = snap => (Array.isArray(snap?.swarms) ? snap.swarms : []).filter(sw => sw && typeof sw.id === 'string' && sw.id);
 const isEndedSwarm = sw => Boolean(sw.ended || sw.stage?.lifecycle?.state === 'ended');
 const hasTabManagement = snap => Number.isSafeInteger(snap?.swarmTabs?.revision);
@@ -1929,9 +1966,10 @@ function resetForSwarmChange() {
 }
 /** Paint the active swarm from a raw snapshot. A swarm change re-renders from scratch with no pulse. */
 function applySnapshot(raw, { initial = false } = {}) {
+  if (!initial && isStaleGenCursor(raw)) return false;
   if ((latestRawSnap?.swarmTabs?.revision ?? 0) > (raw.swarmTabs?.revision ?? 0)) {
     // An in-flight compact frame from before Restore can only supply a summary for that tab.
-    if (swarmList(raw).some(sw => sw.compact && !hiddenTabs(latestRawSnap).has(sw.id))) return;
+    if (swarmList(raw).some(sw => sw.compact && !hiddenTabs(latestRawSnap).has(sw.id))) return false;
     raw = { ...raw, swarmTabs: latestRawSnap.swarmTabs };
   }
   if (previewId && (!hiddenTabs(raw).has(previewId) || !swarmList(raw).some(sw => sw.id === previewId))) setPreview(null);
@@ -1952,6 +1990,7 @@ function applySnapshot(raw, { initial = false } = {}) {
   view?.update(inspectorModel(scoped.model));
   if (changed) updatePeekCard();
   refreshFocusedCard();
+  return true;
 }
 function rememberActiveSwarm(id) {
   try { if (id) sessionStorage.setItem(SWARM_KEY, id); else sessionStorage.removeItem(SWARM_KEY); } catch {}
@@ -2117,6 +2156,7 @@ root?.addEventListener?.('click', async ev => {
 // Malformed frames are dropped, never thrown: one bad frame must not kill the live stream handler.
 const parseFrame = data => { try { return JSON.parse(data); } catch { return null; } };
 
+const SSE_STALE_MS = 35000;
 let lastSseAt = Date.now();
 let watchdogInFlight = false;
 let es = null;
@@ -2132,14 +2172,22 @@ function bindLiveStream() {
   try { es?.close?.(); } catch {}
   const stream = new EventSource(boardUrl('/api/stream'));
   es = stream;
+  const onKeepalive = () => {
+    if (stream !== es) return;
+    lastSseAt = Date.now();
+    setSse('connected');
+  };
+  stream.onopen = onKeepalive;
+  stream.addEventListener('ping', onKeepalive);
+  stream.addEventListener('heartbeat', onKeepalive);
+  stream.addEventListener('message', onKeepalive);
   stream.addEventListener('snapshot', ev => {
     if (stream !== es) return;
     lastSseAt = Date.now();
     setSse('connected');
     const snap = parseFrame(ev.data);
     if (!snap || typeof snap !== 'object') return;
-    if (snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
-    applySnapshot(snap);
+    if (applySnapshot(snap) !== false && snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
   });
   // Fast path: the bridge emits `event: beat` the moment a message lands in hcom, before the enriched
   // snapshot. We pulse the stage on the current (authoritative) board and advance lastSeenLiveSeq, so
@@ -2158,14 +2206,16 @@ function bindLiveStream() {
       // Client-observed delivery: wall clock now minus the bridge's ingest timestamp (same host).
       deliveryMs: tsMs !== null && tsMs > 1e12 ? finiteMs(Date.now() - tsMs) : null,
     };
-    if (Number.isInteger(beat.gen) && beat.gen !== lastSeenGen) {
-      lastSeenGen = beat.gen;
-      lastSeenLiveSeq = -1;
-    }
+    if (Number.isInteger(beat.gen) && lastSeenGen >= 0 && beat.gen < lastSeenGen) return;
     // A beat from a swarm in another tab never pulses this stage: its tab dot pulses instead.
     if (typeof beat.swarmId === 'string' && beat.swarmId && swarmList(latestRawSnap).length && beat.swarmId !== activeSwarmId) {
       pulseBackgroundSwarm(beat.swarmId);
       return;
+    }
+    if (Number.isInteger(beat.gen) && beat.gen > lastSeenGen) {
+      lastSeenGen = beat.gen;
+      lastSeenCursor = -1;
+      lastSeenLiveSeq = -1;
     }
     if (replayMode || !latestSnap || latestSnap.stage?.lifecycle?.state === 'ended' || beat.seq <= lastSeenLiveSeq) return;
     // Require at least one known stage endpoint (sender OR recipient); if neither is on stage yet,
@@ -2201,9 +2251,11 @@ async function pollLiveWatchdog(force = false) {
   if (replayMode && !replayTimer && lastReplayTouchAt > 0 && now - lastReplayTouchAt > 90000) {
     stopReplayAndReturnLive();
   }
-  const sseClosed = es && es.readyState === 2;
+  const sseOpenState = typeof EventSource !== 'undefined' && typeof EventSource.OPEN === 'number' ? EventSource.OPEN : 1;
+  const sseClosedState = typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2;
+  const sseClosed = es && es.readyState === sseClosedState;
   if (sseClosed) bindLiveStream();
-  if (!force && !sseClosed && now - lastSseAt < 8000) return;
+  if (!force && !sseClosed && now - lastSseAt < SSE_STALE_MS) return;
   watchdogInFlight = true;
   const stream = es;
   try {
@@ -2211,10 +2263,11 @@ async function pollLiveWatchdog(force = false) {
     if (res?.ok) {
       const snap = await res.json();
       if (stream === es && snap && typeof snap === 'object') {
-        lastSseAt = Date.now();
-        setSse('connected');
-        if (snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
-        applySnapshot(snap);
+        if (es?.readyState === sseOpenState) {
+          lastSseAt = Date.now();
+          setSse('connected');
+        }
+        if (applySnapshot(snap) !== false && snap.commStats) { lastCommStats = snap.commStats; renderSpeedTooltip(); }
       }
     }
   } catch {} finally {
