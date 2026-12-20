@@ -8,8 +8,11 @@
 // A lead is not stopped this way, in any swarm: `hcom stop <row>` disconnects that row everywhere, so
 // stopping @orion as a release bird would also take the lead out of agentswarms. That includes the home
 // swarm's lead, which lives in runtime/swarm-lead.json, not swarms.json. `./starling end` ends a swarm.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isLoopbackAddress, refreshLsCredentials, updateJsonFileLocked } from './agy-ls.mjs';
 import { normalizeGoalKey, parseUtcMs } from './goal-epoch.mjs';
 import { endRecordApplies, loadSwarmEnds } from './swarm-end.mjs';
 
@@ -18,10 +21,66 @@ const readJson = (file, fallback) => {
   if (!existsSync(file)) return fallback;
   try { return JSON.parse(readFileSync(file, 'utf-8')) ?? fallback; } catch { throw new Error(`Cannot read ${file}`); }
 };
-function writeJsonAtomic(file, value, mode = 0o600) {
-  const tmp = `${file}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode });
-  renameSync(tmp, file);
+
+const ARCHIVE_SUBPROCESS = `
+const { readFileSync } = require('node:fs');
+(async () => {
+  const { lsAddress, csrfToken, conversationId, tags, timeoutMs } = JSON.parse(readFileSync(0, 'utf8'));
+  const annotations = { archived: true, ...(Array.isArray(tags) && tags.length ? { tags } : {}) };
+  const res = await fetch(\`http://\${lsAddress}/product.v1.ConversationService/UpdateConversation\`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': csrfToken },
+    body: JSON.stringify({ conversationId, annotations }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    console.log(JSON.stringify({ ok: false, status: res.status, error: text.slice(0, 200) || \`HTTP \${res.status}\` }));
+    return;
+  }
+  console.log(JSON.stringify({ ok: true, status: res.status }));
+})().catch(err => console.log(JSON.stringify({ ok: false, status: 0, error: String(err?.message || err).slice(0, 200) })));
+`;
+
+function resolveArchiveCredentials({ runtimeDir, binding, home = homedir(), env = process.env, alive }) {
+  const envFile = join(runtimeDir, 'agy-ls-env.json');
+  let disk = null;
+  if (existsSync(envFile)) {
+    try { disk = JSON.parse(readFileSync(envFile, 'utf-8')) || null; } catch {}
+  }
+  const hasDisk = Boolean(disk?.lsAddress && disk?.csrfToken);
+  const hasEnv = Boolean(env?.ANTIGRAVITY_LS_ADDRESS && env?.ANTIGRAVITY_CSRF_TOKEN);
+  if (!hasDisk && !hasEnv) return null;
+  const base = {
+    lsAddress: binding?.lsAddress || disk?.lsAddress || env?.ANTIGRAVITY_LS_ADDRESS || '',
+    csrfToken: disk?.csrfToken || env?.ANTIGRAVITY_CSRF_TOKEN || '',
+    projectId: binding?.projectId || disk?.projectId || env?.ANTIGRAVITY_PROJECT_ID || '',
+  };
+  const refreshed = refreshLsCredentials(base, {
+    envFile: hasDisk ? envFile : null,
+    projectId: base.projectId,
+    home,
+    ...(alive ? { alive } : {}),
+  });
+  if (!refreshed?.lsAddress || !refreshed?.csrfToken || !isLoopbackAddress(refreshed.lsAddress)) return null;
+  return refreshed;
+}
+
+function archiveConversationSync({ lsAddress, csrfToken, conversationId, tags = [], timeoutMs = 2500 }) {
+  try {
+    const opts = {
+      input: JSON.stringify({ lsAddress, csrfToken, conversationId, tags, timeoutMs }),
+      timeout: timeoutMs + 1000,
+      encoding: 'utf-8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    };
+    if (process.platform === 'win32') opts.windowsHide = true;
+    const out = execFileSync(process.execPath, ['-e', ARCHIVE_SUBPROCESS], opts);
+    return JSON.parse(String(out || '').trim() || '{"ok":false,"error":"empty response"}');
+  } catch (err) {
+    return { ok: false, error: String(err?.stderr || err?.message || err).trim().slice(0, 200) };
+  }
 }
 const baseOf = row => String(row?.base_name || row?.name || '').toLowerCase();
 const LIVE = new Set(['active', 'listening', 'launching', 'blocked', 'inactive']);
@@ -100,7 +159,10 @@ export function planBirdStop({ handle, swarm = null, roster = [], sessions = {},
  * Stop @handle. `hcomStop(name)` disconnects one hcom row (the CLI passes `hcom stop <name>`).
  * Returns the receipt; with dryRun nothing changes.
  */
-export function stopBird({ runtimeDir, handle, swarm = null, by = 'operator', roster = [], hcomStop, dryRun = false, now = () => new Date() }) {
+export function stopBird({
+  runtimeDir, handle, swarm = null, by = 'operator', roster = [], hcomStop, dryRun = false, now = () => new Date(),
+  env = process.env, home = homedir(), alive, archiveConversation,
+}) {
   const sessionsFile = join(runtimeDir, 'antigravity-sessions.json');
   const sessions = readJson(sessionsFile, {});
   const registry = readJson(join(runtimeDir, 'swarms.json'), {});
@@ -121,13 +183,39 @@ export function stopBird({ runtimeDir, handle, swarm = null, by = 'operator', ro
   if (plan.binding) {
     // Record first: if the unbind write fails, the record still says what was bound.
     const retiredFile = join(runtimeDir, 'retired-birds.json');
-    const retired = readJson(retiredFile, {});
-    const birds = retired.birds && typeof retired.birds === 'object' ? retired.birds : {};
-    birds[plan.handle] = { swarm: plan.swarm, by, at: receipt.at, antigravity: sessions[plan.binding.key] };
-    writeJsonAtomic(retiredFile, { ...retired, birds });
-    delete sessions[plan.binding.key];
-    writeJsonAtomic(sessionsFile, sessions, 0o644);
+    updateJsonFileLocked(retiredFile, current => {
+      const retired = current && typeof current === 'object' ? current : {};
+      const birds = retired.birds && typeof retired.birds === 'object' ? { ...retired.birds } : {};
+      birds[plan.handle] = { swarm: plan.swarm, by, at: receipt.at, antigravity: sessions[plan.binding.key] };
+      return { ...retired, birds };
+    }, { mode: 0o600 });
+    updateJsonFileLocked(sessionsFile, current => {
+      const next = current && typeof current === 'object' ? { ...current } : {};
+      delete next[plan.binding.key];
+      return next;
+    }, { mode: 0o644 });
     receipt.antigravity.unbound = true;
+    if (plan.binding.conversationId && archiveConversation !== null) {
+      const tags = ['starling-worker', ...(plan.swarm ? [`swarm:${plan.swarm}`] : [])];
+      const creds = resolveArchiveCredentials({ runtimeDir, binding: plan.binding, home, env, alive });
+      if (typeof archiveConversation === 'function' || creds) {
+        try {
+          const arch = typeof archiveConversation === 'function'
+            ? archiveConversation({ conversationId: plan.binding.conversationId, binding: plan.binding, credentials: creds, tags })
+            : archiveConversationSync({ lsAddress: creds.lsAddress, csrfToken: creds.csrfToken, conversationId: plan.binding.conversationId, tags });
+          if (arch?.ok) {
+            receipt.antigravity.conversationTouched = true;
+            receipt.antigravity.archived = true;
+          } else {
+            receipt.antigravity.archived = false;
+            receipt.antigravity.archiveError = String(arch?.error || 'archive failed').slice(0, 200);
+          }
+        } catch (err) {
+          receipt.antigravity.archived = false;
+          receipt.antigravity.archiveError = String(err?.message || err).slice(0, 200);
+        }
+      }
+    }
   }
   for (const row of receipt.hcom) {
     try {

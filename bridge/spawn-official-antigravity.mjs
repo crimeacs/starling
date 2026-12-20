@@ -9,10 +9,10 @@
  * Never wraps Antigravity in a third-party PTY or modifies `~/.gemini/config/hooks.json`.
  */
 import { HCOM_ENV_SHOWN, hcomEnvSync } from './hcom-fast.mjs';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { refreshLsCredentials, defaultAgentApi } from './agy-ls.mjs';
+import { archiveConversation, defaultAgentApi, refreshLsCredentials, updateJsonFileLocked, writeJsonAtomic } from './agy-ls.mjs';
 import { runnableText, starlingCommand } from './runnable.mjs';
 import { antigravityBootstrapPrompt, antigravitySpawnInput } from './spawn-launch.mjs';
 
@@ -21,10 +21,25 @@ const HCOM_ENV = HCOM_ENV_SHOWN; // what the bird types: the bash wrapper, or it
 const SESSIONS_FILE = join(ROOT, 'runtime', 'antigravity-sessions.json');
 const LS_ENV_FILE = join(ROOT, 'runtime', 'agy-ls-env.json');
 
+// Strip CLI flags (--visible, --swarm <id>) before antigravitySpawnInput reads positional args.
+let visibleFlag = false;
+let swarmFlag = '';
+const positional = [];
+for (let i = 2; i < process.argv.length; i++) {
+  const tok = process.argv[i];
+  if (tok === '--visible') { visibleFlag = true; continue; }
+  if (tok === '--swarm') { swarmFlag = String(process.argv[++i] || '').trim().toLowerCase(); continue; }
+  if (tok.startsWith('--swarm=')) { swarmFlag = tok.slice('--swarm='.length).trim().toLowerCase(); continue; }
+  positional.push(tok);
+}
+process.argv.splice(2, process.argv.length - 2, ...positional);
+
 // `room` is the folder of the swarm the bird joins: its PROJECT_ROOM.md is the room to read.
 const { name, model, room } = antigravitySpawnInput(process.argv);
+const swarm = (swarmFlag || process.argv[5] || process.env.STARLING_SWARM || '').trim().toLowerCase();
+const keepVisible = visibleFlag || process.env.STARLING_AGY_VISIBLE === '1';
 if (!/^[a-z][a-z0-9_-]{1,23}$/.test(name)) {
-  console.error('Usage: node bridge/spawn-official-antigravity.mjs <agent-name> [flash|pro|flash_lite]');
+  console.error('Usage: node bridge/spawn-official-antigravity.mjs <agent-name> [flash|pro|flash_lite] [room] [swarm] [--visible]');
   process.exit(2);
 }
 
@@ -37,8 +52,7 @@ function resolveLsCredentials() {
       agentApi: defaultAgentApi(),
       updatedAt: new Date().toISOString(),
     };
-    writeFileSync(LS_ENV_FILE, JSON.stringify(creds, null, 2) + '\n', { mode: 0o600 });
-    try { chmodSync(LS_ENV_FILE, 0o600); } catch {}
+    writeJsonAtomic(LS_ENV_FILE, creds, 0o600);
     return creds;
   }
   // The LS moves when Antigravity restarts: a cached address whose LS is gone is replaced by a live one.
@@ -46,7 +60,7 @@ function resolveLsCredentials() {
   if (existsSync(LS_ENV_FILE)) {
     try { cached = JSON.parse(readFileSync(LS_ENV_FILE, 'utf-8')) || {}; } catch {}
   }
-  return refreshLsCredentials(cached, { envFile: LS_ENV_FILE });
+  return refreshLsCredentials(cached, { envFile: LS_ENV_FILE, projectId: process.env.ANTIGRAVITY_PROJECT_ID || cached.projectId || '' });
 }
 
 const { lsAddress, csrfToken, projectId } = resolveLsCredentials();
@@ -75,9 +89,10 @@ const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/Crea
     ...(projectId ? { projectId } : {}),
     title: `Starling Collaborator (${name})`,
     model,
-    tags: ['starling-swarm', `hcom:${name}`],
+    tags: ['starling-swarm', ...(swarm ? [`swarm:${swarm}`] : []), `hcom:${name}`],
     prompt: [{ text: firstPrompt }],
   }),
+  signal: AbortSignal.timeout(10000),
 });
 if (!res.ok) {
   throw new Error(`ConversationService/CreateConversation HTTP ${res.status}: ${await res.text()}`);
@@ -86,15 +101,30 @@ const created = await res.json();
 const convId = created?.conversation?.id;
 if (!convId) throw new Error('CreateConversation returned no conversation.id');
 
-const sessions = existsSync(SESSIONS_FILE) ? JSON.parse(readFileSync(SESSIONS_FILE, 'utf-8')) : {};
-sessions[name] = {
-  conversationId: convId,
-  label: 'Antigravity',
-  model,
-  role: 'peer',
-  relayIncoming: true,
-  task: `Official Antigravity collaborator (${model})`,
-  artifact: '',
-};
-writeFileSync(SESSIONS_FILE, JSON.stringify(sessions, null, 2) + '\n');
-console.log(JSON.stringify({ ok: true, name, conversationId: convId, model }, null, 2));
+// Auto-archive worker chats so they do not pollute the user's Antigravity sidebar (opt out via --visible / STARLING_AGY_VISIBLE=1).
+let archived = false;
+if (!keepVisible) {
+  const tags = ['starling-worker', ...(swarm ? [`swarm:${swarm}`] : [])];
+  const arch = await archiveConversation({ lsAddress, csrfToken, conversationId: convId, tags });
+  if (arch.ok) archived = true;
+  else console.error(`[spawn-official-antigravity] warning: could not archive conversation ${convId}: ${arch.error || `HTTP ${arch.status}`}`);
+}
+
+updateJsonFileLocked(SESSIONS_FILE, current => {
+  const next = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
+  next[name] = {
+    conversationId: convId,
+    label: 'Antigravity',
+    model,
+    role: 'peer',
+    relayIncoming: true,
+    projectId: projectId || '',
+    lsAddress,
+    ...(swarm ? { swarm } : {}),
+    archived,
+    task: `Official Antigravity collaborator (${model})`,
+    artifact: '',
+  };
+  return next;
+}, { mode: 0o644 });
+console.log(JSON.stringify({ ok: true, name, conversationId: convId, model, archived, projectId: projectId || '', lsAddress, ...(swarm ? { swarm } : {}) }, null, 2));

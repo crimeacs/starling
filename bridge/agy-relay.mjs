@@ -17,8 +17,8 @@
 //     queued ("sending", then "retrying", then "failed") that the board reads, so a card never says
 //     "assigned" for an assignment that did not arrive. The record goes when the message arrives.
 import { execFile } from 'node:child_process';
-import { agentApiPrefix } from './agy-ls.mjs';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { agentApiPrefix, writeJsonAtomic } from './agy-ls.mjs';
+import { readFileSync } from 'node:fs';
 
 export const RELAY_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 15000, 45000]);
 // 10 s was the old limit and three sends in another swarm that hit it never arrived. A send that is only slow
@@ -32,6 +32,7 @@ export const RELAY_DEADLINE_MS = 240000;
 const DOWN_RETRIES = 1;
 // A message still "retrying" when the bridge stopped is resumed if it is this fresh, otherwise reported.
 export const RELAY_RESUME_MS = 10 * 60 * 1000;
+export const NOTICE_LEASE_MS = 5 * 60 * 1000;
 const RECORD_TTL_MS = 24 * 60 * 60 * 1000;
 const TAIL_CHARS = 300;
 
@@ -40,7 +41,11 @@ const TAIL_CHARS = 300;
 // language server that moved, a missing token file: those are retried with the credentials read again.
 // The output is read as one line, so nothing after a colon belongs to the conversation named before it:
 // "send to conversation 53d8: sh: agentapi: command not found" is a missing command.
-const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n:]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b|\bpermission_denied\b|\bPermissionDenied\b|does not match target project_id/i;
+// PermissionDenied / project_id mismatch is a routing mismatch (wrong LS window), NOT a deleted conversation.
+const GONE = /\b(?:conversation|recipient|cascade|trajectory)\b[^\n:]{0,60}\b(?:not found|does not exist|no longer exists)\b|\b(?:no such conversation|unknown conversation)\b/i;
+const PROJECT_MISMATCH_IDS = /source project_id\s+\\?"([^"\\]+)\\?"\s+does not match target project_id\s+\\?"([^"\\]+)\\?"/i;
+const PROJECT_MISMATCH = /does not match target project_id/i;
+const PERMISSION_DENIED = /\bpermission_denied\b|\bPermissionDenied\b/i;
 
 /** The end of what the command printed, on one line, without the prompt it was given. */
 export function outputTail(err, prompt = '') {
@@ -67,8 +72,31 @@ export function describeFailure(err, { prompt = '', timeoutMs = RELAY_ATTEMPT_TI
       : `the agentapi command broke off (${err.code}), so Starling cannot tell whether the message arrived and did not send it again` };
   }
   const exit = Number.isInteger(err?.code) ? `exit ${err.code}` : 'failed';
-  return { ambiguous: false, gone: GONE.test(tail), tail,
-    reason: GONE.test(tail) ? `the Antigravity conversation is gone (${tail})` : `agentapi ${exit}${tail ? `: ${tail}` : ' with no output'}` };
+  const mismatchMatch = tail.match(PROJECT_MISMATCH_IDS);
+  if (mismatchMatch || PROJECT_MISMATCH.test(tail)) {
+    const pair = mismatchMatch ? ` (source ${mismatchMatch[1].slice(0, 8)} -> target ${mismatchMatch[2].slice(0, 8)})` : '';
+    return {
+      ambiguous: false,
+      gone: false,
+      projectMismatch: true,
+      tail,
+      reason: `project_id routing mismatch${pair}: the message reached a different Antigravity project window${tail ? ` (${tail})` : ''}`,
+    };
+  }
+  const gone = GONE.test(tail);
+  const permissionDenied = !gone && PERMISSION_DENIED.test(tail);
+  if (permissionDenied) {
+    return {
+      ambiguous: false,
+      gone: false,
+      projectMismatch: false,
+      permissionDenied: true,
+      tail,
+      reason: `agentapi ${exit} permission denied${tail ? `: ${tail}` : ''}`,
+    };
+  }
+  return { ambiguous: false, gone, projectMismatch: false, tail,
+    reason: gone ? `the Antigravity conversation is gone (${tail})` : `agentapi ${exit}${tail ? `: ${tail}` : ' with no output'}` };
 }
 
 function runCommand(file, args, { timeout, env }) {
@@ -101,11 +129,14 @@ export function createAgyRelay({
   file, credentials, binding, delivered, holdOffMs = () => 0, confirm = null, onFailure = () => {}, onChange = () => {},
   run = runCommand, sleep = realSleep, now = Date.now, log = (...args) => console.error(...args),
   delays = RELAY_RETRY_DELAYS_MS, attemptTimeoutMs = RELAY_ATTEMPT_TIMEOUT_MS, deadlineMs = RELAY_DEADLINE_MS,
+  noticeLeaseMs = NOTICE_LEASE_MS,
 }) {
   const queues = new Map();
   // key -> the promise of a job that is queued or running: one message to one bird is one job, however often it is handed in.
   const queued = new Map();
   const down = new Set();
+  // In-memory lease for claimed failure notices so toldAt is only persisted after delivery succeeds (ackNotice).
+  const noticeLeases = new Map();
   let records = new Map();
   try {
     const stored = JSON.parse(readFileSync(file, 'utf8'));
@@ -117,9 +148,7 @@ export function createAgyRelay({
   const iso = ms => new Date(ms).toISOString();
   function save() {
     try {
-      const tmp = `${file}.tmp.${process.pid}`;
-      writeFileSync(tmp, JSON.stringify([...records.values()], null, 2) + '\n', { mode: 0o600 });
-      renameSync(tmp, file);
+      writeJsonAtomic(file, [...records.values()], 0o600);
     } catch (err) {
       log('[agy-relay] could not save undelivered records:', err.message);
     }
@@ -136,7 +165,12 @@ export function createAgyRelay({
   }
   function drop(match) {
     let changed = false;
-    for (const [key, record] of records) if (match(record)) changed = records.delete(key) || changed;
+    for (const [key, record] of records) {
+      if (match(record)) {
+        noticeLeases.delete(key);
+        changed = records.delete(key) || changed;
+      }
+    }
     if (changed) { save(); onChange(); }
     return changed;
   }
@@ -218,7 +252,7 @@ export function createAgyRelay({
       if (!stillBound(job)) { drop(record => record.key === job.key); return 'skipped'; }
       if (delivered.has(job.key)) { drop(record => record.key === job.key); return 'delivered'; }
       let failure = null;
-      const used = credentials(n > 0);
+      const used = credentials(n > 0, job.projectId || '');
       if (unsure) {
         const seen = await look(job, used);
         looks++;
@@ -259,10 +293,10 @@ export function createAgyRelay({
       // fault: try the new one after the shortest delay. If it did not, wait the schedule, and no sooner
       // than the bridge's own LS reader will ask about this conversation again.
       let moved = false;
-      try { const fresh = credentials(true); moved = fresh.lsAddress !== used.lsAddress || fresh.csrfToken !== used.csrfToken; } catch {}
+      try { const fresh = credentials(true, job.projectId || ''); moved = fresh.lsAddress !== used.lsAddress || fresh.csrfToken !== used.csrfToken; } catch {}
       const wait = moved ? Math.min(schedule[n] ?? 0, delays[0] ?? 0) : Math.max(schedule[n] ?? 0, holdOffMs(job.conversationId) || 0);
       const outOfTime = now() - started + wait > deadlineMs;
-      if (failure.gone || n >= schedule.length || outOfTime || (failure.ambiguous && !confirm)) {
+      if (failure.gone || (failure.projectMismatch && !moved) || n >= schedule.length || outOfTime || (failure.ambiguous && !confirm)) {
         if (confirm && failure.ambiguous && !failure.unread) {
           // The last send allowed got no answer. One more read, so that the record says what is known:
           // it arrived, it did not, or Starling cannot tell.
@@ -276,8 +310,10 @@ export function createAgyRelay({
         down.add(job.conversationId);
         const tries = `${sends} attempt${sends === 1 ? '' : 's'}`;
         // `uncertain`: the message may have arrived. Nobody may act as if the bird had not seen it.
-        put(job, { state: 'failed', attempts: sends, nextAt: null, ...(failure.ambiguous ? { uncertain: true } : {}),
-          reason: failure.ambiguous || failure.gone ? failure.reason : `${failure.reason} (${tries} in ${Math.max(1, Math.round((now() - started) / 1000))} s)` });
+        put(job, { state: 'failed', attempts: sends, nextAt: null,
+          ...(failure.ambiguous ? { uncertain: true } : {}),
+          ...(failure.projectMismatch ? { projectMismatch: true } : {}),
+          reason: failure.ambiguous || failure.gone || failure.projectMismatch ? failure.reason : `${failure.reason} (${tries} in ${Math.max(1, Math.round((now() - started) / 1000))} s)` });
         return 'failed';
       }
       // `inFlight` stays on the record while the last attempt may have arrived: a restart then looks before it sends.
@@ -333,14 +369,33 @@ export function createAgyRelay({
     return [...records.values()].map(record => ({ ...record })).sort((a, b) => a.eventId - b.eventId);
   }
 
-  /** Failed messages whose sender has not been told, each marked as told before it is returned. */
-  function claimNotices() {
-    const untold = [...records.values()].filter(record => record.state === 'failed' && !record.toldAt);
+  /**
+   * Failed messages whose sender has not been told. Claims each notice under an in-memory lease without
+   * stamping `toldAt` on disk; call `ackNotice(key)` after notify() succeeds or `releaseNotice(key)` on error.
+   */
+  function claimNotices({ leaseMs = noticeLeaseMs } = {}) {
+    const currentMs = now();
+    const untold = [...records.values()].filter(record =>
+      record.state === 'failed' && !record.toldAt && (noticeLeases.get(record.key) ?? -Infinity) <= currentMs);
     if (!untold.length) return [];
-    const at = iso(now());
-    for (const record of untold) record.toldAt = at;
-    save();
+    const leaseUntil = currentMs + Math.max(0, leaseMs);
+    for (const record of untold) noticeLeases.set(record.key, leaseUntil);
     return untold.map(record => ({ ...record }));
+  }
+
+  /** Permanently mark a notice delivered after notify() succeeded. */
+  function ackNotice(key) {
+    noticeLeases.delete(key);
+    const record = records.get(key);
+    if (!record || record.toldAt) return false;
+    record.toldAt = iso(now());
+    save();
+    return true;
+  }
+
+  /** Release a claimed notice after notify() failed so the next claimNotices() retries it immediately. */
+  function releaseNotice(key) {
+    return noticeLeases.delete(key);
   }
 
   /**
@@ -367,5 +422,5 @@ export function createAgyRelay({
     return resume;
   }
 
-  return { deliver, noteMessage, list, claimNotices, pendingAfterRestart };
+  return { deliver, noteMessage, list, claimNotices, ackNotice, releaseNotice, pendingAfterRestart };
 }
