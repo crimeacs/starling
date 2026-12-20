@@ -53,7 +53,7 @@ import { createWorkDispatch, createOrchestration, stopReportOrigin } from './orc
 import { createJournalMessages, createSwarmEndsReader, journalStoppedMembers, loadSwarmEnds, resolveSwarmLifecycle, saveSwarmEnd, vanishedSwarmEndRecord } from './swarm-end.mjs';
 import { otherSwarmsOf } from './goal-ties.mjs';
 import { IDLE_END_NOTE } from './swarm-quiet.mjs';
-import { journalBoard } from './swarm-work.mjs';
+import { inferThreadFromReply, isBareAckMessage, journalBoard } from './swarm-work.mjs';
 import { deliveryOf, summaryOfRecord } from './end-summary.mjs';
 import {
   getActiveMaintainerJobs,
@@ -734,16 +734,6 @@ const agyRelay = createAgyRelay({
 const relayResume = agyRelay.pendingAfterRestart(acc.events);
 const relayUnsure = new Set(relayResume.filter(item => item.unsure).map(item => item.key));
 const relayResumeKeys = new Set(relayResume.flatMap(item => [item.key, String(item.event.id)]));
-for (const ev of acc.events) {
-  if (ev?.type === 'message' && typeof ev.id === 'number') {
-    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
-    for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
-      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
-    }
-  }
-}
-saveRelayedKeys();
-
 function canonicalReplyToken(ev) {
   const r = ev?.data?._relay;
   if (r && Number.isInteger(r.id) && typeof r.short === 'string' && /^[A-Z0-9]{4}$/.test(r.short)) {
@@ -751,6 +741,38 @@ function canonicalReplyToken(ev) {
   }
   return typeof ev?.id === 'number' ? String(ev.id) : null;
 }
+
+const recentThreadByEventId = new Map();
+function rememberEventThread(ev) {
+  if (ev?.type !== 'message' || typeof ev.id !== 'number') return;
+  const thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
+  if (!thread) return;
+  const keys = [];
+  const token = canonicalReplyToken(ev);
+  if (token) keys.push(token);
+  if (!Object.hasOwn(ev.data || {}, '_relay')) {
+    const localKey = String(ev.id);
+    if (!keys.includes(localKey)) keys.push(localKey);
+  }
+  for (const key of keys) {
+    recentThreadByEventId.set(key, thread);
+    if (recentThreadByEventId.size > 4000) {
+      const oldest = recentThreadByEventId.keys().next().value;
+      if (oldest !== undefined) recentThreadByEventId.delete(oldest);
+    }
+  }
+}
+
+for (const ev of acc.events) {
+  if (ev?.type === 'message' && typeof ev.id === 'number') {
+    rememberEventThread(ev);
+    if (!relayResumeKeys.has(String(ev.id))) relayedKeys.add(String(ev.id));
+    for (const r of Array.isArray(ev.data?.delivered_to) ? ev.data.delivered_to : []) {
+      if (!relayResumeKeys.has(`${ev.id}:${r}`)) relayedKeys.add(`${ev.id}:${r}`);
+    }
+  }
+}
+saveRelayedKeys();
 
 async function relayToOfficialAntigravity(ev) {
   if (ev?.type !== 'message' || typeof ev.id !== 'number' || relayedKeys.has(String(ev.id))) return;
@@ -760,6 +782,11 @@ async function relayToOfficialAntigravity(ev) {
   const replyToken = canonicalReplyToken(ev);
   const delivered = Array.isArray(d.delivered_to) ? d.delivered_to : [];
   if (!delivered.length) return;
+  // v0.5.3: suppress bare low-signal `ack` wake-ups without dropping substantive ack replies.
+  if (isBareAckMessage(ev)) {
+    for (const recipient of delivered) relayedKeys.add(`${ev.id}:${recipient}`);
+    return;
+  }
   const sessions = loadAgySessions();
   for (const recipient of delivered) {
     const dedupKey = `${ev.id}:${recipient}`;
@@ -932,6 +959,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
   const outcome = acc.ingest(rec);
   if (outcome === 'reset') {
     relayedKeys.clear();
+    recentThreadByEventId.clear();
     saveRelayedKeys();
     try { writeFileSync(JOURNAL_FILE, (rawLine || JSON.stringify(rec)) + '\n'); } catch {}
     try {
@@ -980,6 +1008,7 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
       commStats.recentIngestMs.push(ingestMs);
       if (commStats.recentIngestMs.length > 40) commStats.recentIngestMs.shift();
     }
+    rememberEventThread(rec);
     agyRelay.noteMessage(rec);
     void relayToOfficialAntigravity(rec);
     if (rec.type === 'life' || rec.type === 'status') cachedRosterAt = 0;
@@ -3960,11 +3989,14 @@ const server = createServer(async (req, res) => {
       if (cleanSender && !/^[a-zA-Z0-9_-]{1,32}$/.test(cleanSender)) {
         throw new Error('Invalid sender handle');
       }
-      const thread = String(rawThread || '').trim().replace(/^#/, '');
-      if (thread && !/^[a-zA-Z0-9._:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
       const intent = ['request', 'inform', 'ack'].includes(rawIntent) ? rawIntent : 'request';
       const replyTo = String(rawReplyTo || '').trim();
       if (replyTo && !/^\d+(:[A-Z0-9]{4})?$/.test(replyTo)) throw new Error('Invalid replyTo token');
+      let thread = String(rawThread || '').trim().replace(/^#/, '');
+      if (thread && !/^[a-zA-Z0-9._:-]{1,64}$/.test(thread)) throw new Error('Invalid thread name');
+      if (!thread && replyTo) {
+        thread = inferThreadFromReply(recentThreadByEventId, replyTo);
+      }
 
       let recipientHandles = [];
       if (broadcast) {

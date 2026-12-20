@@ -1454,9 +1454,80 @@ export function journalBoard(board) {
 /** Card text never shows a machine tag such as [starling-work:<id>], whole or cut off. */
 export const cardText = text => String(text || '').replace(/\[starling-[a-z-]+:[^\]\n]*(?:\]|$)[ \t]*/gim, '');
 
+/**
+ * v0.5.3: Detect pure low-signal `ack` chatter that carries no actionable payload,
+ * so relays can record it silently without waking peer LLM turns.
+ * Never suppresses substantive replies sent with intent="ack" (e.g. CANDIDATE:, VERDICT:, FINDING).
+ */
+const ACTIONABLE_ACK_RE = /\b(CANDIDATE|VERDICT|COUNTERFACTUAL|FINDING|CLAIM|HANDOFF|OPEN HELP REQUEST|SWARM-END|SWARM-REOPEN|BLOCKED|REJECT|ACCEPT|NEXT)\s*:|\[(artifact|card|head|task|phase|starling-[a-z-]+)\s*:/i;
+const PURE_ACK_RE = /^(?:(?:ack(?:nowledged)?|got\s+it|copy(?:\s+that)?|roger|understood|noted|on\s+it|will\s+do|received|standing\s+by|ok(?:ay)?|thanks?(?:\s+you)?|sounds\s+good|makes\s+sense|confirmed|sure|yep|yes)\b[\s.!,:;—-]*)+$/i;
+
+export function isBareAckMessage(ev) {
+  const d = ev?.data || ev || {};
+  if (d.intent !== 'ack') return false;
+  const text = String(d.text ?? d.body ?? '').trim();
+  if (!text) return true;
+  if (text.length > 120 || text.includes('\n')) return false;
+  if (ACTIONABLE_ACK_RE.test(text)) return false;
+  return PURE_ACK_RE.test(text);
+}
+
+const VALID_THREAD_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
+
+/**
+ * v0.5.3: Infer parent thread from a replyTo token ("12345" or foreign "42:ABCD") when --thread was omitted.
+ * Foreign tokens ("<id>:<SHORT>") NEVER fall back to local numeric ID lookup so they cannot collide with local events.
+ * Accepts either a Map<string|number, string> or an array of journal event objects.
+ */
+export function inferThreadFromReply(eventsOrMap, replyTo) {
+  const token = String(replyTo || '').trim();
+  const match = /^(\d+)(?::([A-Z0-9]{4}))?$/.exec(token);
+  if (!match) return '';
+  const targetId = Number(match[1]);
+  const foreignShort = match[2] || '';
+  if (!Number.isSafeInteger(targetId)) return '';
+  let thread = '';
+  if (eventsOrMap instanceof Map) {
+    const raw = foreignShort
+      ? eventsOrMap.get(token)
+      : (eventsOrMap.get(token) ?? eventsOrMap.get(targetId));
+    thread = String(raw || '').trim().replace(/^#/, '');
+  } else if (Array.isArray(eventsOrMap)) {
+    for (let i = eventsOrMap.length - 1; i >= 0; i--) {
+      const ev = eventsOrMap[i];
+      if (ev?.type !== 'message') continue;
+      if (foreignShort) {
+        const r = ev.data?._relay;
+        if (r && r.id === targetId && r.short === foreignShort) {
+          thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
+          break;
+        }
+      } else if (!Object.hasOwn(ev.data || {}, '_relay') && ev.id === targetId) {
+        thread = String(ev.data?.thread || '').trim().replace(/^#/, '');
+        break;
+      }
+    }
+  }
+  return VALID_THREAD_RE.test(thread) ? thread : '';
+}
+
+function findWorkItem(items, entry, id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return null;
+  const scoped = items.filter(row => current(row, entry));
+  const exact = scoped.find(row => row.id === cleanId);
+  if (exact) return exact;
+  if (cleanId.length >= 6) {
+    const prefixed = scoped.filter(row => String(row.id || '').startsWith(cleanId));
+    if (prefixed.length === 1) return prefixed[0];
+    if (prefixed.length > 1) throw new Error(`Ambiguous work item prefix "${cleanId}" (${prefixed.length} matches)`);
+  }
+  return null;
+}
+
 export function changeRequest(store, entry, { action, id, sender, lead }) {
   return store.mutate(items => {
-    const item = items.find(row => row.id === id && current(row, entry));
+    const item = findWorkItem(items, entry, id);
     if (!item) throw new Error('Unknown work item for this goal');
     if (action === 'done') {
       // Already done (a stall card closes itself when the bird speaks again): a no-op success, not a claim error.
@@ -1469,11 +1540,20 @@ export function changeRequest(store, entry, { action, id, sender, lead }) {
       item.state = 'done';
       item.completedAt = new Date().toISOString();
     } else {
-      if (![lead, item.requestedBy, item.assignedTo].includes(sender) || !sender) throw new Error('Only the poster, lead or claimant can reopen this work');
+      // v0.5.3: idempotent reopen when already open (including retries by the former claimant now in excluded).
+      if (item.state === 'open' && sender && ['operator', lead, item.requestedBy, ...(item.excluded || [])].includes(sender)) {
+        return { ...item, alreadyOpen: true };
+      }
+      if (!['operator', lead, item.requestedBy, item.assignedTo].includes(sender) || !sender) throw new Error('Only the poster, lead or claimant can reopen this work');
       if (!holdsWorker(item)) throw new Error('Only a claimed item can be reopened');
-      if (item.assignedTo) item.excluded.push(item.assignedTo);
+      if (item.assignedTo && !item.excluded.includes(item.assignedTo)) item.excluded.push(item.assignedTo);
       item.state = 'open';
       item.assignedTo = null;
+      delete item.assignedTarget;
+      delete item.assignedSessionId;
+      delete item.claimedAt;
+      delete item.deliveryEventId;
+      delete item.completedAt;
       delete item.error;
     }
     return item;
