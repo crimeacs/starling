@@ -505,3 +505,91 @@ export function buildBlindFirstTurn2Prompt({ taskPrompt, independentAnswer, peer
     task,
   ].join('\n');
 }
+
+/**
+ * Starling v0.5.4 Breedable-Candidate Scorer.
+ * Prevents discarding low-floor/small-gap candidates (e.g. 880 realized @ 873.3 floor, gap 6.7)
+ * just because their raw score loses to globalBest (877).
+ * Only candidates whose `opFloor` strictly beats `globalBestScore` qualify; ranked by smallest scheduling gap first,
+ * then best `opFloor`.
+ */
+export function rankBreedableCandidates(candidates, globalBestScore, { objective = 'minimize', maxGap = 25 } = {}) {
+  if (!Array.isArray(candidates) || typeof globalBestScore !== 'number' || !Number.isFinite(globalBestScore)) {
+    return [];
+  }
+  const scored = [];
+  for (const cand of candidates) {
+    if (!cand || typeof cand.score !== 'number' || !Number.isFinite(cand.score)) continue;
+    if (typeof cand.opFloor !== 'number' || !Number.isFinite(cand.opFloor)) continue;
+    if (!isBetterScore(cand.opFloor, globalBestScore, objective)) continue;
+    const gap = objective === 'maximize' ? Math.max(0, cand.opFloor - cand.score) : Math.max(0, cand.score - cand.opFloor);
+    const floorHeadroom = objective === 'maximize' ? cand.opFloor - globalBestScore : globalBestScore - cand.opFloor;
+    scored.push({ ...cand, gap: Number(gap.toFixed(4)), floorHeadroom: Number(floorHeadroom.toFixed(4)), nearTerm: gap <= maxGap });
+  }
+  scored.sort((a, b) => {
+    if (a.nearTerm !== b.nearTerm) return a.nearTerm ? -1 : 1;
+    if (a.gap !== b.gap) return a.gap - b.gap;
+    return isBetterScore(a.opFloor, b.opFloor, objective) ? -1 : isBetterScore(b.opFloor, a.opFloor, objective) ? 1 : 0;
+  });
+  return scored;
+}
+
+/**
+ * Starling v0.5.4 Autonomous Breakthrough Wave Scheduler.
+ * Eliminates the "impossibility proof" trap and codebase anchoring by pairing:
+ *  - `breed_low_floor`: takes the top near-term breedable candidate (lowest gap whose opFloor beats globalBest),
+ *  - `alien_clean_slate`: builds an out-of-family representation forbidden from copying the baseline menu or writing impossibility proofs,
+ *  - `schedule_deep_floor` (when >=3 slots and a distinct deep-floor candidate exists): attacks the deepest opFloor's scheduling gap.
+ */
+export function selectBreakthroughWave({ numAgents = 2, globalBest = null, archive = [], objective = 'minimize', maxGap = 25 } = {}) {
+  const n = Math.max(1, Number(numAgents) || 1);
+  const bestScore = typeof globalBest?.score === 'number' && Number.isFinite(globalBest.score) ? globalBest.score : null;
+  const breedable = bestScore !== null ? rankBreedableCandidates(archive, bestScore, { objective, maxGap }) : [];
+  const nearTerm = breedable[0] || null;
+  const deepestFloor = breedable.length
+    ? [...breedable].sort((a, b) => (isBetterScore(a.opFloor, b.opFloor, objective) ? -1 : isBetterScore(b.opFloor, a.opFloor, objective) ? 1 : a.gap - b.gap))[0]
+    : null;
+
+  const wave = [];
+  if (nearTerm) {
+    wave.push({ slot: 1, track: 'breed_low_floor', seed: nearTerm, allowProofs: false });
+  } else {
+    wave.push({ slot: 1, track: 'alien_clean_slate', seed: null, allowProofs: false });
+  }
+  if (n >= 2) {
+    wave.push({ slot: 2, track: 'alien_clean_slate', seed: null, allowProofs: false });
+  }
+  if (n >= 3 && deepestFloor && (!nearTerm || deepestFloor.id !== nearTerm.id)) {
+    wave.push({ slot: 3, track: 'schedule_deep_floor', seed: deepestFloor, allowProofs: false });
+  }
+  while (wave.length < n) {
+    wave.push({ slot: wave.length + 1, track: wave.length % 2 === 0 ? 'alien_clean_slate' : 'breed_low_floor', seed: nearTerm, allowProofs: false });
+  }
+  return wave;
+}
+
+/**
+ * Starling v0.5.4 No-Proof-Escape-Hatch Builder Prompt.
+ * Explicitly bans premature impossibility proofs from builder/explorer agents and requires
+ * verified code + (realized, opFloor, gap, sha256) telemetry on every report.
+ */
+export function buildBreakthroughDispatchPrompt({ track, goal, seed = null, forbiddenMenu = '' } = {}) {
+  const cleanTrack = String(track || 'alien_clean_slate').trim();
+  const cleanGoal = String(goal || '').trim();
+  const cleanForbidden = String(forbiddenMenu || '').trim();
+  const lines = [
+    `[phase: explore] BREAKTHROUGH WAVE (${cleanTrack.toUpperCase()})`,
+    `Goal: ${cleanGoal}`,
+    'HARD RULES (ANTI-SELF-SABOTAGE):',
+    '1. NO IMPOSSIBILITY OR LOWER-BOUND PROOFS. Builders ship runnable code and verified score/floor drops only — an incomplete sweep never proves a family impossible.',
+    '2. Report exact telemetry on every verified candidate: realized score, opFloor, gap = |realized - opFloor|, and sha256.',
+  ];
+  if (cleanTrack === 'breed_low_floor' && seed) {
+    lines.push(`3. BREED SEED: Start from ${seed.artifactPath || seed.id || 'selected low-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}, gap=${seed.gap ?? 'n/a'}). Shave the remaining gap + ops to beat the current global frontier.`);
+  } else if (cleanTrack === 'schedule_deep_floor' && seed) {
+    lines.push(`3. SCHEDULE DEEP FLOOR: Start from ${seed.artifactPath || seed.id || 'deepest-floor seed'} (realized=${seed.score}, opFloor=${seed.opFloor}) and collapse its setup/scheduling gap.`);
+  } else {
+    lines.push(`3. ALIEN CLEAN-SLATE: Do NOT copy or micro-tune the baseline menu${cleanForbidden ? ` (${cleanForbidden})` : ''}. Test a genuinely different representation/algorithm.`);
+  }
+  return lines.join('\n');
+}
