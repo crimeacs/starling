@@ -3774,7 +3774,9 @@ function withFileLock(filePath, fn, { timeoutMs = 5000, staleMs = 15000 } = {}) 
         const [pidStr, tsStr] = text.split(':');
         const lockPid = Number(pidStr);
         const lockTs = Number(tsStr) || statSync(lockFile).mtimeMs;
-        stale = (Number.isInteger(lockPid) && lockPid > 0 && !pidAlive(lockPid)) || (Date.now() - lockTs > staleMs);
+        const hasValidPid = Number.isInteger(lockPid) && lockPid > 0;
+        const ownerAlive = hasValidPid && pidAlive(lockPid);
+        stale = (hasValidPid && !ownerAlive) || (!hasValidPid && Date.now() - lockTs > staleMs);
       } catch (statErr) {
         if (statErr?.code === 'ENOENT') continue;
       }

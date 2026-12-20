@@ -2168,6 +2168,8 @@ function setPreview(id) {
   bindLiveStream();
 }
 
+let streamEpoch = 0;
+
 function bindLiveStream() {
   try { es?.close?.(); } catch {}
   const stream = new EventSource(boardUrl('/api/stream'));
@@ -2179,6 +2181,7 @@ function bindLiveStream() {
   };
   stream.onopen = () => {
     if (stream !== es) return;
+    streamEpoch += 1;
     lastSeenGen = -1;
     lastSeenCursor = -1;
     lastSseAt = Date.now();
@@ -2264,11 +2267,12 @@ async function pollLiveWatchdog(force = false) {
   if (!force && !sseClosed && now - lastSseAt < SSE_STALE_MS) return;
   watchdogInFlight = true;
   const stream = es;
+  const reqEpoch = streamEpoch;
   try {
     const res = await fetch(boardUrl('/api/snapshot'), { cache: 'no-store' });
     if (res?.ok) {
       const snap = await res.json();
-      if (stream === es && snap && typeof snap === 'object') {
+      if (stream === es && reqEpoch === streamEpoch && snap && typeof snap === 'object') {
         if (es?.readyState === sseOpenState) {
           lastSseAt = Date.now();
           setSse('connected');

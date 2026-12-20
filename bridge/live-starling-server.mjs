@@ -1203,8 +1203,10 @@ try {
   walWatcher.on('error', () => {});
 } catch {}
 
-async function callConversationService(method, body) {
-  const { lsAddress, csrfToken } = getLsCredentials();
+async function callConversationService(method, body, projectId = '') {
+  const targetProjectId = String(projectId || '').trim();
+  const cacheKey = targetProjectId || 'default';
+  const { lsAddress, csrfToken } = getLsCredentials(false, targetProjectId);
   if (!lsAddress || !csrfToken) return null;
   try {
     const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/${method}`, {
@@ -1218,12 +1220,12 @@ async function callConversationService(method, body) {
       signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403) cachedLsAt = 0;
+      if (res.status === 401 || res.status === 403) cachedLsCredsByProject.delete(cacheKey);
       return null;
     }
     return await res.json();
   } catch {
-    cachedLsAt = 0;
+    cachedLsCredsByProject.delete(cacheKey);
     return null;
   }
 }
@@ -1303,8 +1305,9 @@ async function refreshAgyConv(convId, entry) {
   const quotaInterval = Math.min(AGY_TRAJECTORY_QUOTA_FRESH_MS * 2 ** (entry.quotaProbes || 0), AGY_TRAJECTORY_QUOTA_MAX_MS);
   const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
     && now - (entry.trajectoryAt ?? 0) >= quotaInterval;
+  const projectId = String(entry.projectId || '').trim();
   const quotaResult = probeQuota
-    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
+    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials(false, projectId))).catch(() => null)
     : null;
   // Listing a conversation's children can take the LS > 5 s (it times out for every session on a busy
   // LS). When parent transcript names spawned subagents, query each child directly via GetConversation (~40 ms);
@@ -1316,16 +1319,16 @@ async function refreshAgyConv(convId, entry) {
       const cids = [...specs.keys()];
       const convs = await Promise.all(
         cids.map(async cid => {
-          const child = await callConversationService('GetConversation', { conversationId: cid });
+          const child = await callConversationService('GetConversation', { conversationId: cid }, projectId);
           return child?.state?.runState ? child : { ...(child || {}), id: cid, _fromTranscript: true };
         }),
       );
       return { conversations: convs };
     }
-    return callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 });
+    return callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }, projectId);
   };
   const [conv, kidsAnswer, quota] = await Promise.all([
-    callConversationService('GetConversation', { conversationId: convId }),
+    callConversationService('GetConversation', { conversationId: convId }, projectId),
     askKids ? fetchKids() : undefined,
     quotaResult,
   ]).catch(() => [null, null, null]);
@@ -1361,11 +1364,13 @@ async function refreshAgyConv(convId, entry) {
       JSON.stringify(entry.trajectoryCapacity) !== JSON.stringify(previousQuota)) scheduleBroadcast(false);
 }
 
-function getAgyConvCached(convId, force = false) {
+function getAgyConvCached(convId, force = false, projectId = '') {
   let entry = agyConvCache.get(convId);
   if (!entry) {
-    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
+    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false, projectId: String(projectId || '').trim() };
     agyConvCache.set(convId, entry);
+  } else if (projectId) {
+    entry.projectId = String(projectId).trim();
   }
   // An explicit refresh asks at the normal cadence; background refreshes back off while it keeps failing.
   const backoff = entry.failures ? Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) : 0;
@@ -1428,7 +1433,7 @@ function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverr
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    const entry = getAgyConvCached(binding.conversationId, force);
+    const entry = getAgyConvCached(binding.conversationId, force, binding.projectId || '');
     const observedAt = entry.at ? new Date(entry.at).toISOString() : '';
     const boundAgent = {
       ...agent,
@@ -4824,8 +4829,8 @@ const server = createServer(async (req, res) => {
       const { current, rawName, headless, agyBinding } = await revalidateTarget(target);
       if (agyBinding?.conversationId) {
         const [conv, kids] = await Promise.all([
-          callConversationService('GetConversation', { conversationId: agyBinding.conversationId }),
-          callConversationService('ListConversations', { parentConversationId: agyBinding.conversationId, pageSize: 20 }),
+          callConversationService('GetConversation', { conversationId: agyBinding.conversationId }, agyBinding.projectId || ''),
+          callConversationService('ListConversations', { parentConversationId: agyBinding.conversationId, pageSize: 20 }, agyBinding.projectId || ''),
         ]);
         const summary = [
           `Agent: ${rawName} (Official Google Antigravity Harness) · conversation_id=${agyBinding.conversationId}`,

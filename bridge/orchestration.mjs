@@ -421,9 +421,17 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
       try {
         const result = await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
           thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body });
-        if (result?.rejected || result?.ok === false) {
+        const deliveredList = Array.isArray(result?.delivered_to) ? result.delivered_to : null;
+        const wantedTarget = handleOf(target);
+        const matchesTarget = d => {
+          const h = handleOf(d);
+          return Boolean(h) && (h === wantedTarget || wantedTarget.endsWith(`-${h}`) || h.endsWith(`-${wantedTarget}`));
+        };
+        const targetConfirmed = !deliveredList || deliveredList.some(matchesTarget);
+        const delivered = result !== false && result?.rejected !== true && result?.ok !== false && targetConfirmed;
+        if (!delivered) {
           releaseNotice(record.key);
-          console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, result.error || 'rejected');
+          console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, result?.error || (deliveredList ? `not in delivered_to (${deliveredList.join(',') || 'empty'})` : 'rejected'));
         } else {
           ackNotice(record.key);
         }
