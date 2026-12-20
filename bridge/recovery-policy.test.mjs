@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildBlindFirstTurn1Prompt, buildBlindFirstTurn2Prompt, compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, promoteIsolatedNiche, rankModels, selectWaveRoles, shouldSwitch, structuralDistance, updateQualityDiversityArchive } from './recovery-policy.mjs';
+import { buildBlindFirstTurn1Prompt, buildBlindFirstTurn2Prompt, buildBreakthroughDispatchPrompt, compareChecks, compareScalar, computeStretchTarget, detectOptimizationPlateau, parseChecks, parsePlateauReferee, parseReport, promoteIsolatedNiche, rankBreedableCandidates, rankModels, selectBreakthroughWave, selectWaveRoles, shouldSwitch, structuralDistance, updateQualityDiversityArchive } from './recovery-policy.mjs';
 
 const check = (id, passed) => ({ id, passed });
 const baseline = [check('preserve', true), check('fix', false), check('other', false)];
@@ -283,4 +283,80 @@ test('buildBlindFirstTurn1Prompt and buildBlindFirstTurn2Prompt enforce 2-turn a
   assert.match(t2, /1\. Scout claims answer is 6561/);
   assert.doesNotMatch(t2.split('Rules:')[0], /(^|\n)(2|3|10)\./);
   assert.match(t2, /Keep your Turn 1 answer unless/);
+});
+
+test('v0.5.4: rankBreedableCandidates prioritizes sub-frontier opFloor with smallest scheduling gap over raw runner-ups', () => {
+  const cands = [
+    { id: 'polish-878', score: 878, opFloor: 877.5 }, // opFloor does NOT beat 877 -> excluded
+    { id: 'deep-864', score: 1030, opFloor: 864.0 },  // beats 877 floor, large gap 166
+    { id: 'late-880', score: 880, opFloor: 873.33 },  // beats 877 floor, small gap 6.67 -> #1!
+  ];
+  const ranked = rankBreedableCandidates(cands, 877, { objective: 'minimize', maxGap: 25 });
+  assert.deepEqual(ranked.map(c => c.id), ['late-880', 'deep-864']);
+  assert.equal(ranked[0].nearTerm, true);
+  assert.equal(ranked[0].gap, 6.67);
+  assert.equal(ranked[1].nearTerm, false);
+});
+
+test('v0.5.4: selectBreakthroughWave pairs breed_low_floor + alien_clean_slate + schedule_deep_floor with proofs disabled', () => {
+  const archive = [
+    { id: 'late-880', score: 880, opFloor: 873.33, artifactPath: '/tmp/late_880.py' },
+    { id: 'deep-864', score: 1030, opFloor: 864.0, artifactPath: '/tmp/deep_864.py' },
+  ];
+  const wave2 = selectBreakthroughWave({ numAgents: 2, globalBest: { score: 877 }, archive });
+  assert.deepEqual(wave2.map(w => w.track), ['breed_low_floor', 'alien_clean_slate']);
+  assert.equal(wave2[0].seed.id, 'late-880');
+  assert.equal(wave2.every(w => w.allowProofs === false), true);
+
+  const wave3 = selectBreakthroughWave({ numAgents: 3, globalBest: { score: 877 }, archive });
+  assert.deepEqual(wave3.map(w => w.track), ['breed_low_floor', 'alien_clean_slate', 'schedule_deep_floor']);
+  assert.equal(wave3[2].seed.id, 'deep-864');
+
+  const pBreed = buildBreakthroughDispatchPrompt({ track: 'breed_low_floor', goal: 'Break <855', seed: wave2[0].seed });
+  assert.match(pBreed, /NO IMPOSSIBILITY OR LOWER-BOUND PROOFS/);
+  assert.match(pBreed, /\/tmp\/late_880\.py/);
+
+  const pAlien = buildBreakthroughDispatchPrompt({ track: 'alien_clean_slate', goal: 'Break <855', forbiddenMenu: 'static {T,G,b,B}' });
+  assert.match(pAlien, /ALIEN CLEAN-SLATE/);
+  assert.match(pAlien, /static \{T,G,b,B\}/);
+
+  // schedule_deep_floor prompt + fallback when seed is missing or track is whitespace
+  const pDeep = buildBreakthroughDispatchPrompt({ track: 'schedule_deep_floor', goal: 'Break <855', seed: wave3[2].seed });
+  assert.match(pDeep, /BREAKTHROUGH WAVE \(SCHEDULE_DEEP_FLOOR\)/);
+  assert.match(pDeep, /\/tmp\/deep_864\.py/);
+  const pFallback = buildBreakthroughDispatchPrompt({ track: 'breed_low_floor', goal: 'Break <855', seed: null });
+  assert.match(pFallback, /BREAKTHROUGH WAVE \(ALIEN_CLEAN_SLATE\)/);
+  const pBlankTrack = buildBreakthroughDispatchPrompt({ track: '   ', goal: 'Break <855' });
+  assert.match(pBlankTrack, /BREAKTHROUGH WAVE \(ALIEN_CLEAN_SLATE\)/);
+
+  // objective: 'maximize' + rounding boundary + empty/invalid inputs
+  const maxRanked = rankBreedableCandidates([
+    { id: 'low', score: 95, opFloor: 98 },
+    { id: 'near', score: 90, opFloor: 105 },
+    { id: 'deep', score: 60, opFloor: 120 },
+    { id: 'bad', score: NaN, opFloor: 130 },
+  ], 100, { objective: 'maximize', maxGap: 25 });
+  assert.deepEqual(maxRanked.map(c => c.id), ['near', 'deep']);
+  assert.deepEqual(rankBreedableCandidates(null, 100), []);
+  assert.deepEqual(rankBreedableCandidates([{ score: 80, opFloor: 90 }], NaN), []);
+
+  // Distinct deepestFloor when id is undefined + numAgents >= 4 with and without breedable candidates
+  const noIdWave = selectBreakthroughWave({
+    numAgents: 5,
+    globalBest: { score: 877 },
+    archive: [
+      { score: 880, opFloor: 873.33, artifactPath: '/tmp/late_880.py' },
+      { score: 1030, opFloor: 864.0, artifactPath: '/tmp/deep_864.py' },
+    ],
+  });
+  assert.equal(noIdWave[2].track, 'schedule_deep_floor');
+  assert.equal(noIdWave[2].seed.artifactPath, '/tmp/deep_864.py');
+  assert.equal(noIdWave.filter(w => w.track === 'alien_clean_slate').every(w => w.seed === null), true);
+
+  const emptyWave = selectBreakthroughWave({ numAgents: 4, globalBest: { score: 877 }, archive: [] });
+  assert.equal(emptyWave.length, 4);
+  assert.equal(emptyWave.every(w => w.track === 'alien_clean_slate' && w.seed === null), true);
+
+  // Non-finite numAgents safely clamps to 1 (no infinite loop)
+  assert.equal(selectBreakthroughWave({ numAgents: Infinity, globalBest: null, archive: [] }).length, 1);
 });

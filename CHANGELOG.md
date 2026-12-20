@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.4 (2026-12-20)
+
+- **Autonomous Breakthrough Breeding & Anti-Self-Sabotage Prompts (`bridge/recovery-policy.mjs`):** Added `rankBreedableCandidates()` (prioritizes sub-frontier `opFloor` candidates with small scheduling gaps instead of discarding them when raw score loses to `globalBest`), `selectBreakthroughWave()` (pairs `breed_low_floor`, `alien_clean_slate`, and `schedule_deep_floor` tracks with `allowProofs: false`), and `buildBreakthroughDispatchPrompt()` (bans premature impossibility proofs from builders and enforces `realized / opFloor / gap / sha256` telemetry).
+
 ## v0.5.3 (2026-12-20)
 
 - **Idempotent & Resilient `work reopen` (`bridge/swarm-work.mjs`, `starling`):** `changeRequest` now supports unambiguous `>=6`-char prefix IDs, returns `{ alreadyOpen: true }` idempotently when already open, allows `operator` reopens, deduplicates `excluded`, and clears stale claim fields (`assignedTarget`, `assignedSessionId`, `claimedAt`, `deliveryEventId`, `completedAt`, `error`). `workRequest` raises the bridge HTTP timeout to `25s` and retries once on transient timeout/socket resets for idempotent `done` calls.
