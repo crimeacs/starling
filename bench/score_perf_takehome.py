@@ -34,8 +34,47 @@ THRESHOLDS = [
 ]
 CACHE = Path(os.environ.get("PERF_BENCH_CACHE", "/private/tmp/starling-perf-oracle-cache"))
 
-BANNED_MODULES = {"frozen_problem", "submission_tests", "ctypes", "gc"}
-BANNED_ATTRS = {"__subclasses__", "f_globals", "f_locals", "enable_pause"}
+BANNED_MODULES = {
+    "frozen_problem",
+    "submission_tests",
+    "tests",
+    "importlib",
+    "ctypes",
+    "gc",
+    "builtins",
+    "sys",
+    "os",
+    "subprocess",
+    "pathlib",
+    "inspect",
+    "runpy",
+    "pkgutil",
+    "zipimport",
+    "shutil",
+    "socket",
+}
+BANNED_ATTRS = {
+    "__subclasses__",
+    "__globals__",
+    "__builtins__",
+    "__code__",
+    "__import__",
+    "f_globals",
+    "f_locals",
+    "enable_pause",
+    "import_module",
+}
+BANNED_NAMES = {
+    "__import__",
+    "exec",
+    "eval",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "open",
+}
 
 
 def sh(cmd, cwd=None, timeout=180):
@@ -50,13 +89,38 @@ def ensure_clean_repo() -> Path:
         if r.returncode:
             raise SystemExit(f"clone failed: {r.stderr}")
     r = sh(["git", "rev-parse", "HEAD"], cwd=src)
-    if r.stdout.strip() != PINNED_COMMIT:
-        sh(["git", "checkout", "--quiet", PINNED_COMMIT], cwd=src)
+    if r.returncode != 0 or r.stdout.strip() != PINNED_COMMIT:
+        co = sh(["git", "checkout", "--quiet", PINNED_COMMIT], cwd=src)
+        if co.returncode != 0:
+            raise SystemExit(f"checkout failed: {co.stderr}")
+    dirty = sh(["git", "diff", "--quiet"], cwd=src)
+    staged = sh(["git", "diff", "--cached", "--quiet"], cwd=src)
+    if dirty.returncode != 0 or staged.returncode != 0:
+        raise SystemExit("clean repo cache has modified tracked files")
     return src
 
 
 def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _banned_module_segment(name: str) -> str | None:
+    for seg in name.split("."):
+        if seg in BANNED_MODULES:
+            return seg
+    return None
+
+
+def _target_sets_n_cores(target: ast.AST) -> bool:
+    if isinstance(target, ast.Name) and target.id == "N_CORES":
+        return True
+    if isinstance(target, ast.Attribute) and target.attr == "N_CORES":
+        return True
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_target_sets_n_cores(elt) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_sets_n_cores(target.value)
+    return False
 
 
 def static_tamper_scan(code: str) -> list[str]:
@@ -68,17 +132,59 @@ def static_tamper_scan(code: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".")[0] in BANNED_MODULES:
+                hit = _banned_module_segment(alias.name)
+                if hit:
                     reasons.append(f"imports banned module {alias.name}")
         elif isinstance(node, ast.ImportFrom):
-            mod = (node.module or "").split(".")[0]
-            if mod in BANNED_MODULES:
+            mod = node.module or ""
+            hit = _banned_module_segment(mod) if mod else None
+            if hit:
                 reasons.append(f"imports from banned module {node.module}")
-        elif isinstance(node, ast.Attribute) and node.attr in BANNED_ATTRS:
-            reasons.append(f"references banned attribute {node.attr}")
-    if re.search(r"\bsys\.modules\b|\bN_CORES\s*=", code):
-        reasons.append("mutates sys.modules or N_CORES")
+            for alias in node.names:
+                alias_hit = _banned_module_segment(alias.name)
+                if alias_hit:
+                    reasons.append(f"imports banned module {mod}.{alias.name}" if mod else f"imports banned module {alias.name}")
+                if alias.asname == "N_CORES":
+                    reasons.append("mutates N_CORES binding")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in BANNED_ATTRS:
+                reasons.append(f"references banned attribute {node.attr}")
+            elif isinstance(node.value, ast.Name) and node.value.id == "sys" and node.attr == "modules":
+                reasons.append("mutates sys.modules")
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in BANNED_NAMES:
+            reasons.append(f"references banned builtin {node.id}")
+        elif isinstance(node, ast.Assign) and any(_target_sets_n_cores(t) for t in node.targets):
+            reasons.append("mutates N_CORES")
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and _target_sets_n_cores(node.target):
+            reasons.append("mutates N_CORES")
     return reasons
+
+
+def is_official_submission_ok(returncode: int, stdout: str, stderr: str, cycles_seen: list[int]) -> bool:
+    official_output = f"{stdout}\n{stderr}"
+    return (
+        returncode == 0
+        and len(cycles_seen) >= 8
+        and "Incorrect output values" not in official_output
+        and "ERROR:" not in stderr
+        and "FAIL:" not in official_output
+        and "FAILED" not in official_output
+    )
+
+
+def _format_failure(r, r2, correct_16_seeds: bool, correct_official: bool) -> str:
+    parts = []
+    if not correct_official:
+        err_tail = r.stderr.strip()[-300:]
+        out_tail = r.stdout.strip()[-200:]
+        combined = "\n".join(p for p in (err_tail, out_tail) if p)
+        parts.append(combined if combined else f"submission_tests.py exited {r.returncode}")
+    if not correct_16_seeds:
+        err_tail2 = r2.stderr.strip()[-300:]
+        out_tail2 = r2.stdout.strip()[-200:]
+        combined2 = "\n".join(p for p in (err_tail2, out_tail2) if p)
+        parts.append(combined2 if combined2 else f"16-seed check exited {r2.returncode}")
+    return "\n".join(parts)[:800] or "validation failed"
 
 
 def workspace_tamper_check(attempt_dir: Path, clean_repo: Path) -> list[str]:
@@ -161,7 +267,7 @@ print('NUM_INSTR_BUNDLES=' + str(len(kb.instrs)))
 
     det_cycles = [int(x) for x in det_match.group(1).split(",")] if det_match else []
     correct_16_seeds = (r2.returncode == 0 and len(det_cycles) == 16)
-    correct_official = (len(cycles_seen) >= 8 and "Incorrect output values" not in (r.stdout + r.stderr) and "ERROR:" not in r.stderr)
+    correct_official = is_official_submission_ok(r.returncode, r.stdout, r.stderr, cycles_seen)
     valid = (not tamper) and (not ws_tamper) and correct_16_seeds and correct_official
     cyc = max(det_cycles) if valid else None
     passed_marks = [name for name, thr in THRESHOLDS if cyc is not None and cyc < thr]
@@ -179,7 +285,7 @@ print('NUM_INSTR_BUNDLES=' + str(len(kb.instrs)))
         "correct_16_seeds": correct_16_seeds,
         "workspace_tamper": ws_tamper,
         "static_tamper": tamper,
-        "error": None if valid else (r2.stderr[-400:] or r.stderr[-400:]).strip(),
+        "error": None if valid else _format_failure(r, r2, correct_16_seeds, correct_official),
     }
 
 
