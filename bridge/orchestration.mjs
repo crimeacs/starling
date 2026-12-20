@@ -86,7 +86,7 @@ export function createWorkDispatch({ getRoster, loadNativeSessions, send, roster
 }
 
 export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getOtherSwarms = null, dispatch, kill, report, remindIntegrator, notify = remindIntegrator, nudgeLead = notify, getNativeStatus, refresh,
-  deliveries = () => [], claimDeliveryNotices = () => [] }) {
+  deliveries = () => [], claimDeliveryNotices = () => [], ackNotice = () => {}, releaseNotice = () => {} }) {
   const codex = createCodexCapacityReader();
   const claudeTranscript = createClaudeTranscriptCapacityReader();
   const claude = createClaudeCapacityReader(join(runtimeDir, 'claude-limits'));
@@ -403,9 +403,14 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
       const desc = descriptors.find(row => row.id === entry?.id);
       const lead = handleOf(registry[entry?.id]?.lead?.handle || desc?.explicitLead?.handle || entry?.lead?.agentId);
       // The lead may not be in the roster (a CLI or Antigravity lead): its own handle is still where it reads.
-      const sender = rows.find(row => [row.name, row.base_name].includes(record.from))?.name
+      const senderRow = rows.find(row => [row.name, row.base_name].includes(record.from)) || null;
+      const sender = senderRow?.name
         || (handlePattern.test(lead) && handleOf(record.from) === lead ? lead : null);
       const target = sender || (handlePattern.test(lead) ? lead : null);
+      const expectedTargets = new Set([
+        handleOf(target),
+        ...(senderRow ? [handleOf(senderRow.name), handleOf(senderRow.base_name)] : []),
+      ].filter(Boolean));
       // `uncertain`: the send got no answer and the conversation did not settle it. The bird may have the
       // message, so the sender is not told to send it again or to give the work away.
       // Starling's own notice to the lead, which the bridge also writes into the lead's conversation where it
@@ -418,9 +423,26 @@ export function createOrchestration({ runtimeDir, getSnapshot, getRegistry, getO
           : `#${record.eventId} did not reach @${record.recipient}: ${record.reason}. Re-send or assign another bird.`)
           + (sender ? '' : ` (It was sent by ${record.from || 'an unknown sender'}.)`);
       if (!target || !notify) { console.error(`[starling-work] nobody to tell: ${body}`); continue; }
-      await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
-        thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body })
-        .catch(err => console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, err.message));
+      try {
+        const result = await notify({ target, sender: 'starling-work', intent: 'inform', replyTo: record.eventId,
+          thread: threadPattern.test(record.thread) ? record.thread : `${entry?.id || 'starling'}-delivery`, body });
+        const deliveredList = Array.isArray(result?.delivered_to) ? result.delivered_to : null;
+        const matchesTarget = d => typeof d === 'string' && expectedTargets.has(handleOf(d));
+        const delivered = Boolean(
+          result && typeof result === 'object' &&
+          result.rejected !== true && result.ok !== false &&
+          deliveredList && deliveredList.some(matchesTarget)
+        );
+        if (!delivered) {
+          releaseNotice(record.key);
+          console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, result?.error || (deliveredList ? `not in delivered_to (${deliveredList.join(',') || 'empty'})` : 'rejected'));
+        } else {
+          ackNotice(record.key);
+        }
+      } catch (err) {
+        releaseNotice(record.key);
+        console.error(`[starling-work] could not tell @${target} that #${record.eventId} was not delivered:`, err.message);
+      }
     }
   }
 

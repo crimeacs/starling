@@ -20,8 +20,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const WORKTREE_DIR = '.worktrees';
@@ -234,13 +234,17 @@ export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note =
   const approver = String(approvedBy || '').trim().replace(/^@/, '').toLowerCase();
   if (!approver) throw new FlightError('no-approval', `Merging ${p.branch} needs --approved-by @<lead-or-judge>.`);
   if (approver === p.handle) throw new FlightError('self-approval', `@${p.handle} cannot approve its own merge; ask the lead or an outside judge.`);
-  if (!sha) throw new FlightError('no-sha', `Pass --sha <commit the approver reviewed> (see review: ${p.branch} head).`);
+  const shaPin = sha == null ? '' : String(sha).trim();
+  if (!shaPin) throw new FlightError('no-sha', `Pass --sha <commit the approver reviewed> (see review: ${p.branch} head).`);
+  if (!/^[0-9a-f]{7,40}$/i.test(shaPin)) {
+    throw new FlightError('bad-sha', `Approval --sha must be a 7-40 character hex commit SHA, not "${shaPin}".`);
+  }
   assertRootOnBase(root, base);
   return withMergeLock(root, () => {
     const r = reviewBird({ root, handle: p.handle, base });
-    const approvedSha = git(root, ['rev-parse', '--verify', `${sha}^{commit}`], { allowFail: true });
-    if (typeof approvedSha !== 'string' || approvedSha !== r.sha) {
-      throw new FlightError('moved', `${p.branch} is at ${r.sha.slice(0, 9)} but the approval was for ${String(sha).slice(0, 9)}. Review the new head and approve again.`);
+    const approvedSha = git(root, ['rev-parse', '--verify', '--quiet', `${shaPin}^{commit}`], { allowFail: true });
+    if (typeof approvedSha !== 'string' || approvedSha !== r.sha || !r.sha.startsWith(shaPin.toLowerCase())) {
+      throw new FlightError('moved', `${p.branch} is at ${r.sha.slice(0, 9)} but the approval was for ${shaPin.slice(0, 9)}. Review the new head and approve again.`);
     }
     if (r.dirty.length) throw new FlightError('bird-dirty', `@${p.handle} has ${r.dirty.length} uncommitted change(s) in ${p.path}; commit or discard them first.`);
     if (!r.commits.length) throw new FlightError('nothing', `${p.branch} has no commits beyond ${base}.`);
@@ -288,9 +292,25 @@ function ensureFlightExcluded(root) {
 }
 
 function safeRelPath(p) {
-  const s = String(p || '').trim();
-  if (!s || isAbsolute(s) || s.split(/[\\/]/).some(seg => seg === '..' || seg === '.git' || seg === REQUEST_DIR)) return null;
+  if (typeof p !== 'string') return null;
+  const s = p.trim();
+  if (!s || isAbsolute(s) || s.includes('\0') || s.split(/[\\/]/).some(seg => seg === '..' || seg === '.git' || seg === REQUEST_DIR)) return null;
   return s.replace(/^\.\//, '');
+}
+
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
+
+function isSafeRequestId(id) {
+  return typeof id === 'string' && REQUEST_ID_RE.test(id) && !id.includes('..') && id !== '.';
+}
+
+function safeFallbackId(file) {
+  const stem = basename(file, '.json');
+  return isSafeRequestId(stem) ? stem : `invalid-${randomBytes(3).toString('hex')}`;
+}
+
+function lstatOrNull(p) {
+  try { return lstatSync(p); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
 }
 
 /**
@@ -315,25 +335,51 @@ export function requestCommit({ cwd = process.cwd(), paths, message, harness = '
 }
 
 function applyOne(root, bird, file) {
-  let req;
-  try { req = JSON.parse(readFileSync(file, 'utf-8')); } catch (e) { return { id: basename(file, '.json'), ok: false, error: `unreadable request: ${e.message}` }; }
-  const id = String(req.id || basename(file, '.json'));
-  const fail = error => ({ id, handle: bird.handle, ok: false, error });
-  if (normalizeHandle(req.handle || '') !== bird.handle) return fail(`request names @${req.handle} but sits in @${bird.handle}'s tree`);
-  const paths = (req.paths || []).map(safeRelPath);
-  if (!paths.length || paths.some(p => !p)) return fail('bad or missing paths');
-  const msg = String(req.message || '').trim();
-  if (!msg) return fail('missing message');
-  const changed = new Set(dirtyPaths(bird.path));
-  const unchanged = paths.filter(p => !changed.has(p) && ![...changed].some(c => c.startsWith(`${p.replace(/\/$/, '')}/`)));
-  if (unchanged.length) return fail(`no changes at: ${unchanged.join(', ')}`);
-  const add = git(bird.path, ['add', '--', ...paths], { allowFail: true });
-  if (typeof add !== 'string') return fail(`git add: ${add.stderr.trim()}`);
-  const who = `${bird.handle}${req.harness ? ` (${String(req.harness).replace(/[<>\n]/g, '')})` : ''} <${bird.handle}@starling.local>`;
-  const body = `${msg}\n\nCommitted-for: @${bird.handle} by the flight steward (request ${id})`;
-  const res = git(bird.path, ['commit', '--only', '--author', who, '-m', body, '--', ...paths], { allowFail: true });
-  if (typeof res !== 'string') return fail(`git commit: ${(res.stderr || res.stdout).trim()}`);
-  return { id, handle: bird.handle, ok: true, sha: git(bird.path, ['rev-parse', 'HEAD']), paths };
+  const fallbackId = safeFallbackId(file);
+  const failWith = (id, error) => ({ id, handle: bird.handle, ok: false, error });
+  try {
+    const st = lstatOrNull(file);
+    if (!st || st.isSymbolicLink() || !st.isFile()) return failWith(fallbackId, 'request file must be a regular file');
+    let req;
+    try {
+      req = JSON.parse(readFileSync(file, 'utf-8'));
+    } catch (e) {
+      return failWith(fallbackId, `unreadable request: ${e.message}`);
+    }
+    if (!req || typeof req !== 'object' || Array.isArray(req)) {
+      return failWith(fallbackId, 'request must be a JSON object');
+    }
+    const stem = basename(file, '.json');
+    const id = req.id === undefined || req.id === null ? stem : req.id;
+    if (!isSafeRequestId(id)) return failWith(fallbackId, 'invalid request id');
+    const fail = error => failWith(id, error);
+    if (typeof req.handle !== 'string') return fail('bad or missing handle');
+    let reqHandle;
+    try {
+      reqHandle = normalizeHandle(req.handle);
+    } catch {
+      return fail(`bad or missing handle: ${req.handle}`);
+    }
+    if (reqHandle !== bird.handle) return fail(`request names @${reqHandle} but sits in @${bird.handle}'s tree`);
+    if (!Array.isArray(req.paths)) return fail('bad or missing paths');
+    const paths = req.paths.map(safeRelPath);
+    if (!paths.length || paths.some(p => !p)) return fail('bad or missing paths');
+    if (typeof req.message !== 'string' || !req.message.trim()) return fail('missing message');
+    const msg = req.message.trim();
+    const changed = new Set(dirtyPaths(bird.path));
+    const unchanged = paths.filter(p => !changed.has(p) && ![...changed].some(c => c.startsWith(`${p.replace(/\/$/, '')}/`)));
+    if (unchanged.length) return fail(`no changes at: ${unchanged.join(', ')}`);
+    const add = git(bird.path, ['add', '--', ...paths], { allowFail: true });
+    if (typeof add !== 'string') return fail(`git add: ${add.stderr.trim()}`);
+    const harness = typeof req.harness === 'string' ? req.harness.replace(/[<>\n]/g, '') : '';
+    const who = `${bird.handle}${harness ? ` (${harness})` : ''} <${bird.handle}@starling.local>`;
+    const body = `${msg}\n\nCommitted-for: @${bird.handle} by the flight steward (request ${id})`;
+    const res = git(bird.path, ['commit', '--only', '--author', who, '-m', body, '--', ...paths], { allowFail: true });
+    if (typeof res !== 'string') return fail(`git commit: ${(res.stderr || res.stdout).trim()}`);
+    return { id, handle: bird.handle, ok: true, sha: git(bird.path, ['rev-parse', 'HEAD']), paths };
+  } catch (e) {
+    return failWith(fallbackId, `invalid request: ${e.message}`);
+  }
 }
 
 /**
@@ -347,15 +393,55 @@ export function applyCommitRequests({ root }) {
   const birds = listWorktrees(root).filter(w => w.branch?.startsWith(BRANCH_PREFIX) && !w.prunable)
     .map(w => ({ handle: w.branch.slice(BRANCH_PREFIX.length), path: w.path }));
   for (const bird of birds) {
-    const dir = join(bird.path, REQUEST_DIR, 'requests');
-    if (!existsSync(dir)) continue;
+    const fdir = join(bird.path, REQUEST_DIR);
+    const fst = lstatOrNull(fdir);
+    if (!fst || fst.isSymbolicLink() || !fst.isDirectory()) continue;
+    const dir = join(fdir, 'requests');
+    const dst = lstatOrNull(dir);
+    if (!dst || dst.isSymbolicLink() || !dst.isDirectory()) continue;
+    const rdir = join(fdir, 'receipts');
     for (const name of readdirSync(dir).filter(n => n.endsWith('.json')).sort()) {
       const file = join(dir, name);
       const receipt = { ...applyOne(root, bird, file), appliedAt: new Date().toISOString() };
-      const rdir = join(bird.path, REQUEST_DIR, 'receipts');
-      mkdirSync(rdir, { recursive: true });
-      writeFileSync(join(rdir, `${receipt.id}.json`), `${JSON.stringify(receipt, null, 2)}\n`);
-      rmSync(file, { force: true });
+      const safeId = isSafeRequestId(receipt.id) ? receipt.id : safeFallbackId(file);
+      if (safeId !== receipt.id) {
+        receipt.id = safeId;
+        receipt.ok = false;
+        receipt.error = 'invalid request id';
+      }
+      try {
+        const rst = lstatOrNull(rdir);
+        if (rst) {
+          if (rst.isSymbolicLink() || !rst.isDirectory()) throw new Error('receipts directory is not a regular directory');
+        } else {
+          mkdirSync(rdir, { recursive: true });
+        }
+        const realRdir = realpathSync(rdir);
+        const receiptPath = resolve(realRdir, `${safeId}.json`);
+        if (dirname(receiptPath) !== realRdir || !receiptPath.startsWith(`${realRdir}${sep}`)) {
+          throw new Error('receipt path escaped receipts directory');
+        }
+        const existingReceipt = lstatOrNull(receiptPath);
+        if (existingReceipt?.isSymbolicLink()) {
+          throw new Error('receipt path is a symbolic link');
+        }
+        const tmpReceipt = resolve(realRdir, `.${safeId}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+        let wroteTmp = false;
+        try {
+          writeFileSync(tmpReceipt, `${JSON.stringify(receipt, null, 2)}\n`, { flag: 'wx' });
+          wroteTmp = true;
+          renameSync(tmpReceipt, receiptPath);
+          wroteTmp = false;
+        } finally {
+          if (wroteTmp) {
+            try { unlinkSync(tmpReceipt); } catch {}
+          }
+        }
+      } catch (e) {
+        receipt.ok = false;
+        receipt.error = `receipt write refused: ${e.message}`;
+      }
+      try { rmSync(file, { force: true }); } catch {}
       receipts.push(receipt);
     }
   }
@@ -386,7 +472,7 @@ function parseFlags(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--json' || a === '--force') out[a.slice(2)] = true;
+    if (a === '--json' || a === '--force' || a === '--compact' || a === '--no-body' || a === '--with-body') out[a.slice(2)] = true;
     else if (a === '-m') out.m = argv[++i];
     else if (a.startsWith('--')) out[a.slice(2)] = argv[++i];
     else out._.push(a);
@@ -413,12 +499,12 @@ const flightEmail = email => /^([a-z0-9][a-z0-9_-]*)@starling\.local$/i.exec(Str
 const MERGED_BIRD = /^(?:merge bird\/([a-z0-9][a-z0-9_-]*)\b|Merge (?:remote-tracking )?branch '?bird\/([a-z0-9][a-z0-9_-]*)'?)/;
 const isBird = handle => /^[a-z0-9][a-z0-9_-]*$/.test(handle) && !handle.startsWith('retro-');
 
-function logRecords(root, args) {
-  const out = git(root, ['log', ...args, `--format=${RECORD}%H${FIELD}%ae${FIELD}%aI${FIELD}%s${FIELD}%b${FIELD}`], { allowFail: true });
+function logRecords(root, args, { includeBody = true } = {}) {
+  const out = git(root, ['log', ...args, `--format=${RECORD}%H${FIELD}%ae${FIELD}%aI${FIELD}%s${FIELD}${includeBody ? '%b' : ''}${FIELD}`], { allowFail: true });
   if (typeof out !== 'string') return [];
   return out.split(RECORD).filter(Boolean).map(chunk => {
-    const [sha, email, at, subject, body, names = ''] = chunk.split(FIELD);
-    return { sha, email, at, subject, body: body.trim(), files: names.split('\n').map(l => l.trim()).filter(Boolean) };
+    const [sha, email, at, subject, body = '', names = ''] = chunk.split(FIELD);
+    return { sha, email, at, subject, body: includeBody ? body.trim() : '', files: names.split('\n').map(l => l.trim()).filter(Boolean) };
   });
 }
 
@@ -489,7 +575,7 @@ function resolveCommitBaseAndBirds(root, base) {
  * Commits git flight attributes to birds: [{ sha, by, at, subject, body, files, kind: 'commit' }].
  * `since` (ISO or ms) limits by author date; `limit` caps the history read.
  */
-export function flightCommits({ root, base = 'main', since = null, limit = 3000 } = {}) {
+export function flightCommits({ root, base = 'main', since = null, limit = 3000, includeBody = true } = {}) {
   if (!(limit > 0)) return [];
   root = realRoot(root);
   const sinceIso = since ? new Date(since).toISOString() : null;
@@ -567,9 +653,13 @@ export function flightCommits({ root, base = 'main', since = null, limit = 3000 
 
   // 3. Final attributed non-merge commits with touched file paths.
   const out = [];
-  for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window])) {
+  for (const c of logRecords(root, ['--all', '--no-merges', '--name-only', ...window], { includeBody })) {
     const by = flightEmail(c.email) || owner.get(c.sha) || null;
-    if (by && isBird(by)) out.push({ sha: c.sha, by, at: c.at, subject: c.subject, body: c.body, files: c.files, kind: 'commit' });
+    if (by && isBird(by)) {
+      const rec = { sha: c.sha, by, at: c.at, subject: c.subject, files: c.files, kind: 'commit' };
+      if (includeBody) rec.body = c.body;
+      out.push(rec);
+    }
   }
   return out;
 }
@@ -582,14 +672,14 @@ const USAGE = `Usage (run from the Starling root, or pass --root <dir>):
   drop   @<bird> [--force]                              remove worktree and branch
   request-commit --paths a,b -m "item N: ..." [--harness codex]   (from inside a bird tree; sandbox-safe)
   apply  [--json]                                       steward: commit all pending requests, write receipts
-  commits [--since <iso>] [--json]                      files git flight attributes to each bird (whom to ask)`;
+  commits [--since <iso>] [--json] [--compact] [--with-body|--no-body]  files git flight attributes to each bird (whom to ask)`;
 
 export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
   const f = parseFlags(argv);
   const [sub, who] = f._;
   root = realRoot(f.root || root);
   const base = f.base || 'main';
-  const print = obj => log(f.json ? JSON.stringify(obj, null, 2) : obj);
+  const print = obj => log(f.json ? (f.compact ? JSON.stringify(obj) : JSON.stringify(obj, null, 2)) : obj);
   if (sub === 'start') {
     const r = ensureBirdWorktree({ root, handle: who, base });
     print(f.json ? r : `${r.created ? 'created' : 'reusing'} ${r.branch} at ${r.path} (head ${r.head.slice(0, 9)})`);
@@ -621,8 +711,9 @@ export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
     if (!receipts.length) log('no pending commit requests');
     for (const r of receipts) log(r.ok ? `@${r.handle} ${r.id}: committed ${r.sha.slice(0, 9)} (${r.paths.join(', ')})` : `@${r.handle} ${r.id}: REFUSED ${r.error}`);
   } else if (sub === 'commits') {
-    const commits = flightCommits({ root, base, since: f.since || null });
-    if (f.json) return print({ commits });
+    const includeBody = f.json ? (!!f['with-body'] && !f['no-body']) : true;
+    const commits = flightCommits({ root, base, since: f.since || null, includeBody });
+    if (f.json) { log(JSON.stringify({ commits })); return 0; }
     for (const c of commits) log(`@${c.by.padEnd(12)} ${c.kind.padEnd(6)} ${c.sha.slice(0, 9)} ${c.files.length} file(s)  ${c.subject}`);
   } else if (sub === 'drop') {
     const r = dropBird({ root, handle: who, base, force: !!f.force });

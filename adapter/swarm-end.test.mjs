@@ -236,6 +236,10 @@ const orbit = [
     assert.deepEqual(readEnds(), { swarms: {}, history: [] });
     writeFileSync(file, 'broken');
     assert.deepEqual(readEnds(), { swarms: {}, history: [] });
+    assert.throws(() => loadSwarmEnds(runtimeDir), SyntaxError, 'loadSwarmEnds fails closed on corrupt JSON');
+    assert.throws(() => saveSwarmEnd(runtimeDir, end), SyntaxError, 'saveSwarmEnd refuses to overwrite corrupt JSON');
+    assert.equal(readFileSync(file, 'utf8'), 'broken', 'corrupt file is preserved untouched');
+    rmSync(file);
     saveSwarmEnd(runtimeDir, end);
     assert.deepEqual(readEnds().swarms.orbit, end, 'a recovered file is visible');
   } finally {

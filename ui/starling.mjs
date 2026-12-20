@@ -40,11 +40,11 @@ const PALETTES = {
   },
 };
 const INK = '#0b0810', GOLD = '#f2c343', GOLD_D = '#a8740c', IVORY = '#fff6d8';
-const VARIANT_ALIASES = { claude: 'copper', antigravity: 'cobalt', codex: 'jade' };
+const VARIANT_ALIASES = Object.freeze({ claude: 'copper', antigravity: 'cobalt', codex: 'jade' });
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(n)) ? Number(n) : lo));
 const escapeXml = value => String(value).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;' }[c]));
-const resolveVariant = variant => VARIANT_ALIASES[variant] || (VARIANTS.includes(variant) ? variant : 'copper');
+export const resolveVariant = variant => (typeof variant === 'string' && Object.hasOwn(VARIANT_ALIASES, variant) ? VARIANT_ALIASES[variant] : VARIANTS.includes(variant) ? variant : 'copper');
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const mix = (a, b, t) => '#' + rgb(a).map((v, i) => Math.round(v + (rgb(b)[i] - v) * t).toString(16).padStart(2, '0')).join('');
 const lin = (x1, y1, x2, y2, ...s) => ({ g: 'l', x1, y1, x2, y2, s });

@@ -45,6 +45,7 @@ export function createLeadNotice({ send, sessions = () => ({}), relay = null, re
     return { ...receipt, relay: relay.deliver({
       key: `${receipt.event_id}:${message.target}`, eventId: receipt.event_id, recipient: message.target, from: message.sender,
       thread: message.thread, intent: message.intent, conversationId: binding.conversationId, incarnation: binding.incarnation,
+      ...(binding.projectId ? { projectId: binding.projectId } : {}),
       title: `Starling to the lead (#${receipt.event_id})`, prompt: `${header}\n${formatPrompt(forConversation(message.body))}`, marker: header, asLead: true,
     }) };
   };

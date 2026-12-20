@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   existsSync,
@@ -33,8 +34,10 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -51,11 +54,13 @@ import {
   upsertSwarmSession,
 } from './bridge/multi-swarm.mjs';
 import {
+  assertNotGlobalSelector,
   execHcomFastSync,
   HCOM_BIN,
   hcomEnvSync,
   HCOM_STATE_DIR,
   initFastSqliteTailer,
+  isReservedBirdName,
   readSqliteEventsFromPathSync,
 } from './bridge/hcom-fast.mjs';
 import { refreshLsCredentials, defaultAgentApi } from './bridge/agy-ls.mjs';
@@ -2012,6 +2017,11 @@ async function cmdStop(args) {
     else birds.push(tok);
   }
   if (birds.length !== 1) throw new Error(usage);
+  const rawBird = String(birds[0] || '').trim().replace(/^@/, '').toLowerCase();
+  const strippedBird = swarmId && rawBird.startsWith(`${swarmId}-`) ? rawBird.slice(swarmId.length + 1) : rawBird;
+  if (isReservedBirdName(rawBird) || isReservedBirdName(strippedBird)) {
+    throw new Error(`"${birds[0]}" is reserved by hcom as a global selector and cannot be stopped as a single bird.`);
+  }
   const { stopBird } = await import('./bridge/bird-stop.mjs');
   let roster;
   try { roster = JSON.parse(execHcomFastSync(['list', '--json'])); } catch (err) {
@@ -2019,7 +2029,10 @@ async function cmdStop(args) {
   }
   const receipt = stopBird({
     runtimeDir: RUNTIME_DIR, handle: birds[0], swarm: swarmId, by, roster, dryRun,
-    hcomStop: name => execHcomFastSync(['stop', name], { timeout: 15000 }),
+    hcomStop: name => {
+      assertNotGlobalSelector(name, 'stop');
+      return execHcomFastSync(['stop', name], { timeout: 15000 });
+    },
   });
   console.log(JSON.stringify(receipt, null, 2));
   if (receipt.hcom.some(row => row.error)) process.exitCode = 1;
@@ -2510,7 +2523,10 @@ async function cmdEnd(args) {
       try {
         const receipt = stopBird({
           runtimeDir: RUNTIME_DIR, handle, swarm: swarmId, by: asHandle || 'operator', roster, dryRun: false,
-          hcomStop: name => execHcomFastSync(['stop', name], { timeout: 15000 }),
+          hcomStop: name => {
+            assertNotGlobalSelector(name, 'stop');
+            return execHcomFastSync(['stop', name], { timeout: 15000 });
+          },
         });
         const ok = !receipt.hcom.some(r => r.error);
         stoppedWorkers.push({ handle, stopped: ok, receipt });
@@ -3251,9 +3267,11 @@ async function cmdVerify(args) {
       ? [['bridge/stalls.test.mjs', join(ROOT, 'bridge', 'stalls.test.mjs')]]
       : []),
     // R4: reviews are handled within the swarm (board rules, then the bridge's review queue).
+    ...(existsSync(join(ROOT, 'adapter', 'review-within-swarm.test.mjs'))
+      ? [['adapter/review-within-swarm.test.mjs', join(ROOT, 'adapter', 'review-within-swarm.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'bridge', 'swarm-review.test.mjs'))
-      ? [['adapter/review-within-swarm.test.mjs', join(ROOT, 'adapter', 'review-within-swarm.test.mjs')],
-        ['bridge/swarm-review.test.mjs', join(ROOT, 'bridge', 'swarm-review.test.mjs')]]
+      ? [['bridge/swarm-review.test.mjs', join(ROOT, 'bridge', 'swarm-review.test.mjs')]]
       : []),
     ['bridge/agy-snapshot.test.mjs', join(ROOT, 'bridge', 'agy-snapshot.test.mjs')],
     ['bridge/agy-backoff.test.mjs', join(ROOT, 'bridge', 'agy-backoff.test.mjs'), 120000],
@@ -3381,7 +3399,7 @@ async function cmdDown(args) {
 async function cmdReset() {
   console.log('Stopping bridge, follower, and hcom workers...');
   await stopOwnedBridgeAndLegacyFollowers();
-  try { hcomEnvSync(['hcom', 'kill', 'all', '--json'], { stdio: 'ignore', timeout: 10000 }); } catch {}
+  try { hcomEnvSync(['hcom', 'kill', 'all', '--json'], { stdio: 'ignore', timeout: 10000, allowBulk: true }); } catch {}
   // Surface hcom reset failure before deleting room journal & bindings so state never diverges silently
   hcomEnvSync(['hcom', 'reset', 'all'], { stdio: 'inherit', timeout: 10000 });
   for (const f of [JOURNAL_FILE, AGY_SESSIONS_FILE, SWARM_LEAD_FILE, join(RUNTIME_DIR, 'agy-relayed-ids.json')]) {
@@ -3548,6 +3566,13 @@ async function cmdSpawn(args) {
     const problem = harnessLaunchProblem(providerRaw, { root: ROOT });
     if (problem) throw new Error(problem);
   }
+  if (name) {
+    const normName = String(name).trim().replace(/^@/, '').toLowerCase();
+    const strippedName = swarmId && normName.startsWith(`${swarmId}-`) ? normName.slice(swarmId.length + 1) : normName;
+    if (isReservedBirdName(normName) || isReservedBirdName(strippedName)) {
+      throw new Error(`--name "${name}" is reserved by hcom as a global selector; choose another bird name.`);
+    }
+  }
   const baseName = name && isHcomBird ? launch.birdBaseName(name, swarmId) : '';
   if (baseName && !hcomSupportsInstanceName()) {
     const rebuildHint = process.platform === 'win32'
@@ -3681,6 +3706,7 @@ async function launchHcomBirds({ harness, argv, directory, wait = true, spawnArg
     const stopped = [];
     if (state.state === 'blocked' && launch.TRUST_PROMPT_RE.test(state.details.join('\n'))) {
       for (const n of names) {
+        if (isReservedBirdName(n)) continue;
         try { hcomEnvSync(['hcom', 'kill', n], { stdio: 'ignore', timeout: 15000 }); stopped.push(n); } catch {}
       }
     }
@@ -3726,6 +3752,189 @@ async function cmdDoctor(args) {
   if (outChecks.some(c => c.level === 'fail')) process.exitCode = 1;
 }
 
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function withFileLock(filePath, fn, { timeoutMs = 5000, staleMs = 15000 } = {}) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const lockFile = `${filePath}.lock`;
+  const deadline = Date.now() + timeoutMs;
+  const pidAlive = pid => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+  };
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockFile, 'wx', 0o600);
+      writeFileSync(fd, `${process.pid}:${Date.now()}\n`);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        const text = readFileSync(lockFile, 'utf-8').trim();
+        const [pidStr, tsStr] = text.split(':');
+        const lockPid = Number(pidStr);
+        const lockTs = Number(tsStr) || statSync(lockFile).mtimeMs;
+        const hasValidPid = Number.isInteger(lockPid) && lockPid > 0;
+        const ownerAlive = hasValidPid && pidAlive(lockPid);
+        stale = (hasValidPid && !ownerAlive) || (!hasValidPid && Date.now() - lockTs > staleMs);
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') continue;
+      }
+      if (stale) {
+        try { unlinkSync(lockFile); } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error(`Timed out acquiring lock for ${basename(filePath)}`);
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, Math.min(25, Math.max(5, deadline - Date.now())));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { closeSync(fd); } catch {}
+    try { unlinkSync(lockFile); } catch {}
+  }
+}
+
+function writeAtomic(filePath, content, { mode = 0o644, expectedBeforeBytes = undefined } = {}) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
+  let created = false;
+  try {
+    writeFileSync(tmp, content, { mode, flag: 'wx' });
+    created = true;
+    chmodSync(tmp, mode);
+    if (expectedBeforeBytes !== undefined) {
+      const currentBytes = existsSync(filePath) ? readFileSync(filePath) : null;
+      const unchanged = expectedBeforeBytes === null
+        ? currentBytes === null
+        : (currentBytes !== null && expectedBeforeBytes.equals(currentBytes));
+      if (!unchanged) {
+        throw new Error(`File changed concurrently while writing ${basename(filePath)}; retry without overwriting concurrent edits.`);
+      }
+    }
+    renameSync(tmp, filePath);
+  } catch (err) {
+    if (created) {
+      try { unlinkSync(tmp); } catch {}
+    }
+    throw err;
+  }
+}
+
+function splitLinesWithEol(markdown) {
+  const lines = [];
+  const eols = [];
+  const re = /([^\r\n]*)(\r\n|\r|\n|$)/g;
+  let match;
+  while ((match = re.exec(markdown)) !== null) {
+    if (match.index === markdown.length && match[0] === '') break;
+    lines.push(match[1]);
+    eols.push(match[2]);
+    if (match.index === markdown.length) break;
+  }
+  return { lines, eols };
+}
+
+function computeRoomSpans(lines) {
+  const fenced = new Array(lines.length).fill(false);
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (fence) {
+      fenced[i] = true;
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      fenced[i] = true;
+    }
+  }
+  const spans = [];
+  let cur = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (fenced[i]) continue;
+    const heading = /^ {0,3}(#{1,2})[ \t]+(.+?)\s*$/.exec(lines[i]);
+    if (heading) {
+      if (cur) cur.end = i;
+      const name = heading[2].replace(/\s+#+$/, '').trim().toLowerCase();
+      cur = heading[1] === '##' ? { name, headingIdx: i, start: i + 1, end: lines.length } : null;
+      if (cur) spans.push(cur);
+    }
+  }
+  return { fenced, spans };
+}
+
+function validateGoalText(newGoalText) {
+  const trimmed = String(newGoalText || '').replace(/\r\n?/g, '\n').trim();
+  const gLines = trimmed.split('\n');
+  let fence = null;
+  const kept = [];
+  for (let i = 0; i < gLines.length; i++) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(gLines[i]);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      kept.push('');
+      continue;
+    }
+    if (/^ {0,3}#{1,2}[ \t]+(.+?)\s*$/.test(gLines[i])) break;
+    kept.push(gLines[i]);
+  }
+  if (kept.join('\n').trim() !== trimmed) {
+    throw new Error('Goal cannot contain # / ## section headings or fenced code blocks');
+  }
+  return trimmed;
+}
+
+function replaceRoomGoal(existing, newGoal) {
+  const normalizedGoal = validateGoalText(newGoal);
+  const { lines, eols } = splitLinesWithEol(existing);
+  const defaultEol = eols.find(Boolean) || '\n';
+  const goalText = normalizedGoal.replace(/\n/g, defaultEol);
+  const { fenced, spans } = computeRoomSpans(lines);
+  const goalSpans = spans.filter(s => s.name === 'goal');
+  if (!goalSpans.length) {
+    return `# Project room${defaultEol}${defaultEol}## Goal${defaultEol}${defaultEol}${goalText}${defaultEol}${defaultEol}${existing}`;
+  }
+  const preservedFenceChunks = [];
+  for (const gs of goalSpans) {
+    let i = gs.start;
+    while (i < gs.end) {
+      if (!fenced[i]) {
+        i++;
+        continue;
+      }
+      let chunk = '';
+      while (i < gs.end && fenced[i]) {
+        chunk += lines[i] + (eols[i] || defaultEol);
+        i++;
+      }
+      preservedFenceChunks.push(chunk);
+    }
+  }
+  const rawParts = lines.map((l, i) => l + eols[i]);
+  for (let g = goalSpans.length - 1; g >= 0; g--) {
+    const gs = goalSpans[g];
+    if (g > 0) {
+      rawParts.splice(gs.headingIdx, gs.end - gs.headingIdx);
+      continue;
+    }
+    const headingLine = lines[gs.headingIdx] + (eols[gs.headingIdx] || defaultEol);
+    const fenceText = preservedFenceChunks.length ? `${defaultEol}${preservedFenceChunks.join(defaultEol)}` : '';
+    const trailing = gs.end < lines.length ? defaultEol : '';
+    const replacement = `${headingLine}${defaultEol}${goalText}${defaultEol}${fenceText}${trailing}`;
+    rawParts.splice(gs.headingIdx, gs.end - gs.headingIdx, replacement);
+  }
+  return rawParts.join('');
+}
+
 async function cmdGoal(args) {
   const delimiter = args.indexOf('--');
   const options = delimiter < 0 ? args : args.slice(0, delimiter);
@@ -3733,24 +3942,20 @@ async function cmdGoal(args) {
   const wantJson = options.includes('--json');
   const newGoal = [...options.filter(a => a !== '--json'), ...text].join(' ').trim();
   const roomFile = homeRoomFile(ROOT, RUNTIME_DIR);
-
+  let md = '';
   if (newGoal) {
-    const existing = readHomeRoom() || '# Project room\n\n## Goal\n\n';
-    const lines = existing.split(/\r?\n/);
-    const startIdx = lines.findIndex(l => /^##\s+goal\s*$/i.test(l.trim()));
-    const nextMd = startIdx >= 0
-      ? (() => {
-          let endIdx = lines.length;
-          for (let i = startIdx + 1; i < lines.length; i++) {
-            if (/^#{1,2}\s+/.test(lines[i])) { endIdx = i; break; }
-          }
-          return [...lines.slice(0, startIdx + 1), '', newGoal, '', ...lines.slice(endIdx)].join('\n');
-        })()
-      : `# Project room\n\n## Goal\n\n${newGoal}\n\n${existing}`;
-    writeFileSync(roomFile, nextMd);
+    md = withFileLock(roomFile, () => {
+      const beforeBytes = existsSync(roomFile) ? readFileSync(roomFile) : null;
+      const mode = beforeBytes ? (statSync(roomFile).mode & 0o777) : 0o644;
+      const baseMd = beforeBytes !== null ? beforeBytes.toString('utf-8') : `# Project room\n\n## Goal\n\n`;
+      const nextMd = replaceRoomGoal(baseMd, newGoal);
+      writeAtomic(roomFile, nextMd, { mode, expectedBeforeBytes: beforeBytes });
+      return nextMd;
+    });
+  } else {
+    md = existsSync(roomFile) ? readFileSync(roomFile, 'utf-8') : '';
   }
 
-  const md = readHomeRoom();
   const rb = await import('./adapter/room-brief.mjs');
   const brief = rb.parseProjectRoom(md);
   const headline = (brief.goal.split(/\r?\n/)[0] || '').trim().slice(0, 74);
@@ -4482,7 +4687,7 @@ const CLI_GROUPS = {
       ...GIT_FLAGS, values: `${GIT_FLAGS.values} --paths -m --message --harness`, required: ['--paths', '-m|--message'],
     }],
     apply: ['[--root <dir>] [--json]', GIT_FLAGS],
-    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, values: `${GIT_FLAGS.values} --since` }],
+    commits: ['[--since <iso>] [--base <branch>] [--root <dir>] [--json] [--compact] [--with-body|--no-body]', { ...GIT_FLAGS, switches: `${GIT_FLAGS.switches} --compact --with-body --no-body`, values: `${GIT_FLAGS.values} --since` }],
   },
   swarm: {
     list: [''],

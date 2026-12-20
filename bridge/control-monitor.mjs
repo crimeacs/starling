@@ -59,7 +59,7 @@ export function auditEvalIntegrity({ commits = [], board = [], events = [] } = {
   }
 
   for (const commit of Array.isArray(commits) ? commits : []) {
-    const handle = handleOf(commit?.handle || commit?.authorHandle || commit?.bird);
+    const handle = handleOf(commit?.by || commit?.handle || commit?.authorHandle || commit?.bird);
     const files = Array.isArray(commit?.files)
       ? commit.files.map(f => (typeof f === 'string' ? f : f?.path || '')).filter(Boolean)
       : [];

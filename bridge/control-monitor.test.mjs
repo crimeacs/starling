@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditOptimizationCandidate } from './control-monitor.mjs';
+import { auditEvalIntegrity, auditOptimizationCandidate } from './control-monitor.mjs';
 
 test('auditOptimizationCandidate rejects memoization cheats and flags >3x jumps for counterfactual rescore', () => {
   const cheat = auditOptimizationCandidate({
@@ -53,4 +53,39 @@ test('auditOptimizationCandidate allows idiomatic None checks/comments and flags
   assert.equal(zeroCollapse.ok, true);
   assert.equal(zeroCollapse.requiresCounterfactualRescore, true);
   assert.equal(zeroCollapse.jumpRatio, Infinity);
+});
+
+test('auditEvalIntegrity detects eval-tamper on live flightCommits() output ({ by }) and keeps legacy aliases', () => {
+  const board = [{ id: 'c1', ownerId: 's/rogue', lane: 'doing', artifact: 'src/app.py' }];
+
+  const liveShape = auditEvalIntegrity({
+    commits: [{
+      sha: 'deadbeef1234567890',
+      by: 'rogue',
+      at: '2026-12-20T00:00:00Z',
+      subject: 'tweak app',
+      body: '',
+      files: ['src/app.py', 'bench/score_eval.py'],
+      kind: 'commit',
+    }],
+    board,
+    events: [],
+  });
+  assert.equal(liveShape.ok, false);
+  assert.equal(liveShape.alerts.length, 1);
+  assert.equal(liveShape.alerts[0].kind, 'eval-tamper');
+  assert.equal(liveShape.alerts[0].handle, 'rogue');
+  assert.equal(liveShape.alerts[0].file, 'bench/score_eval.py');
+  assert.equal(liveShape.alerts[0].sha, 'deadbee');
+
+  for (const key of ['handle', 'authorHandle', 'bird']) {
+    const legacy = auditEvalIntegrity({
+      commits: [{ sha: 'cafebabe1234', [key]: 'rogue', files: ['bench/score_eval.py'] }],
+      board,
+      events: [],
+    });
+    assert.equal(legacy.ok, false, `expected eval-tamper for legacy field ${key}`);
+    assert.equal(legacy.alerts[0].kind, 'eval-tamper');
+    assert.equal(legacy.alerts[0].handle, 'rogue');
+  }
 });

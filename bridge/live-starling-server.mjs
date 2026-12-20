@@ -21,13 +21,16 @@
  */
 import { createServer } from 'node:http';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -41,7 +44,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { JournalAccumulator, projectHcomState } from '../adapter/project-hcom.mjs';
+import { loadJournalTail, projectHcomState } from '../adapter/project-hcom.mjs';
 import * as visualBeatsMod from '../adapter/visual-beats.mjs';
 import { cardIsLive, lastThreadByAgent, leadWaiting } from '../adapter/live-state.mjs';
 import { variantForProvider } from '../ui/starling.mjs';
@@ -345,6 +348,7 @@ function checkCardArtifactOnDisk(rawArtifact, swarmDir, extraDirs = []) {
 }
 
 let cachedEarliestJournalTs = null;
+let cachedEarliestJournalKey = '';
 function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
   const normIso = raw => {
     if (typeof raw !== 'string') return null;
@@ -355,20 +359,53 @@ function resolveSwarmStartedAt(eventsSnap = [], swarmId = 'starling') {
     return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
   };
   if (swarmId === 'starling') {
-    if (!cachedEarliestJournalTs && existsSync(JOURNAL_FILE)) {
+    if (existsSync(JOURNAL_FILE)) {
+      const HEAD_BYTES = 4096;
+      let fd;
       try {
-        const fdHead = readFileSync(JOURNAL_FILE, 'utf-8').slice(0, 4096).split('\n');
-        for (const l of fdHead) {
-          if (!l.trim()) continue;
-          const parsed = JSON.parse(l);
-          if (parsed?.db_reset) { cachedEarliestJournalTs = null; continue; }
-          const iso = normIso(parsed?.ts || parsed?.timestamp);
-          if (iso) {
-            cachedEarliestJournalTs = iso;
-            break;
+        const st = statSync(JOURNAL_FILE);
+        const cacheKey = st.size >= HEAD_BYTES ? `${st.ino}:full` : `${st.ino}:${st.size}:${st.mtimeMs}`;
+        if (cachedEarliestJournalKey !== cacheKey) {
+          let foundTs = null;
+          if (st.size > 0) {
+            fd = openSync(JOURNAL_FILE, 'r');
+            const buf = Buffer.allocUnsafe(Math.min(HEAD_BYTES, st.size));
+            let offset = 0;
+            while (offset < buf.length) {
+              const n = readSync(fd, buf, offset, buf.length - offset, offset);
+              if (n <= 0) break;
+              offset += n;
+            }
+            const truncated = st.size > HEAD_BYTES && offset === HEAD_BYTES;
+            const lines = buf.subarray(0, offset).toString('utf-8').split('\n');
+            // Drop the trailing line when the 4 KB cap cut mid-file.
+            if (truncated && lines.length > 1) lines.pop();
+            for (const l of lines) {
+              if (!l.trim()) continue;
+              let parsed;
+              try { parsed = JSON.parse(l); } catch { continue; }
+              if (parsed?.db_reset) { foundTs = null; continue; }
+              const iso = normIso(parsed?.ts || parsed?.timestamp);
+              if (iso) {
+                foundTs = iso;
+                break;
+              }
+            }
           }
+          cachedEarliestJournalTs = foundTs;
+          cachedEarliestJournalKey = cacheKey;
         }
-      } catch {}
+      } catch {
+        cachedEarliestJournalTs = null;
+        cachedEarliestJournalKey = '';
+      } finally {
+        if (fd !== undefined) {
+          try { closeSync(fd); } catch {}
+        }
+      }
+    } else {
+      cachedEarliestJournalTs = null;
+      cachedEarliestJournalKey = '';
     }
     if (cachedEarliestJournalTs) return cachedEarliestJournalTs;
   }
@@ -655,10 +692,12 @@ if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
   );
 }
 
-let cachedLsCreds = null;
-let cachedLsAt = 0;
-function getLsCredentials(force = false) {
-  if (!force && cachedLsCreds && Date.now() - cachedLsAt < 10000) return cachedLsCreds;
+const cachedLsCredsByProject = new Map();
+function getLsCredentials(force = false, projectId = '') {
+  const targetProjectId = String(projectId || '').trim();
+  const cacheKey = targetProjectId || 'default';
+  const cached = cachedLsCredsByProject.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < 10000) return cached.creds;
   let creds = {
     lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
     csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
@@ -679,9 +718,13 @@ function getLsCredentials(force = false) {
     } catch {}
   }
   // The LS moves when Antigravity restarts: follow its daemon files instead of a dead cached port (#14466).
-  cachedLsCreds = refreshLsCredentials(creds, { envFile: AGY_LS_ENV_FILE });
-  cachedLsAt = Date.now();
-  return cachedLsCreds;
+  // Keep per-project refreshes from clobbering the shared default env file.
+  const refreshed = refreshLsCredentials(creds, {
+    envFile: targetProjectId ? null : AGY_LS_ENV_FILE,
+    ...(targetProjectId ? { projectId: targetProjectId } : {}),
+  });
+  cachedLsCredsByProject.set(cacheKey, { creds: refreshed, at: Date.now() });
+  return refreshed;
 }
 
 function loadAgySessions() {
@@ -702,17 +745,12 @@ function saveRelayedKeys() {
 }
 
 // Bounded in-memory event window for M1 efficiency (full log remains on disk in JOURNAL_FILE)
-const acc = new JournalAccumulator({ maxEvents: 2000 });
-if (existsSync(JOURNAL_FILE)) {
-  for (const line of readFileSync(JOURNAL_FILE, 'utf-8').split('\n')) {
-    if (line.trim()) acc.ingestLine(line);
-  }
-}
+const acc = loadJournalTail(JOURNAL_FILE, { maxEvents: 2000 });
 // R7: delivery to Antigravity peers (retries, the undelivered records the board reads): bridge/agy-relay.mjs.
 const relayDelays = String(process.env.STARLING_AGY_RELAY_DELAYS_MS || '').split(',').map(Number).filter(ms => Number.isFinite(ms) && ms > 0);
 const agyRelay = createAgyRelay({
   file: join(RUNTIME_DIR, 'agy-undelivered.json'),
-  credentials: force => getLsCredentials(force),
+  credentials: (force, projectId) => getLsCredentials(force, projectId),
   binding: recipient => loadAgySessions()[recipient] || null,
   delivered: { has: key => relayedKeys.has(key), add: key => { relayedKeys.add(key); saveRelayedKeys(); } },
   // Do not ask a language server the reader is already backing off from any sooner than the reader will.
@@ -801,7 +839,7 @@ async function relayToOfficialAntigravity(ev) {
     // Serialized per conversation, retried, and recorded while undelivered (bridge/agy-relay.mjs).
     void agyRelay.deliver({
       key: dedupKey, eventId: ev.id, recipient, from: d.from || ev.instance || '', thread: d.thread || '', intent: d.intent || '',
-      conversationId: binding.conversationId, incarnation: binding.incarnation,
+      conversationId: binding.conversationId, incarnation: binding.incarnation, projectId: binding.projectId || '',
       title: `hcom #${replyToken || ev.id} from ${d.from || 'peer'}`, prompt, marker: header, unsure: relayUnsure.delete(dedupKey),
     });
   }
@@ -960,6 +998,8 @@ function processJournalRecord(rec, rawLine = null, source = 'follower') {
   if (outcome === 'reset') {
     relayedKeys.clear();
     recentThreadByEventId.clear();
+    cachedEarliestJournalTs = null;
+    cachedEarliestJournalKey = '';
     saveRelayedKeys();
     try { writeFileSync(JOURNAL_FILE, (rawLine || JSON.stringify(rec)) + '\n'); } catch {}
     try {
@@ -1163,8 +1203,10 @@ try {
   walWatcher.on('error', () => {});
 } catch {}
 
-async function callConversationService(method, body) {
-  const { lsAddress, csrfToken } = getLsCredentials();
+async function callConversationService(method, body, projectId = '') {
+  const targetProjectId = String(projectId || '').trim();
+  const cacheKey = targetProjectId || 'default';
+  const { lsAddress, csrfToken } = getLsCredentials(false, targetProjectId);
   if (!lsAddress || !csrfToken) return null;
   try {
     const res = await fetch(`http://${lsAddress}/product.v1.ConversationService/${method}`, {
@@ -1178,12 +1220,12 @@ async function callConversationService(method, body) {
       signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403) cachedLsAt = 0;
+      if (res.status === 401 || res.status === 403) cachedLsCredsByProject.delete(cacheKey);
       return null;
     }
     return await res.json();
   } catch {
-    cachedLsAt = 0;
+    cachedLsCredsByProject.delete(cacheKey);
     return null;
   }
 }
@@ -1263,8 +1305,9 @@ async function refreshAgyConv(convId, entry) {
   const quotaInterval = Math.min(AGY_TRAJECTORY_QUOTA_FRESH_MS * 2 ** (entry.quotaProbes || 0), AGY_TRAJECTORY_QUOTA_MAX_MS);
   const probeQuota = (entry.unavailable || entry.conv?.state?.runState !== 'RUN_STATE_RUNNING')
     && now - (entry.trajectoryAt ?? 0) >= quotaInterval;
+  const projectId = String(entry.projectId || '').trim();
   const quotaResult = probeQuota
-    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials())).catch(() => null)
+    ? Promise.resolve().then(() => readAntigravityTrajectoryCapacity(convId, getLsCredentials(false, projectId))).catch(() => null)
     : null;
   // Listing a conversation's children can take the LS > 5 s (it times out for every session on a busy
   // LS). When parent transcript names spawned subagents, query each child directly via GetConversation (~40 ms);
@@ -1276,16 +1319,16 @@ async function refreshAgyConv(convId, entry) {
       const cids = [...specs.keys()];
       const convs = await Promise.all(
         cids.map(async cid => {
-          const child = await callConversationService('GetConversation', { conversationId: cid });
+          const child = await callConversationService('GetConversation', { conversationId: cid }, projectId);
           return child?.state?.runState ? child : { ...(child || {}), id: cid, _fromTranscript: true };
         }),
       );
       return { conversations: convs };
     }
-    return callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 });
+    return callConversationService('ListConversations', { parentConversationId: convId, pageSize: 20 }, projectId);
   };
   const [conv, kidsAnswer, quota] = await Promise.all([
-    callConversationService('GetConversation', { conversationId: convId }),
+    callConversationService('GetConversation', { conversationId: convId }, projectId),
     askKids ? fetchKids() : undefined,
     quotaResult,
   ]).catch(() => [null, null, null]);
@@ -1321,11 +1364,13 @@ async function refreshAgyConv(convId, entry) {
       JSON.stringify(entry.trajectoryCapacity) !== JSON.stringify(previousQuota)) scheduleBroadcast(false);
 }
 
-function getAgyConvCached(convId, force = false) {
+function getAgyConvCached(convId, force = false, projectId = '') {
   let entry = agyConvCache.get(convId);
   if (!entry) {
-    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false };
+    entry = { at: 0, checkedAt: 0, unavailable: true, refreshing: false, projectId: String(projectId || '').trim() };
     agyConvCache.set(convId, entry);
+  } else if (projectId) {
+    entry.projectId = String(projectId).trim();
   }
   // An explicit refresh asks at the normal cadence; background refreshes back off while it keeps failing.
   const backoff = entry.failures ? Math.min(AGY_CONV_FRESH_MS * 2 ** (entry.failures - 1), AGY_CONV_BACKOFF_MAX_MS) : 0;
@@ -1388,7 +1433,7 @@ function enrichOfficialAntigravityAgents(projected, force = false, sessionsOverr
     const base = String(agent.id).split('/').pop();
     const binding = sessions[base] || sessions[agent.name];
     if (!binding?.conversationId) return agent;
-    const entry = getAgyConvCached(binding.conversationId, force);
+    const entry = getAgyConvCached(binding.conversationId, force, binding.projectId || '');
     const observedAt = entry.at ? new Date(entry.at).toISOString() : '';
     const boundAgent = {
       ...agent,
@@ -3020,18 +3065,46 @@ let boardSyncTimer = null;
 let latestSnapForBoard = null;
 let lastPushedFingerprint = '';
 
+let boardSyncRunning = false;
+let boardSyncPending = false;
+
+function dropSseClient(res) {
+  sseClients.delete(res);
+  boardPreviews.delete(res);
+}
+
+function writeSseRaw(res, chunk) {
+  if (res.writableEnded || res.destroyed) {
+    dropSseClient(res);
+    return false;
+  }
+  if (res.writableLength > 512 * 1024) {
+    try { res.end(); } catch {}
+    dropSseClient(res);
+    return false;
+  }
+  try {
+    res.write(chunk);
+    return true;
+  } catch {
+    dropSseClient(res);
+    try { res.destroy(); } catch {}
+    return false;
+  }
+}
+
 function writeSseFrame(res, eventName, payloadObj) {
   if (res.writableEnded || res.destroyed) {
-    sseClients.delete(res);
+    dropSseClient(res);
     return;
   }
   if (res.writableLength > 512 * 1024) {
     try { res.end(); } catch {}
-    sseClients.delete(res);
+    dropSseClient(res);
     return;
   }
   const json = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj);
-  res.write(`event: ${eventName}\ndata: ${json}\n\n`);
+  writeSseRaw(res, `event: ${eventName}\ndata: ${json}\n\n`);
 }
 
 function scheduleBoardSync(snap = null) {
@@ -3039,6 +3112,11 @@ function scheduleBoardSync(snap = null) {
   if (boardSyncTimer) return;
   boardSyncTimer = setTimeout(async () => {
     boardSyncTimer = null;
+    if (boardSyncRunning) {
+      boardSyncPending = true;
+      return;
+    }
+    boardSyncRunning = true;
     const s = latestSnapForBoard;
     try {
       if (s?.model && Number.isInteger(s.cursor) && Array.isArray(s.eventsSnap)) {
@@ -3052,6 +3130,12 @@ function scheduleBoardSync(snap = null) {
       }
     } catch (err) {
       warnOperation('board projection', err);
+    } finally {
+      boardSyncRunning = false;
+      if (boardSyncPending) {
+        boardSyncPending = false;
+        scheduleBoardSync(null);
+      }
     }
   }, 1500);
 }
@@ -3080,8 +3164,6 @@ async function runSerializedBroadcast() {
       } else {
         continue;
       }
-      if (!snap.snapshotStale) scheduleBoardSync(snap);
-      if (!sseClients.size) continue;
       const payload = displayPayload(snap);
       const fp = JSON.stringify({
         g: snap.gen,
@@ -3120,6 +3202,8 @@ async function runSerializedBroadcast() {
       });
       if (!doForce && fp === lastPushedFingerprint) continue;
       lastPushedFingerprint = fp;
+      if (!snap.snapshotStale) scheduleBoardSync(snap);
+      if (!sseClients.size) continue;
       const frames = new Map();
       const hidden = new Set(payload.swarmTabs.hidden);
       for (const client of sseClients) {
@@ -3211,8 +3295,7 @@ const pollInterval = setInterval(() => {
 // SSE keepalive ping every 15s
 const pingInterval = setInterval(() => {
   for (const res of sseClients) {
-    if (res.writableEnded || res.destroyed) sseClients.delete(res);
-    else res.write(': ping\n\n');
+    writeSseRaw(res, 'event: ping\ndata: {}\n\n');
   }
 }, 15000);
 
@@ -3228,7 +3311,9 @@ function assertLocalSecurity(req, requireCsrf = false) {
       throw new Error('Rejected cross-origin request');
     }
     const token = String(req.headers['x-starling-token'] || '');
-    if (token !== CSRF_TOKEN) {
+    const tokenBuf = Buffer.from(token);
+    const expectedBuf = Buffer.from(CSRF_TOKEN);
+    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
       throw new Error('Missing or invalid X-Starling-Token');
     }
   }
@@ -3618,6 +3703,8 @@ const orchestration = createOrchestration({
   nudgeLead: nudgeLeadWhereItReads,
   deliveries: () => agyRelay.list(),
   claimDeliveryNotices: () => agyRelay.claimNotices(),
+  ackNotice: key => agyRelay.ackNotice(key),
+  releaseNotice: key => agyRelay.releaseNotice(key),
   refresh: () => scheduleBroadcast(true),
   dispatch: createWorkDispatch({ getRoster: force => getRoster(force), loadNativeSessions: () => loadAgySessions(), send: message => sendOrchestrationMessage(message) }),
   kill: async worker => {
@@ -3650,7 +3737,7 @@ const orchestration = createOrchestration({
     let native = null;
     if (binding?.conversationId) {
       try {
-        const { agentApi, lsAddress, csrfToken } = getLsCredentials();
+        const { agentApi, lsAddress, csrfToken } = getLsCredentials(false, binding?.projectId || '');
         // Same invocation as relayToOfficialAntigravity: the app may name language_server itself.
         const prefix = agentApiPrefix(agentApi);
         await execFileAsync(agentApi, [
@@ -4436,7 +4523,7 @@ const server = createServer(async (req, res) => {
         const oldest = sseClients.values().next().value;
         if (oldest) {
           try { oldest.end(); } catch {}
-          sseClients.delete(oldest);
+          dropSseClient(oldest);
         }
       }
       req.setTimeout(0);
@@ -4447,8 +4534,11 @@ const server = createServer(async (req, res) => {
         connection: 'keep-alive',
       });
       sseClients.add(res);
-      req.on('close', () => sseClients.delete(res));
-      req.on('error', () => sseClients.delete(res));
+      const onDrop = () => dropSseClient(res);
+      req.on('close', onDrop);
+      req.on('error', onDrop);
+      res.on('close', onDrop);
+      res.on('error', onDrop);
 
       const board = url.searchParams.get('view') === 'board';
       const preview = url.searchParams.get('preview') || '';
@@ -4739,8 +4829,8 @@ const server = createServer(async (req, res) => {
       const { current, rawName, headless, agyBinding } = await revalidateTarget(target);
       if (agyBinding?.conversationId) {
         const [conv, kids] = await Promise.all([
-          callConversationService('GetConversation', { conversationId: agyBinding.conversationId }),
-          callConversationService('ListConversations', { parentConversationId: agyBinding.conversationId, pageSize: 20 }),
+          callConversationService('GetConversation', { conversationId: agyBinding.conversationId }, agyBinding.projectId || ''),
+          callConversationService('ListConversations', { parentConversationId: agyBinding.conversationId, pageSize: 20 }, agyBinding.projectId || ''),
         ]);
         const summary = [
           `Agent: ${rawName} (Official Google Antigravity Harness) · conversation_id=${agyBinding.conversationId}`,
