@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.0 (2026-12-19)
+
+- **Quality-Diversity Archive & Persistent Graveyard (`adapter/findings.mjs`, `bridge/recovery-policy.mjs`):** Added `updateQualityDiversityArchive()` (protects structurally distinct runner-up niches alongside `global_best` via `structuralFingerprint`/`structuralDistance`), `formatGraveyardEntry()`/`graveyardEntries()`/`formatGraveyard()` for persistent cross-generation dropped leads, and `formatRawMetricsLibrary()` to strip stale negative prose beliefs while preserving raw measured evidence.
+- **50/50 Split-Amnesia & Plateau-Triggered Roles (`bridge/recovery-policy.mjs`):** Added `selectWaveRoles()` routing Wave 2+ as 50% pure `code-only` amnesiac birds (tiered numeric stretch targets) and 50% board-connected birds, spawning `grave_digger` and `forbidden_assumption` moonshot slots only when `detectOptimizationPlateau()` fires.
+- **Deterministic Anti-Reward-Hacking Gate (`bridge/control-monitor.mjs`):** Added `auditOptimizationCandidate()` to reject static input/result memoization and eval-tamper cheats immediately (`ok: false`) and flag `>=3×` score jumps for unseen-seed counterfactual re-scoring.
+- **Native Open-Weight / Modal Bird Provider (`bridge/open-worker.mjs`):** Added zero-dependency OpenAI-compatible worker (`runOpenWorker`, `STARLING_JSON_TOOLS`, `piggybackBoardDelta`) with auto-piggybacked unread `vettedLibrary` + `globalBest` deltas on `evaluate_candidate` and every 4th `run_bash`, T-minus-60s flush warnings, UTF-8 safe subprocess buffers, and automatic host-side end-of-wave evaluation sweeps.
+- **Scientific Discovery Presets (`bridge/discover.mjs`):** Added `DISCOVERY_ROLES`, `buildDiscoveryFlock()`, and `checkLibrarianNovelty()` (enforcing external Librarian literature search and falsifiable predictions before novelty credit).
+
 ## v0.4.1 (2026-12-19)
 
 - **Autonomous plateau-escape (`bridge/recovery-policy.mjs`, `SKILL.md`):** Added `detectOptimizationPlateau()` to automatically detect when recent verified milestones stall (`<0.5%` gain over the last 5 evaluations while `targetScore` is unmet) and escalate from chat-coupled polishing to a clean-reset `code-only` amnesia relay + forced architectural backtrack with tiered numeric stretch targets (`2%`, `5%`, `10%`).

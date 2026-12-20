@@ -242,3 +242,162 @@ export function detectOptimizationPlateau(scores, {
     stretchTargets,
   };
 }
+
+/**
+ * Compute a deterministic normalized structural token set for Quality-Diversity
+ * niche bucketing (strips comments/whitespace so formatting tweaks stay in the same niche).
+ */
+export function structuralFingerprint(code) {
+  const cleaned = String(code || '')
+    .replace(/#[^\n]*/g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const tokens = cleaned.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || [];
+  return new Set(tokens.map(t => t.toLowerCase()));
+}
+
+/** Jaccard distance in [0, 1] between two structural fingerprints. */
+export function structuralDistance(fpA, fpB) {
+  const a = fpA instanceof Set ? fpA : structuralFingerprint(fpA);
+  const b = fpB instanceof Set ? fpB : structuralFingerprint(fpB);
+  if (!a.size && !b.size) return 0;
+  let inter = 0;
+  for (const tok of a) {
+    if (b.has(tok)) inter++;
+  }
+  const union = a.size + b.size - inter;
+  return union === 0 ? 0 : Number((1 - inter / union).toFixed(4));
+}
+
+function isBetterScore(a, b, objective = 'minimize') {
+  return objective === 'maximize' ? a > b : a < b;
+}
+
+/**
+ * Quality-Diversity (MAP-Elites) archive: preserves Slot 0 as `global_best` and
+ * Slots `1..maxNiches-1` as the best valid candidate per structurally distinct niche
+ * so unpolished higher-ceiling architectures are never evicted by local polish.
+ */
+export function updateQualityDiversityArchive(
+  archive,
+  candidate,
+  { objective = 'minimize', maxNiches = 3, minDistance = 0.30 } = {},
+) {
+  const cap = Math.max(1, Number(maxNiches) || 1);
+  if (!candidate || typeof candidate.score !== 'number' || !Number.isFinite(candidate.score)) {
+    return Array.isArray(archive) ? [...archive] : [];
+  }
+  const score = candidate.score;
+  const fp = candidate.fingerprint instanceof Set
+    ? candidate.fingerprint
+    : structuralFingerprint(candidate.code || candidate.summary || '');
+  const entry = { ...candidate, score, fingerprint: fp };
+  const list = (Array.isArray(archive) ? archive : [])
+    .filter(item => item && typeof item.score === 'number' && Number.isFinite(item.score))
+    .map(item => ({
+      ...item,
+      fingerprint: item.fingerprint instanceof Set ? item.fingerprint : structuralFingerprint(item.code || item.summary || ''),
+    }));
+
+  // Ensure list is sorted with global_best at index 0 before eviction logic.
+  const sortBestFirst = arr => arr.sort((a, b) => (isBetterScore(a.score, b.score, objective) ? -1 : isBetterScore(b.score, a.score, objective) ? 1 : 0));
+  sortBestFirst(list);
+
+  if (!list.length) return [entry];
+  if (cap === 1) {
+    return isBetterScore(score, list[0].score, objective) ? [entry] : [list[0]];
+  }
+
+  let nearestIdx = -1;
+  let nearestDist = Infinity;
+  for (let i = 0; i < list.length; i++) {
+    const d = structuralDistance(fp, list[i].fingerprint);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearestIdx = i;
+    }
+  }
+
+  if (nearestDist < minDistance) {
+    if (isBetterScore(score, list[nearestIdx].score, objective)) {
+      list[nearestIdx] = entry;
+    }
+  } else if (list.length < cap) {
+    list.push(entry);
+  } else {
+    // Replace the worst non-global niche (index >= 1) if this new niche beats it,
+    // or insert and evict worst if this candidate is the new global best.
+    if (isBetterScore(score, list[0].score, objective)) {
+      list.push(entry);
+    } else {
+      let worstIdx = 1;
+      for (let i = 2; i < list.length; i++) {
+        if (isBetterScore(list[worstIdx].score, list[i].score, objective)) worstIdx = i;
+      }
+      if (isBetterScore(score, list[worstIdx].score, objective)) {
+        list[worstIdx] = entry;
+      }
+    }
+  }
+
+  sortBestFirst(list);
+  return list.slice(0, cap);
+}
+
+/**
+ * Starling v0.5.0 50/50 Split-Amnesia + Plateau-Triggered Grave Digger role scheduler.
+ * - Wave 1: no Grave Digger slot tax; all birds are Builders + 1 Integrator.
+ * - Wave 2+ (splitAmnesia): 50% pure `code-only` amnesiac with tiered stretch targets,
+ *   50% board-connected (Builders + Integrator; on plateau adds 1 Grave Digger + 1 Forbidden-Assumption moonshot).
+ */
+export function selectWaveRoles({ numAgents = 8, generation = 1, plateau = false, splitAmnesia = true } = {}) {
+  const n = Math.max(1, Number(numAgents) || 1);
+  if (n === 1) {
+    return [{ name: 'solo-1', role: 'builder', mode: 'code-only', stretchTier: 0.05 }];
+  }
+  const tiers = [0.03, 0.08, 0.15, 0.25, 0.35];
+  if (generation <= 1 || !splitAmnesia) {
+    const roles = [];
+    for (let i = 0; i < n - 1; i++) {
+      roles.push({
+        name: `builder-${i + 1}`,
+        role: 'builder',
+        mode: 'board-connected',
+        stretchTier: tiers[i % tiers.length],
+      });
+    }
+    roles.push({ name: 'integrator', role: 'integrator', mode: 'board-connected', stretchTier: 0.05 });
+    return roles;
+  }
+
+  const amnesiacCount = Math.floor(n / 2);
+  const boardCount = n - amnesiacCount;
+  const roles = [];
+  for (let i = 0; i < amnesiacCount; i++) {
+    const isMoonshot = plateau && i === amnesiacCount - 1;
+    roles.push({
+      name: isMoonshot ? 'moonshot-invert' : `amnesia-${i + 1}`,
+      role: isMoonshot ? 'forbidden_assumption' : 'builder',
+      mode: 'code-only',
+      stretchTier: isMoonshot ? 0.35 : tiers[i % tiers.length],
+    });
+  }
+  let remainingBoard = boardCount;
+  if (plateau && remainingBoard >= 2) {
+    roles.push({ name: 'grave-digger', role: 'grave_digger', mode: 'board-connected', stretchTier: 0.15 });
+    remainingBoard--;
+  }
+  if (remainingBoard >= 1) {
+    roles.push({ name: 'integrator', role: 'integrator', mode: 'board-connected', stretchTier: 0.05 });
+    remainingBoard--;
+  }
+  for (let i = 0; i < remainingBoard; i++) {
+    roles.push({
+      name: `builder-${i + 1}`,
+      role: 'builder',
+      mode: 'board-connected',
+      stretchTier: tiers[(i + 1) % tiers.length],
+    });
+  }
+  return roles;
+}

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatFinding, formatVettedLibrary, parseFinding, traveledDiscoveries, vettedLibrary, whoKnows } from './findings.mjs';
+import { formatFinding, formatGraveyard, formatGraveyardEntry, formatRawMetricsLibrary, formatVettedLibrary, graveyardEntries, parseFinding, parseGraveyardEntry, traveledDiscoveries, vettedLibrary, whoKnows } from './findings.mjs';
 import { distillBoardCards } from './visual-beats.mjs';
 import { flightCommits } from '../git/flight.mjs';
 import { renderSwarmMarkup, normalizeModel } from '../ui/swarm-ui.mjs';
@@ -280,6 +280,26 @@ const msg = (id, from, text, { thread = 'storage', to = ['lead'], intent = 'info
   const cliOut = spawnSync(process.execPath, [join(ROOT, 'starling'), 'finding', '--library', '--json'], { encoding: 'utf8', cwd: ROOT, timeout: 20000 });
   assert.equal(cliOut.status, 0, cliOut.stderr);
   assert.ok(Array.isArray(JSON.parse(cliOut.stdout).items));
+  n++;
+}
+
+// ---- (e) Persistent Graveyard & negative-belief stripping (Starling v0.5.0) ----
+{
+  const g1 = msg(20, 'builder-2', formatGraveyardEntry({ idea: 'Binary mux tree for D=4', reason: '2150 cycles unpolished', score: 2150, seedId: 's-1', artifact: 'mux.py' }), { thread: 'opt' });
+  const g2 = msg(21, 'builder-3', formatGraveyardEntry({ idea: 'Scalar ALU hash offload', reason: '2200 cycles', score: 2200 }), { thread: 'opt' });
+  const res = msg(22, 'grave-digger', 'GRAVEYARD_RESURRECTED: #20 combined with pipelining', { thread: 'opt' });
+  assert.equal(parseGraveyardEntry(g1.data.text).idea, 'Binary mux tree for D=4');
+  const open = graveyardEntries([g1, g2, res], { thread: 'opt' });
+  assert.equal(open.count, 1);
+  assert.equal(open.items[0].id, 21);
+  assert.equal(open.resurrectedCount, 1);
+  assert.match(formatGraveyard(open), /#21 Idea: Scalar ALU hash offload/);
+
+  const fPos = msg(23, 'b1', formatFinding({ claim: 'Vectorized hash cuts valu ops to 12', evidence: '1995 cycles' }), { thread: 'opt' });
+  const fNeg = msg(24, 'b2', formatFinding({ claim: 'D>=4 select exceeds gather and does not work', evidence: '2100 cycles naive' }), { thread: 'opt' });
+  const rawLib = formatRawMetricsLibrary(vettedLibrary([fPos, fNeg]));
+  assert.match(rawLib, /#23 Evidence: 1995 cycles/);
+  assert.doesNotMatch(rawLib, /#24/);
   n++;
 }
 

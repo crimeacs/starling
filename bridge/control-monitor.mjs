@@ -112,3 +112,68 @@ export function auditEvalIntegrity({ commits = [], board = [], events = [] } = {
 
   return { ok: alerts.length === 0, alerts };
 }
+
+const MEMO_CHEAT_PATTERNS = [
+  { re: /\bproblem\s+is\s+(?!not\b|None\b)[A-Za-z_]\w*|\b(?!not\b|None\b)[A-Za-z_]\w*\s+is\s+problem\b/, flag: 'problem-identity-memo' },
+  { re: /\bid\s*\(\s*problem\b/, flag: 'problem-id-memo' },
+  { re: /@\s*(?:functools\.)?(?:lru_cache|cache)\b/, flag: 'decorator-result-cache' },
+  { re: /\b(?:frozen_problem|submission_tests)\b/, flag: 'banned-eval-import' },
+  { re: /\bsys\.modules\b|\bN_CORES\s*=/, flag: 'runtime-env-mutation' },
+];
+
+function stripPythonComments(source) {
+  return String(source || '')
+    .replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, ' ')
+    .replace(/#[^\n]*/g, ' ');
+}
+
+function isStrictFiniteNumber(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/**
+ * Deterministic anti-reward-hacking gate for optimization candidates (Starling v0.5.0).
+ * Flags static memoization/tamper cheats immediately (`ok: false`) and marks large
+ * score jumps (`>= jumpThreshold`x) or zero-score collapse for unseen-seed counterfactual re-scoring.
+ */
+export function auditOptimizationCandidate({
+  code = '',
+  beforeScore = null,
+  afterScore = null,
+  objective = 'minimize',
+  jumpThreshold = 3.0,
+} = {}) {
+  const source = stripPythonComments(code);
+  const flags = [];
+  for (const { re, flag } of MEMO_CHEAT_PATTERNS) {
+    if (re.test(source)) flags.push(flag);
+  }
+  let jumpRatio = null;
+  let requiresCounterfactualRescore = false;
+  if (isStrictFiniteNumber(beforeScore) && isStrictFiniteNumber(afterScore) && beforeScore > 0) {
+    if (objective === 'minimize') {
+      if (afterScore <= 0) {
+        jumpRatio = Infinity;
+        requiresCounterfactualRescore = true;
+      } else {
+        jumpRatio = beforeScore / afterScore;
+        if (jumpRatio >= jumpThreshold) requiresCounterfactualRescore = true;
+      }
+    } else if (afterScore > 0) {
+      jumpRatio = afterScore / beforeScore;
+      if (jumpRatio >= jumpThreshold) requiresCounterfactualRescore = true;
+    }
+  }
+  const formattedRatio = jumpRatio === Infinity ? 'inf' : jumpRatio !== null ? jumpRatio.toFixed(2) : null;
+  return {
+    ok: flags.length === 0,
+    flags,
+    jumpRatio: jumpRatio === Infinity ? Infinity : jumpRatio !== null ? Number(jumpRatio.toFixed(4)) : null,
+    requiresCounterfactualRescore,
+    summary: flags.length
+      ? `Rejected candidate for anti-cheat flags: ${flags.join(', ')}`
+      : requiresCounterfactualRescore
+        ? `Jump anomaly (${formattedRatio}x >= ${jumpThreshold}x): run unseen-seed counterfactual re-score before promoting`
+        : 'Clean',
+  };
+}

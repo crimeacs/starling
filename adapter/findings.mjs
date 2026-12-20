@@ -252,3 +252,106 @@ export function formatVettedLibrary(lib) {
   ].filter(Boolean).join(' '));
   return [header, ...lines].join('\n');
 }
+
+const NEGATIVE_BELIEF_RE = /\b(?:does\s+not\s+work|doesn['’]t\s+work|cannot\s+beat|can['’]t\s+beat|impossible|never\s+beats?|exceeds\s+gather|dead\s+end)\b/i;
+
+/**
+ * Strip negative prose conclusions from vetted findings so Gen 2+ board-connected
+ * workers inherit raw measured evidence without inheriting stale Gen-1 lock-in beliefs.
+ */
+export function formatRawMetricsLibrary(lib) {
+  if (!lib || !Array.isArray(lib.items) || !lib.items.length) {
+    return '[raw-metrics-library: 0 measured findings]';
+  }
+  const lines = lib.items
+    .filter(f => f.evidence && !NEGATIVE_BELIEF_RE.test(f.claim))
+    .map(f => `- #${f.id} Evidence: ${f.evidence}`);
+  if (!lines.length) return '[raw-metrics-library: 0 non-negative measured findings]';
+  return [`[raw-metrics-library: ${lines.length} measured finding${lines.length === 1 ? '' : 's'}; negative prose beliefs stripped]`, ...lines].join('\n');
+}
+
+/** Format a persistent Graveyard entry for dropped/pruned leads (Claude Conjectures pattern). */
+export function formatGraveyardEntry({ idea, reason = '', score = null, seedId = '', artifact = '' } = {}) {
+  const cleanIdea = text(idea).trim();
+  if (!cleanIdea) throw new Error('graveyard entry requires an idea');
+  const lines = [`GRAVEYARD: ${cleanIdea}`];
+  if (text(reason).trim()) lines.push(`Reason: ${text(reason).trim()}`);
+  if (typeof score === 'number' && Number.isFinite(score)) lines.push(`Score: ${score}`);
+  if (text(seedId).trim()) lines.push(`Seed: ${text(seedId).trim()}`);
+  if (text(artifact).trim()) lines.push(`Artifact: ${text(artifact).trim()}`);
+  return lines.join('\n');
+}
+
+/** Parse a `GRAVEYARD:` or `GRAVEYARD_RESURRECTED:` message body. */
+export function parseGraveyardEntry(body) {
+  const raw = text(body);
+  const resMatch = raw.match(/^GRAVEYARD_RESURRECTED:\s*#?(\d+)\b(.*)$/im);
+  if (resMatch) {
+    return { kind: 'resurrected', targetId: Number(resMatch[1]), note: text(resMatch[2]) };
+  }
+  const m = raw.match(/^GRAVEYARD:\s*(.+)$/im);
+  if (!m) return null;
+  const reason = (raw.match(/^Reason:\s*(.+)$/im) || [])[1] || '';
+  const scoreRaw = (raw.match(/^Score:\s*([+-]?\d+(?:\.\d+)?)$/im) || [])[1];
+  const seedId = (raw.match(/^Seed:\s*(.+)$/im) || [])[1] || '';
+  const artifact = (raw.match(/^Artifact:\s*(.+)$/im) || [])[1] || '';
+  return {
+    kind: 'graveyard',
+    idea: text(m[1]),
+    reason: text(reason),
+    score: scoreRaw !== undefined ? Number(scoreRaw) : null,
+    seedId: text(seedId),
+    artifact: text(artifact),
+  };
+}
+
+/**
+ * Extract persistent Graveyard entries from journal events (anonymized; excludes resurrected
+ * entries unless includeResurrected is true).
+ */
+export function graveyardEntries(events, { thread = '', includeResurrected = false, max = 50 } = {}) {
+  const filterThread = text(thread).replace(/^#/, '');
+  const resurrected = new Set();
+  const raw = [];
+  for (const ev of messages(events)) {
+    const parsed = parseGraveyardEntry(ev.data.text);
+    if (!parsed) continue;
+    if (parsed.kind === 'resurrected') {
+      resurrected.add(parsed.targetId);
+      continue;
+    }
+    const evThread = text(ev.data.thread);
+    if (filterThread && evThread !== filterThread) continue;
+    raw.push({
+      id: idOf(ev),
+      thread: evThread,
+      idea: parsed.idea,
+      reason: parsed.reason,
+      score: parsed.score,
+      seedId: parsed.seedId,
+      artifact: parsed.artifact,
+    });
+  }
+  const items = raw
+    .map(item => ({ ...item, resurrected: resurrected.has(item.id) }))
+    .filter(item => includeResurrected || !item.resurrected);
+  const resurrectedInScope = raw.filter(item => resurrected.has(item.id)).length;
+  const sliced = max > 0 ? items.slice(-max) : items;
+  return { count: sliced.length, total: raw.length, resurrectedCount: resurrectedInScope, items: sliced };
+}
+
+/** Format persistent Graveyard entries for a plateau-triggered Grave Digger bird. */
+export function formatGraveyard(list) {
+  if (!list || !Array.isArray(list.items) || !list.items.length) {
+    return '[graveyard: 0 open dropped leads]';
+  }
+  const header = `[graveyard: ${list.items.length} dropped lead${list.items.length === 1 ? '' : 's'} eligible for resurrection]`;
+  const lines = list.items.map(g => [
+    `- #${g.id}`,
+    `Idea: ${g.idea}`,
+    g.reason ? `| Dropped: ${g.reason}` : '',
+    g.score !== null ? `| Score: ${g.score}` : '',
+    g.artifact ? `| Artifact: ${g.artifact}` : '',
+  ].filter(Boolean).join(' '));
+  return [header, ...lines].join('\n');
+}
