@@ -1,0 +1,1404 @@
+{
+  "schema": "starling-paradigm-vliw-climb-v1",
+  "benchmark": {
+    "name": "Anthropic Original Performance Take-Home (Paradigm Puzzles VLIW Challenge)",
+    "problem_commit": "5452f74bd977807ac2e74f3d29432b9df6f25197",
+    "starter_cycles": 147734,
+    "paradigm_leaderboard_1": {
+      "cycles": 855,
+      "holder": "@Actaru5"
+    },
+    "oracle": "python3 -B bench/score_perf_takehome.py (16 fresh random seeds + tests/submission_tests.py + tamper scan)"
+  },
+  "paradigm_sl03_reference": {
+    "source": "https://www.paradigm.xyz/writing/swarm-scaling-laws (nanoclimb run SL03, Dec 18 2026)",
+    "model": "Claude Opus 5.5",
+    "arch_a_best_cycles": 898,
+    "arch_a_ceiling_cycles": 895,
+    "arch_a_cost_usd": 279,
+    "stalled_legs_count": 6,
+    "stalled_legs_cost_usd": 112,
+    "arch_b_backtrack_cycles": 1077,
+    "arch_b_milestone_cycles": 879,
+    "arch_b_milestone_cost_usd": 471,
+    "arch_b_final_cycles": 877,
+    "total_milestones": 90
+  },
+  "starling_run": {
+    "swarm_id": "paradigm-855",
+    "starling_version": "v0.4.0 -> v0.4.1",
+    "date": "2026-12-19",
+    "stage1_seed": {
+      "source": "bench/relay-vliw/results.json (arm-c-taper [4,2,1,1] from 147,734)",
+      "cycles": 964,
+      "sha256": "7eba35236f41352be5c79358eefc5489268fb486d7b2ff9c2612f21d253ef7ce",
+      "elapsed_ms": 1471444,
+      "cost_usd": 0.0
+    },
+    "stage2_live_swarm": {
+      "providers": [
+        "Claude Opus 5.5 (high)",
+        "Antigravity pro (Gemini 4 Neon)"
+      ],
+      "codex_status": "out of capacity until Mon 5:28 PM (not used)",
+      "backtrack_checkpoint": {
+        "cycles": 1005,
+        "bird": "harrier",
+        "note": "subtree pair-blocks dropped vector floor 948 -> 890"
+      },
+      "best_live_cycles": 884,
+      "best_live_sha256": "7e086a97e47f25006d7be0ad2377d5630426c19aca6bd10b29fe0d025f7e2930",
+      "best_live_bird": "agy-hash",
+      "independent_judgments": [
+        {
+          "cycles": 908,
+          "judge": "merlin",
+          "verdict": "ACCEPT",
+          "counterfactual": "straddle vload/vstore overlap guard"
+        },
+        {
+          "cycles": 900,
+          "judge": "merlin",
+          "verdict": "ACCEPT",
+          "counterfactual": "JUNK=2000 mutant failed 16/16 seeds"
+        },
+        {
+          "cycles": 887,
+          "judge": "osprey",
+          "verdict": "ACCEPT",
+          "counterfactual": "polarity + store-guard mutants failed"
+        },
+        {
+          "cycles": 886,
+          "judge": "osprey",
+          "verdict": "ACCEPT",
+          "counterfactual": "polarity + store-guard mutants failed"
+        },
+        {
+          "cycles": 885,
+          "judge": "osprey",
+          "verdict": "ACCEPT",
+          "counterfactual": "3/3 mutants caught (specpair polarity, memory ordering, JUNK=2310)"
+        }
+      ],
+      "journal_tokens_total": 51900000
+    },
+    "stage3_amnesia_escape": {
+      "handoff": "code-only (zero chat history, zero prose proofs)",
+      "best_cycles": 882,
+      "speedup_vs_147734": 167.5,
+      "sha256": "f7abb67fcd17b4b6dfb198d24299602569d361a12ef5bca7d27a59598ca12dcc",
+      "bird": "amnesia-polish-neon",
+      "breakthrough": "STRIDE=3 dense [L,N,R] blocks via exact mod-2^32 modular inverse (-4 * inv(3) mod 2^32 = 0x55555554), refuting a ruled-out claim from live chat",
+      "engine_census": {
+        "alu_valu_floor": 875.78,
+        "load": 1717,
+        "store": 1359,
+        "flow": 842,
+        "vbroadcast": 38,
+        "const": 13,
+        "scalar_alu": 123
+      },
+      "clean_slate_control": {
+        "bird": "amnesia-backtrack-neon",
+        "start_cycles": 147734,
+        "best_cycles": 1013,
+        "speedup_vs_147734": 145.84,
+        "sha256": "cecf7bf229c36b9f2bcc9d85baf752afa49f0559fcb88fd228fd6d0f0089190a"
+      }
+    },
+    "total_milestones": 129,
+    "milestones": [
+      {
+        "step": 0,
+        "cycles": 964,
+        "arch": "A",
+        "bird": "baseline",
+        "provider": "Starling v0.4.0 E2 (Claude Opus 5.5)",
+        "sha12": "7eba35236f41",
+        "ts": "13:32:00",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 1,
+        "cycles": 938,
+        "arch": "C",
+        "bird": "harrier",
+        "provider": "Claude Opus 5.5",
+        "sha12": "75f8da7dc712",
+        "ts": "13:52:29",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 2,
+        "cycles": 908,
+        "arch": "C",
+        "bird": "harrier",
+        "provider": "Claude Opus 5.5",
+        "sha12": "bdf4f0634fe6",
+        "ts": "13:53:51",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 3,
+        "cycles": 960,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "1e5139cda803",
+        "ts": "13:54:02",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 4,
+        "cycles": 943,
+        "arch": "C",
+        "bird": "harrier",
+        "provider": "Claude Opus 5.5",
+        "sha12": "10233a6e24c1",
+        "ts": "13:55:09",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 5,
+        "cycles": 966,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "975fcf23bd82",
+        "ts": "13:55:11",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 6,
+        "cycles": 921,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "ec9f4a1a817c",
+        "ts": "13:55:39",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 7,
+        "cycles": 921,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "1335902009bb",
+        "ts": "13:55:47",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 8,
+        "cycles": 921,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "d675c1ef364b",
+        "ts": "13:56:07",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 9,
+        "cycles": 927,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "5cff093fe322",
+        "ts": "13:56:55",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 10,
+        "cycles": 909,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "a3ef5d3bd845",
+        "ts": "13:57:12",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 11,
+        "cycles": 926,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "cb41decbf606",
+        "ts": "13:57:40",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 12,
+        "cycles": 926,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "5111f7f00bea",
+        "ts": "13:57:58",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 13,
+        "cycles": 997,
+        "arch": "A",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "b6eedb9fac5e",
+        "ts": "13:58:48",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 14,
+        "cycles": 908,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "bdf4f0634fe6",
+        "ts": "13:58:59",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 15,
+        "cycles": 968,
+        "arch": "C",
+        "bird": "harrier",
+        "provider": "Claude Opus 5.5",
+        "sha12": "a51f0494c148",
+        "ts": "14:01:21",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 16,
+        "cycles": 923,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "db793cfcaf19",
+        "ts": "14:01:24",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 17,
+        "cycles": 977,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "b50b6e4f7177",
+        "ts": "14:01:52",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 18,
+        "cycles": 927,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "cd5e27b1c0ca",
+        "ts": "14:01:56",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 19,
+        "cycles": 926,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8e5059bf2b4a",
+        "ts": "14:02:06",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 20,
+        "cycles": 904,
+        "arch": "C",
+        "bird": "harrier",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8a1171907acf",
+        "ts": "14:03:05",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 21,
+        "cycles": 990,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "88a4a6a1b157",
+        "ts": "14:03:27",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 22,
+        "cycles": 990,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "cc3f1e1f398e",
+        "ts": "14:03:35",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 23,
+        "cycles": 913,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "a313ca1821b7",
+        "ts": "14:03:39",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 24,
+        "cycles": 1000,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "fdb2563ecd33",
+        "ts": "14:05:17",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 25,
+        "cycles": 910,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "2ff183ef7df6",
+        "ts": "14:05:55",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 26,
+        "cycles": 970,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "9eb450c8d052",
+        "ts": "14:06:18",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 27,
+        "cycles": 902,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "e33443b3b80a",
+        "ts": "14:06:50",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 28,
+        "cycles": 932,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "ea2900c6a9ed",
+        "ts": "14:06:57",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 29,
+        "cycles": 904,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8a1171907acf",
+        "ts": "14:07:09",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 30,
+        "cycles": 908,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "0d19f70ff4dc",
+        "ts": "14:07:32",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 31,
+        "cycles": 932,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "6e11ba2de493",
+        "ts": "14:07:36",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 32,
+        "cycles": 908,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "0d3e16cca296",
+        "ts": "14:07:51",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 33,
+        "cycles": 932,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "c9d6128bf585",
+        "ts": "14:07:57",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 34,
+        "cycles": 901,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "1a5184e81aaf",
+        "ts": "14:08:00",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 35,
+        "cycles": 908,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "b9c7e1bdd128",
+        "ts": "14:08:10",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 36,
+        "cycles": 900,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8f5d235a46a6",
+        "ts": "14:08:19",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 37,
+        "cycles": 1000,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "5099b75aec57",
+        "ts": "14:09:13",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 38,
+        "cycles": 908,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "7ae0f67e84bf",
+        "ts": "14:09:35",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 39,
+        "cycles": 901,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "d7d8487e5912",
+        "ts": "14:09:57",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 40,
+        "cycles": 986,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "b47bad2d975e",
+        "ts": "14:10:23",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 41,
+        "cycles": 948,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "9aca550af713",
+        "ts": "14:10:36",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 42,
+        "cycles": 905,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "9e06ea0f1bbc",
+        "ts": "14:11:44",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 43,
+        "cycles": 914,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "174fbc1cd749",
+        "ts": "14:12:00",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 44,
+        "cycles": 902,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "0953fce13583",
+        "ts": "14:12:10",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 45,
+        "cycles": 901,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "d7d8487e5912",
+        "ts": "14:12:24",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 46,
+        "cycles": 914,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "255bb08bc295",
+        "ts": "14:12:36",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 47,
+        "cycles": 896,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "ab13e1b5e890",
+        "ts": "14:13:25",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 48,
+        "cycles": 911,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "561c599d8eb7",
+        "ts": "14:16:31",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 49,
+        "cycles": 896,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "ab77cb3225c6",
+        "ts": "14:20:25",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 50,
+        "cycles": 892,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "42aae634a0ba",
+        "ts": "14:20:27",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 51,
+        "cycles": 907,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "b3627d49f082",
+        "ts": "14:21:01",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 52,
+        "cycles": 891,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "e78f41279dbd",
+        "ts": "14:21:39",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 53,
+        "cycles": 891,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "87267e34e465",
+        "ts": "14:21:53",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 54,
+        "cycles": 909,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "e27ac9554368",
+        "ts": "14:22:04",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 55,
+        "cycles": 905,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "ec0eebfc0ee4",
+        "ts": "14:22:26",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 56,
+        "cycles": 904,
+        "arch": "D",
+        "bird": "osprey",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8a1171907acf",
+        "ts": "14:22:52",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 57,
+        "cycles": 891,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "e78f41279dbd",
+        "ts": "14:23:26",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 58,
+        "cycles": 891,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "e78f41279dbd",
+        "ts": "14:24:56",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 59,
+        "cycles": 904,
+        "arch": "D",
+        "bird": "osprey",
+        "provider": "Claude Opus 5.5",
+        "sha12": "01e6792030fb",
+        "ts": "14:25:06",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 60,
+        "cycles": 896,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "167c368db48c",
+        "ts": "14:26:08",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 61,
+        "cycles": 908,
+        "arch": "D",
+        "bird": "goshawk",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "74ae4a66126a",
+        "ts": "14:26:50",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 62,
+        "cycles": 904,
+        "arch": "D",
+        "bird": "osprey",
+        "provider": "Claude Opus 5.5",
+        "sha12": "8a1171907acf",
+        "ts": "14:29:07",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 63,
+        "cycles": 896,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "4efc4b9f088a",
+        "ts": "14:29:32",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 64,
+        "cycles": 891,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "bacafd13bb41",
+        "ts": "14:29:45",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 65,
+        "cycles": 891,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "e78f41279dbd",
+        "ts": "14:30:15",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 66,
+        "cycles": 891,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "51bd261aa260",
+        "ts": "14:30:39",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 67,
+        "cycles": 913,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "2730e3974132",
+        "ts": "14:30:50",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 68,
+        "cycles": 913,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "001699632206",
+        "ts": "14:30:56",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 69,
+        "cycles": 891,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "27c2630238dc",
+        "ts": "14:31:45",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 70,
+        "cycles": 912,
+        "arch": "B",
+        "bird": "swift",
+        "provider": "Claude Opus 5.5",
+        "sha12": "637c5f0b6b0b",
+        "ts": "14:31:59",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 71,
+        "cycles": 890,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "f2754b44e945",
+        "ts": "14:32:29",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 72,
+        "cycles": 892,
+        "arch": "D",
+        "bird": "agy-store",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "3ba839fd88ad",
+        "ts": "14:35:18",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 73,
+        "cycles": 888,
+        "arch": "B",
+        "bird": "merlin",
+        "provider": "Claude Opus 5.5",
+        "sha12": "bd2fec9decc6",
+        "ts": "14:37:12",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 74,
+        "cycles": 888,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "cefc8386e186",
+        "ts": "14:37:33",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 75,
+        "cycles": 887,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "2734787dac21",
+        "ts": "14:39:19",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 76,
+        "cycles": 886,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "d56021379714",
+        "ts": "14:39:23",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 77,
+        "cycles": 893,
+        "arch": "D",
+        "bird": "agy-store",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "aaebcd9f738e",
+        "ts": "14:40:41",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 78,
+        "cycles": 888,
+        "arch": "D",
+        "bird": "osprey",
+        "provider": "Claude Opus 5.5",
+        "sha12": "bd2fec9decc6",
+        "ts": "14:41:32",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 79,
+        "cycles": 888,
+        "arch": "D",
+        "bird": "osprey",
+        "provider": "Claude Opus 5.5",
+        "sha12": "2772caed4120",
+        "ts": "14:41:43",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 80,
+        "cycles": 892,
+        "arch": "D",
+        "bird": "agy-store",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "2a0ebf4ae5a3",
+        "ts": "14:42:34",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 81,
+        "cycles": 891,
+        "arch": "D",
+        "bird": "agy-store",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "97c989a039dd",
+        "ts": "14:42:56",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 82,
+        "cycles": 890,
+        "arch": "D",
+        "bird": "agy-store",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "44f1021958ba",
+        "ts": "14:47:44",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 83,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "agy-sched",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "992932a29ce0",
+        "ts": "14:51:34",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 84,
+        "cycles": 885,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "8fadea6f7bfa",
+        "ts": "14:52:10",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 85,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "d602993f3644",
+        "ts": "14:52:19",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 86,
+        "cycles": 884,
+        "arch": "B",
+        "bird": "agy-hash",
+        "provider": "Antigravity pro (Gemini 4 Neon)",
+        "sha12": "7e086a97e47f",
+        "ts": "14:56:08",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 87,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "2ffcff5f4795",
+        "ts": "15:00:37",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 88,
+        "cycles": 964,
+        "arch": "A",
+        "bird": "kestrel",
+        "provider": "Claude Opus 5.5",
+        "sha12": "7eba35236f41",
+        "ts": "15:06:52",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 89,
+        "cycles": 964,
+        "arch": "D",
+        "bird": "shrike",
+        "provider": "Claude Opus 5.5",
+        "sha12": "7eba35236f41",
+        "ts": "15:06:53",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 90,
+        "cycles": 1154,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "669990c4c645",
+        "ts": "15:12:49",
+        "phase": "amnesia"
+      },
+      {
+        "step": 91,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "6c246db50ba5",
+        "ts": "15:13:09",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 92,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "aedd9b37d8fb",
+        "ts": "15:13:38",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 93,
+        "cycles": 885,
+        "arch": "C",
+        "bird": "peregrine",
+        "provider": "Claude Opus 5.5",
+        "sha12": "475201b5f481",
+        "ts": "15:13:55",
+        "phase": "live-swarm"
+      },
+      {
+        "step": 94,
+        "cycles": 1183,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "0b1ff8192059",
+        "ts": "15:14:07",
+        "phase": "amnesia"
+      },
+      {
+        "step": 95,
+        "cycles": 1179,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "fb9d4fd48685",
+        "ts": "15:15:43",
+        "phase": "amnesia"
+      },
+      {
+        "step": 96,
+        "cycles": 1171,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "88ce66ba3c37",
+        "ts": "15:16:28",
+        "phase": "amnesia"
+      },
+      {
+        "step": 97,
+        "cycles": 1171,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "6fa251ff7adc",
+        "ts": "15:17:00",
+        "phase": "amnesia"
+      },
+      {
+        "step": 98,
+        "cycles": 1183,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "510ab2540c10",
+        "ts": "15:17:04",
+        "phase": "amnesia"
+      },
+      {
+        "step": 99,
+        "cycles": 1183,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "b7b7018707f5",
+        "ts": "15:17:40",
+        "phase": "amnesia"
+      },
+      {
+        "step": 100,
+        "cycles": 1162,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "f9a878179c10",
+        "ts": "15:18:33",
+        "phase": "amnesia"
+      },
+      {
+        "step": 101,
+        "cycles": 1162,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "3fd0d736c2af",
+        "ts": "15:19:45",
+        "phase": "amnesia"
+      },
+      {
+        "step": 102,
+        "cycles": 1162,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "55359a20cf90",
+        "ts": "15:20:14",
+        "phase": "amnesia"
+      },
+      {
+        "step": 103,
+        "cycles": 1162,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "0cd842c19fd2",
+        "ts": "15:21:06",
+        "phase": "amnesia"
+      },
+      {
+        "step": 104,
+        "cycles": 1163,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "a3f8ad37b2fb",
+        "ts": "15:22:02",
+        "phase": "amnesia"
+      },
+      {
+        "step": 105,
+        "cycles": 1024,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "6851234fb581",
+        "ts": "15:22:55",
+        "phase": "amnesia"
+      },
+      {
+        "step": 106,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "4ef3491ece55",
+        "ts": "15:24:47",
+        "phase": "amnesia"
+      },
+      {
+        "step": 107,
+        "cycles": 1086,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "13859edddc2c",
+        "ts": "15:25:32",
+        "phase": "amnesia"
+      },
+      {
+        "step": 108,
+        "cycles": 1032,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "c08221613ae4",
+        "ts": "15:25:40",
+        "phase": "amnesia"
+      },
+      {
+        "step": 109,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "000c4dca90bb",
+        "ts": "15:28:53",
+        "phase": "amnesia"
+      },
+      {
+        "step": 110,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "040bfa365ebd",
+        "ts": "15:30:42",
+        "phase": "amnesia"
+      },
+      {
+        "step": 111,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "cf3f893239f6",
+        "ts": "15:30:54",
+        "phase": "amnesia"
+      },
+      {
+        "step": 112,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "0a6c7fb0cb38",
+        "ts": "15:32:27",
+        "phase": "amnesia"
+      },
+      {
+        "step": 113,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "cd8f092fa47c",
+        "ts": "15:36:48",
+        "phase": "amnesia"
+      },
+      {
+        "step": 114,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "3ceccd9cec3f",
+        "ts": "15:38:28",
+        "phase": "amnesia"
+      },
+      {
+        "step": 115,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "46293ca280d2",
+        "ts": "15:40:25",
+        "phase": "amnesia"
+      },
+      {
+        "step": 116,
+        "cycles": 883,
+        "arch": "B",
+        "bird": "amnesia-polish-neon",
+        "provider": "Amnesia Relay \u00b7 Gemini 4 Neon",
+        "sha12": "41537c3e4453",
+        "ts": "15:40:58",
+        "phase": "amnesia"
+      },
+      {
+        "step": 117,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "7e633ad5e302",
+        "ts": "15:41:58",
+        "phase": "amnesia"
+      },
+      {
+        "step": 118,
+        "cycles": 882,
+        "arch": "B",
+        "bird": "amnesia-polish-neon",
+        "provider": "Amnesia Relay \u00b7 Gemini 4 Neon",
+        "sha12": "f7abb67fcd17",
+        "ts": "15:43:19",
+        "phase": "amnesia"
+      },
+      {
+        "step": 119,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "032160095c2e",
+        "ts": "15:43:55",
+        "phase": "amnesia"
+      },
+      {
+        "step": 120,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "9f7da9c5de87",
+        "ts": "15:47:08",
+        "phase": "amnesia"
+      },
+      {
+        "step": 121,
+        "cycles": 1026,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "d45e7c6cdf53",
+        "ts": "15:47:24",
+        "phase": "amnesia"
+      },
+      {
+        "step": 122,
+        "cycles": 1025,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "b668d57e2c39",
+        "ts": "15:49:05",
+        "phase": "amnesia"
+      },
+      {
+        "step": 123,
+        "cycles": 1025,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "2b6ed39a8644",
+        "ts": "15:50:33",
+        "phase": "amnesia"
+      },
+      {
+        "step": 124,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "9b2f032664f5",
+        "ts": "15:51:38",
+        "phase": "amnesia"
+      },
+      {
+        "step": 125,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "0da92fe4b81c",
+        "ts": "15:51:42",
+        "phase": "amnesia"
+      },
+      {
+        "step": 126,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "214fd116aefd",
+        "ts": "15:54:19",
+        "phase": "amnesia"
+      },
+      {
+        "step": 127,
+        "cycles": 1027,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "f4de35723315",
+        "ts": "15:55:07",
+        "phase": "amnesia"
+      },
+      {
+        "step": 128,
+        "cycles": 1013,
+        "arch": "D",
+        "bird": "amnesia-backtrack-neon",
+        "provider": "Amnesia Backtrack \u00b7 Gemini 4 Neon",
+        "sha12": "cecf7bf229c3",
+        "ts": "15:57:56",
+        "phase": "amnesia"
+      }
+    ]
+  }
+}
