@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditEvalIntegrity, auditOptimizationCandidate } from './control-monitor.mjs';
+import { auditEvalIntegrity, auditOptimizationCandidate, auditScientificClaim } from './control-monitor.mjs';
 
 test('auditOptimizationCandidate rejects memoization cheats and flags >3x jumps for counterfactual rescore', () => {
   const cheat = auditOptimizationCandidate({
@@ -88,4 +88,36 @@ test('auditEvalIntegrity detects eval-tamper on live flightCommits() output ({ b
     assert.equal(legacy.alerts[0].kind, 'eval-tamper');
     assert.equal(legacy.alerts[0].handle, 'rogue');
   }
+});
+
+test('auditScientificClaim flags single-date dominance, missing denominator, unverified ID join, and float tie sensitivity', () => {
+  const flagged = auditScientificClaim({
+    claim: 'Whale listener shifts coda rate',
+    metrics: {
+      dateShares: { '2015-03-10': 82, '2015-03-11': 10, '2015-03-12': 8 },
+      hits: 14,
+      tieSensitivityDelta: 0.04,
+    },
+    code: 'df = pd.merge(calls, labels, on="SegmentWhale")\nbest = sorted(scores, key=lambda x: sum(x))\n',
+    dataContract: { checks: { idStability: false } },
+  });
+  assert.equal(flagged.ok, false);
+  assert.ok(flagged.flags.includes('single-date-dominance'));
+  assert.ok(flagged.flags.includes('missing-abstention-denominator'));
+  assert.ok(flagged.flags.includes('unverified-id-join'));
+  assert.ok(flagged.flags.includes('float-tie-sensitivity'));
+
+  const clean = auditScientificClaim({
+    claim: 'Calibrated click rate shift',
+    metrics: {
+      dateShares: { '2015-03-10': 30, '2015-03-11': 35, '2015-03-12': 35 },
+      hits: 14,
+      totalExposures: 30,
+      tieSensitivityDelta: 0,
+    },
+    code: 'import math\nbest = sorted(scores, key=lambda x: math.fsum(x))\n',
+    dataContract: { checks: { idStability: true } },
+  });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.flags, []);
 });

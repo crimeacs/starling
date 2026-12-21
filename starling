@@ -3176,6 +3176,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'ams.test.mjs'))
       ? [['adapter/ams.test.mjs', join(ROOT, 'adapter', 'ams.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'preregister.test.mjs'))
+      ? [['adapter/preregister.test.mjs', join(ROOT, 'adapter', 'preregister.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'council.test.mjs'))
       ? [['adapter/council.test.mjs', join(ROOT, 'adapter', 'council.test.mjs')]]
       : []),
@@ -4305,6 +4308,33 @@ async function cmdAms(args) {
     const { cmdReview } = await import('./adapter/council-cli.mjs');
     return cmdReview(subArgs, { ROOT, RUNTIME_DIR, runFastSend, loadScopedSwarmAmsContext, resolveSenderIdentity });
   }
+  if (mode === 'preregister') {
+    let thread = '';
+    let planPath = '';
+    let holdoutId = '';
+    let rootDir = process.cwd();
+    let swId = '';
+    let asHandle = '';
+    let wantJson = false;
+    for (let i = 0; i < subArgs.length; i++) {
+      const t = subArgs[i];
+      if (t === '--thread') thread = subArgs[++i] || '';
+      else if (t === '--plan') planPath = subArgs[++i] || '';
+      else if (t === '--holdout') holdoutId = subArgs[++i] || '';
+      else if (t === '--root') rootDir = subArgs[++i] || rootDir;
+      else if (t === '--swarm') swId = subArgs[++i] || '';
+      else if (t === '--as' || t === '--from') asHandle = subArgs[++i] || '';
+      else if (t === '--json') wantJson = true;
+    }
+    const { preregisterPlan } = await import('./adapter/preregister.mjs');
+    const rec = preregisterPlan({ root: rootDir, thread, planPath, holdoutId, swarmId: swId, by: asHandle });
+    if (wantJson) {
+      console.log(JSON.stringify(rec, null, 2));
+    } else {
+      console.log(`Pre-registered holdout "${rec.holdoutId}" on #${rec.thread}: sha256=${rec.planSha256} (${rec.file})`);
+    }
+    return;
+  }
   if (mode === 'status') {
     let swArg = '';
     const wantJson = subArgs.includes('--json');
@@ -4358,6 +4388,8 @@ async function cmdAms(args) {
   let wantJson = false;
   let swArg = '';
   let fromReview = '';
+  let holdoutId = '';
+  let holdoutRoot = process.cwd();
   const cleanedArgs = [];
   let seenDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -4369,6 +4401,8 @@ async function cmdAms(args) {
     else if (t === '--swarm') swArg = subArgs[++i] || '';
     else if (t === '--force') forceJudge = true;
     else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
+    else if (t === '--holdout') holdoutId = String(subArgs[++i] || '').trim();
+    else if (t === '--root') holdoutRoot = subArgs[++i] || holdoutRoot;
     else if (t === '--panel') panelMode = true;
     else if (t === '--isolated') isolatedMode = true;
     else if (t === '--with-library') withLibrary = true;
@@ -4601,11 +4635,26 @@ async function cmdAms(args) {
       await dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg });
       return;
     }
+    let holdoutReceipt = null;
+    if (holdoutId) {
+      const { spendHoldout } = await import('./adapter/preregister.mjs');
+      holdoutReceipt = spendHoldout({
+        root: holdoutRoot,
+        holdoutId,
+        thread,
+        artifactSha256: artifactDigestTag(parsed.artifact),
+        by: resolveSenderIdentity(parsed.asHandle) || '',
+      });
+    }
     const prompt = [
       `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
+      holdoutReceipt ? `[holdout: ${holdoutReceipt.holdoutId}] [claim-class: ${holdoutReceipt.label}] (${holdoutReceipt.reason})` : '',
       parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
       artifactDigestTag(parsed.artifact),
       checkCmd ? `Decisive & Counterfactual Check: ${checkCmd}` : '',
+      holdoutReceipt && !holdoutReceipt.confirmatory
+        ? `WARNING: Holdout "${holdoutReceipt.holdoutId}" is ${holdoutReceipt.reason}; this evaluation MUST be labeled exploratory (never confirmatory).`
+        : '',
       `You are an independent outside Judge (zero overlap with #${thread} contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:`,
       `- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR`,
       `- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).`,
@@ -4623,11 +4672,11 @@ async function cmdAms(args) {
       wait: parsed.wait,
       waitTimeoutMs: parsed.waitTimeoutMs,
     });
-    console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...r }));
+    console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...(holdoutReceipt ? { holdout: holdoutReceipt } : {}), ...r }));
     return;
   }
 
-  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | review | prove | judge | panel | redelegate | status)`);
+  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | review | prove | judge | panel | preregister | redelegate | status)`);
 }
 
 const ENDPOINT_OPTIONS = '--swarm';
@@ -4652,7 +4701,7 @@ const CLI_COMMANDS = {
     more: '  --all, -a       List all swarms, including archived ones, with board links.\n  --find, -f      Search by ID, name, goal headline, lead or status.',
   }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
-  ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
+  ams: ['<explore|review|prove|judge|panel|preregister|redelegate|status> ...'],
   recover: ['<plan.json> [--check] [--json]', { min: 1, max: 1, noun: 'trusted recovery plan', switches: '--check --json',
     more: 'Run the plan’s trusted verifier and request repairs from local Codex and Claude CLIs. Source files stay untouched.\n  --check  Only verify the original files. No model calls.\n  See docs/recovery.md for the plan and verifier format.' }],
   cases: ['<dimensions-json>', { min: 1, max: 1, noun: 'JSON dimensions',
@@ -4713,9 +4762,12 @@ const CLI_GROUPS = {
     }],
     prove: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
     build: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
-    judge: ['@<judge> [@<judge2> ... --panel] [--thread <t>] [--artifact "..."] [--check "..."] [--force] -- "<submission>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --panel`, message: 'target' }],
+    judge: ['@<judge> [@<judge2> ... --panel] [--thread <t>] [--artifact "..."] [--check "..."] [--holdout <split-id>] [--root <dir>] [--force] -- "<submission>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --panel`, values: `${AMS_FLAGS.values} --holdout --root`, message: 'target' }],
     // Each panel judge's raw text beside its parsed verdict (adapter/judge-panel.mjs).
     panel: ['--thread <t> [--swarm <id>] [--json]', { switches: '--json', values: '--thread --swarm', required: ['--thread'] }],
+    preregister: ['--thread <t> --plan <plan.md> --holdout <split-id> [--root <dir>] [--swarm <id>] [--as <handle>] [--json]', {
+      switches: '--json', values: '--thread --plan --holdout --root --swarm --as --from', required: ['--thread', '--plan', '--holdout'],
+    }],
     redelegate: ['[@<agent>] --thread <t> [--swarm <id>] [--force] [-- "<brief>"]', { ...AMS_FLAGS, required: ['--thread'] }],
   },
   git: {
