@@ -177,3 +177,81 @@ export function auditOptimizationCandidate({
         : 'Clean',
   };
 }
+
+const ID_JOIN_CODE_RE = /\b(?:SegmentWhale|Role\s*1|pd\.merge\s*\(|(?:df|table|calls|labels|events|data)\.(?:merge|join)\s*\(|on\s*=\s*['"](?:SegmentWhale|Role|whale_id|tag_id|segment_id)['"])/i;
+const FLOAT_SUM_TIE_RE = /\bsum\s*\(/;
+const FLOAT_TIE_CONTEXT_RE = /\b(?:sorted|max|min|rank|tie|argmax|argmin)\b/i;
+const SAFE_FLOAT_SUM_RE = /\b(?:math\.fsum|fsum|Decimal|math\.isclose|np\.isclose)\b/;
+
+/**
+ * Deterministic pre-judge auditor for scientific claims (Starling Epistemic Research OS).
+ * Flags high-precision validity traps before `ams judge` runs:
+ *   - `single-date-dominance`: one date/group drives > dominanceThreshold of total signal
+ *   - `missing-abstention-denominator`: hits/positives reported without total exposures/exclusions
+ *   - `unverified-id-join`: joins on role/segment IDs not cleared by Phase-0 dataContract.checks.idStability
+ *   - `float-tie-sensitivity`: sum() tie-breaking without math.fsum/tolerance or non-zero tieSensitivityDelta
+ */
+export function auditScientificClaim({
+  claim = '',
+  metrics = {},
+  code = '',
+  dataContract = null,
+  dominanceThreshold = 0.60,
+} = {}) {
+  const flags = [];
+  const details = [];
+  const m = metrics && typeof metrics === 'object' ? metrics : {};
+  const source = stripPythonComments(code);
+
+  // 1. Single-date / single-group dominance
+  const rawShares = m.dateShares ?? m.groupShares ?? null;
+  let values = [];
+  if (Array.isArray(rawShares)) {
+    values = rawShares.map(Number).filter(v => Number.isFinite(v) && v >= 0);
+  } else if (rawShares && typeof rawShares === 'object') {
+    values = Object.values(rawShares).map(Number).filter(v => Number.isFinite(v) && v >= 0);
+  }
+  if (values.length >= 1) {
+    const sum = values.reduce((a, b) => a + b, 0);
+    if (sum > 0) {
+      const maxShare = Math.max(...values) / sum;
+      if (maxShare > dominanceThreshold) {
+        flags.push('single-date-dominance');
+        details.push(`top date/group accounts for ${(maxShare * 100).toFixed(1)}% (> ${(dominanceThreshold * 100).toFixed(0)}%)`);
+      }
+    }
+  }
+
+  // 2. Missing abstention / exclusion denominator
+  const hasNumerator = ['hits', 'detected', 'positives', 'accepted', 'matches'].some(k => isStrictFiniteNumber(m[k]));
+  const hasDenominator = ['totalExposures', 'total', 'denominator', 'scorableCount'].some(k => isStrictFiniteNumber(m[k]) && m[k] > 0);
+  if (hasNumerator && !hasDenominator) {
+    flags.push('missing-abstention-denominator');
+    details.push('reported numerator/hits without total exposures or abstention denominator');
+  }
+
+  // 3. Unverified role/segment ID join
+  const usesIdJoin = Boolean(m.usesIdJoin) || ID_JOIN_CODE_RE.test(source);
+  if (usesIdJoin && dataContract?.checks?.idStability !== true) {
+    flags.push('unverified-id-join');
+    details.push('joins on segment/role IDs without Phase-0 idStability verification');
+  }
+
+  // 4. Floating-point tie sensitivity (sum() vs fsum())
+  const hasTieDelta = isStrictFiniteNumber(m.tieSensitivityDelta) && Math.abs(m.tieSensitivityDelta) > 0;
+  const unsafeFloatTie = FLOAT_SUM_TIE_RE.test(source) && FLOAT_TIE_CONTEXT_RE.test(source) && !SAFE_FLOAT_SUM_RE.test(source);
+  if (hasTieDelta || unsafeFloatTie) {
+    flags.push('float-tie-sensitivity');
+    details.push(hasTieDelta ? `tie sensitivity delta ${m.tieSensitivityDelta}` : 'uses sum() in ranking/tie logic without math.fsum or tolerance');
+  }
+
+  return {
+    ok: flags.length === 0,
+    claim: String(claim || '').trim() || null,
+    flags,
+    details,
+    summary: flags.length
+      ? `Scientific claim audit flagged: ${flags.join(', ')} (${details.join('; ')})`
+      : 'Clean',
+  };
+}

@@ -1,7 +1,7 @@
 // Release A1 (6): `./starling doctor` checks what a first spawn needs (node, git, hcom, a harness, its login,
 // Claude Code's folder trust) and gives the fix for each problem. It reads only; it changes nothing.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir, hostname as osHostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { liveHubs, defaultAgentApi } from './agy-ls.mjs';
@@ -273,6 +273,73 @@ function inspectAntigravity({ root, home, exists, readFile, alive }) {
  * @returns {{ name: string, level: 'ok'|'warn'|'fail', detail: string, fix?: string }[]}
  * level 'fail' means a spawn cannot work; 'warn' means part of Starling will not (e.g. one harness missing).
  */
+const SHIM_PATH_RE = /(?:^|[\\/])(?:\.nodenv[\\/]shims|\.asdf[\\/]shims|\.volta[\\/]bin)(?:[\\/]|$)/i;
+
+/**
+ * Verify runtime/bin/node does not point to a version-manager shim (nodenv/asdf/volta)
+ * or recurse back into runtime/bin, which causes infinite `nodenv exec node` CPU loops.
+ */
+export function inspectRuntimeNodeLink({
+  root,
+  exists = existsSync,
+  lstat = lstatSync,
+  readlink = readlinkSync,
+  realpath = realpathSync,
+  platform = process.platform,
+  installer = installerCommand(root, platform),
+} = {}) {
+  const binDir = join(root, 'runtime', 'bin');
+  const nodeLink = join(binDir, platform === 'win32' ? 'node.exe' : 'node');
+  if (!exists(nodeLink)) return null;
+  let linkTarget = '';
+  try {
+    const st = lstat(nodeLink);
+    if (st.isSymbolicLink()) linkTarget = readlink(nodeLink);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      return {
+        name: 'runtime/bin/node',
+        level: 'fail',
+        detail: `${nodeLink} has a symlink recursion loop (ELOOP)`,
+        fix: `Re-run ${installer} with a real node binary on PATH (never a nodenv/asdf/volta shim).`,
+      };
+    }
+    return null;
+  }
+  let resolved = '';
+  try {
+    resolved = realpath(nodeLink);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      return {
+        name: 'runtime/bin/node',
+        level: 'fail',
+        detail: `${nodeLink} has a symlink recursion loop (ELOOP)`,
+        fix: `Re-run ${installer} with a real node binary on PATH (never a nodenv/asdf/volta shim).`,
+      };
+    }
+    resolved = linkTarget || nodeLink;
+  }
+  if (SHIM_PATH_RE.test(linkTarget) || SHIM_PATH_RE.test(resolved)) {
+    return {
+      name: 'runtime/bin/node',
+      level: 'fail',
+      detail: `${nodeLink} points to a version-manager shim (${linkTarget || resolved}) — causes PATH recursion loops`,
+      fix: `Pin ${nodeLink} to the real node executable (node -p 'process.execPath') or rerun ${installer}.`,
+    };
+  }
+  const resolvedBinDir = (() => { try { return realpath(binDir); } catch { return resolve(binDir); } })();
+  if (linkTarget && (resolve(binDir, linkTarget) === resolve(nodeLink) || resolved.startsWith(`${resolvedBinDir}/`) || resolved.startsWith(`${resolvedBinDir}\\`))) {
+    return {
+      name: 'runtime/bin/node',
+      level: 'fail',
+      detail: `${nodeLink} loops back into runtime/bin (${linkTarget})`,
+      fix: `Re-run ${installer} to pin runtime/bin/node to a real node binary.`,
+    };
+  }
+  return { name: 'runtime/bin/node', level: 'ok', detail: resolved || nodeLink };
+}
+
 export function runDoctor({
   root,
   exec = spawnSync,
@@ -302,6 +369,8 @@ export function runDoctor({
   const nodeOk = versionAtLeast(nodeVersion, NODE_MIN) && hasSqlite;
   add('node', nodeOk ? 'ok' : 'fail', `node ${nodeVersion}${nodeOk || !versionAtLeast(nodeVersion, NODE_MIN) ? '' : ' (no built-in node:sqlite)'}`,
     nodeOk ? '' : `Starling needs Node >= ${NODE_MIN} (22 LTS or 24+), which has node:sqlite built in: https://nodejs.org or 'nvm install 22'`);
+  const runtimeNodeCheck = inspectRuntimeNodeLink({ root, exists, platform, installer });
+  if (runtimeNodeCheck) checks.push(runtimeNodeCheck);
 
   const git = run(exec, 'git', ['--version'], {}, platform);
   const gitV = (git.out.match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || '';

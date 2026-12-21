@@ -184,6 +184,26 @@ your machine.
 
 ## More
 
+### Epistemic Research OS
+
+Starling includes built-in primitives for scientific and research swarms:
+
+- **Append-only fragment ledgers & auto-reconcile:** drop immutable fragments instead of editing shared root tables, compile deterministically on merge, and reconcile ledger-only conflicts without redundant judge re-review:
+  - `./starling ledger add <kind> --file <fragment.json|md>`
+  - `./starling ledger compile`
+  - `./starling ledger status`
+  - `./starling git auto-reconcile @<bird>`
+- **Cryptographic pre-registration & holdout-budget vault:** hash a frozen plan before scoring a holdout split so spent splits are permanently labeled `exploratory`:
+  - `./starling ams preregister --thread <t> --plan <plan.md> --holdout <split-id>`
+  - `./starling ams judge @<judge> --thread <t> --holdout <split-id> -- "<submission>"`
+  - `./starling ams judge @<judge> --thread <t> --null-result --positive-control-passed -- "<submission>"`
+- **Stage-gate evidence ladder:** track multi-stage checks (`progress.json`) and trigger structural bottleneck pivots (`detectStructuralPlateau`) when upstream gates block downstream hypotheses:
+  - `./starling ladder init`
+  - `./starling ladder status`
+  - `./starling ladder advance --stage <id> --check <id> --passed --evidence "<ref>"`
+- **Cross-swarm project memory:** promote verified findings (`DATA_GOTCHA`, `NULL_RESULT`, `POSITIVE_CONTROL`, `GRAVEYARD`) into `~/.starling/projects/<repo-hash>/facts.jsonl` and auto-seed new swarms' `PROJECT_ROOM.md`:
+  - `./starling finding --thread <t> --evidence "<ref>" --promote --kind DATA_GOTCHA -- "<what you found>"`
+
 [Riding a swarm](docs/riding-a-swarm.md) covers your part. [Git flight](docs/git-flight.md) explains
 the merge, [Swarm work](docs/swarm-work.md) the help queue and backlog, [Findings](docs/findings.md) how
 birds share what they learn, [Blind review](docs/blind-review.md) two optional review steps and

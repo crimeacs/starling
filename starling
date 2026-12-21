@@ -1203,6 +1203,12 @@ async function cmdUp(args) {
     } catch (err) {
       if (err.code !== 'EEXIST' || !statSync(roomFile).isFile()) throw err;
     }
+    // Cross-swarm domain memory: auto-seed verified DATA_GOTCHA / GRAVEYARD facts for this repo into PROJECT_ROOM.md.
+    try {
+      const { loadProjectFacts, seedProjectRoom } = await import('./adapter/project-memory.mjs');
+      const projectFacts = loadProjectFacts(targetDir, { kinds: ['DATA_GOTCHA', 'POSITIVE_CONTROL', 'NULL_RESULT', 'GRAVEYARD'] });
+      if (projectFacts.length) seedProjectRoom(roomFile, projectFacts);
+    } catch {}
     upsertSwarmSession(RUNTIME_DIR, { id: effectiveSwarmId, directory: targetDir });
     if (implicitDir) console.log(`Starling selected the current directory ${targetDir} for swarm "${effectiveSwarmId}". Room: ${roomFile}`);
   }
@@ -1936,7 +1942,7 @@ async function cmdHandoff(args) {
 // Shares a discovery with the whole swarm on the thread's card. Without evidence it is posted as a
 // GUESS: share what you found, show why you believe it, leave room for another explanation.
 async function cmdFinding(args) {
-  const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--dry-run] -- '<what you found>'\n"
+  const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--promote] [--kind <DATA_GOTCHA|NULL_RESULT|POSITIVE_CONTROL|FINDING|GRAVEYARD>] [--dry-run] -- '<what you found>'\n"
     + '       ./starling finding --library [--thread <t>] [--swarm <id>] [--json]\n'
     + '       Without --evidence it is posted as a GUESS. --dry-run prints the post and sends nothing.';
   const sep = args.indexOf('--');
@@ -1950,21 +1956,50 @@ async function cmdFinding(args) {
     const swarm = val('--swarm');
     const events = await readJournalEvents(swarm);
     const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+    const { loadProjectFacts, formatProjectMemoryPacket } = await import('./adapter/project-memory.mjs');
     const lib = vettedLibrary(events, { thread });
-    return console.log(json ? JSON.stringify(lib, null, 2) : formatVettedLibrary(lib));
+    const projectFacts = loadProjectFacts(process.cwd());
+    if (json) return console.log(JSON.stringify({ ...lib, projectMemory: projectFacts }, null, 2));
+    const blocks = [formatVettedLibrary(lib)];
+    if (projectFacts.length) blocks.push(formatProjectMemoryPacket(projectFacts));
+    return console.log(blocks.join('\n\n'));
   }
   const dryRun = flags.includes('--dry-run');
-  const opts = parseSendFlags(args.filter((tok, i) => !(tok === '--dry-run' && (sep < 0 || i < sep))));
+  const promote = flags.includes('--promote');
+  let factKind = 'FINDING';
+  const filteredArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (sep < 0 || i < sep) {
+      if (tok === '--dry-run' || tok === '--promote') continue;
+      if (tok === '--kind') { factKind = args[++i] || 'FINDING'; continue; }
+    }
+    filteredArgs.push(tok);
+  }
+  const opts = parseSendFlags(filteredArgs);
   if (!opts.body || !opts.thread || opts.targets.length) throw new Error(usage);
   const { formatFinding, parseFinding } = await import('./adapter/findings.mjs');
   const body = formatFinding({ claim: opts.body, evidence: opts.evidence || '', doubt: opts.doubt });
-  if (dryRun) return console.log(JSON.stringify({ dryRun: true, thread: opts.thread, posted: parseFinding(body).kind.toUpperCase(), text: body }));
+  if (dryRun) return console.log(JSON.stringify({ dryRun: true, thread: opts.thread, posted: parseFinding(body).kind.toUpperCase(), promote, kind: factKind, text: body }));
   const out = await runFastSend({
     broadcast: true, thread: opts.thread, intent: 'inform', body, explicitAs: opts.asHandle,
     wait: opts.wait, waitTimeoutMs: opts.waitTimeoutMs,
   });
-  const kind = parseFinding(body).kind;
+  const parsed = parseFinding(body);
+  const kind = parsed.kind;
+  let projectMemory = null;
+  if (promote && (kind === 'finding' || String(factKind).toUpperCase() === 'GRAVEYARD')) {
+    const { promoteFact } = await import('./adapter/project-memory.mjs');
+    projectMemory = promoteFact(process.cwd(), {
+      kind: factKind,
+      claim: parsed.claim,
+      evidence: parsed.evidence,
+      doubt: parsed.doubt,
+      sourceThread: opts.thread,
+    });
+  }
   console.log(JSON.stringify({ ...out, posted: kind.toUpperCase(), text: body,
+    ...(projectMemory ? { projectMemory } : {}),
     ...(kind === 'guess' ? { note: 'Posted as a GUESS: add --evidence (a test, log, path or sha) to post a FINDING.' } : {}) }));
 }
 
@@ -3141,6 +3176,9 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'ams.test.mjs'))
       ? [['adapter/ams.test.mjs', join(ROOT, 'adapter', 'ams.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'preregister.test.mjs'))
+      ? [['adapter/preregister.test.mjs', join(ROOT, 'adapter', 'preregister.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'adapter', 'council.test.mjs'))
       ? [['adapter/council.test.mjs', join(ROOT, 'adapter', 'council.test.mjs')]]
       : []),
@@ -3214,6 +3252,12 @@ async function cmdVerify(args) {
     // M1: findings (evidence vs guess), whom to ask (journal + git flight), discoveries that traveled.
     ...(existsSync(join(ROOT, 'adapter', 'findings.test.mjs'))
       ? [['adapter/findings.test.mjs', join(ROOT, 'adapter', 'findings.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'adapter', 'project-memory.test.mjs'))
+      ? [['adapter/project-memory.test.mjs', join(ROOT, 'adapter', 'project-memory.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'runtime-hardening.test.mjs'))
+      ? [['validation/runtime-hardening.test.mjs', join(ROOT, 'validation', 'runtime-hardening.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'bird-stop.test.mjs'))
       ? [['bridge/bird-stop.test.mjs', join(ROOT, 'bridge', 'bird-stop.test.mjs')]]
@@ -3312,6 +3356,12 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'git', 'flight.test.mjs'))
       // ~340 git processes against a temp repo: 10-35 s depending on machine load, so it gets its own cap.
       ? [['git/flight.test.mjs', join(ROOT, 'git', 'flight.test.mjs'), 120000]]
+      : []),
+    ...(existsSync(join(ROOT, 'git', 'ledger.test.mjs'))
+      ? [['git/ledger.test.mjs', join(ROOT, 'git', 'ledger.test.mjs'), 90000]]
+      : []),
+    ...(existsSync(join(ROOT, 'adapter', 'evidence-ladder.test.mjs'))
+      ? [['adapter/evidence-ladder.test.mjs', join(ROOT, 'adapter', 'evidence-ladder.test.mjs')]]
       : []),
     ...(existsSync(join(ROOT, 'bridge', 'demo.test.mjs'))
       ? [['bridge/demo.test.mjs', join(ROOT, 'bridge', 'demo.test.mjs')]]
@@ -4264,6 +4314,33 @@ async function cmdAms(args) {
     const { cmdReview } = await import('./adapter/council-cli.mjs');
     return cmdReview(subArgs, { ROOT, RUNTIME_DIR, runFastSend, loadScopedSwarmAmsContext, resolveSenderIdentity });
   }
+  if (mode === 'preregister') {
+    let thread = '';
+    let planPath = '';
+    let holdoutId = '';
+    let rootDir = process.cwd();
+    let swId = '';
+    let asHandle = '';
+    let wantJson = false;
+    for (let i = 0; i < subArgs.length; i++) {
+      const t = subArgs[i];
+      if (t === '--thread') thread = subArgs[++i] || '';
+      else if (t === '--plan') planPath = subArgs[++i] || '';
+      else if (t === '--holdout') holdoutId = subArgs[++i] || '';
+      else if (t === '--root') rootDir = subArgs[++i] || rootDir;
+      else if (t === '--swarm') swId = subArgs[++i] || '';
+      else if (t === '--as' || t === '--from') asHandle = subArgs[++i] || '';
+      else if (t === '--json') wantJson = true;
+    }
+    const { preregisterPlan } = await import('./adapter/preregister.mjs');
+    const rec = preregisterPlan({ root: rootDir, thread, planPath, holdoutId, swarmId: swId, by: asHandle });
+    if (wantJson) {
+      console.log(JSON.stringify(rec, null, 2));
+    } else {
+      console.log(`Pre-registered holdout "${rec.holdoutId}" on #${rec.thread}: sha256=${rec.planSha256} (${rec.file})`);
+    }
+    return;
+  }
   if (mode === 'status') {
     let swArg = '';
     const wantJson = subArgs.includes('--json');
@@ -4317,6 +4394,10 @@ async function cmdAms(args) {
   let wantJson = false;
   let swArg = '';
   let fromReview = '';
+  let holdoutId = '';
+  let holdoutRoot = process.cwd();
+  let nullResultFastPath = false;
+  let positiveControlPassed = false;
   const cleanedArgs = [];
   let seenDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -4328,6 +4409,10 @@ async function cmdAms(args) {
     else if (t === '--swarm') swArg = subArgs[++i] || '';
     else if (t === '--force') forceJudge = true;
     else if (t === '--from-review') fromReview = String(subArgs[++i] || '').replace(/^#/, '');
+    else if (t === '--holdout') holdoutId = String(subArgs[++i] || '').trim();
+    else if (t === '--root') holdoutRoot = subArgs[++i] || holdoutRoot;
+    else if (t === '--null-result') nullResultFastPath = true;
+    else if (t === '--positive-control-passed') positiveControlPassed = true;
     else if (t === '--panel') panelMode = true;
     else if (t === '--isolated') isolatedMode = true;
     else if (t === '--with-library') withLibrary = true;
@@ -4450,7 +4535,11 @@ async function cmdAms(args) {
     if (withLibrary) {
       const events = await readJournalEvents(swArg);
       const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
-      libraryPacket = formatVettedLibrary(vettedLibrary(events));
+      const { loadProjectFacts, formatProjectMemoryPacket } = await import('./adapter/project-memory.mjs');
+      const parts = [formatVettedLibrary(vettedLibrary(events))];
+      const projectFacts = loadProjectFacts(process.cwd());
+      if (projectFacts.length) parts.push(formatProjectMemoryPacket(projectFacts));
+      libraryPacket = parts.join('\n\n');
     }
     const receipts = [];
     for (const explorer of parsed.targets) {
@@ -4556,11 +4645,22 @@ async function cmdAms(args) {
       await dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg });
       return;
     }
+    let holdoutStatus = null;
+    if (holdoutId) {
+      const { checkHoldoutStatus } = await import('./adapter/preregister.mjs');
+      holdoutStatus = checkHoldoutStatus({ root: holdoutRoot, holdoutId, thread });
+    }
+    let nullMemoryReceipt = null;
     const prompt = [
       `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
+      nullResultFastPath ? `[fast-path: null-result]${positiveControlPassed ? ' [positive-control: passed]' : ''} Single independent verifier suffices for a clean, reproducible null result.` : '',
+      holdoutStatus ? `[holdout: ${holdoutStatus.holdoutId}] [claim-class: ${holdoutStatus.label}] (${holdoutStatus.reason})` : '',
       parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
       artifactDigestTag(parsed.artifact),
       checkCmd ? `Decisive & Counterfactual Check: ${checkCmd}` : '',
+      holdoutStatus && !holdoutStatus.confirmatoryEligible
+        ? `WARNING: Holdout "${holdoutStatus.holdoutId}" is ${holdoutStatus.reason}; this evaluation MUST be labeled exploratory (never confirmatory).`
+        : '',
       `You are an independent outside Judge (zero overlap with #${thread} contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:`,
       `- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR`,
       `- 'VERDICT: REJECT — <concrete objection for archive & backtracking>' (if flawed).`,
@@ -4578,11 +4678,34 @@ async function cmdAms(args) {
       wait: parsed.wait,
       waitTimeoutMs: parsed.waitTimeoutMs,
     });
-    console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...r }));
+    // Only spend the holdout / promote null-result memory AFTER the judge dispatch succeeds.
+    let holdoutReceipt = null;
+    if (holdoutId) {
+      const { spendHoldout } = await import('./adapter/preregister.mjs');
+      holdoutReceipt = spendHoldout({
+        root: holdoutRoot,
+        holdoutId,
+        thread,
+        artifactSha256: artifactDigestTag(parsed.artifact),
+        by: resolveSenderIdentity(parsed.asHandle) || '',
+      });
+    }
+    if (nullResultFastPath && positiveControlPassed && parsed.artifact) {
+      try {
+        const { promoteFact } = await import('./adapter/project-memory.mjs');
+        nullMemoryReceipt = promoteFact(holdoutRoot, {
+          kind: 'NULL_RESULT',
+          claim: parsed.body,
+          evidence: `${parsed.artifact} ${artifactDigestTag(parsed.artifact)}`.trim(),
+          sourceThread: thread,
+        });
+      } catch {}
+    }
+    console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...(holdoutReceipt ? { holdout: holdoutReceipt } : {}), ...(nullResultFastPath ? { fastPath: 'null-result', positiveControlPassed, ...(nullMemoryReceipt ? { projectMemory: nullMemoryReceipt } : {}) } : {}), ...r }));
     return;
   }
 
-  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | review | prove | judge | panel | redelegate | status)`);
+  throw new Error(`Unknown ams subcommand: ${mode} (expected explore | review | prove | judge | panel | preregister | redelegate | status)`);
 }
 
 const ENDPOINT_OPTIONS = '--swarm';
@@ -4607,7 +4730,7 @@ const CLI_COMMANDS = {
     more: '  --all, -a       List all swarms, including archived ones, with board links.\n  --find, -f      Search by ID, name, goal headline, lead or status.',
   }],
   goal: ['[--json] [--] ["<goal>"]', { switches: '--json', max: Infinity, tail: true }],
-  ams: ['<explore|review|prove|judge|panel|redelegate|status> ...'],
+  ams: ['<explore|review|prove|judge|panel|preregister|redelegate|status> ...'],
   recover: ['<plan.json> [--check] [--json]', { min: 1, max: 1, noun: 'trusted recovery plan', switches: '--check --json',
     more: 'Run the plan’s trusted verifier and request repairs from local Codex and Claude CLIs. Source files stay untouched.\n  --check  Only verify the original files. No model calls.\n  See docs/recovery.md for the plan and verifier format.' }],
   cases: ['<dimensions-json>', { min: 1, max: 1, noun: 'JSON dimensions',
@@ -4627,8 +4750,8 @@ const CLI_COMMANDS = {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
-  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
-    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`, required: ['--thread|--library|--vetted'],
+  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--promote] [--kind <DATA_GOTCHA|NULL_RESULT|POSITIVE_CONTROL|FINDING|GRAVEYARD>] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
+    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --promote --json', values: `${SEND_VALUES} --evidence --doubt --swarm --kind`, required: ['--thread|--library|--vetted'],
   }],
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
@@ -4638,7 +4761,9 @@ const CLI_COMMANDS = {
   }],
   bench: ['[--json]', { switches: '--json' }],
   verify: ['[--quick|--smoke] [--json] (full suite by default, --quick uses Node and Bash, --smoke checks installed hcom and the demo)', { switches: '--json --quick --smoke' }],
-  git: ['<start|status|review|merge|drop|request-commit|apply|commits> ...'],
+  git: ['<start|status|review|merge|auto-reconcile|drop|request-commit|apply|commits> ...'],
+  ledger: ['<add|compile|status> ...'],
+  ladder: ['<init|status|advance> ...'],
   board: ['[--swarm <id>] [--url]', { switches: '--url', values: ENDPOINT_OPTIONS }],
   new: ['[--url]', { switches: '--url' }],
   'board-sync': [''],
@@ -4668,17 +4793,23 @@ const CLI_GROUPS = {
     }],
     prove: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
     build: ['@<agent> [@<agent2> ...] [--thread <t>] [--candidate "..." | --from-review <explore-thread>] -- "<brief>"', { ...AMS_FLAGS, values: `${AMS_FLAGS.values} --from-review`, message: 'target' }],
-    judge: ['@<judge> [@<judge2> ... --panel] [--thread <t>] [--artifact "..."] [--check "..."] [--force] -- "<submission>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --panel`, message: 'target' }],
+    judge: ['@<judge> [@<judge2> ... --panel] [--thread <t>] [--artifact "..."] [--check "..."] [--holdout <split-id>] [--null-result] [--positive-control-passed] [--root <dir>] [--force] -- "<submission>"', { ...AMS_FLAGS, switches: `${AMS_FLAGS.switches} --panel --null-result --positive-control-passed`, values: `${AMS_FLAGS.values} --holdout --root`, message: 'target' }],
     // Each panel judge's raw text beside its parsed verdict (adapter/judge-panel.mjs).
     panel: ['--thread <t> [--swarm <id>] [--json]', { switches: '--json', values: '--thread --swarm', required: ['--thread'] }],
+    preregister: ['--thread <t> --plan <plan.md> --holdout <split-id> [--root <dir>] [--swarm <id>] [--as <handle>] [--json]', {
+      switches: '--json', values: '--thread --plan --holdout --root --swarm --as --from', required: ['--thread', '--plan', '--holdout'],
+    }],
     redelegate: ['[@<agent>] --thread <t> [--swarm <id>] [--force] [-- "<brief>"]', { ...AMS_FLAGS, required: ['--thread'] }],
   },
   git: {
     start: ['@<bird> [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, min: 1, max: 1, noun: '@<bird>' }],
     status: ['[--base <branch>] [--root <dir>] [--json]', GIT_FLAGS],
     review: ['@<bird> [--base <branch>] [--root <dir>] [--json]', { ...GIT_FLAGS, min: 1, max: 1, noun: '@<bird>' }],
-    merge: ['@<bird> --approved-by @<judge> --sha <sha> [--note "..."] [--base <branch>] [--root <dir>] [--json]', {
-      ...GIT_FLAGS, values: `${GIT_FLAGS.values} --approved-by --sha --note`, min: 1, max: 1, noun: '@<bird>', required: ['--approved-by', '--sha'],
+    merge: ['@<bird> --approved-by @<judge> --sha <sha> [--reconciled-from <sha>] [--note "..."] [--base <branch>] [--root <dir>] [--json]', {
+      ...GIT_FLAGS, values: `${GIT_FLAGS.values} --approved-by --sha --reconciled-from --note`, min: 1, max: 1, noun: '@<bird>', required: ['--approved-by', '--sha'],
+    }],
+    'auto-reconcile': ['@<bird> [--base <branch>] [--ledger-paths <a,b>] [--root <dir>] [--json]', {
+      ...GIT_FLAGS, values: `${GIT_FLAGS.values} --ledger-paths`, min: 1, max: 1, noun: '@<bird>',
     }],
     drop: ['@<bird> [--force] [--base <branch>] [--root <dir>] [--json]', {
       ...GIT_FLAGS, switches: '--json --force', min: 1, max: 1, noun: '@<bird>',
@@ -4711,6 +4842,20 @@ const CLI_GROUPS = {
     'sync-prs': ['[--upstream <owner/repo>] [--json]', { switches: '--json', values: '--upstream' }],
     run: ['--swarm <id> [--json]', { switches: '--json', values: '--swarm', required: ['--swarm'] }],
     fix: ['--swarm <id> [--json]', { switches: '--json', values: '--swarm', required: ['--swarm'] }],
+  },
+  ledger: {
+    add: ['<kind> --file <fragment.json|md> [--id <id>] [--root <dir>] [--json]', {
+      switches: '--json', values: '--file --id --root', min: 1, max: 1, noun: 'ledger kind', required: ['--file'],
+    }],
+    compile: ['[--kind <k>] [--root <dir>] [--json]', { switches: '--json', values: '--kind --root' }],
+    status: ['[--root <dir>] [--json]', { switches: '--json', values: '--root' }],
+  },
+  ladder: {
+    init: ['[--file <progress.json>] [--root <dir>] [--force] [--json]', { switches: '--force --json', values: '--file --root' }],
+    status: ['[--file <progress.json>] [--root <dir>] [--json]', { switches: '--json', values: '--file --root' }],
+    advance: ['--stage <id> --check <id> [--passed|--failed] [--evidence "<ref>"] [--file <progress.json>] [--root <dir>] [--json]', {
+      switches: '--passed --failed --json', values: '--stage --check --evidence --file --root', required: ['--stage', '--check'],
+    }],
   },
 };
 
@@ -4896,6 +5041,59 @@ async function runStarling() {
     const { runCli } = await import('./git/flight.mjs');
     process.exitCode = runCli(rest, { root: ROOT });
   }
+  else if (sub === 'ledger') {
+    const [action, ...subRest] = rest;
+    const wantJson = subRest.includes('--json');
+    const flagVal = name => { const i = subRest.indexOf(name); return i >= 0 && i + 1 < subRest.length ? subRest[i + 1] : ''; };
+    const rootDir = flagVal('--root') || process.cwd();
+    const mod = await import('./git/ledger.mjs');
+    if (action === 'add') {
+      const valueFlags = new Set(['--file', '--id', '--root']);
+      let kind = '';
+      for (let i = 0; i < subRest.length; i++) {
+        const tok = subRest[i];
+        if (valueFlags.has(tok)) { i++; continue; }
+        if (tok.startsWith('-')) continue;
+        kind = tok;
+        break;
+      }
+      const res = mod.addLedgerFragment({ root: rootDir, kind, filePath: flagVal('--file'), id: flagVal('--id') });
+      console.log(wantJson ? JSON.stringify(res, null, 2) : `Added ledger fragment ${res.fragmentPath} (${res.sha256.slice(0, 12)})`);
+    } else if (action === 'compile') {
+      const k = flagVal('--kind');
+      const res = mod.compileLedgers({ root: rootDir, kinds: k ? [k] : null });
+      console.log(wantJson ? JSON.stringify(res, null, 2) : res.compiled.map(c => `${c.kind} -> ${c.targetFile} (${c.count} fragment(s)${c.updated ? ', updated' : ', unchanged'})`).join('\n') || 'No ledgers to compile.');
+    } else {
+      const res = mod.ledgerStatus({ root: rootDir });
+      console.log(wantJson ? JSON.stringify(res, null, 2) : res.ledgers.map(l => `${l.kind.padEnd(16)} ${l.targetFile.padEnd(24)} ${l.fragments} fragment(s)  ${l.inSync ? 'in-sync' : 'needs-compile'}`).join('\n') || 'No ledgers configured.');
+    }
+  }
+  else if (sub === 'ladder') {
+    const [action, ...subRest] = rest;
+    const wantJson = subRest.includes('--json');
+    const flagVal = name => { const i = subRest.indexOf(name); return i >= 0 && i + 1 < subRest.length ? subRest[i + 1] : ''; };
+    const rootDir = flagVal('--root') || process.cwd();
+    const filePath = flagVal('--file') || '';
+    const mod = await import('./adapter/evidence-ladder.mjs');
+    if (action === 'init') {
+      const res = mod.initLadder({ filePath, root: rootDir, overwrite: subRest.includes('--force') });
+      console.log(wantJson ? JSON.stringify(res, null, 2) : `Initialized evidence ladder at ${res.file} (${res.status.overallTotal} checks)`);
+    } else if (action === 'advance') {
+      const passed = subRest.includes('--failed') ? false : true;
+      const res = mod.advanceLadder({ filePath, root: rootDir, stageId: flagVal('--stage'), checkId: flagVal('--check'), passed, evidence: flagVal('--evidence') });
+      console.log(wantJson ? JSON.stringify(res, null, 2) : `Updated ${res.stageId}/${res.checkId} = ${res.passed ? 'PASS' : 'FAIL'} (frontier: ${res.status.frontierStage || 'complete'})`);
+    } else {
+      const ladder = mod.loadLadder(filePath, { root: rootDir });
+      const st = mod.ladderStatus(ladder);
+      if (wantJson) console.log(JSON.stringify(st, null, 2));
+      else {
+        console.log(`Evidence Ladder: ${st.overallPassed}/${st.overallTotal} checks passed · frontier=${st.frontierStage || 'complete'}`);
+        for (const s of st.stages) {
+          console.log(`  [${s.complete ? 'DONE' : s.blocked ? 'BLOCKED' : 'OPEN'}] ${s.id}: ${s.passed}/${s.total}${s.unmetDependencies.length ? ` (waiting on ${s.unmetDependencies.join(', ')})` : ''}`);
+        }
+      }
+    }
+  }
   else if (sub === 'lead') await cmdLead(rest);
   else if (sub === 'status') {
     let swArg = '';
@@ -4913,6 +5111,12 @@ async function runStarling() {
     // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
     const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
     snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));
+    // Upstream-drift telemetry: flag when repo HEAD is behind origin/main by >50 commits.
+    try {
+      const { upstreamDrift } = await import('./git/flight.mjs');
+      const swDir = (swArg && loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swArg]?.directory) || ROOT;
+      snap.upstreamDrift = upstreamDrift({ root: swDir });
+    } catch {}
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else {
       if (snap.endSummary) snap.endSummaryLines = (await import('./bridge/end-summary.mjs')).summaryLines(snap.endSummary);
@@ -4920,6 +5124,9 @@ async function runStarling() {
       const grounded = groundedLines(RUNTIME_DIR);
       for (const line of grounded) console.log(`Capacity: ${line}. No bird is started on it or given new work (--force overrides).`);
       if (!grounded.length) console.log('Capacity: no harness account is known to be out of capacity.');
+      if (snap.upstreamDrift?.stale) {
+        console.log(`Upstream drift: ${snap.upstreamDrift.summary}. Reconcile with \`git fetch && git merge ${snap.upstreamDrift.remote}/${snap.upstreamDrift.base}\`.`);
+      }
     }
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');

@@ -191,6 +191,97 @@ export function rankModels(models, history, category) {
 }
 
 /**
+ * Structural Plateau & Bottleneck Auto-Pivot detector (Starling Epistemic Research OS).
+ *
+ * Unlike 1D scalar `detectOptimizationPlateau()`, detects when K consecutive hypotheses at
+ * Stage N fail or return inconclusive due to an upstream measurement/data bottleneck (e.g.
+ * `attribution_ambiguous`, `underpowered_positive_control`, `sensor_desync`, `label_corrupt`)
+ * and emits a `BOTTLENECK_PIVOT` pausing Stage N explorers and targeting upstream Stage N-k.
+ */
+export const UPSTREAM_BLOCKER_CODES = Object.freeze([
+  'attribution_ambiguous',
+  'underpowered_positive_control',
+  'sensor_desync',
+  'label_corrupt',
+  'clock_offset_uncalibrated',
+]);
+
+const UPSTREAM_BLOCKER_SET = new Set(UPSTREAM_BLOCKER_CODES);
+
+export function detectStructuralPlateau({ ladder = null, attempts = [], threshold = 3 } = {}) {
+  const k = Math.max(1, Number(threshold) || 3);
+  const list = Array.isArray(attempts) ? attempts : [];
+  if (!list.length) {
+    return { plateau: false, action: 'CONTINUE', pauseStage: null, targetStage: null, streak: 0, blockerCounts: {}, reason: 'no_attempts' };
+  }
+  const latest = list.at(-1);
+  const stageId = String(latest?.stageId || '').trim();
+  if (!stageId) {
+    return { plateau: false, action: 'CONTINUE', pauseStage: null, targetStage: null, streak: 0, blockerCounts: {}, reason: 'missing_stage_id' };
+  }
+
+  let streak = 0;
+  const blockerCounts = {};
+  let explicitUpstream = '';
+  for (let i = list.length - 1; i >= 0; i--) {
+    const row = list[i];
+    if (String(row?.stageId || '').trim() !== stageId) break;
+    const outcome = String(row?.outcome || '').trim().toLowerCase();
+    const code = String(row?.blockerCode || '').trim().toLowerCase();
+    const isFailure = outcome === 'failed' || outcome === 'inconclusive';
+    const isUpstream = UPSTREAM_BLOCKER_SET.has(code) || Boolean(row?.upstreamStageId);
+    if (!isFailure || !isUpstream) break;
+    streak++;
+    if (code) blockerCounts[code] = (blockerCounts[code] || 0) + 1;
+    if (!explicitUpstream && row?.upstreamStageId) explicitUpstream = String(row.upstreamStageId).trim();
+  }
+
+  if (streak < k) {
+    return { plateau: false, action: 'CONTINUE', pauseStage: null, targetStage: null, streak, blockerCounts, reason: `streak_${streak}_below_${k}` };
+  }
+
+  // Pick the earliest incomplete upstream stage from the ladder dependency chain if available.
+  let targetStage = explicitUpstream || null;
+  if (!targetStage && ladder && Array.isArray(ladder.stages)) {
+    const byId = new Map(ladder.stages.map(s => [s.id, s]));
+    const currentStage = byId.get(stageId);
+    const isIncomplete = s => !s.checks?.length || s.checks.some(c => !c.passed);
+    const visited = new Set();
+    const queue = [...(currentStage?.dependsOn || [])];
+    const upstreamIncomplete = [];
+    while (queue.length) {
+      const depId = queue.shift();
+      if (visited.has(depId)) continue;
+      visited.add(depId);
+      const dep = byId.get(depId);
+      if (!dep) continue;
+      if (isIncomplete(dep)) upstreamIncomplete.push(dep);
+      for (const parent of dep.dependsOn || []) queue.push(parent);
+    }
+    upstreamIncomplete.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (upstreamIncomplete.length) {
+      targetStage = upstreamIncomplete[0].id;
+    } else if (currentStage) {
+      const earlier = ladder.stages
+        .filter(s => (s.order ?? 0) < (currentStage.order ?? 0) && isIncomplete(s))
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      if (earlier.length) targetStage = earlier[0].id;
+    }
+  }
+
+  const topBlocker = Object.entries(blockerCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'upstream_dependency';
+  return {
+    plateau: true,
+    action: 'BOTTLENECK_PIVOT',
+    pauseStage: stageId,
+    targetStage,
+    streak,
+    blockerCounts,
+    reason: `${streak} consecutive failed/inconclusive attempts on ${stageId} due to ${topBlocker}; pause ${stageId} and pivot to ${targetStage || 'upstream stage'}`,
+  };
+}
+
+/**
  * Autonomous local-minima / plasticity-cliff detector for quantitative optimization swarms.
  * When recent verified milestones stall (< minImprovementPct over `window` evaluations) while
  * `targetScore` remains unmet, recommends an automatic switch from chat-coupled polishing to

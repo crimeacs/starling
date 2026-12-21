@@ -6,6 +6,11 @@
  */
 
 export const DISCOVERY_ROLES = Object.freeze({
+  data_auditor: {
+    name: 'data-auditor',
+    phase: 'audit',
+    brief: 'Phase-0 pre-flight auditor: verify input SHA-256 digests, ID stability, clock offsets, cross-sensor agreement, and positive-control power (>=80% scorable) before explorers unlock.',
+  },
   coordinator: {
     name: 'coordinator',
     phase: 'coordinate',
@@ -49,9 +54,10 @@ export const DISCOVERY_ROLES = Object.freeze({
 });
 
 /** Build a balanced Scientific Discovery flock of size N (scales from 4 to 100 agents). */
-export function buildDiscoveryFlock({ numAgents = 8, includeGraveDigger = true } = {}) {
+export function buildDiscoveryFlock({ numAgents = 8, includeGraveDigger = true, includeDataAuditor = true } = {}) {
   const n = Math.max(4, Number(numAgents) || 8);
   const flock = [
+    ...(includeDataAuditor ? [{ handle: 'data-auditor-1', ...DISCOVERY_ROLES.data_auditor }] : []),
     { handle: 'librarian-1', ...DISCOVERY_ROLES.librarian },
     { handle: 'red-team-1', ...DISCOVERY_ROLES.red_team },
     { handle: 'remeasurer-1', ...DISCOVERY_ROLES.remeasurer },
@@ -68,6 +74,69 @@ export function buildDiscoveryFlock({ numAgents = 8, includeGraveDigger = true }
     flock.push({ handle: `explorer-${expIdx++}`, ...DISCOVERY_ROLES.explorer });
   }
   return flock;
+}
+
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+
+/**
+ * Phase-0 Data Contract validator: blocks explorer waves from burning compute on broken labels,
+ * uncalibrated clocks, cross-sensor disagreement, or underpowered positive controls.
+ */
+export function validateDataContract(contract, { minScorableRate = 0.80 } = {}) {
+  const blockers = [];
+  if (!contract || typeof contract !== 'object') {
+    return { valid: false, scorableRate: 0, minScorableRate, blockers: ['missing_data_contract'] };
+  }
+  const inputs = Array.isArray(contract.inputs) ? contract.inputs : [];
+  if (!inputs.length) {
+    blockers.push('missing_input_digests');
+  } else {
+    for (const inp of inputs) {
+      if (!inp || typeof inp.path !== 'string' || !inp.path.trim() || !SHA256_RE.test(String(inp.sha256 || '').trim())) {
+        blockers.push(`invalid_input_sha256:${inp?.path || 'unknown'}`);
+      }
+    }
+  }
+  const checks = contract.checks && typeof contract.checks === 'object' ? contract.checks : {};
+  if (checks.idStability !== true) blockers.push('failed_id_stability_check');
+  if (checks.clockOffsetChecked !== true) blockers.push('failed_clock_offset_check');
+  if (checks.crossSensorAgreement !== true) blockers.push('failed_cross_sensor_agreement');
+
+  const pc = contract.positiveControl && typeof contract.positiveControl === 'object' ? contract.positiveControl : null;
+  let scorableRate = 0;
+  if (!pc) {
+    blockers.push('missing_positive_control');
+  } else {
+    const total = Number(pc.totalExposures);
+    const scorable = Number(pc.scorableCount);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(scorable) || scorable < 0 || scorable > total) {
+      blockers.push('invalid_positive_control_counts');
+    } else {
+      const rawRate = scorable / total;
+      scorableRate = Number(rawRate.toFixed(4));
+      if (rawRate < minScorableRate) {
+        blockers.push(`underpowered_positive_control_${scorableRate.toFixed(2)}_below_${minScorableRate.toFixed(2)}`);
+      }
+    }
+    if (pc.passed !== true) blockers.push('positive_control_not_passed');
+  }
+  return {
+    valid: blockers.length === 0,
+    scorableRate,
+    minScorableRate,
+    blockers,
+  };
+}
+
+/** Gate explorer waves on a passing Phase-0 Data Contract. */
+export function canUnlockExplorers(contract, opts = {}) {
+  const res = validateDataContract(contract, opts);
+  return {
+    unlocked: res.valid,
+    scorableRate: res.scorableRate,
+    minScorableRate: res.minScorableRate,
+    blockers: res.blockers,
+  };
 }
 
 /**

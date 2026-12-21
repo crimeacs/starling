@@ -355,3 +355,43 @@ export function formatGraveyard(list) {
   ].filter(Boolean).join(' '));
   return [header, ...lines].join('\n');
 }
+
+const FACT_KIND_TAG_RE = /\[kind\s*:\s*(DATA_GOTCHA|NULL_RESULT|POSITIVE_CONTROL|FINDING|GRAVEYARD)\]/i;
+
+/**
+ * Extract project-promotable facts from swarm journal events:
+ * - Evidence-backed FINDING entries surviving review/red-team (excluding guesses & rejected claims)
+ * - Open GRAVEYARD entries so downstream swarms avoid repeating dead-ends.
+ */
+export function extractPromotableFacts(events, { swarmId = '', max = 50 } = {}) {
+  const vetted = vettedLibrary(events, { max, excludeRejected: true });
+  const grave = graveyardEntries(events, { max, includeResurrected: false });
+  const out = [];
+  for (const item of vetted.items) {
+    const kindMatch = FACT_KIND_TAG_RE.exec(item.claim) || FACT_KIND_TAG_RE.exec(item.evidence);
+    const kind = kindMatch ? kindMatch[1].toUpperCase() : 'FINDING';
+    const claim = oneLine(item.claim.replace(FACT_KIND_TAG_RE, ''));
+    if (!claim) continue;
+    out.push({
+      kind,
+      claim,
+      evidence: item.evidence,
+      doubt: item.doubt || '',
+      sourceSwarm: text(swarmId),
+      sourceThread: item.thread || '',
+      verdictRef: `#${item.id}`,
+    });
+  }
+  for (const g of grave.items) {
+    out.push({
+      kind: 'GRAVEYARD',
+      claim: g.idea,
+      evidence: [g.reason && `Dropped: ${g.reason}`, g.artifact && `Artifact: ${g.artifact}`].filter(Boolean).join(' | '),
+      doubt: '',
+      sourceSwarm: text(swarmId),
+      sourceThread: g.thread || '',
+      verdictRef: `#${g.id}`,
+    });
+  }
+  return out;
+}
