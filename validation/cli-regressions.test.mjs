@@ -42,7 +42,7 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
   assert.equal(mainHelp.status, 0);
   const commands = Array.from(mainHelp.stdout.matchAll(/^\s+\.\/starling ([\w-]+)/gm), match => match[1]);
   const expected = ['models', 'spawn', 'demo', 'doctor', 'down', 'up', 'lead', 'status', 'goal', 'ams', 'cases', 'recover', 'dispatch', 'wait',
-    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'board', 'new', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
+    'ask', 'escalate', 'handoff', 'finding', 'who', 'stop', 'bench', 'verify', 'git', 'ledger', 'ladder', 'board', 'new', 'board-sync', 'swarm', 'work', 'end', 'summary', 'retro', 'maintainer', 'reset'];
   assert.deepEqual(commands.sort(), expected.sort());
   const probes = commands.map(command => async () => {
     const help = await cli(command, '--help');
@@ -85,11 +85,13 @@ test('CLI help, unknown flags, missing values, and typos fail safely or show val
     () => invalid(['stauts'], /Did you mean "status"\?/),
   );
   const actionGroups = {
-    git: ['start', 'status', 'review', 'merge', 'drop', 'request-commit', 'apply', 'commits'],
-    ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'redelegate'],
+    git: ['start', 'status', 'review', 'merge', 'auto-reconcile', 'drop', 'request-commit', 'apply', 'commits'],
+    ams: ['status', 'explore', 'review', 'prove', 'build', 'judge', 'panel', 'preregister', 'redelegate'],
     work: ['list', 'add', 'done', 'reopen', 'integrate'],
     swarm: ['list', 'hide', 'show', 'move'],
     maintainer: ['status', 'memory', 'prs', 'sync-prs', 'run', 'fix'],
+    ledger: ['add', 'compile', 'status'],
+    ladder: ['init', 'status', 'advance'],
   };
   for (const [group, actions] of Object.entries(actionGroups)) {
     probes.push(async () => {
@@ -122,6 +124,7 @@ test('git actions reach Git flight and commits filters attributed history by dat
   const { fixture, run } = cliFixture(t);
   mkdirSync(join(fixture, 'git'));
   copyFileSync(join(root, 'git', 'flight.mjs'), join(fixture, 'git', 'flight.mjs'));
+  copyFileSync(join(root, 'git', 'ledger.mjs'), join(fixture, 'git', 'ledger.mjs'));
   const env = { PATH: process.env.PATH, HOME: join(fixture, 'home'), GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_DATE: '2026-12-01T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T12:00:00Z' };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
