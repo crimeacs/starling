@@ -19,10 +19,11 @@
  * CLI:     node git/flight.mjs <start|status|review|merge|drop|request-commit|apply> ...   (./starling git ... wraps these)
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compileLedgers, declaredLedgerTargets, LEDGER_DIR } from './ledger.mjs';
 
 export const WORKTREE_DIR = '.worktrees';
 export const BRANCH_PREFIX = 'bird/';
@@ -251,7 +252,7 @@ function withMergeLock(root, fn) {
  * approver reviewed; must equal the branch head). Refuses on conflicts, uncommitted bird work, nothing to
  * merge, or a root checkout whose local edits overlap the merge. Returns { mergeCommit, files }.
  */
-export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note = '' }) {
+export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note = '', reconciledFrom = '' }) {
   root = realRoot(root);
   const p = birdPaths(root, handle);
   const approver = String(approvedBy || '').trim().replace(/^@/, '').toLowerCase();
@@ -266,7 +267,21 @@ export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note =
   return withMergeLock(root, () => {
     const r = reviewBird({ root, handle: p.handle, base });
     const approvedSha = git(root, ['rev-parse', '--verify', '--quiet', `${shaPin}^{commit}`], { allowFail: true });
-    if (typeof approvedSha !== 'string' || approvedSha !== r.sha || !r.sha.startsWith(shaPin.toLowerCase())) {
+    let approvalMatches = typeof approvedSha === 'string' && approvedSha === r.sha && r.sha.startsWith(shaPin.toLowerCase());
+    let reconciledApproval = false;
+    if (!approvalMatches && reconciledFrom) {
+      const reconPin = String(reconciledFrom).trim();
+      const headMsg = git(root, ['log', '-1', '--format=%B', r.sha], { allowFail: true });
+      const expectedTrailer = typeof approvedSha === 'string' ? approvedSha : shaPin.toLowerCase();
+      if (typeof headMsg === 'string'
+        && headMsg.includes(`Reconciled-from: ${expectedTrailer}`)
+        && headMsg.includes('Non-ledger-invariant: true')
+        && (reconPin === shaPin || (typeof approvedSha === 'string' && approvedSha.startsWith(reconPin.toLowerCase())))) {
+        approvalMatches = true;
+        reconciledApproval = true;
+      }
+    }
+    if (!approvalMatches) {
       throw new FlightError('moved', `${p.branch} is at ${r.sha.slice(0, 9)} but the approval was for ${shaPin.slice(0, 9)}. Review the new head and approve again.`);
     }
     if (r.dirty.length) throw new FlightError('bird-dirty', `@${p.handle} has ${r.dirty.length} uncommitted change(s) in ${p.path}; commit or discard them first.`);
@@ -285,15 +300,123 @@ export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note =
       ...(note ? [note, ''] : []),
       `Bird: @${p.handle}`,
       `Approved-by: @${approver}`,
-      `Reviewed-sha: ${r.sha}`,
+      `Reviewed-sha: ${reconciledApproval && typeof approvedSha === 'string' ? approvedSha : r.sha}`,
+      ...(reconciledApproval ? [`Reconciled-head: ${r.sha}`] : []),
     ].join('\n');
     const res = git(root, ['merge', '--no-ff', '--no-edit', '-m', msg, p.branch], { allowFail: true });
     if (typeof res !== 'string') {
       git(root, ['merge', '--abort'], { allowFail: true });
       throw new FlightError('merge-failed', `git merge refused and was aborted: ${(res.stderr || res.stdout).trim()}`);
     }
-    return { ...p, mergeCommit: git(root, ['rev-parse', 'HEAD']), files: r.files, commits: r.commits, approvedBy: approver };
+    // Deterministically compile append-only ledger fragments when touched by the merged branch.
+    let compiledLedgers = [];
+    if (r.files.some(f => f.startsWith(`${LEDGER_DIR}/`))) {
+      const comp = compileLedgers({ root });
+      const updatedTargets = comp.compiled.filter(c => c.updated).map(c => c.targetFile);
+      if (updatedTargets.length) {
+        git(root, ['add', '--', ...updatedTargets]);
+        git(root, ['commit', '--amend', '--no-edit']);
+      }
+      compiledLedgers = comp.compiled;
+    }
+    return {
+      ...p,
+      mergeCommit: git(root, ['rev-parse', 'HEAD']),
+      files: r.files,
+      commits: r.commits,
+      approvedBy: approver,
+      ...(compiledLedgers.length ? { compiledLedgers } : {}),
+    };
   });
+}
+
+function fileSha256OrNull(absPath) {
+  if (!existsSync(absPath)) return null;
+  const st = lstatSync(absPath);
+  if (!st.isFile()) return null;
+  return createHash('sha256').update(readFileSync(absPath)).digest('hex');
+}
+
+/**
+ * Auto-reconcile a bird branch whose conflicts with `base` are strictly inside declared ledger
+ * target files. Replays fragments cleanly onto `base`, verifies exact SHA-256 invariance of all
+ * non-ledger files modified by the branch, and emits trailers allowing `mergeBird` to skip
+ * redundant judge re-review.
+ */
+export function autoReconcileBird({ root, handle, base = 'main', ledgerPaths = null } = {}) {
+  root = realRoot(root);
+  const p = birdPaths(root, handle);
+  if (!branchExists(root, p.branch)) throw new FlightError('no-branch', `No branch ${p.branch}.`);
+  if (!existsSync(p.path)) throw new FlightError('no-worktree', `No worktree at ${p.path}.`);
+  const dirty = dirtyPaths(p.path);
+  if (dirty.length) {
+    throw new FlightError('bird-dirty', `@${p.handle} has ${dirty.length} uncommitted change(s) in ${p.path}; commit or discard them first.`);
+  }
+  const r = reviewBird({ root, handle: p.handle, base });
+  if (!r.conflicts.length) {
+    return { reconciled: false, reason: 'no_conflicts', handle: p.handle, branch: p.branch, sha: r.sha, nonLedgerInvariant: true, skipReReview: false };
+  }
+  const allowed = new Set([
+    ...declaredLedgerTargets({ root }),
+    ...(Array.isArray(ledgerPaths) ? ledgerPaths.map(s => String(s).trim().replace(/\\/g, '/')).filter(Boolean) : []),
+  ]);
+  const nonLedgerConflicts = r.conflicts.filter(f => !allowed.has(f));
+  if (nonLedgerConflicts.length) {
+    throw new FlightError(
+      'non-ledger-conflict',
+      `Cannot auto-reconcile ${p.branch}: conflicts include non-ledger file(s): ${nonLedgerConflicts.join(', ')}`,
+    );
+  }
+  // Snapshot SHA-256 of every non-ledger file touched by this bird branch before merge.
+  const nonLedgerFiles = r.files.filter(f => !allowed.has(f));
+  const beforeShas = new Map(nonLedgerFiles.map(f => [f, fileSha256OrNull(join(p.path, f))]));
+  const oldSha = r.sha;
+
+  const mergeRes = git(p.path, ['merge', '--no-commit', '--no-ff', base], { allowFail: true });
+  if (typeof mergeRes !== 'string' && !r.conflicts.length) {
+    git(p.path, ['merge', '--abort'], { allowFail: true });
+    throw new FlightError('merge-failed', `Auto-reconcile merge failed: ${(mergeRes.stderr || mergeRes.stdout).trim()}`);
+  }
+  try {
+    // Take base's version of conflicted ledger targets, then recompile fragments deterministically.
+    for (const f of r.conflicts) {
+      git(p.path, ['checkout', '--theirs', '--', f]);
+    }
+    const comp = compileLedgers({ root: p.path });
+    const stageTargets = [...new Set([...r.conflicts, ...comp.compiled.map(c => c.targetFile)])];
+    if (stageTargets.length) git(p.path, ['add', '--', ...stageTargets]);
+
+    // Verify exact byte-for-byte SHA-256 invariance of every non-ledger file modified by this branch.
+    for (const [rel, expectedSha] of beforeShas.entries()) {
+      const afterSha = fileSha256OrNull(join(p.path, rel));
+      if (afterSha !== expectedSha) {
+        git(p.path, ['merge', '--abort'], { allowFail: true });
+        throw new FlightError('non-ledger-changed', `Auto-reconcile aborted: non-ledger file "${rel}" changed during merge.`);
+      }
+    }
+    const msg = [
+      `reconcile ${p.branch} onto ${base} (ledger-only)`,
+      '',
+      `Reconciled-from: ${oldSha}`,
+      `Non-ledger-invariant: true`,
+      `Reconciled-files: ${r.conflicts.join(', ')}`,
+    ].join('\n');
+    git(p.path, ['commit', '-m', msg]);
+    const newSha = git(p.path, ['rev-parse', 'HEAD']);
+    return {
+      reconciled: true,
+      handle: p.handle,
+      branch: p.branch,
+      oldSha,
+      newSha,
+      reconciledFiles: r.conflicts,
+      nonLedgerInvariant: true,
+      skipReReview: true,
+    };
+  } catch (err) {
+    git(p.path, ['merge', '--abort'], { allowFail: true });
+    throw err;
+  }
 }
 
 // ---------- Commit requests (for sandboxed birds) ----------
@@ -723,8 +846,14 @@ export function runCli(argv, { root = process.cwd(), log = console.log } = {}) {
     log(r.conflicts.length ? `CONFLICTS with ${base}: ${r.conflicts.join(', ')}` : `merges cleanly into ${base}`);
     log(`approve with: merge @${r.handle} --approved-by @<you> --sha ${r.sha.slice(0, 12)}`);
   } else if (sub === 'merge') {
-    const r = mergeBird({ root, handle: who, approvedBy: f['approved-by'], sha: f.sha, base, note: f.note || '' });
+    const r = mergeBird({ root, handle: who, approvedBy: f['approved-by'], sha: f.sha, base, note: f.note || '', reconciledFrom: f['reconciled-from'] || '' });
     print(f.json ? r : `merged ${r.branch} into ${base} as ${r.mergeCommit.slice(0, 9)} (${r.files.length} file(s), approved by @${r.approvedBy})`);
+  } else if (sub === 'auto-reconcile') {
+    const ledgerPaths = f['ledger-paths'] ? String(f['ledger-paths']).split(',').map(s => s.trim()).filter(Boolean) : null;
+    const r = autoReconcileBird({ root, handle: who, base, ledgerPaths });
+    print(f.json ? r : (r.reconciled
+      ? `reconciled ${r.branch} onto ${base} (${r.oldSha.slice(0, 9)} -> ${r.newSha.slice(0, 9)}, non-ledger invariant, skip re-review)`
+      : `${r.branch} has no conflicts with ${base}`));
   } else if (sub === 'request-commit') {
     const r = requestCommit({ cwd: f.cwd || process.cwd(), paths: f.paths, message: f.m || f.message, harness: f.harness || '' });
     print(f.json ? r : `queued commit request ${r.id} for @${r.handle}; receipt will appear at ${r.receipt}`);
