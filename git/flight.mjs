@@ -188,6 +188,29 @@ export function birdStatus({ root, base = 'main' }) {
     .map(w => birdRecord(root, w, base));
 }
 
+/**
+ * Measure how many commits `HEAD` is behind `remote/base` (e.g. `origin/main`).
+ * Returns `{ available: false }` gracefully when no remote tracking ref exists.
+ */
+export function upstreamDrift({ root, base = 'main', remote = 'origin', threshold = 50 } = {}) {
+  root = realRoot(root || process.cwd());
+  const ref = `refs/remotes/${remote}/${base}`;
+  const exists = git(root, ['rev-parse', '--verify', '--quiet', ref], { allowFail: true });
+  if (typeof exists !== 'string' || !exists) {
+    return { available: false, remote, base, ahead: 0, behind: 0, stale: false, threshold, summary: `No remote tracking ref ${remote}/${base}` };
+  }
+  const counts = git(root, ['rev-list', '--left-right', '--count', `HEAD...${remote}/${base}`], { allowFail: true });
+  if (typeof counts !== 'string' || !counts) {
+    return { available: false, remote, base, ahead: 0, behind: 0, stale: false, threshold, summary: `Could not compare HEAD against ${remote}/${base}` };
+  }
+  const [ahead, behind] = counts.trim().split(/\s+/).map(n => Number(n) || 0);
+  const stale = behind > threshold;
+  const summary = stale
+    ? `Behind ${remote}/${base} by ${behind} commits (threshold >${threshold})`
+    : `Up to date with ${remote}/${base} (${behind} behind, ${ahead} ahead)`;
+  return { available: true, remote, base, ahead, behind, stale, threshold, summary };
+}
+
 /** What a reviewer needs: commits, diffstat against the merge base, conflicts, and the sha to approve. */
 export function reviewBird({ root, handle, base = 'main' }) {
   root = realRoot(root);

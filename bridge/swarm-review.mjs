@@ -17,7 +17,56 @@
 // This module never moves a card.
 import { execFile, execFileSync } from 'node:child_process';
 import { createRequest, handleOf, judgeable } from './swarm-work.mjs';
-import { dispatchText } from '../adapter/ams.mjs';
+import { dispatchText, parseAmsSignal, verdictLine } from '../adapter/ams.mjs';
+
+const SHA_TOKEN_RE = /\b(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}|[0-9a-f]{12,64})\b/gi;
+const ARTIFACT_SHA_RE = /\[artifact-sha256\s*:\s*([0-9a-f,\s]+)\]/gi;
+
+function shaMatches(a, b) {
+  const x = String(a || '').trim().toLowerCase();
+  const y = String(b || '').trim().toLowerCase();
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
+/**
+ * Bind a judge VERDICT line strictly to the card's current submitted commit head or artifact SHA-256.
+ * Rejects verdicts that cite a stale/mismatched SHA (and, when `requireSha` is true, verdicts that omit a SHA).
+ */
+export function validateVerdictSha({ card, verdictText = '', requireSha = false } = {}) {
+  const signal = parseAmsSignal(verdictText);
+  if (!signal.verdict) return { ok: false, reason: 'no_verdict', expected: [], named: [] };
+  const line = verdictLine(verdictText);
+  const named = [...new Set([...line.matchAll(SHA_TOKEN_RE)].map(m => m[0].toLowerCase()))];
+  const expected = [];
+  if (card?.head) expected.push(String(card.head).trim().toLowerCase());
+  for (const digest of Array.isArray(card?.artifactShas) ? card.artifactShas : []) {
+    if (digest) expected.push(String(digest).trim().toLowerCase());
+  }
+  for (const m of String(card?.detail || '').matchAll(ARTIFACT_SHA_RE)) {
+    for (const part of m[1].split(',')) {
+      const clean = part.trim().toLowerCase();
+      if (clean.length >= 7) expected.push(clean);
+    }
+  }
+  const uniqExpected = [...new Set(expected)];
+  if (!uniqExpected.length) return { ok: true, reason: 'no_expected_sha', expected: [], named };
+  if (!named.length) {
+    return requireSha
+      ? { ok: false, reason: 'missing_verdict_sha', expected: uniqExpected, named }
+      : { ok: true, reason: 'unpinned_verdict', expected: uniqExpected, named };
+  }
+  const matched = named.some(n => uniqExpected.some(e => shaMatches(n, e)));
+  if (!matched) {
+    return {
+      ok: false,
+      reason: 'stale_verdict_sha',
+      expected: uniqExpected,
+      named,
+      summary: `Rejected stale VERDICT (${signal.verdict}): named ${named.join(', ')} does not match current head/artifact SHA ${uniqExpected.join(', ')}`,
+    };
+  }
+  return { ok: true, reason: 'sha_matched', expected: uniqExpected, named };
+}
 
 const LIVE = new Set(['active', 'listening', 'blocked', 'launching']);
 const MAX_QUOTE = 1200;

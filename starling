@@ -1203,6 +1203,12 @@ async function cmdUp(args) {
     } catch (err) {
       if (err.code !== 'EEXIST' || !statSync(roomFile).isFile()) throw err;
     }
+    // Cross-swarm domain memory: auto-seed verified DATA_GOTCHA / GRAVEYARD facts for this repo into PROJECT_ROOM.md.
+    try {
+      const { loadProjectFacts, seedProjectRoom } = await import('./adapter/project-memory.mjs');
+      const projectFacts = loadProjectFacts(targetDir, { kinds: ['DATA_GOTCHA', 'POSITIVE_CONTROL', 'NULL_RESULT', 'GRAVEYARD'] });
+      if (projectFacts.length) seedProjectRoom(roomFile, projectFacts);
+    } catch {}
     upsertSwarmSession(RUNTIME_DIR, { id: effectiveSwarmId, directory: targetDir });
     if (implicitDir) console.log(`Starling selected the current directory ${targetDir} for swarm "${effectiveSwarmId}". Room: ${roomFile}`);
   }
@@ -1936,7 +1942,7 @@ async function cmdHandoff(args) {
 // Shares a discovery with the whole swarm on the thread's card. Without evidence it is posted as a
 // GUESS: share what you found, show why you believe it, leave room for another explanation.
 async function cmdFinding(args) {
-  const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--dry-run] -- '<what you found>'\n"
+  const usage = "Usage: ./starling finding [--as <handle>] --thread <t> --evidence '<test/log/path/sha>' [--doubt '<what would disprove it>'] [--promote] [--kind <DATA_GOTCHA|NULL_RESULT|POSITIVE_CONTROL|FINDING|GRAVEYARD>] [--dry-run] -- '<what you found>'\n"
     + '       ./starling finding --library [--thread <t>] [--swarm <id>] [--json]\n'
     + '       Without --evidence it is posted as a GUESS. --dry-run prints the post and sends nothing.';
   const sep = args.indexOf('--');
@@ -1950,21 +1956,50 @@ async function cmdFinding(args) {
     const swarm = val('--swarm');
     const events = await readJournalEvents(swarm);
     const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
+    const { loadProjectFacts, formatProjectMemoryPacket } = await import('./adapter/project-memory.mjs');
     const lib = vettedLibrary(events, { thread });
-    return console.log(json ? JSON.stringify(lib, null, 2) : formatVettedLibrary(lib));
+    const projectFacts = loadProjectFacts(process.cwd());
+    if (json) return console.log(JSON.stringify({ ...lib, projectMemory: projectFacts }, null, 2));
+    const blocks = [formatVettedLibrary(lib)];
+    if (projectFacts.length) blocks.push(formatProjectMemoryPacket(projectFacts));
+    return console.log(blocks.join('\n\n'));
   }
   const dryRun = flags.includes('--dry-run');
-  const opts = parseSendFlags(args.filter((tok, i) => !(tok === '--dry-run' && (sep < 0 || i < sep))));
+  const promote = flags.includes('--promote');
+  let factKind = 'FINDING';
+  const filteredArgs = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (sep < 0 || i < sep) {
+      if (tok === '--dry-run' || tok === '--promote') continue;
+      if (tok === '--kind') { factKind = args[++i] || 'FINDING'; continue; }
+    }
+    filteredArgs.push(tok);
+  }
+  const opts = parseSendFlags(filteredArgs);
   if (!opts.body || !opts.thread || opts.targets.length) throw new Error(usage);
   const { formatFinding, parseFinding } = await import('./adapter/findings.mjs');
   const body = formatFinding({ claim: opts.body, evidence: opts.evidence || '', doubt: opts.doubt });
-  if (dryRun) return console.log(JSON.stringify({ dryRun: true, thread: opts.thread, posted: parseFinding(body).kind.toUpperCase(), text: body }));
+  if (dryRun) return console.log(JSON.stringify({ dryRun: true, thread: opts.thread, posted: parseFinding(body).kind.toUpperCase(), promote, kind: factKind, text: body }));
   const out = await runFastSend({
     broadcast: true, thread: opts.thread, intent: 'inform', body, explicitAs: opts.asHandle,
     wait: opts.wait, waitTimeoutMs: opts.waitTimeoutMs,
   });
-  const kind = parseFinding(body).kind;
+  const parsed = parseFinding(body);
+  const kind = parsed.kind;
+  let projectMemory = null;
+  if (promote && (kind === 'finding' || String(factKind).toUpperCase() === 'GRAVEYARD')) {
+    const { promoteFact } = await import('./adapter/project-memory.mjs');
+    projectMemory = promoteFact(process.cwd(), {
+      kind: factKind,
+      claim: parsed.claim,
+      evidence: parsed.evidence,
+      doubt: parsed.doubt,
+      sourceThread: opts.thread,
+    });
+  }
   console.log(JSON.stringify({ ...out, posted: kind.toUpperCase(), text: body,
+    ...(projectMemory ? { projectMemory } : {}),
     ...(kind === 'guess' ? { note: 'Posted as a GUESS: add --evidence (a test, log, path or sha) to post a FINDING.' } : {}) }));
 }
 
@@ -3215,6 +3250,12 @@ async function cmdVerify(args) {
     ...(existsSync(join(ROOT, 'adapter', 'findings.test.mjs'))
       ? [['adapter/findings.test.mjs', join(ROOT, 'adapter', 'findings.test.mjs')]]
       : []),
+    ...(existsSync(join(ROOT, 'adapter', 'project-memory.test.mjs'))
+      ? [['adapter/project-memory.test.mjs', join(ROOT, 'adapter', 'project-memory.test.mjs')]]
+      : []),
+    ...(existsSync(join(ROOT, 'validation', 'runtime-hardening.test.mjs'))
+      ? [['validation/runtime-hardening.test.mjs', join(ROOT, 'validation', 'runtime-hardening.test.mjs')]]
+      : []),
     ...(existsSync(join(ROOT, 'bridge', 'bird-stop.test.mjs'))
       ? [['bridge/bird-stop.test.mjs', join(ROOT, 'bridge', 'bird-stop.test.mjs')]]
       : []),
@@ -4450,7 +4491,11 @@ async function cmdAms(args) {
     if (withLibrary) {
       const events = await readJournalEvents(swArg);
       const { vettedLibrary, formatVettedLibrary } = await import('./adapter/findings.mjs');
-      libraryPacket = formatVettedLibrary(vettedLibrary(events));
+      const { loadProjectFacts, formatProjectMemoryPacket } = await import('./adapter/project-memory.mjs');
+      const parts = [formatVettedLibrary(vettedLibrary(events))];
+      const projectFacts = loadProjectFacts(process.cwd());
+      if (projectFacts.length) parts.push(formatProjectMemoryPacket(projectFacts));
+      libraryPacket = parts.join('\n\n');
     }
     const receipts = [];
     for (const explorer of parsed.targets) {
@@ -4627,8 +4672,8 @@ const CLI_COMMANDS = {
     ...SEND_FLAGS, switches: '--wait --human --impossible --whistleblow --integrity', values: `${SEND_VALUES} --swarm --reason`, message: 'body',
   }],
   handoff: ['@<agent> [--as <handle>] [--thread <t>] [--artifact "..."] [--facts "..."] [--next "..."] -- "<summary>"', { ...SEND_FLAGS, message: 'target' }],
-  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
-    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --json', values: `${SEND_VALUES} --evidence --doubt --swarm`, required: ['--thread|--library|--vetted'],
+  finding: ['--thread <t> [--as <handle>] [--evidence "<test/log/path/sha>"] [--doubt "..."] [--promote] [--kind <DATA_GOTCHA|NULL_RESULT|POSITIVE_CONTROL|FINDING|GRAVEYARD>] [--dry-run] -- "<what you found>" | --library [--thread <t>] [--swarm <id>] [--json]', {
+    ...SEND_FLAGS, switches: '--wait --dry-run --library --vetted --promote --json', values: `${SEND_VALUES} --evidence --doubt --swarm --kind`, required: ['--thread|--library|--vetted'],
   }],
   who: ['[<word>] [--swarm <id>] [--json] (find birds by their journal and Git work)', {
     switches: '--json', values: ENDPOINT_OPTIONS, max: Infinity,
@@ -4913,6 +4958,12 @@ async function runStarling() {
     // R14: the harness accounts that are out of capacity on this machine, whatever swarm found it out.
     const { groundedLines, readHarnessCapacity } = await import('./bridge/harness-capacity.mjs');
     snap.harnessCapacity = Object.values(readHarnessCapacity(RUNTIME_DIR));
+    // Upstream-drift telemetry: flag when repo HEAD is behind origin/main by >50 commits.
+    try {
+      const { upstreamDrift } = await import('./git/flight.mjs');
+      const swDir = (swArg && loadSwarmsRegistry(RUNTIME_DIR).swarms?.[swArg]?.directory) || ROOT;
+      snap.upstreamDrift = upstreamDrift({ root: swDir });
+    } catch {}
     if (rest.includes('--json')) console.log(JSON.stringify(snap, null, 2));
     else {
       if (snap.endSummary) snap.endSummaryLines = (await import('./bridge/end-summary.mjs')).summaryLines(snap.endSummary);
@@ -4920,6 +4971,9 @@ async function runStarling() {
       const grounded = groundedLines(RUNTIME_DIR);
       for (const line of grounded) console.log(`Capacity: ${line}. No bird is started on it or given new work (--force overrides).`);
       if (!grounded.length) console.log('Capacity: no harness account is known to be out of capacity.');
+      if (snap.upstreamDrift?.stale) {
+        console.log(`Upstream drift: ${snap.upstreamDrift.summary}. Reconcile with \`git fetch && git merge ${snap.upstreamDrift.remote}/${snap.upstreamDrift.base}\`.`);
+      }
     }
   } else if (sub === 'dispatch') await cmdDispatch(rest);
   else if (sub === 'ask' || sub === 'escalate') await cmdAsk(rest, sub === 'escalate');

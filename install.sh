@@ -67,6 +67,17 @@ NODE_V="$("$NODE" -p 'process.versions.node')"
 if ! ver_ge "$NODE_V" 22.13 || ! "$NODE" -e "process.exit(process.getBuiltinModule?.('node:sqlite')?.DatabaseSync ? 0 : 1)" 2>/dev/null; then
   die "Node $NODE_V has no built-in node:sqlite; Starling needs Node >= 22.13 (22 LTS or 24+). Try 'nvm install 22' or https://nodejs.org."
 fi
+# Resolve version-manager shims (nodenv/asdf/volta) to the real binary so runtime/bin/node never loops.
+NODE_REAL="$("$NODE" -p 'process.execPath' 2>/dev/null || true)"
+if [[ -n "$NODE_REAL" && -x "$NODE_REAL" ]]; then
+  NODE="$NODE_REAL"
+elif command -v realpath >/dev/null 2>&1; then
+  NODE="$(realpath "$NODE" 2>/dev/null || printf '%s' "$NODE")"
+fi
+case "$NODE" in
+  */.nodenv/shims/*|*/.asdf/shims/*|*/.volta/bin/*)
+    die "Refusing to link runtime/bin/node to version-manager shim ($NODE). Put a real node binary on PATH and rerun." ;;
+esac
 ok "node $NODE_V ($NODE)"
 
 command -v git >/dev/null || die "git not found."
