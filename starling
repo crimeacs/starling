@@ -4645,38 +4645,21 @@ async function cmdAms(args) {
       await dispatchJudgePanel({ parsed, thread, contributors, checkCmd, forceJudge, swArg });
       return;
     }
-    let holdoutReceipt = null;
+    let holdoutStatus = null;
     if (holdoutId) {
-      const { spendHoldout } = await import('./adapter/preregister.mjs');
-      holdoutReceipt = spendHoldout({
-        root: holdoutRoot,
-        holdoutId,
-        thread,
-        artifactSha256: artifactDigestTag(parsed.artifact),
-        by: resolveSenderIdentity(parsed.asHandle) || '',
-      });
+      const { checkHoldoutStatus } = await import('./adapter/preregister.mjs');
+      holdoutStatus = checkHoldoutStatus({ root: holdoutRoot, holdoutId, thread });
     }
     let nullMemoryReceipt = null;
-    if (nullResultFastPath && positiveControlPassed && parsed.artifact) {
-      try {
-        const { promoteFact } = await import('./adapter/project-memory.mjs');
-        nullMemoryReceipt = promoteFact(holdoutRoot, {
-          kind: 'NULL_RESULT',
-          claim: parsed.body,
-          evidence: `${parsed.artifact} ${artifactDigestTag(parsed.artifact)}`.trim(),
-          sourceThread: thread,
-        });
-      } catch {}
-    }
     const prompt = [
       `[phase: judge] INDEPENDENT JUDGE REVIEW (AMS Generator-Evaluator Separation + Counterfactual Check)`,
       nullResultFastPath ? `[fast-path: null-result]${positiveControlPassed ? ' [positive-control: passed]' : ''} Single independent verifier suffices for a clean, reproducible null result.` : '',
-      holdoutReceipt ? `[holdout: ${holdoutReceipt.holdoutId}] [claim-class: ${holdoutReceipt.label}] (${holdoutReceipt.reason})` : '',
+      holdoutStatus ? `[holdout: ${holdoutStatus.holdoutId}] [claim-class: ${holdoutStatus.label}] (${holdoutStatus.reason})` : '',
       parsed.artifact ? `[artifact: ${parsed.artifact}]` : '',
       artifactDigestTag(parsed.artifact),
       checkCmd ? `Decisive & Counterfactual Check: ${checkCmd}` : '',
-      holdoutReceipt && !holdoutReceipt.confirmatory
-        ? `WARNING: Holdout "${holdoutReceipt.holdoutId}" is ${holdoutReceipt.reason}; this evaluation MUST be labeled exploratory (never confirmatory).`
+      holdoutStatus && !holdoutStatus.confirmatoryEligible
+        ? `WARNING: Holdout "${holdoutStatus.holdoutId}" is ${holdoutStatus.reason}; this evaluation MUST be labeled exploratory (never confirmatory).`
         : '',
       `You are an independent outside Judge (zero overlap with #${thread} contributors). Read the artifact/diff cold, rerun the decisive check PLUS at least 1 counterfactual probe ('COUNTERFACTUAL: <probe & outcome>'), and return an explicit verdict:`,
       `- 'VERDICT: ACCEPT — <verified evidence>' (if sound), OR`,
@@ -4695,6 +4678,29 @@ async function cmdAms(args) {
       wait: parsed.wait,
       waitTimeoutMs: parsed.waitTimeoutMs,
     });
+    // Only spend the holdout / promote null-result memory AFTER the judge dispatch succeeds.
+    let holdoutReceipt = null;
+    if (holdoutId) {
+      const { spendHoldout } = await import('./adapter/preregister.mjs');
+      holdoutReceipt = spendHoldout({
+        root: holdoutRoot,
+        holdoutId,
+        thread,
+        artifactSha256: artifactDigestTag(parsed.artifact),
+        by: resolveSenderIdentity(parsed.asHandle) || '',
+      });
+    }
+    if (nullResultFastPath && positiveControlPassed && parsed.artifact) {
+      try {
+        const { promoteFact } = await import('./adapter/project-memory.mjs');
+        nullMemoryReceipt = promoteFact(holdoutRoot, {
+          kind: 'NULL_RESULT',
+          claim: parsed.body,
+          evidence: `${parsed.artifact} ${artifactDigestTag(parsed.artifact)}`.trim(),
+          sourceThread: thread,
+        });
+      } catch {}
+    }
     console.log(JSON.stringify({ ok: true, amsPhase: 'judge', independent: true, excludedContributors: [...contributors], thread, ...(holdoutReceipt ? { holdout: holdoutReceipt } : {}), ...(nullResultFastPath ? { fastPath: 'null-result', positiveControlPassed, ...(nullMemoryReceipt ? { projectMemory: nullMemoryReceipt } : {}) } : {}), ...r }));
     return;
   }
@@ -5042,7 +5048,15 @@ async function runStarling() {
     const rootDir = flagVal('--root') || process.cwd();
     const mod = await import('./git/ledger.mjs');
     if (action === 'add') {
-      const kind = subRest.find(t => !t.startsWith('-'));
+      const valueFlags = new Set(['--file', '--id', '--root']);
+      let kind = '';
+      for (let i = 0; i < subRest.length; i++) {
+        const tok = subRest[i];
+        if (valueFlags.has(tok)) { i++; continue; }
+        if (tok.startsWith('-')) continue;
+        kind = tok;
+        break;
+      }
       const res = mod.addLedgerFragment({ root: rootDir, kind, filePath: flagVal('--file'), id: flagVal('--id') });
       console.log(wantJson ? JSON.stringify(res, null, 2) : `Added ledger fragment ${res.fragmentPath} (${res.sha256.slice(0, 12)})`);
     } else if (action === 'compile') {

@@ -112,8 +112,9 @@ export function validateDataContract(contract, { minScorableRate = 0.80 } = {}) 
     if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(scorable) || scorable < 0 || scorable > total) {
       blockers.push('invalid_positive_control_counts');
     } else {
-      scorableRate = Number((scorable / total).toFixed(4));
-      if (scorableRate < minScorableRate) {
+      const rawRate = scorable / total;
+      scorableRate = Number(rawRate.toFixed(4));
+      if (rawRate < minScorableRate) {
         blockers.push(`underpowered_positive_control_${scorableRate.toFixed(2)}_below_${minScorableRate.toFixed(2)}`);
       }
     }

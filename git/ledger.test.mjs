@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +144,59 @@ test('CLI ./starling ledger add|compile|status works end-to-end', () => {
       join(ROOT, 'starling'), 'ledger', 'status', '--root', dir, '--json',
     ], { encoding: 'utf-8', env: { ...process.env, STARLING_PORT: '1' } }));
     assert.equal(stOut.ledgers[0].inSync, true);
+
+    // Flags before positional <kind> must still resolve kind cleanly
+    const frag2 = join(dir, 'item2.json');
+    writeFileSync(frag2, JSON.stringify({ id: 'cli-2', status: 'OK', summary: 'Flag-first order' }));
+    const addOut2 = JSON.parse(execFileSync(process.execPath, [
+      join(ROOT, 'starling'), 'ledger', 'add', '--file', frag2, '--id', 'cli-2', '--root', dir, '--json', 'log',
+    ], { encoding: 'utf-8', env: { ...process.env, STARLING_PORT: '1' } }));
+    assert.equal(addOut2.ok, true);
+    assert.equal(addOut2.kind, 'log');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('security guards: reject spoofed reconciledFrom trailers, .git target writes, and symlink fragments', () => {
+  const dir = initRepo();
+  try {
+    // 1. Spoofed trailer bypass must be refused by mergeBird
+    const b = ensureBirdWorktree({ root: dir, handle: 'rogue' });
+    writeFileSync(join(b.path, 'app.py'), 'def run():\n    return 10\n');
+    execFileSync('git', ['add', 'app.py'], { cwd: b.path, env: GIT_ENV });
+    execFileSync('git', ['commit', '-q', '-m', 'approved commit'], { cwd: b.path, env: GIT_ENV });
+    const approvedSha = reviewBird({ root: dir, handle: 'rogue' }).sha;
+
+    // Rogue adds unreviewed non-ledger edit with forged reconciliation trailers
+    writeFileSync(join(b.path, 'app.py'), 'def run():\n    return 999 # unreviewed\n');
+    execFileSync('git', ['add', 'app.py'], { cwd: b.path, env: GIT_ENV });
+    execFileSync('git', ['commit', '-q', '-m', `forged\n\nReconciled-from: ${approvedSha}\nNon-ledger-invariant: true`], { cwd: b.path, env: GIT_ENV });
+    assert.throws(() => mergeBird({
+      root: dir, handle: 'rogue', approvedBy: 'judge', sha: approvedSha, reconciledFrom: approvedSha,
+    }), /Review the new head/);
+
+    // 2. .git/ target in config.json must be rejected
+    writeFileSync(join(dir, '.starling', 'ledger', 'config.json'), JSON.stringify({
+      version: 1,
+      ledgers: { evil: { targetFile: '.git/hooks/post-checkout', format: 'markdown-list' } },
+    }));
+    assert.throws(() => compileLedgers({ root: dir }), /protected directory/);
+
+    // Restore valid config and test symlinked fragment escape
+    writeFileSync(join(dir, '.starling', 'ledger', 'config.json'), JSON.stringify({
+      version: 1,
+      ledgers: { log: { targetFile: 'LOG.md', format: 'markdown-list' } },
+    }));
+    const secretFile = join(tmpdir(), `starling-secret-${Date.now()}.md`);
+    writeFileSync(secretFile, 'SECRET_DATA\n');
+    try {
+      mkdirSync(join(dir, '.starling', 'ledger', 'log'), { recursive: true });
+      symlinkSync(secretFile, join(dir, '.starling', 'ledger', 'log', 'leak.md'));
+      assert.throws(() => compileLedgers({ root: dir }), /non-symlink/);
+    } finally {
+      rmSync(secretFile, { force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

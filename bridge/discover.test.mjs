@@ -80,4 +80,12 @@ test('validateDataContract and canUnlockExplorers block underpowered positive co
   assert.equal(good.unlocked, true);
   assert.deepEqual(good.blockers, []);
   assert.ok(good.scorableRate >= 0.80);
+
+  // Raw boundary check: 0.79996 must NOT round up to pass >= 0.80
+  const boundary = canUnlockExplorers({
+    inputs: [{ path: 'data/coda.csv', sha256: sha }],
+    checks: { idStability: true, clockOffsetChecked: true, crossSensorAgreement: true },
+    positiveControl: { name: 'sonar-edge', scorableCount: 79996, totalExposures: 100000, detectedCount: 79996, passed: true },
+  });
+  assert.equal(boundary.unlocked, false);
 });

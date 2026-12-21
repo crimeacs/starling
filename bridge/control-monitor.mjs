@@ -178,7 +178,7 @@ export function auditOptimizationCandidate({
   };
 }
 
-const ID_JOIN_CODE_RE = /\b(?:SegmentWhale|Role\s*1|\.(?:merge|join)\s*\(|pd\.merge\s*\()/i;
+const ID_JOIN_CODE_RE = /\b(?:SegmentWhale|Role\s*1|pd\.merge\s*\(|(?:df|table|calls|labels|events|data)\.(?:merge|join)\s*\(|on\s*=\s*['"](?:SegmentWhale|Role|whale_id|tag_id|segment_id)['"])/i;
 const FLOAT_SUM_TIE_RE = /\bsum\s*\(/;
 const FLOAT_TIE_CONTEXT_RE = /\b(?:sorted|max|min|rank|tie|argmax|argmin)\b/i;
 const SAFE_FLOAT_SUM_RE = /\b(?:math\.fsum|fsum|Decimal|math\.isclose|np\.isclose)\b/;

@@ -252,6 +252,48 @@ function withMergeLock(root, fn) {
  * approver reviewed; must equal the branch head). Refuses on conflicts, uncommitted bird work, nothing to
  * merge, or a root checkout whose local edits overlap the merge. Returns { mergeCommit, files }.
  */
+function blobOidOrNull(root, commit, relPath) {
+  const out = git(root, ['rev-parse', '--verify', '--quiet', `${commit}:${relPath}`], { allowFail: true });
+  return typeof out === 'string' && out ? out : null;
+}
+
+/**
+ * Cryptographically verify from git history & tree blobs (never trusting commit trailers alone)
+ * that `headSha` is a ledger-only reconciliation merge of `approvedSha` onto an ancestor of `base`,
+ * with byte-for-byte identical non-ledger blobs.
+ */
+function verifyLedgerReconciliation({ root, headSha, approvedSha, base }) {
+  const parentsLine = git(root, ['rev-list', '--parents', '-n', '1', headSha], { allowFail: true });
+  if (typeof parentsLine !== 'string') return false;
+  const parts = parentsLine.trim().split(/\s+/);
+  if (parts.length !== 3 || parts[0] !== headSha || parts[1] !== approvedSha) return false;
+  const p2 = parts[2];
+  const isBaseAnc = git(root, ['merge-base', '--is-ancestor', p2, base], { allowFail: true });
+  if (typeof isBaseAnc !== 'string') return false;
+
+  const allowed = new Set(declaredLedgerTargets({ root }));
+  if (!allowed.size) return false;
+  // Every file differing between p2 (base) and headSha outside declared ledger targets must have
+  // the exact same blob OID as in approvedSha (proving zero unreviewed non-ledger changes).
+  const changedVsBase = git(root, ['diff', '--name-only', p2, headSha], { allowFail: true });
+  if (typeof changedVsBase !== 'string') return false;
+  for (const rel of changedVsBase.split('\n').filter(Boolean)) {
+    if (allowed.has(rel)) continue;
+    if (blobOidOrNull(root, headSha, rel) !== blobOidOrNull(root, approvedSha, rel)) return false;
+  }
+  // And every non-ledger file modified by approvedSha relative to its merge-base with p2 must
+  // still have the exact same blob OID in headSha.
+  const mb = git(root, ['merge-base', p2, approvedSha], { allowFail: true });
+  if (typeof mb !== 'string' || !mb) return false;
+  const birdFiles = git(root, ['diff', '--name-only', mb, approvedSha], { allowFail: true });
+  if (typeof birdFiles !== 'string') return false;
+  for (const rel of birdFiles.split('\n').filter(Boolean)) {
+    if (allowed.has(rel)) continue;
+    if (blobOidOrNull(root, headSha, rel) !== blobOidOrNull(root, approvedSha, rel)) return false;
+  }
+  return true;
+}
+
 export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note = '', reconciledFrom = '' }) {
   root = realRoot(root);
   const p = birdPaths(root, handle);
@@ -271,12 +313,12 @@ export function mergeBird({ root, handle, approvedBy, sha, base = 'main', note =
     let reconciledApproval = false;
     if (!approvalMatches && reconciledFrom) {
       const reconPin = String(reconciledFrom).trim();
-      const headMsg = git(root, ['log', '-1', '--format=%B', r.sha], { allowFail: true });
-      const expectedTrailer = typeof approvedSha === 'string' ? approvedSha : shaPin.toLowerCase();
-      if (typeof headMsg === 'string'
-        && headMsg.includes(`Reconciled-from: ${expectedTrailer}`)
-        && headMsg.includes('Non-ledger-invariant: true')
-        && (reconPin === shaPin || (typeof approvedSha === 'string' && approvedSha.startsWith(reconPin.toLowerCase())))) {
+      if (!/^[0-9a-f]{7,40}$/i.test(reconPin)) {
+        throw new FlightError('bad-sha', `--reconciled-from must be a 7-40 character hex commit SHA, not "${reconPin}".`);
+      }
+      const reconSha = git(root, ['rev-parse', '--verify', '--quiet', `${reconPin}^{commit}`], { allowFail: true });
+      if (typeof approvedSha === 'string' && typeof reconSha === 'string' && reconSha === approvedSha
+        && verifyLedgerReconciliation({ root, headSha: r.sha, approvedSha, base })) {
         approvalMatches = true;
         reconciledApproval = true;
       }
@@ -367,23 +409,30 @@ export function autoReconcileBird({ root, handle, base = 'main', ledgerPaths = n
       `Cannot auto-reconcile ${p.branch}: conflicts include non-ledger file(s): ${nonLedgerConflicts.join(', ')}`,
     );
   }
+  if (r.files.includes('.starling/ledger/config.json')) {
+    throw new FlightError('ledger-config-changed', `Cannot auto-reconcile ${p.branch}: branch modifies .starling/ledger/config.json; review manually.`);
+  }
   // Snapshot SHA-256 of every non-ledger file touched by this bird branch before merge.
   const nonLedgerFiles = r.files.filter(f => !allowed.has(f));
   const beforeShas = new Map(nonLedgerFiles.map(f => [f, fileSha256OrNull(join(p.path, f))]));
   const oldSha = r.sha;
 
-  const mergeRes = git(p.path, ['merge', '--no-commit', '--no-ff', base], { allowFail: true });
-  if (typeof mergeRes !== 'string' && !r.conflicts.length) {
-    git(p.path, ['merge', '--abort'], { allowFail: true });
-    throw new FlightError('merge-failed', `Auto-reconcile merge failed: ${(mergeRes.stderr || mergeRes.stdout).trim()}`);
-  }
+  git(p.path, ['merge', '--no-commit', '--no-ff', base], { allowFail: true });
   try {
+    // Verify actual unmerged paths in the worktree are strictly inside declared ledger targets.
+    const unmergedOut = git(p.path, ['diff', '--name-only', '--diff-filter=U'], { allowFail: true });
+    const unmerged = typeof unmergedOut === 'string' ? unmergedOut.split('\n').filter(Boolean) : [];
+    const badUnmerged = unmerged.filter(f => !allowed.has(f));
+    if (badUnmerged.length) {
+      throw new FlightError('non-ledger-conflict', `Auto-reconcile aborted: unmerged non-ledger file(s): ${badUnmerged.join(', ')}`);
+    }
     // Take base's version of conflicted ledger targets, then recompile fragments deterministically.
-    for (const f of r.conflicts) {
+    for (const f of unmerged) {
       git(p.path, ['checkout', '--theirs', '--', f]);
     }
     const comp = compileLedgers({ root: p.path });
-    const stageTargets = [...new Set([...r.conflicts, ...comp.compiled.map(c => c.targetFile)])];
+    const compiledTargets = comp.compiled.map(c => c.targetFile).filter(t => allowed.has(t));
+    const stageTargets = [...new Set([...unmerged, ...compiledTargets])];
     if (stageTargets.length) git(p.path, ['add', '--', ...stageTargets]);
 
     // Verify exact byte-for-byte SHA-256 invariance of every non-ledger file modified by this branch.

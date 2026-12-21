@@ -8,9 +8,11 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
@@ -35,6 +37,29 @@ function assertId(id) {
   return s;
 }
 
+function realPathOrResolve(p) {
+  try { return realpathSync(p); } catch { return resolve(p); }
+}
+
+function assertNoSymlinkEscape(absRoot, fullPath) {
+  const realRoot = realPathOrResolve(absRoot);
+  const relBack = relative(absRoot, fullPath);
+  const segments = relBack.split(/[\\/]/).filter(Boolean);
+  let cur = absRoot;
+  for (const seg of segments) {
+    cur = join(cur, seg);
+    if (!existsSync(cur)) break;
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink()) {
+      throw new RangeError(`Ledger path must not traverse or target a symlink: "${relBack}"`);
+    }
+    const realCur = realPathOrResolve(cur);
+    if (realCur !== realRoot && !realCur.startsWith(`${realRoot}/`) && !realCur.startsWith(`${realRoot}\\`)) {
+      throw new RangeError(`Ledger path escapes repo root via symlink: "${relBack}"`);
+    }
+  }
+}
+
 function safeTargetPath(root, rel) {
   const clean = String(rel || '').trim();
   if (!clean || isAbsolute(clean) || clean.includes('\0')) {
@@ -46,7 +71,12 @@ function safeTargetPath(root, rel) {
   if (!relBack || relBack.startsWith('..') || isAbsolute(relBack)) {
     throw new RangeError(`Ledger target escapes repo root: "${rel}"`);
   }
-  return { rel: relBack.replace(/\\/g, '/'), full };
+  const normRel = relBack.replace(/\\/g, '/');
+  if (normRel.split('/').some(seg => seg === '.git' || seg === '.flight')) {
+    throw new RangeError(`Ledger target cannot write inside protected directory: "${rel}"`);
+  }
+  assertNoSymlinkEscape(absRoot, full);
+  return { rel: normRel, full };
 }
 
 export function loadLedgerConfig(root = process.cwd()) {
@@ -102,6 +132,7 @@ export function addLedgerFragment({ root = process.cwd(), kind, filePath, id = '
   const fragId = assertId(id || basename(src, ext));
   const destDir = join(repoRoot, LEDGER_DIR, k);
   const dest = join(destDir, `${fragId}${ext}`);
+  assertNoSymlinkEscape(repoRoot, dest);
   if (existsSync(dest)) {
     throw new Error(`Ledger fragment already exists (immutable): ${relative(repoRoot, dest)}`);
   }
@@ -118,13 +149,20 @@ export function addLedgerFragment({ root = process.cwd(), kind, filePath, id = '
 }
 
 function readFragmentsForKind(root, kind) {
-  const dir = join(resolve(root), LEDGER_DIR, kind);
+  const absRoot = resolve(root);
+  const dir = join(absRoot, LEDGER_DIR, kind);
   if (!existsSync(dir)) return [];
+  assertNoSymlinkEscape(absRoot, dir);
   const entries = readdirSync(dir)
     .filter(name => (name.endsWith('.json') || name.endsWith('.md')) && !name.startsWith('.'))
     .sort();
   return entries.map(name => {
     const full = join(dir, name);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new RangeError(`Ledger fragment must be a regular non-symlink file: ${name}`);
+    }
+    assertNoSymlinkEscape(absRoot, full);
     const ext = extname(name).toLowerCase();
     const id = basename(name, ext);
     const raw = readFileSync(full, 'utf-8');

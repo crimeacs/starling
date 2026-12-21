@@ -115,9 +115,17 @@ test('auditScientificClaim flags single-date dominance, missing denominator, unv
       totalExposures: 30,
       tieSensitivityDelta: 0,
     },
-    code: 'import math\nbest = sorted(scores, key=lambda x: math.fsum(x))\n',
+    code: 'import math\nlabel = ", ".join(["a", "b"])\nbest = sorted(scores, key=lambda x: math.fsum(x))\n',
     dataContract: { checks: { idStability: true } },
   });
   assert.equal(clean.ok, true);
   assert.deepEqual(clean.flags, []);
+  // Ordinary string .join() must not false-positive even when idStability is false
+  const strJoin = auditScientificClaim({
+    claim: 'String formatting only',
+    metrics: { hits: 5, totalExposures: 10 },
+    code: 'msg = ", ".join(items)\n',
+    dataContract: { checks: { idStability: false } },
+  });
+  assert.equal(strJoin.ok, true);
 });

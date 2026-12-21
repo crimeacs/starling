@@ -102,6 +102,9 @@ test('CLI ./starling ams preregister writes .starling/holdouts.json and outputs 
     assert.equal(parsed.holdoutId, 'split-2026');
     assert.equal(parsed.status, 'REGISTERED');
     assert.match(parsed.planSha256, /^[0-9a-f]{64}$/);
+    // Prototype keys must be rejected
+    assert.throws(() => checkHoldoutStatus({ root: dir, holdoutId: 'toString' }), /Invalid holdout split id/);
+    assert.throws(() => spendHoldout({ root: dir, holdoutId: 'constructor' }), /Invalid holdout split id/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

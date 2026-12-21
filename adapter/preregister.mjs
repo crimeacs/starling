@@ -11,9 +11,11 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const HOLDOUT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
+
 function assertValidHoldoutId(holdoutId) {
   const id = String(holdoutId || '').trim();
-  if (!HOLDOUT_ID_RE.test(id) || id.includes('..')) {
+  if (!HOLDOUT_ID_RE.test(id) || id.includes('..') || RESERVED_KEYS.has(id)) {
     throw new RangeError(`Invalid holdout split id "${holdoutId}" (use 1-80 chars of A-Za-z0-9._-)`);
   }
   return id;
@@ -70,7 +72,7 @@ export function preregisterPlan({
   }
   const planSha256 = createHash('sha256').update(readFileSync(fullPlan)).digest('hex');
   const ledger = readLedger(repoRoot);
-  const existing = ledger.holdouts[id];
+  const existing = Object.hasOwn(ledger.holdouts, id) ? ledger.holdouts[id] : null;
   if (existing?.status === 'SPENT') {
     throw new Error(`Holdout "${id}" is already SPENT (spent at ${existing.spentAt || 'unknown'}). Cannot re-register as confirmatory.`);
   }
@@ -104,7 +106,7 @@ export function preregisterPlan({
 export function checkHoldoutStatus({ root = process.cwd(), holdoutId, thread = '' } = {}) {
   const id = assertValidHoldoutId(holdoutId);
   const ledger = readLedger(resolve(root));
-  const entry = ledger.holdouts[id] || null;
+  const entry = Object.hasOwn(ledger.holdouts, id) ? ledger.holdouts[id] : null;
   if (!entry) {
     return {
       exists: false,
@@ -159,7 +161,7 @@ export function spendHoldout({
     artifactSha256: String(artifactSha256 || '').trim(),
   };
 
-  const existing = ledger.holdouts[id];
+  const existing = Object.hasOwn(ledger.holdouts, id) ? ledger.holdouts[id] : null;
   if (!existing) {
     ledger.holdouts[id] = {
       holdoutId: id,
